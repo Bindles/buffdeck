@@ -196,6 +196,9 @@ pub struct MsgRow {
     pub state: MsgState,
     /// True when the reply was sent automatically when the turn ended.
     pub auto: bool,
+    /// True when this message can be retried from this PC: dropped, started here,
+    /// and it still has its saved text and target.
+    pub retryable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -468,6 +471,7 @@ impl Inner {
                 age_ms: (now - p.delivered_ms).max(0),
                 state: MsgState::Waiting,
                 auto: p.auto,
+                retryable: false,
             })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.age_ms));
@@ -488,6 +492,9 @@ impl Inner {
                 age_ms: (now - d.at).max(0),
                 state: MsgState::Dropped,
                 auto: false,
+                retryable: d.local_origin
+                    && !d.text.trim().is_empty()
+                    && !d.target_raw.trim().is_empty(),
             })
             .collect()
     }
@@ -507,6 +514,7 @@ impl Inner {
                 age_ms: (now - e.at).max(0),
                 state: MsgState::Answered,
                 auto: e.auto,
+                retryable: false,
             })
             .collect()
     }
@@ -1297,7 +1305,7 @@ impl Control {
         if !live {
             self.queue_start(m.slot);
         }
-                let prompt = incoming_prompt(id, &from_label, &text);
+        let prompt = incoming_prompt(id, &from_label, &text);
         let Ok(mut g) = self.inner.lock() else {
             return err_json("state error");
         };
@@ -1448,16 +1456,34 @@ impl Control {
                 id, e.state
             ));
         }
+        if e.target_raw.trim().is_empty() || e.text.trim().is_empty() {
+            return err_json(&format!("message #{} has no saved text to retry", id));
+        }
         if !e.local_origin {
             return err_json(&format!(
                 "message #{} came from another PC; retry it on that PC",
                 id
             ));
         }
-        if e.target_raw.trim().is_empty() || e.text.trim().is_empty() {
-            return err_json(&format!("message #{} has no saved text to retry", id));
+        let res = self.handle_send(&e.target_raw, &e.text, e.from_slot, false, 0);
+        if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let new_id = res
+                .get("id")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Ok(mut g) = self.inner.lock() {
+                // Mark the old entry so a second click cannot send the text again.
+                if let Some(le) = g.log.iter_mut().rev().find(|l| l.id == id) {
+                    le.state = "retried".into();
+                    le.note = format!("retried as #{}", new_id);
+                }
+                g.dropped.retain(|d| d.id != id);
+                g.touch();
+                persist_locked(&g);
+            }
         }
-        self.handle_send(&e.target_raw, &e.text, e.from_slot, false, 0)
+        res
     }
 }
 
@@ -2388,12 +2414,20 @@ pub fn cli(args: &[String]) -> i32 {
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--timeout" | "-t" => {
-                        if let Some(v) = rest.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
-                            timeout_secs = v.clamp(1, MAX_TIMEOUT_SECS);
-                            i += 2;
-                            continue;
+                        match rest.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                            Some(v) => {
+                                timeout_secs = v.clamp(1, MAX_TIMEOUT_SECS);
+                                i += 2;
+                                continue;
+                            }
+                            None => {
+                                eprintln!(
+                                    "buffdeck-msg: --timeout needs a number of seconds (1-{})",
+                                    MAX_TIMEOUT_SECS
+                                );
+                                return 1;
+                            }
                         }
-                        i += 1;
                     }
                     w => {
                         words.push(w.to_string());
@@ -2926,6 +2960,7 @@ mod tests {
             age_ms: 65_000,
             state: MsgState::Waiting,
             auto: true,
+            retryable: false,
         }];
         let text = messages_text(&sample, &[], &[]);
         assert!(
@@ -3162,6 +3197,38 @@ mod tests {
         assert!(err.contains("was answered"), "error is {}", err);
         let r = ctl.handle_retry("nope");
         assert_eq!(r["ok"], false);
+        // The retried entry is gone from the dropped list and cannot be sent twice.
+        let (_, dropped) = ctl.message_rows();
+        assert!(dropped.iter().all(|row| row.id != old_id));
+        let r = ctl.handle_retry(&old_id);
+        assert_eq!(r["ok"], false, "a retried entry cannot be retried again");
+        let err = r["error"].as_str().unwrap_or("");
+        assert!(err.contains("was retried"), "error is {}", err);
+        // A dropped reply without saved text is not retryable and says why.
+        {
+            let Ok(mut g) = ctl.inner.lock() else {
+                panic!("state error");
+            };
+            g.push_dropped(Dropped {
+                id: "replydrop-1".into(),
+                from: "pc-a/Alpha/a1".into(),
+                target: "a2".into(),
+                preview: "reply text".into(),
+                reason: "the sender did not wait and has no agent tab to show the reply".into(),
+                at: now_ms(),
+                text: String::new(),
+                target_raw: String::new(),
+                from_slot: None,
+                local_origin: false,
+            });
+        }
+        let (_, dropped) = ctl.message_rows();
+        let rd = dropped.iter().find(|row| row.id == "replydrop-1").expect("reply drop row");
+        assert!(!rd.retryable, "a reply drop has no text to retry");
+        let r = ctl.handle_retry("replydrop-1");
+        assert_eq!(r["ok"], false);
+        let err = r["error"].as_str().unwrap_or("");
+        assert!(err.contains("no saved text to retry"), "error is {}", err);
         // 8d) The log is saved in messages.json; a restart keeps answered entries and
         //     shows pending messages as dropped instead of losing them.
         let saved = fs::read_to_string(messages_path()).expect("messages.json exists");
@@ -3181,11 +3248,12 @@ mod tests {
             answered.iter().map(|r| &r.note).collect::<Vec<_>>()
         );
         let dropped = restarted.dropped_rows(now);
-        // A dropped entry saved before the restart is still visible (and retryable).
+        // Dropped entries saved before the restart come back (up to the last 20).
+        assert!(dropped.len() <= MAX_DROPPED, "dropped rows: {}", dropped.len());
         assert!(
             dropped
                 .iter()
-                .any(|row| row.preview == "retry me" && row.note == "the tab is not running"),
+                .any(|row| row.preview == "reply text" && row.note.contains("did not wait")),
             "old dropped rows are {:?}",
             dropped.iter().map(|r| (&r.preview, &r.note)).collect::<Vec<_>>()
         );

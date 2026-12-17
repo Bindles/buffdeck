@@ -384,7 +384,7 @@ impl AppView {
                     }),
                 ),
             )
-        } else if dropped {
+        } else if dropped && r.retryable {
             let id = r.id.clone();
             Some(
                 row_action(format!("msg-retry-{}", r.id), "RETRY", p.cyan).on_click(
