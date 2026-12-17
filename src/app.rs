@@ -70,6 +70,49 @@ pub struct InputState {
     pub focus: FocusHandle,
 }
 
+/// How long a fresh CLI tab must settle before BuffDeck types a prompt into it.
+/// The CLI can drop input typed earlier (more so when it resumes a crashed session).
+const TAB_SETTLE_MS: i64 = 2600;
+/// Minimum time between two prompts typed into the same tab. The CLI loses input
+/// when two prompts arrive in the same instant.
+const INJECT_GAP_MS: i64 = 500;
+/// If the tab shows no prompt or model line, it counts ready after this long silence.
+const READY_SILENCE_AFTER_MS: i64 = 7000;
+const READY_SILENCE_MS: i64 = 900;
+/// A tab that never shows a prompt is dropped after this long.
+const READY_WAIT_MAX_MS: i64 = 120_000;
+/// A queued prompt waits this long for its tab to start at all.
+const TAB_START_GRACE_MS: i64 = 20_000;
+/// A dead tab gets this long to finish its start before its prompt is dropped.
+const DEAD_TAB_GRACE_MS: i64 = 5000;
+
+/// Why a queued prompt cannot be typed into its tab yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InjectWait {
+    Ready,
+    NotYet,
+    GiveUp,
+}
+
+/// Decision for one queued prompt: type it now, wait, or drop it with a reason.
+fn inject_ready(tab_age_ms: i64, login_screen: bool, has_ui: bool, silent_for_ms: i64) -> InjectWait {
+    if login_screen {
+        // Typing would go into the login screen.
+        return InjectWait::GiveUp;
+    }
+    if tab_age_ms < TAB_SETTLE_MS {
+        return InjectWait::NotYet;
+    }
+    let ready = has_ui || (tab_age_ms > READY_SILENCE_AFTER_MS && silent_for_ms > READY_SILENCE_MS);
+    if ready {
+        InjectWait::Ready
+    } else if tab_age_ms > READY_WAIT_MAX_MS {
+        InjectWait::GiveUp
+    } else {
+        InjectWait::NotYet
+    }
+}
+
 /// One target the INSPECT agent message box can send to.
 #[derive(Clone, Debug)]
 pub struct MsgTarget {
@@ -1443,7 +1486,7 @@ impl AppView {
             let Some(sess) = self.sessions[slot].clone() else {
                 // No session yet: the tick loop starts queued tabs. If none starts,
                 // drop the prompt after a short wait so the failure is visible.
-                if now - inj.created_at > 20_000 {
+                if now - inj.created_at > TAB_START_GRACE_MS {
                     self.control.drop_injection(&inj, "the tab did not start");
                     eprintln!(
                         "buffdeck: dropped a queued message for a{} (the tab did not start)",
@@ -1456,7 +1499,7 @@ impl AppView {
             };
             if !sess.alive() {
                 // The tab died before the message could be typed; drop it after a short wait.
-                if now - sess.started_at > 5000 {
+                if now - sess.started_at > DEAD_TAB_GRACE_MS {
                     self.control.drop_injection(&inj, "the tab is not running");
                     eprintln!(
                         "buffdeck: dropped a queued message for a{} (the tab is not running)",
@@ -1467,33 +1510,30 @@ impl AppView {
                 requeue.push(inj);
                 continue;
             }
-            let (ready, waiting_too_long) = match self.live[slot].as_ref() {
+            let wait = match self.live[slot].as_ref() {
                 Some(l) => {
-                    if l.login_screen {
-                        // Login prompt is showing: typing would go into the login screen.
-                        (false, true)
-                    } else if now - sess.started_at < 2600 {
-                        // A fresh TUI takes about 2.5 s to settle (more after a crashed
-                        // session resume). Prompts typed earlier can be lost.
-                        (false, false)
-                    } else {
-                        // A chat folder can exist before the TUI is ready for input (a
-                        // resumed crashed session writes only a log at first), so wait for
-                        // real UI: the model or title line, or a chat with messages.
-                        let has_ui = l.model.is_some()
-                            || l.chat_title.is_some()
-                            || l.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false);
-                        let ready = has_ui
-                            || (now - sess.started_at > 7000 && now - l.last_bytes_time > 900);
-                        (ready, now - sess.started_at > 120_000)
-                    }
+                    // A chat folder can exist before the TUI is ready for input (a
+                    // resumed crashed session writes only a log at first), so wait for
+                    // real UI: the model or title line, or a chat with messages.
+                    let has_ui = l.model.is_some()
+                        || l.chat_title.is_some()
+                        || l.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false);
+                    inject_ready(
+                        now - sess.started_at,
+                        l.login_screen,
+                        has_ui,
+                        now - l.last_bytes_time,
+                    )
                 }
-                None => (false, false),
+                None => InjectWait::NotYet,
             };
-            if !ready {
-                if !waiting_too_long {
+            match wait {
+                InjectWait::Ready => {}
+                InjectWait::NotYet => {
                     requeue.push(inj);
-                } else {
+                    continue;
+                }
+                InjectWait::GiveUp => {
                     self.control.drop_injection(
                         &inj,
                         "the tab was not ready (login screen or no prompt)",
@@ -1502,17 +1542,16 @@ impl AppView {
                         "buffdeck: dropped a queued message for a{} (the tab was not ready)",
                         slot + 1
                     );
+                    continue;
                 }
-                continue;
             }
-            // The CLI loses input when two prompts are pasted in the same instant, so
-            // type one message per slot and leave a short gap before the next one.
+            // Type one message per slot and leave a short gap before the next one.
             let since_last = self
                 .live[slot]
                 .as_ref()
                 .map(|l| now - l.last_inject_at)
                 .unwrap_or(i64::MAX);
-            if since_last < 500 {
+            if since_last < INJECT_GAP_MS {
                 requeue.push(inj);
                 continue;
             }
@@ -2507,8 +2546,9 @@ impl Render for AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        message_targets_from_routes, msg_reply_from_response, pick_message_target, MsgOutcome,
-        MsgTarget, RouteAccount, RoutePeer, Routes,
+        inject_ready, message_targets_from_routes, msg_reply_from_response, pick_message_target,
+        InjectWait, MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, READY_SILENCE_AFTER_MS,
+        READY_SILENCE_MS, READY_WAIT_MAX_MS, TAB_SETTLE_MS,
     };
 
     fn target(target: &str, slot: usize, remote: bool, live: bool) -> MsgTarget {
@@ -2545,6 +2585,36 @@ mod tests {
 
     fn value(json: &str) -> serde_json::Value {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn inject_ready_rules() {
+        // A fresh tab must settle, even when the model line is already drawn.
+        assert_eq!(inject_ready(1500, false, true, 100), InjectWait::NotYet);
+        assert_eq!(inject_ready(TAB_SETTLE_MS - 1, false, true, 100), InjectWait::NotYet);
+        // A login screen always stops the prompt.
+        assert_eq!(inject_ready(TAB_SETTLE_MS + 50, true, true, 100), InjectWait::GiveUp);
+        // After settling, real UI means ready; no UI means wait.
+        assert_eq!(inject_ready(TAB_SETTLE_MS, false, true, 100), InjectWait::Ready);
+        assert_eq!(inject_ready(TAB_SETTLE_MS, false, false, 100), InjectWait::NotYet);
+        // Without real UI, a long quiet tab still counts ready.
+        assert_eq!(
+            inject_ready(READY_SILENCE_AFTER_MS + 1, false, false, READY_SILENCE_MS + 1),
+            InjectWait::Ready
+        );
+        assert_eq!(
+            inject_ready(READY_SILENCE_AFTER_MS + 1, false, false, READY_SILENCE_MS),
+            InjectWait::NotYet
+        );
+        // A tab that never shows a prompt is dropped after the limit.
+        assert_eq!(
+            inject_ready(READY_WAIT_MAX_MS + 1, false, false, 10),
+            InjectWait::GiveUp
+        );
+        assert_eq!(
+            inject_ready(READY_WAIT_MAX_MS + 1, false, true, 10),
+            InjectWait::Ready
+        );
     }
 
     #[test]

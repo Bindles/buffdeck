@@ -354,6 +354,14 @@ impl AppView {
     fn msg_row(&self, r: &crate::control::MsgRow, accent: u32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let state = r.state;
+        // On this PC's card, show "Bindles6/a3" instead of "<pc-name>/Bindles6/a3".
+        let from_show: &str = if self.settings.machine_name.is_empty() {
+            r.from.as_str()
+        } else {
+            r.from
+                .strip_prefix(&format!("{}/", self.settings.machine_name))
+                .unwrap_or(r.from.as_str())
+        };
         let waiting = state == crate::control::MsgState::Waiting;
         let dropped = state == crate::control::MsgState::Dropped;
         let answered = state == crate::control::MsgState::Answered;
@@ -447,7 +455,7 @@ impl AppView {
                             .text_size(px(10.5))
                             .text_color(hx(p.text))
                             .truncate()
-                            .child(format!("{} → {}", r.from, r.target)),
+                            .child(format!("{} → {}", from_show, r.target)),
                     )
                     .child(pill(state_txt, accent, 0.1, accent))
                     .child(

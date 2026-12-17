@@ -62,7 +62,7 @@ Run the tests with:
 cargo test
 ```
 
-`cargo test` runs 8 tests: the agent message router (local and remote routing, busy-target auto-replies, message keys, reply address checks, the loop guard, cancel and retry, and the saved message log), chat history parsing (including steered turns), message target helpers (3), and layout migration (3).
+`cargo test` runs 9 tests: the agent message router (local and remote routing, busy-target auto-replies, message keys, reply address checks, the loop guard, cancel and retry, and the saved message log), chat history parsing (including steered turns), message target helpers (3), prompt delivery timing, and layout migration (3).
 
 The window opens at 1520 × 950 pixels, at position (70, 48). The window is resizable. BuffDeck does not save or restore the window size or position.
 
@@ -192,7 +192,7 @@ The strip above the PC cards shows one of three states:
 
 #### Agent messages card
 
-Below the sharing strip is the **AGENT MESSAGES** card. It shows this PC's message data, the same data as `buffdeck-msg list`:
+Below the sharing strip is the **AGENT MESSAGES** card. It shows this PC's message data, the same data as `buffdeck-msg list`. Sender labels on this card leave out this PC's name:
 
 - Count pills: **WAITING**, **DROPPED**, and **REPLIES** (answered messages in the saved log).
 - **WAITING FOR A REPLY · CANCEL TO STOP** rows, longest waiting first: sender → target, waiting age, message ID, **CANCEL** button, note (`auto-reply when the turn ends`, `queued · auto-reply when the turn ends`, or `waiting for the other PC`), and a short message preview. **CANCEL** stops waiting and moves the message to the dropped list with reason `cancelled by sender`.
@@ -601,7 +601,7 @@ BUFFDECK_DEV_NAV=stats BUFFDECK_DEV_THEME=midnight cargo run
 - The built-in CLI installer downloads only the Linux x64 archive. It hard-pins Freebuff CLI v0.2.39 and its SHA-256 digest. It is not an auto-updater.
 - The Config screen's "installed · v0.2.39 verified" label appears whenever the CLI binary file exists. It does not run the CLI to check its actual version.
 - The window opens at a fixed position and size on each start and does not restore prior window geometry.
-- Only 8 automated tests exist. They cover message routing, chat history parsing, message target helpers, and layout migration. The UI, PTY rendering, desktop database reader, fleet server, and discovery loop have no automated integration tests. The test suite was run with `cargo test` and passed 8 tests.
+- Only 9 automated tests exist. They cover message routing, chat history parsing, message target helpers, prompt delivery timing, and layout migration. The UI, PTY rendering, desktop database reader, fleet server, and discovery loop have no automated integration tests. The test suite was run with `cargo test` and passed 9 tests.
 - The UI asks for `Adwaita Sans` and `JetBrainsMono Nerd Font`. Without them, text uses system fallback fonts and layout can differ.
 
 ### Accounts and terminal

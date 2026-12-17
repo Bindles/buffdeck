@@ -1905,7 +1905,7 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
 
 fn targets_text(r: &Routes) -> String {
     let mut out = String::new();
-    out.push_str("Targets for buffdeck-msg (ask <target> \"text\" | send <target> \"text\")\n");
+    out.push_str("Targets for buffdeck-msg (ask|send <target[,target...]> \"text\" [--timeout N]; reply|retry|cancel <id>; help)\n");
     let share = if r.sharing {
         format!("sharing on, port {}", r.fleet_port)
     } else if !r.share_error.trim().is_empty() {
@@ -2358,6 +2358,7 @@ fn print_help() {
     println!();
     println!("usage:");
     println!("  buffdeck-msg list                          show targets, pending, dropped and recent replies");
+    println!("  buffdeck-msg help                          show this help");
     println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N]");
     println!("                                             send and wait for the reply (default {}s, max {})", DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
     println!("  buffdeck-msg send <target[,target...]> <text>");
