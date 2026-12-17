@@ -158,13 +158,14 @@ A live session runs the official Freebuff CLI in a real PTY.
 
 The sidebar inspects the active account. The `A1`–`A4` chips at the top switch the inspected account and the active tab. Use the **PANELS** button in the tab bar to show or hide the whole sidebar.
 
-The three panels are:
+The four panels are:
 
+- **AGENT MESSAGE** — Sends a task to another account on this PC or to an account on an online LAN PC, and shows the reply. Target chips show each other logged-in account and online PC account (a dot shows working or live). Type in the message box and click **SEND** or press Enter. While it waits for an answer, a **WAITING FOR REPLY** strip shows the target and the time, with a **HIDE** button. **HIDE** only closes the strip: the message stays pending, a late reply still appears in the panel, and **CANCEL** in the FLEET card stops the message. The result card shows `REPLY` / `AUTO-REPLY` with the sender label, `NO REPLY YET` after the normal ask time (the message stays pending), or `NOT SENT` with the error. The panel footer points to FLEET → AGENT MESSAGES for waiting, dropped, and answered messages.
 - **NOW** — Live status, account, login email, model and reasoning effort, working folder, context-window use, and the last prompt. The context bar is lime below 50%, amber below 78%, and rose from 78% up. Buttons: **MESSAGE** opens a short message box that types a line and Enter into this CLI terminal, **HISTORY** jumps to the current chat in History, and **END** stops the session. When the account has no live session, NOW shows the last known project and prompt from history and a start button.
 - **AGENT TREE** — Shows the main agent and subagents from the current chat log. Select an agent to see its steps, context tokens, tool calls, duration, and top tool chips. Controls: **FOCUS** returns to the terminal, **MESSAGE** opens the message box with `@<agent-name> ` prefilled for the CLI terminal, and **SEND ESC** sends an Escape byte to the CLI. These controls are best-effort because the CLI owns its agents.
 - **PULSE** — Run numbers for the active chat: current run time or last run duration, steps, tool calls, prompt tokens, credits, context growth over the last 28 steps, and up to six top tools.
 
-The pencil button opens the **layout editor**. In edit mode you can move panels up or down, hide a panel, add a hidden panel back, reset the layout, and finish editing. Drag the divider to change the sidebar width (about 300–620 pixels). The default layout shows NOW open and leaves AGENT TREE and PULSE collapsed; the default width is 360 pixels.
+The pencil button opens the **layout editor**. In edit mode you can move panels up or down, hide a panel, add a hidden panel back, reset the layout, and finish editing. Drag the divider to change the sidebar width (about 300–620 pixels). The default layout shows AGENT MESSAGE and NOW open and leaves AGENT TREE and PULSE collapsed; the default width is 360 pixels.
 
 #### How BuffDeck decides that a session is working
 
@@ -394,7 +395,7 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 - **Answered** messages leave the pending list and stay in the saved log with their answer. Rows show `ANSWERED` with age, `auto-reply` or `reply`, the answer (first 300 characters), and the original prompt. `buffdeck-msg list` prints the last 10 answers.
 - Pending messages that stay unanswered for 30 minutes move to the dropped list with reason `no reply after 30 minutes`.
 - Loop guard: a target accepts at most 8 pending messages at a time. A new message to that target is refused with an error that says how many are waiting and how to cancel them.
-- BuffDeck saves the message log in `messages.json` (newest last): answered and dropped entries (up to 100) and pending messages. After a restart, the dropped list is rebuilt from the saved log (last 20), so old failures stay visible and can be retried. A pending message that is still open when BuffDeck exits is loaded as dropped with reason `BuffDeck restarted before a reply arrived`, so it can also be retried. The Fleet **AGENT MESSAGES** card shows up to five rows in each group. `buffdeck-msg list` prints the full pending list and the stored dropped and answered lists.
+- BuffDeck saves the message log in `messages.json` (newest last): answered, dropped, and retried entries (up to 100) and pending messages. A retried entry stays in the log marked as retried, with its new message ID. After a restart, the dropped list is rebuilt from the saved `dropped` entries (last 20), so old failures stay visible and can be retried. A pending message that is still open when BuffDeck exits is loaded as dropped with reason `BuffDeck restarted before a reply arrived`, so it can also be retried. The Fleet **AGENT MESSAGES** card shows up to five rows in each group. `buffdeck-msg list` prints the full pending list and the stored dropped and answered lists.
 
 ---
 
@@ -407,7 +408,7 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 | `~/.config/buffdeck/settings.json` | Saved settings. Written through `settings.json.tmp` and a rename. |
 | `~/.config/buffdeck/machine-id` | Fallback stable machine ID when `/etc/machine-id` is unavailable. |
 | `~/.config/buffdeck/ctl.env` | Loopback control port and token for `buffdeck-msg`. Mode `0600`. |
-| `~/.config/buffdeck/messages.json` | Saved message log: answered and dropped entries (up to 100) and pending messages. Written through `messages.json.tmp` and a rename. |
+| `~/.config/buffdeck/messages.json` | Saved message log: answered, dropped, and retried entries (up to 100) and pending messages. Written through `messages.json.tmp` and a rename. |
 | `~/.config/buffdeck/bin/buffdeck-msg` | Installed helper wrapper. |
 | `~/.config/buffdeck/profiles/account-N/freebuff` | CLI profile folder for accounts 2–4. |
 | `~/.config/manicode/` | Default CLI folder and account 1 profile. Holds `freebuff`, `tree-sitter.wasm`, and history. |
@@ -438,12 +439,12 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 | `removed_peers` | `[]` | Addresses and beacon IDs that auto-discovery must not add back. |
 | `profile_names` | `[]` | Optional account labels for slots 1–4. |
 | `msg_key` | `""` | Shared LAN message key. Empty means accept any LAN host. Only printable ASCII is kept, up to 64 characters. |
-| `layout.right_panels` | `["now","agents","pulse"]` | Panel order. |
+| `layout.right_panels` | `["message","now","agents","pulse"]` | Panel order. |
 | `layout.hidden_panels` | `[]` | Panels hidden in the layout editor. |
 | `layout.collapsed` | `["agents","pulse"]` | Collapsed panels. |
 | `layout.right_width` | `360.0` | Sidebar width, clamped to 280–620. |
 | `layout.right_open` | `true` | Whether the Deck sidebar is visible. |
-| `layout.version` | `1` | Layout migration marker. Missing or older layouts reset once to the calm default. |
+| `layout.version` | `2` | Layout migration marker. Missing or older layouts reset once to the calm default; version 1 layouts gain the AGENT MESSAGE panel at the top. |
 | `last_cwd` | `""` | Last working folder used on Deck. |
 | `seen_welcome` | `false` | Reserved field; no screen uses it at present. |
 
@@ -528,11 +529,11 @@ It builds a `ChatSummary` with prompts, timestamps, last reply, tools, steps, ma
 
 ### Agent message router
 
-`control.rs` has three parts:
+`control.rs` (router) and `msg_cli.rs` (helper CLI) have three parts:
 
 - **Local loopback server:** Binds `127.0.0.1:0`, writes its port and random token to `ctl.env`, and accepts authenticated `/ctl/targets`, `/ctl/send`, `/ctl/reply`, `/ctl/cancel`, and `/ctl/retry` calls from the helper. `/ctl/targets` returns targets plus pending, dropped, and answered message rows.
 - **Routing and queueing:** Resolves targets to a local slot or a remote `PC/slot`, queues prompt lines for local PTYs, tracks pending messages, waits on channels for `ask`, forwards replies to remote peers, and feeds turn-end answers back to senders. It enforces the loop guard (8 pending messages per target), keeps the message log and pending messages in `messages.json`, and keeps a change counter so the UI redraws when the lists change.
-- **Helper CLI:** Implements `list`, `ask`, `send`, `reply`, `retry`, `cancel`, and `help`, reads `ctl.env`, and sends the caller's slot from `BUFFDECK_SLOT`.
+- **Helper CLI (`src/msg_cli.rs`):** Implements `list`, `ask`, `send`, `reply`, `retry`, `cancel`, and `help`, reads `ctl.env`, and sends the caller's slot from `BUFFDECK_SLOT`.
 
 The app tick delivers queued prompt lines when the target tab is ready (about 2.6 seconds after start, one prompt per tab at a time with a 0.5-second gap). When a turn ends, it uses the per-turn answers from the chat history to reply to each message that the turn handled, including prompts that were steered into a running turn. It updates routes on every snapshot rebuild.
 
@@ -561,7 +562,8 @@ BuffDeck uses `std` threads, `Arc`, `Mutex`, channels, and atomics. It has no as
 | `src/desktop.rs` | Freebuff Desktop state and SQLite reader, desktop thread conversion, merging with CLI chats, desktop Fleet snapshot. |
 | `src/stats.rs` | 14-day stats aggregation, tool/project/account rankings, context-curve selection, path shortening. |
 | `src/fleet.rs` | Snapshot structs and builder, Fleet HTTP server, peer poller, UDP discovery, beacon verification. |
-| `src/control.rs` | Loopback control server, helper CLI (`list`, `ask`, `send`, `reply`, `retry`, `cancel`), routes, message queue, pending/dropped/answered message log in `messages.json`, loop guard, target resolution, LAN message handling, HTTP client/server helpers, unit test. |
+| `src/control.rs` | Loopback control server, fleet message endpoints, routes, message queue, pending/dropped/answered message log in `messages.json`, loop guard, target resolution, LAN message handling, HTTP client/server helpers, unit test. |
+| `src/msg_cli.rs` | `buffdeck-msg` helper CLI: command parsing, help text, `ctl.env` loading, loopback HTTP calls, multi-target fan-out. |
 | `src/views_deck.rs` | Deck launcher, tab bar, terminal rendering, sidebar panels, layout editor. |
 | `src/views_fleet.rs` | Fleet KPIs, sharing strip, agent messages card, machine/account cards, desktop strip, offline peer cards. |
 | `src/views_stats.rs` | Stats KPIs and chart cards. |
@@ -649,7 +651,7 @@ BUFFDECK_DEV_NAV=stats BUFFDECK_DEV_THEME=midnight cargo run
 - A queued message drops on the next delivery check when a login screen is showing. Other tabs that stay not ready drop after 120 seconds. A queued message for a dead tab drops after the tab is more than 5 seconds old.
 - Automatic replies send the turn's answer text (up to 1200 characters), split per steered prompt by the reasoning blocks of the merged AI message. When a finished turn has fewer text parts than prompts, each prompt in that turn gets the same last text. Messages are collapsed to one line. Long messages and replies are truncated.
 - A late reply to a plain-shell sender is recorded as dropped because there is no agent tab to show it.
-- Pending messages move to the dropped list after 30 minutes with reason `no reply after 30 minutes`. A target accepts at most 8 pending messages at a time; extra messages are refused until some are answered or cancelled. Up to 100 answered and dropped entries and all pending messages are saved in `messages.json`; the Fleet dropped rows keep the last 20. The Fleet card shows up to five rows per group, and `buffdeck-msg list` shows the full stored lists. There is no offline mailbox, delivery to a machine that is off, or read receipt.
+- Pending messages move to the dropped list after 30 minutes with reason `no reply after 30 minutes`. A target accepts at most 8 pending messages at a time; extra messages are refused until some are answered or cancelled. Up to 100 answered, dropped, and retried entries and all pending messages are saved in `messages.json`; the Fleet dropped rows keep the last 20. The Fleet card shows up to five rows per group, and `buffdeck-msg list` shows the full stored lists. There is no offline mailbox, delivery to a machine that is off, or read receipt.
 - Turn-end auto-replies depend on the chat files the CLI writes. A turn that is still running is flushed without `isComplete`, so BuffDeck waits for the finished message. A prompt that the CLI never answers (for example after a crash) stays pending until it is cancelled or reaches 30 minutes.
 - Retry works only for messages that started on this PC and still have their saved text; a message received from another PC is retried there, and a dropped reply (no saved text) cannot be retried. Retry sends the message again with a new ID, marks the old entry as retried, and does not wait for a reply. The saved log keeps the first 300 characters of each answer.
 - Incoming remote messages require the receiver to be logged in and sharing to be on at both PCs. Reply URLs must be plain `http://host:port` with no path.

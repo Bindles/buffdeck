@@ -931,7 +931,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// Hide the waiting strip. A late reply for this ask still appears in the box.
+    /// Hide the waiting strip. The message stays pending in the router (it can be
+    /// cancelled in FLEET → AGENT MESSAGES); a late reply for this ask still appears
+    /// in the box.
     pub fn cancel_ui_message_wait(&mut self, cx: &mut Context<Self>) {
         self.msg_wait = None;
         cx.notify();

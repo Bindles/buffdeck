@@ -1179,7 +1179,7 @@ impl AppView {
         // Waiting strip, or the compose row.
         if let Some(w) = &self.msg_wait {
             let elapsed = ((now_ms() - w.started_ms).max(0) + 500) / 1000;
-            let stop = button_base("msg-cancel", "STOP WAITING", p.muted, false).on_click(
+            let stop = button_base("msg-cancel", "HIDE", p.muted, false).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.cancel_ui_message_wait(cx);
                 }),
@@ -1222,6 +1222,14 @@ impl AppView {
                             .text_color(hx(p.muted))
                             .truncate()
                             .child(format!("to {} · \"{}\"", w.label, w.preview)),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.faint))
+                            .whitespace_normal()
+                            .child("HIDE closes this strip only. The message stays pending (cancel it in FLEET → AGENT MESSAGES); a late reply still appears here."),
                     ),
             );
         } else if !targets.is_empty() {

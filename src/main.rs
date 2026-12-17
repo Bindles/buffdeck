@@ -5,6 +5,7 @@ mod control;
 mod desktop;
 mod fleet;
 mod history;
+mod msg_cli;
 mod pty_session;
 mod stats;
 mod theme;
@@ -37,7 +38,7 @@ fn main() {
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("msg") {
-        let code = control::cli(&args[2..]);
+        let code = msg_cli::cli(&args[2..]);
         std::process::exit(code);
     }
     gpui_kit::application()
