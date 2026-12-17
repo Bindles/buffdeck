@@ -1,0 +1,1268 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::{AppView, OUTER_PAD};
+use crate::config;
+use crate::fleet::MachineSnapshot;
+use crate::stats;
+use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::util::*;
+use crate::widgets::*;
+use crate::views_common::page_header;
+
+fn age_short(ms: i64) -> String {
+    let secs = (ms / 1000).max(0);
+    if secs < 60 {
+        "<1m".into()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{}h", secs / 3600)
+    }
+}
+
+fn more_messages(n: usize, word: &str) -> Div {
+    let p = pal();
+    div()
+        .font_family(FONT_MONO)
+        .text_size(px(9.5))
+        .text_color(hx(p.faint))
+        .child(format!("+{} more {} · full list: buffdeck-msg list", n, word))
+}
+
+/// Small action button used inside an agent message row (CANCEL, RETRY).
+fn row_action(id: String, label: &'static str, color: u32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(20.))
+        .px(px(7.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .font_family(FONT_MONO)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(8.5))
+        .whitespace_nowrap()
+        .border_1()
+        .bg(hxa(color, 0.09))
+        .text_color(hx(color))
+        .border_color(hxa(color, 0.38))
+        .hover(|s| s.bg(hxa(color, 0.2)))
+        .child(label)
+}
+
+impl AppView {
+    pub fn render_fleet(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        if self.own_snapshot.is_none() {
+            self.rebuild_snapshot();
+        }
+        let own = self.own_snapshot.clone().unwrap_or_default();
+        let peers = self.peer_states.clone();
+
+        let pcs_online = 1 + peers.iter().filter(|s| s.ok).count();
+        let pcs_total = 1 + peers.len();
+        let working_total: u32 = own.working_count
+            + peers
+                .iter()
+                .filter(|s| s.ok)
+                .filter_map(|s| s.snapshot.as_ref())
+                .map(|m| m.working_count)
+                .sum::<u32>();
+        let live_total: u32 = own.live_count
+            + peers
+                .iter()
+                .filter(|s| s.ok)
+                .filter_map(|s| s.snapshot.as_ref())
+                .map(|m| m.live_count)
+                .sum::<u32>();
+        let accounts_total = own.accounts.len()
+            + peers
+                .iter()
+                .filter(|s| s.ok)
+                .filter_map(|s| s.snapshot.as_ref())
+                .map(|m| m.accounts.len())
+                .sum::<usize>();
+        let today_tokens: u64 = own.total_today_tokens
+            + peers
+                .iter()
+                .filter(|s| s.ok)
+                .filter_map(|s| s.snapshot.as_ref())
+                .map(|m| m.total_today_tokens)
+                .sum::<u64>();
+
+        let desktop_working_pcs: u32 =
+            u32::from(own.desktop.as_ref().map(|d| d.working).unwrap_or(false))
+                + peers
+                    .iter()
+                    .filter(|s| s.ok)
+                    .filter_map(|s| s.snapshot.as_ref())
+                    .filter(|m| m.desktop.as_ref().map(|d| d.working).unwrap_or(false))
+                    .count() as u32;
+        let desktop_working = desktop_working_pcs > 0;
+        let working_all = working_total + desktop_working_pcs;
+
+        let kpis = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .w_full()
+            .flex_none()
+            .child(kpi(
+                "PCS ONLINE",
+                format!("{} / {}", pcs_online, pcs_total),
+                "this PC plus LAN peers",
+                p.violet,
+            ))
+            .child(kpi(
+                "WORKING NOW",
+                working_all.to_string(),
+                if desktop_working_pcs > 0 {
+                    format!(
+                        "{} live sessions · {} accounts · {} desktop working",
+                        live_total, accounts_total, desktop_working_pcs
+                    )
+                } else {
+                    format!("{} live sessions · {} accounts", live_total, accounts_total)
+                },
+                if working_all > 0 { p.lime } else { p.muted },
+            ))
+            .child(kpi(
+                "TODAY TOKENS",
+                fmt_k(today_tokens),
+                "prompt tokens across the fleet",
+                p.cyan,
+            ));
+
+        let header_right = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(working_all > 0, |el| {
+                el.child(pill(format!("{} WORKING", working_all), p.lime, 0.1, p.lime))
+            })
+            .when(desktop_working, |el| {
+                el.child(pill("DESKTOP", p.blue, 0.1, p.blue))
+            })
+            .child(pill(
+                format!("{} PC{}", pcs_online, if pcs_online == 1 { "" } else { "S" }),
+                p.violet,
+                0.1,
+                p.violet,
+            ));
+
+        let mut scroll = div()
+            .id("fleet-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pb(px(18.));
+
+        // Sharing strip.
+        scroll = scroll.child(self.share_strip(cx));
+
+        // Agent messages waiting for a reply, and dropped ones.
+        scroll = scroll.child(self.messages_card(cx));
+
+        scroll = scroll.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .flex_none()
+                .child(self.render_machine(&own, None, true, None, 0, cx)),
+        );
+
+        if peers.is_empty() {
+            scroll = scroll.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.panel, 0.5))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .child(icon(IconName::Plus, p.muted, 13.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(hx(p.muted))
+                            .child("No peer PCs yet. Turn on SHARE ON LAN on the other PC — BuffDeck finds other PCs on this LAN automatically."),
+                    ),
+            );
+        }
+
+        for st in &peers {
+            let (ok, addr, err, last_ok) = (st.ok, st.addr.clone(), st.error.clone(), st.last_ok_ms);
+            let card_el: AnyElement = if let Some(snap) = st.snapshot.clone() {
+                self.render_machine(&snap, Some(&addr), ok, err.as_deref(), last_ok, cx)
+            } else {
+                self.render_peer_offline(&addr, err.as_deref(), cx)
+            };
+            scroll = scroll.child(card_el);
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(px(OUTER_PAD + 4.))
+            .pt(px(14.))
+            .child(page_header(
+                "FLEET",
+                "every PC, account and the Freebuff desktop app in one place: live status, last prompt, context",
+                p.violet,
+                Some(header_right.into_any_element()),
+            ))
+            .child(kpis)
+            .child(div().h(px(12.)).flex_none())
+            .child(scroll)
+            .into_any_element()
+    }
+
+    fn stop_sharing_btn(cx: &mut Context<Self>) -> Stateful<Div> {
+        button_base("fleet-disable", "STOP SHARING", pal().rose, false).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.set_share_fleet(false, cx);
+            },
+        ))
+    }
+
+    /// One strip above the fleet cards: sharing on, sharing failed, or sharing off.
+    fn share_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let sharing = self.settings.share_fleet;
+        let failed = sharing && self.fleet_error.is_some();
+        let accent = if failed {
+            p.rose
+        } else if sharing {
+            p.lime
+        } else {
+            p.amber
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .flex_none()
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(10.))
+            .bg(hxa(accent, if sharing && !failed { 0.07 } else { 0.06 }))
+            .border_1()
+            .border_color(hxa(accent, if sharing && !failed { 0.3 } else { 0.28 }));
+        if failed {
+            let err = self.fleet_error.clone().unwrap_or_default();
+            row = row
+                .child(icon(IconName::WifiOff, p.rose, 14.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.5))
+                                .text_color(hx(p.rose))
+                                .child(format!("CANNOT SHARE ON PORT {}", self.settings.fleet_port)),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.))
+                                .text_color(hx(p.muted))
+                                .truncate()
+                                .child(err),
+                        ),
+                )
+                .child(Self::stop_sharing_btn(cx));
+        } else if sharing {
+            let ip = config::local_ip().unwrap_or_else(|| "127.0.0.1".into());
+            let url = format!("http://{}:{}/fleet", ip, self.settings.fleet_port);
+            row = row
+                .child(dot(p.lime, true))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.lime))
+                        .child("SHARING THIS PC ON THE LAN"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text_soft))
+                        .truncate()
+                        .child(url.clone()),
+                )
+                .child(
+                    button_base("fleet-copy-url", "COPY", p.lime, false).on_click(cx.listener({
+                        let url = url.clone();
+                        move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
+                        }
+                    })),
+                )
+                .child(Self::stop_sharing_btn(cx));
+        } else {
+            row = row
+                .child(icon(IconName::WifiOff, p.amber, 14.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.5))
+                        .text_color(hx(p.text_soft))
+                        .child("Fleet sharing is off. Other PCs cannot see this PC until you share its fleet address on the LAN."),
+                )
+                .child(
+                    button_base("fleet-enable", "SHARE ON LAN", p.amber, true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.set_share_fleet(true, cx);
+                        }),
+                    ),
+                );
+        }
+        row.into_any_element()
+    }
+
+    /// One row in the AGENT MESSAGES card: waiting (CANCEL), dropped (RETRY), or answered.
+    fn msg_row(&self, r: &crate::control::MsgRow, accent: u32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let state = r.state;
+        let waiting = state == crate::control::MsgState::Waiting;
+        let dropped = state == crate::control::MsgState::Dropped;
+        let answered = state == crate::control::MsgState::Answered;
+        let state_txt = if waiting {
+            format!("WAITING {}", age_short(r.age_ms))
+        } else if dropped {
+            format!("DROPPED {}", age_short(r.age_ms))
+        } else {
+            format!("ANSWERED {}", age_short(r.age_ms))
+        };
+        let action: Option<Stateful<Div>> = if waiting {
+            let id = r.id.clone();
+            Some(
+                row_action(format!("msg-cancel-{}", r.id), "CANCEL", p.muted).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let res = this.control.handle_cancel(&id);
+                        if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            this.toast(format!("Cancelled #{}", id), pal().amber);
+                        } else {
+                            let e = res
+                                .get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("could not cancel the message")
+                                .to_string();
+                            this.toast(e, pal().rose);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+        } else if dropped {
+            let id = r.id.clone();
+            Some(
+                row_action(format!("msg-retry-{}", r.id), "RETRY", p.cyan).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let res = this.control.handle_retry(&id);
+                        if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            let new_id = res
+                                .get("id")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            this.toast(format!("Retrying #{} as #{}", id, new_id), pal().cyan);
+                        } else {
+                            let e = res
+                                .get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("could not retry the message")
+                                .to_string();
+                            this.toast(e, pal().rose);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+        } else {
+            None
+        };
+        let note = match state {
+            crate::control::MsgState::Waiting => {
+                format!("{} · \"{}\"", r.note, one_line(&r.preview, 88))
+            }
+            crate::control::MsgState::Dropped => {
+                format!("{} · \"{}\"", r.note, one_line(&r.preview, 88))
+            }
+            crate::control::MsgState::Answered => {
+                format!("{} · {}", if r.auto { "auto-reply" } else { "reply" }, r.note)
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .w_full()
+            .min_w_0()
+            .py(px(5.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(if waiting { dot(accent, true) } else { dot(accent, false) })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .truncate()
+                            .child(format!("{} → {}", r.from, r.target)),
+                    )
+                    .child(pill(state_txt, accent, 0.1, accent))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.faint))
+                            .child(format!("#{}", r.id)),
+                    )
+                    .when_some(action, |el, a| el.child(a)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(10.5))
+                    .text_color(hx(if waiting {
+                        p.text_soft
+                    } else {
+                        accent
+                    }))
+                    .whitespace_normal()
+                    .child(note),
+            )
+            .when(answered, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .truncate()
+                        .child(format!("was: \"{}\"", one_line(&r.preview, 88))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Small card: agent messages waiting for a reply, dropped ones, and recent replies.
+    fn messages_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let (pending, dropped) = self.control.message_rows();
+        let answered = self.control.log_rows();
+        let waiting_col = if pending.is_empty() { p.muted } else { p.amber };
+        let dropped_col = if dropped.is_empty() { p.muted } else { p.rose };
+        let answered_col = if answered.is_empty() { p.muted } else { p.lime };
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .child(icon(IconName::MessageSquare, p.cyan, 14.))
+            .child(section_label("AGENT MESSAGES", p.text_soft))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .truncate()
+                    .child("waiting for a reply, dropped messages, and recent replies saved to messages.json"),
+            )
+            .child(pill(
+                format!("{} WAITING", pending.len()),
+                waiting_col,
+                0.1,
+                waiting_col,
+            ))
+            .child(pill(
+                format!("{} DROPPED", dropped.len()),
+                dropped_col,
+                0.1,
+                dropped_col,
+            ))
+            .child(pill(
+                format!("{} REPLIES", answered.len()),
+                answered_col,
+                0.1,
+                answered_col,
+            ));
+
+        let mut body = div().flex().flex_col().gap_1().w_full().min_w_0();
+
+        if pending.is_empty() && dropped.is_empty() && answered.is_empty() {
+            body = body.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(hx(p.muted))
+                    .child("No agent messages yet. Messages sent from the INSPECT box or buffdeck-msg show here."),
+            );
+        }
+
+        const SHOW: usize = 5;
+        if !pending.is_empty() {
+            body = body.child(
+                div()
+                    .pt(px(4.))
+                    .child(section_label("WAITING FOR A REPLY · CANCEL TO STOP", p.amber)),
+            );
+            for r in pending.iter().take(SHOW) {
+                body = body.child(self.msg_row(r, p.amber, cx));
+            }
+            if pending.len() > SHOW {
+                body = body.child(more_messages(pending.len() - SHOW, "waiting"));
+            }
+        }
+        if !dropped.is_empty() {
+            body = body.child(
+                div()
+                    .pt(px(4.))
+                    .child(section_label("DROPPED · RETRY TO SEND AGAIN", p.rose)),
+            );
+            for r in dropped.iter().take(SHOW) {
+                body = body.child(self.msg_row(r, p.rose, cx));
+            }
+            if dropped.len() > SHOW {
+                body = body.child(more_messages(dropped.len() - SHOW, "dropped"));
+            }
+        }
+        if !answered.is_empty() {
+            body = body.child(
+                div()
+                    .pt(px(4.))
+                    .child(section_label("RECENT REPLIES · SAVED IN messages.json", p.lime)),
+            );
+            for r in answered.iter().take(SHOW) {
+                body = body.child(self.msg_row(r, p.lime, cx));
+            }
+            if answered.len() > SHOW {
+                body = body.child(more_messages(answered.len() - SHOW, "replies in the log"));
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(hxa(p.panel, 0.7))
+            .border_1()
+            .border_color(if !dropped.is_empty() {
+                hxa(p.rose, 0.35)
+            } else if !pending.is_empty() {
+                hxa(p.amber, 0.35)
+            } else {
+                hx(p.border)
+            })
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_peer_offline(&self, addr: &str, error: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let addr_owned = addr.to_string();
+        let rm = button_base(format!("peer-remove-{}", addr), "REMOVE", p.rose, false).on_click(
+            cx.listener({
+                let addr = addr_owned.clone();
+                move |this, _, _, cx| {
+                    this.remove_peer(&addr, cx);
+                }
+            }),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .flex_none()
+            .p(px(14.))
+            .rounded(px(13.))
+            .bg(hxa(p.panel, 0.6))
+            .border_1()
+            .border_color(hxa(p.rose, 0.3))
+            .child(
+                div()
+                    .size(px(34.))
+                    .rounded(px(9.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hxa(p.rose, 0.1))
+                    .child(icon(IconName::WifiOff, p.rose, 16.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(13.))
+                            .text_color(hx(p.text))
+                            .child(addr.to_string()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .text_color(hx(p.muted))
+                            .child(format!(
+                                "OFFLINE · {}",
+                                error.unwrap_or("no answer from this peer")
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.faint))
+                    .child("retrying every 2s"),
+            )
+            .child(rm)
+            .into_any_element()
+    }
+
+    /// Strip under the account cards: the Freebuff desktop app on that PC.
+    fn desktop_strip(d: &crate::fleet::DesktopSnapshot, ok: bool) -> AnyElement {
+        let p = pal();
+        let accent = p.blue;
+        let status = d.status.as_str();
+        let working = ok && d.working && status == "working";
+        let status_col = if !ok {
+            p.muted
+        } else {
+            match status {
+                "working" => p.lime,
+                "failed" => p.rose,
+                "finished" => p.cyan,
+                _ => p.muted,
+            }
+        };
+        let status_txt = if !ok {
+            "UNKNOWN".to_string()
+        } else if working {
+            "WORKING".to_string()
+        } else if status == "failed" {
+            "LAST FAILED".to_string()
+        } else if status == "finished" {
+            "LAST FINISHED".to_string()
+        } else if status.is_empty() || status == "idle" {
+            "IDLE".to_string()
+        } else {
+            status.to_uppercase()
+        };
+        let mut meta: Vec<String> = Vec::new();
+        if !d.active_project.is_empty() {
+            meta.push(d.active_project.clone());
+        }
+        if !d.active_model.is_empty() {
+            meta.push(crate::desktop::short_model(&d.active_model));
+        }
+        if !d.active_effort.is_empty() {
+            meta.push(format!("effort {}", d.active_effort));
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .p(px(11.))
+            .rounded(px(10.))
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(if working { hxa(p.lime, 0.45) } else { hxa(accent, 0.28) })
+            .when(!ok, |el| el.opacity(0.82))
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hxa(accent, 0.12))
+                    .child(icon(IconName::MessageSquare, accent, 14.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(10.5))
+                                    .text_color(hx(accent))
+                                    .child("FREEBUFF DESKTOP"),
+                            )
+                            .when(!d.email.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.muted))
+                                        .truncate()
+                                        .child(d.email.clone()),
+                                )
+                            }),
+                    )
+                    .when(!d.active_title.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(11.5))
+                                        .text_color(hx(p.text))
+                                        .truncate()
+                                        .child(one_line(&d.active_title, 56)),
+                                )
+                                .when(!meta.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.5))
+                                            .text_color(hx(p.muted))
+                                            .truncate()
+                                            .child(format!("· {}", meta.join(" · "))),
+                                    )
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.faint))
+                            .child(format!(
+                                "{} project{} · {} chat{} · {} today · updated {}",
+                                d.projects,
+                                if d.projects == 1 { "" } else { "s" },
+                                d.threads,
+                                if d.threads == 1 { "" } else { "s" },
+                                d.today_threads,
+                                fmt_ago(d.updated_at)
+                            )),
+                    ),
+            )
+            .child(pill(status_txt, status_col, 0.1, status_col))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_machine(
+        &self,
+        snap: &MachineSnapshot,
+        addr: Option<&str>,
+        ok: bool,
+        error: Option<&str>,
+        last_ok_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal();
+        let is_local = addr.is_none();
+        let accent = if is_local { p.cyan } else { p.violet };
+        let working = snap.working_count;
+        let live = snap.live_count;
+        let desktop_working = ok && snap.desktop.as_ref().map(|d| d.working).unwrap_or(false);
+        let busy = ok && (working > 0 || desktop_working);
+        let stale = !is_local && !ok;
+        let now = now_ms();
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                div()
+                    .size(px(36.))
+                    .rounded(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hxa(accent, 0.12))
+                    .border_1()
+                    .border_color(hxa(accent, 0.35))
+                    .child(icon(if is_local { IconName::Monitor } else { IconName::Server }, accent, 17.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(15.))
+                                    .text_color(hx(p.text))
+                                    .child(if snap.machine_name.trim().is_empty() {
+                                        snap.hostname.clone()
+                                    } else {
+                                        snap.machine_name.clone()
+                                    }),
+                            )
+                            .child(if is_local {
+                                pill("THIS PC", p.cyan, 0.1, p.cyan)
+                            } else {
+                                pill("PEER", p.violet, 0.1, p.violet)
+                            })
+                            .when(stale, |el| el.child(pill("STALE", p.rose, 0.1, p.rose))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .child(if let Some(a) = addr {
+                                format!("{} · host {}", a, snap.hostname)
+                            } else {
+                                format!("host {} · agent v{}", snap.hostname, snap.version)
+                            })
+                            .when_some(if is_local { None } else { Some(snap.updated_at) }, |el, t| {
+                                el.child(format!("· seen {}", fmt_ago(t)))
+                            })
+                            .when_some(if stale { error } else { None }, |el, e| {
+                                el.child(format!("· {}", e))
+                            }),
+                    ),
+            );
+
+        // status pill
+        let (status_txt, status_col) = if stale {
+            ("OFFLINE · STALE DATA".to_string(), p.rose)
+        } else if working > 0 {
+            (format!("{} WORKING", working), p.lime)
+        } else if desktop_working {
+            ("DESKTOP WORKING".to_string(), p.blue)
+        } else if live > 0 {
+            (format!("{} LIVE · IDLE", live), accent)
+        } else {
+            ("NO LIVE SESSIONS".to_string(), p.muted)
+        };
+        header = header.child(pill(status_txt, status_col, 0.1, status_col));
+
+        if !is_local && !stale {
+            header = header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .child(format!("polled {}s ago", ((now - last_ok_ms).max(0)) / 1000)),
+            );
+        }
+        if let Some(a) = addr {
+            header = header.child(
+                icon_btn(format!("peer-remove-{}", a), IconName::X, p.rose).on_click(
+                    cx.listener({
+                        let a = a.to_string();
+                        move |this, _, _, cx| {
+                            this.remove_peer(&a, cx);
+                        }
+                    }),
+                ),
+            );
+        }
+
+        let accounts_row = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .w_full()
+            .children(snap.accounts.iter().map(|acc| {
+                let slot = acc.slot;
+                let acc_accent = accent_for_slot(slot);
+                let acc_working = ok && acc.status == "working" && acc.live;
+                let acc_color = if acc_working {
+                    p.lime
+                } else if acc.live {
+                    acc_accent
+                } else {
+                    p.muted
+                };
+                let status_text = if stale {
+                    "UNKNOWN"
+                } else if acc.live {
+                    if acc_working { "WORKING" } else { "IDLE" }
+                } else {
+                    "OFFLINE"
+                };
+                let ctx_tokens = acc.context_tokens;
+                let ctx_pct = acc
+                    .context_percent
+                    .or_else(|| ctx_tokens.map(|t| (t as f32 / 128_000.0 * 100.0).clamp(0.0, 100.0)));
+
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .flex_1()
+                    .min_w(px(330.))
+                    .p(px(12.))
+                    .rounded(px(11.))
+                    .bg(hx(p.bg_deep))
+                    .border_1()
+                    .border_color(if acc_working { hxa(p.lime, 0.45) } else { hx(p.border) })
+                    .when(!ok || stale, |el| el.opacity(0.82));
+
+                // account header
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(dot(if acc.live && ok { acc_color } else { p.faint }, acc_working))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(12.5))
+                                                .text_color(hx(p.text))
+                                                .child(acc.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(8.5))
+                                                .text_color(hx(p.faint))
+                                                .child(format!("A{}", slot + 1)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.muted))
+                                        .truncate()
+                                        .child(acc.email.clone().unwrap_or_else(|| {
+                                            if acc.logged_in { "logged in".into() } else { "not logged in".into() }
+                                        })),
+                                ),
+                        )
+                        .child(pill(status_text, acc_color, 0.1, acc_color)),
+                );
+
+                // project + model
+                let project = acc
+                    .cwd
+                    .clone()
+                    .map(|c| stats::shorten_path(&c))
+                    .or_else(|| acc.project.clone());
+                if project.is_some() || acc.model.is_some() {
+                    let mut row = div().flex().items_center().gap_2().w_full();
+                    if let Some(pj) = project {
+                        row = row
+                            .child(icon(IconName::FolderOpen, p.muted, 11.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.cyan))
+                                    .truncate()
+                                    .child(pj),
+                            );
+                    }
+                    if let Some(m) = acc.model.clone() {
+                        row = row.child(pill(one_line(&m, 26), p.violet, 0.1, p.violet));
+                    }
+                    col = col.child(row);
+                }
+
+                // context
+                let mut ctx = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .child(section_label("CONTEXT", p.muted))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.cyan))
+                                    .child(match (ctx_tokens, ctx_pct) {
+                                        (Some(t), Some(pc)) => format!("{} · {:.0}%", fmt_k(t), pc),
+                                        (Some(t), None) => fmt_k(t),
+                                        _ => "—".to_string(),
+                                    }),
+                            ),
+                    );
+                if let Some(pc) = ctx_pct {
+                    let color = if pc < 50.0 {
+                        p.lime
+                    } else if pc < 78.0 {
+                        p.amber
+                    } else {
+                        p.rose
+                    };
+                    ctx = ctx.child(progress(pc / 100.0, color, 5.));
+                }
+                col = col.child(ctx);
+
+                // last prompt
+                let prompt_time = acc.last_prompt_at;
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .w_full()
+                                .child(section_label("LAST PROMPT", p.muted))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.))
+                                        .text_color(hx(p.faint))
+                                        .child(prompt_time.map(fmt_ago).unwrap_or_default()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(9.))
+                                .rounded(px(8.))
+                                .bg(hx(p.panel))
+                                .border_1()
+                                .border_color(hx(p.border))
+                                .child(match acc.last_prompt.clone().filter(|s| !s.is_empty()) {
+                                    Some(t) => div()
+                                        .text_size(px(11.5))
+                                        .text_color(hx(p.text))
+                                        .whitespace_normal()
+                                        .line_clamp(3)
+                                        .child(t),
+                                    None => div()
+                                        .text_size(px(11.))
+                                        .italic()
+                                        .text_color(hx(p.muted))
+                                        .child("No prompt recorded yet."),
+                                }),
+                        ),
+                );
+
+                // agents
+                if !acc.agents.is_empty() {
+                    let mut agents_col = div().flex().flex_col().gap_1().w_full();
+                    for a in acc.agents.iter().take(3) {
+                        let ag_color = if a.state == "working" {
+                            p.lime
+                        } else if a.is_sub {
+                            p.violet
+                        } else {
+                            acc_accent
+                        };
+                        agents_col = agents_col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .when(a.is_sub, |el| el.ml(px(10.)))
+                                .child(dot(ag_color, a.state == "working"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.text_soft))
+                                        .truncate()
+                                        .child(if a.is_sub {
+                                            format!("└ {}", one_line(&a.name, 24))
+                                        } else {
+                                            one_line(&a.name, 28)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.))
+                                        .text_color(hx(ag_color))
+                                        .child(format!("{} · {} steps", a.state.to_uppercase(), a.steps_done)),
+                                ),
+                        );
+                    }
+                    col = col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .w_full()
+                            .child(section_label("AGENTS", p.muted))
+                            .child(agents_col),
+                    );
+                }
+
+                if is_local && !acc.live {
+                    let slot = acc.slot;
+                    let logged_in = acc.logged_in;
+                    let label = if logged_in {
+                        format!("START {}", acc.name.to_uppercase())
+                    } else {
+                        format!("START & LOG IN {}", acc.name.to_uppercase())
+                    };
+                    col = col.child(
+                        div().flex().w_full().child(
+                            button_base(("fleet-start", slot), label, acc_accent, false).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.active_tab = Some(slot);
+                                    this.nav = crate::app::Nav::Deck;
+                                    this.start_session(slot, None, window, cx);
+                                }),
+                            ),
+                        ),
+                    );
+                }
+
+                col.into_any_element()
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .flex_none()
+            .p(px(14.))
+            .rounded(px(14.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(if busy {
+                hxa(p.lime, 0.42)
+            } else if stale {
+                hxa(p.rose, 0.35)
+            } else if is_local {
+                hxa(p.cyan, 0.3)
+            } else {
+                hxa(p.violet, 0.3)
+            })
+            .child(header)
+            .child(accounts_row)
+            .when_some(snap.desktop.as_ref(), |el, d| {
+                el.child(Self::desktop_strip(d, ok && !stale))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .child(format!("TODAY {} tokens", fmt_k(snap.total_today_tokens)))
+                    .child(format!("· {} tool calls", snap.total_today_tools))
+                    .child(format!("· {} chats total", snap.total_chats)),
+            )
+            .into_any_element()
+    }
+}

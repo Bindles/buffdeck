@@ -1,0 +1,203 @@
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn fmt_ago(ts_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return "never".into();
+    }
+    let secs = ((now_ms() - ts_ms) / 1000).max(0);
+    if secs < 5 {
+        "just now".into()
+    } else if secs < 60 {
+        format!("{}s ago", secs)
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
+    }
+}
+
+pub fn fmt_elapsed(ms: i64) -> String {
+    let secs = (ms / 1000).max(0);
+    if secs < 60 {
+        format!("{}s", secs)
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Compact numbers: 950 -> "950", 1234 -> "1.2K", 1200000 -> "1.2M".
+pub fn fmt_k(n: u64) -> String {
+    let f = n as f64;
+    if f < 1000.0 {
+        format!("{}", n)
+    } else if f < 1_000_000.0 {
+        if f < 10_000.0 {
+            format!("{:.1}K", f / 1000.0)
+        } else {
+            format!("{:.0}K", f / 1000.0)
+        }
+    } else if f < 1_000_000_000.0 {
+        format!("{:.2}M", f / 1_000_000.0)
+    } else {
+        format!("{:.2}B", f / 1_000_000_000.0)
+    }
+}
+
+pub fn fmt_clock(ts_ms: i64) -> String {
+    match Local.timestamp_millis_opt(ts_ms).single() {
+        Some(dt) => dt.format("%H:%M").to_string(),
+        None => "--:--".into(),
+    }
+}
+
+pub fn short_date(ts_ms: i64) -> String {
+    match Local.timestamp_millis_opt(ts_ms).single() {
+        Some(dt) => dt.format("%b %d").to_string(),
+        None => "---".into(),
+    }
+}
+
+pub fn fmt_datetime(ts_ms: i64) -> String {
+    match Local.timestamp_millis_opt(ts_ms).single() {
+        Some(dt) => dt.format("%b %d, %H:%M").to_string(),
+        None => "---".into(),
+    }
+}
+
+pub fn one_line(s: &str, max_chars: usize) -> String {
+    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let cut: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
+/// Chat ids look like `2026-12-16T00-45-58.746Z`.
+pub fn parse_chat_id_ms(chat_id: &str) -> Option<i64> {
+    let (date, rest) = chat_id.split_once('T')?;
+    let rest = rest.trim_end_matches('Z');
+    let mut parts = rest.split('-');
+    let hh = parts.next()?;
+    let mm = parts.next()?;
+    let ss = parts.next()?;
+    let iso = format!("{}T{}:{}:{}Z", date, hh, mm, ss);
+    DateTime::parse_from_rfc3339(&iso)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+/// Parses strings like "44s", "2s", "1m 5s", "1h 2m 3s", "500ms".
+pub fn parse_duration_str(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut total_ms: f64 = 0.0;
+    let mut num = String::new();
+    let mut unit = String::new();
+    let mut any = false;
+    let flush = |num: &mut String, unit: &mut String, total: &mut f64| -> bool {
+        if num.is_empty() {
+            return true;
+        }
+        let Ok(v) = num.parse::<f64>() else {
+            num.clear();
+            unit.clear();
+            return false;
+        };
+        let mult = match unit.as_str() {
+            "ms" => 1.0,
+            "s" | "" => 1000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            _ => return false,
+        };
+        *total += v * mult;
+        num.clear();
+        unit.clear();
+        true
+    };
+    for ch in s.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            if !unit.is_empty() {
+                if !flush(&mut num, &mut unit, &mut total_ms) {
+                    return None;
+                }
+                any = true;
+            }
+            num.push(ch);
+        } else if ch.is_ascii_alphabetic() {
+            unit.push(ch);
+        } else if ch.is_whitespace() {
+            if !num.is_empty() && !unit.is_empty() {
+                if !flush(&mut num, &mut unit, &mut total_ms) {
+                    return None;
+                }
+                any = true;
+            }
+        } else {
+            return None;
+        }
+    }
+    if !flush(&mut num, &mut unit, &mut total_ms) {
+        return None;
+    }
+    if any || total_ms > 0.0 {
+        Some(total_ms.round() as u64)
+    } else {
+        None
+    }
+}
+
+pub fn local_dt(ts_ms: i64) -> Option<DateTime<Local>> {
+    Local.timestamp_millis_opt(ts_ms).single()
+}
+
+pub fn day_key(ts_ms: i64) -> String {
+    match local_dt(ts_ms) {
+        Some(dt) => format!("{:04}-{:02}-{:02}", dt.year(), dt.month(), dt.day()),
+        None => "0000-00-00".into(),
+    }
+}
+
+/// Last `n` local days, oldest first: (key, label, start_ms).
+pub fn last_days(n: usize) -> Vec<(String, String, i64)> {
+    let now = Local::now();
+    let today = now.date_naive();
+    let mut out = Vec::with_capacity(n);
+    for i in (0..n as i64).rev() {
+        let d = today - chrono::Duration::days(i);
+        let start = d
+            .and_hms_opt(0, 0, 0)
+            .and_then(|naive| Local.from_local_datetime(&naive).single())
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0);
+        let key = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+        let label = d.format("%b %d").to_string();
+        out.push((key, label, start));
+    }
+    out
+}
+
+pub fn hour_of(ts_ms: i64) -> u32 {
+    local_dt(ts_ms).map(|dt| dt.hour()).unwrap_or(0)
+}
+
+pub fn local_today_key() -> String {
+    day_key(now_ms())
+}
+

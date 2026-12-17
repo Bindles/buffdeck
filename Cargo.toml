@@ -1,0 +1,27 @@
+[package]
+name = "buffdeck"
+version = "0.2.0"
+edition = "2024"
+description = "BuffDeck - a native dark-neon control deck for Freebuff CLI sessions"
+
+[dependencies]
+gpui-kit = { version = "=1.0.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+portable-pty = "0.9"
+vt100 = "0.18"
+libc = "0.2"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
