@@ -302,6 +302,29 @@ fn load_messages(g: &mut Inner) {
     for e in saved.log {
         g.log.push_back(e);
     }
+    while g.log.len() > MAX_LOG {
+        g.log.pop_front();
+    }
+    // Rebuild the dropped list from the saved log, so old failures stay visible on
+    // the Fleet card and can be retried after a restart.
+    g.dropped.clear();
+    for e in g.log.iter().filter(|e| e.state == "dropped") {
+        g.dropped.push_back(Dropped {
+            id: e.id.clone(),
+            from: e.from.clone(),
+            target: e.target.clone(),
+            preview: e.preview.clone(),
+            reason: e.note.clone(),
+            at: e.at,
+            text: e.text.clone(),
+            target_raw: e.target_raw.clone(),
+            from_slot: e.from_slot,
+            local_origin: e.local_origin,
+        });
+    }
+    while g.dropped.len() > MAX_DROPPED {
+        g.dropped.pop_front();
+    }
     let now = now_ms();
     let mut lost = saved.pending;
     lost.sort_by_key(|p| p.delivered_ms);
@@ -3158,6 +3181,14 @@ mod tests {
             answered.iter().map(|r| &r.note).collect::<Vec<_>>()
         );
         let dropped = restarted.dropped_rows(now);
+        // A dropped entry saved before the restart is still visible (and retryable).
+        assert!(
+            dropped
+                .iter()
+                .any(|row| row.preview == "retry me" && row.note == "the tab is not running"),
+            "old dropped rows are {:?}",
+            dropped.iter().map(|r| (&r.preview, &r.note)).collect::<Vec<_>>()
+        );
         let d = dropped
             .iter()
             .find(|row| row.preview == "left waiting at exit")

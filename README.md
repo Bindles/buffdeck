@@ -394,7 +394,7 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 - **Answered** messages leave the pending list and stay in the saved log with their answer. Rows show `ANSWERED` with age, `auto-reply` or `reply`, the answer, and the original prompt. `buffdeck-msg list` prints the last 10 answers.
 - Pending messages that stay unanswered for 30 minutes move to the dropped list with reason `no reply after 30 minutes`.
 - Loop guard: a target accepts at most 8 pending messages at a time. A new message to that target is refused with an error that says how many are waiting and how to cancel them.
-- BuffDeck saves the message log in `messages.json` (newest last): answered and dropped entries (up to 100) and pending messages. A pending message that is still open when BuffDeck exits is loaded as dropped with reason `BuffDeck restarted before a reply arrived`, so it can be retried. The in-memory dropped list for the Fleet card keeps the last 20. The Fleet **AGENT MESSAGES** card shows up to five rows in each group. `buffdeck-msg list` prints the full pending list and the stored dropped and answered lists.
+- BuffDeck saves the message log in `messages.json` (newest last): answered and dropped entries (up to 100) and pending messages. After a restart, the dropped list is rebuilt from the saved log (last 20), so old failures stay visible and can be retried. A pending message that is still open when BuffDeck exits is loaded as dropped with reason `BuffDeck restarted before a reply arrived`, so it can also be retried. The Fleet **AGENT MESSAGES** card shows up to five rows in each group. `buffdeck-msg list` prints the full pending list and the stored dropped and answered lists.
 
 ---
 
