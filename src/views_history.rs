@@ -2002,6 +2002,7 @@ mod tests {
             context_series: Vec::new(),
             unclosed_steps: 0,
             active_tool: None,
+            transcript: Vec::new(),
             desktop: None,
         }
     }

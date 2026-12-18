@@ -2,13 +2,15 @@
 
 BuffDeck is a native Linux desktop control deck for Freebuff. It runs the official Freebuff CLI in real terminal tabs. It also reads local chat history, shows live work in one window, and links several PCs on the same local network (LAN) into one Fleet view.
 
-BuffDeck has six screens: **Deck**, **Fleet**, **Stats**, **History**, **Config**, and **Messages**. It can also pass short messages between agents on the same PC or across LAN PCs, with threads, follow-ups, named teams, and broadcasts.
+BuffDeck has eight screens: **Deck**, **Fleet**, **Stats**, **History**, **Config**, **Messages**, **Prompts**, and **Visual Overview**. It can also pass short messages between agents on the same PC or across LAN PCs, with threads, follow-ups, named teams, and broadcasts.
 
 - Native Rust desktop UI, built with `gpui-kit` 1.0.0.
 - Four Freebuff CLI account slots per PC.
 - A real pseudo-terminal (PTY) for each live CLI session.
 - Unified history for CLI accounts and the Freebuff Desktop app.
 - Opt-in prompt queue per chat tab: edit, reorder, delete, hold/resume, local spelling fix, and free undo.
+- Prompt recovery and **PROMPTS** manager: saved queues and recovered prompts in one History-like screen, with copy, edit, reorder, restore, and dismiss.
+- **Visual Overview**: a desktop-style control room with live chat windows, KPI tiles, launchers, recent chats, and an optional graphical **CHAT** mode (timeline, thinking, tools, composer).
 - LAN Fleet discovery, read-only status snapshots, and optional agent messages.
 - Three themes: Neon Void, Midnight, and Daylight.
 
@@ -21,13 +23,15 @@ BuffDeck has no backend server of its own and sends no usage or tracking data. I
   - [One-step install](#one-step-install)
   - [From a source checkout](#from-a-source-checkout)
   - [Options](#options)
-- [The six screens](#the-six-screens)
+- [The eight screens](#the-eight-screens)
   - [Deck](#1-deck)
   - [Fleet](#2-fleet)
   - [Stats](#3-stats)
   - [History](#4-history)
   - [Config](#5-config)
   - [Messages](#6-messages)
+  - [Prompts](#7-prompts)
+  - [Visual Overview](#8-visual-overview)
 - [Brain mode](#brain-mode)
 - [Prompt queue (opt-in)](#prompt-queue-opt-in)
 - [Agent-to-agent messages](#agent-to-agent-messages)
@@ -169,12 +173,12 @@ The installed `buffdeck-msg` wrapper finds `buffdeck` through `BUFFDECK_BIN` whe
 
 ---
 
-## The six screens
+## The eight screens
 
 All screens share one shell:
 
 - **Top bar:** BuffDeck mark, PC name chip, live status chip, online peer count, toast message, clock, and date.
-- **Left rail:** **DECK**, **FLEET**, **STATS**, **HISTORY**, **CONFIG**, and **MESSAGES**, plus a live-status dot and the version number.
+- **Left rail:** **DECK**, **FLEET**, **STATS**, **HISTORY**, **CONFIG**, **MESSAGES**, **PROMPTS**, and **VISUAL**, plus a live-status dot and the version number.
 - **Themes:** Neon Void is the default dark neon palette. Midnight is a muted dark theme. Daylight is a light theme with a dark terminal. The active theme applies to the whole window.
 
 ### 1. Deck
@@ -422,7 +426,9 @@ The command palette (`Ctrl+K`), global shortcuts, the F1 shortcut sheet, and the
 | --- | --- |
 | `Ctrl+K` | Open or close the command palette. Type to filter actions (partial words match), Up/Down or Tab to move, Enter to run, Esc to close and return focus. |
 | `F1` | Open or close the shortcut sheet. Esc also closes it. |
-| `Ctrl+1` … `Ctrl+6` | Go to Deck, Fleet, Stats, History, Config, or Messages. |
+| `Ctrl+1` … `Ctrl+8` | Go to Deck, Fleet, Stats, History, Config, Messages, Prompts, or Visual Overview. |
+| `Enter` (CHAT composer) | Send the prompt: add it to the BuffDeck queue when the queue is on, or type it into the CLI when the queue is off. |
+| `Alt+Enter` (CHAT composer) | **BYPASS**: send the prompt now and skip the queue (writes ESC then CR to the CLI). |
 | `Alt+1` … `Alt+4` | Switch account at all times (keeps that account's last active chat). |
 | `Alt+N` | Open a new chat in the active account, in the active chat's folder. |
 | `Alt+Left` / `Alt+Right` | Previous / next open chat. |
@@ -450,13 +456,34 @@ The top bar has a bell with the unread count. It collects the last 50 events in 
 
 ### 6. Messages
 
-Messages is the conversation view for every prompt, attempt, drop, retry, answer, and follow-up. It is the sixth rail item, so it is also in `Ctrl+1`…`Ctrl+6`, the command palette, and the last-screen restore.
+Messages is the conversation view for every prompt, attempt, drop, retry, answer, and follow-up. It is the sixth rail item, so it is in `Ctrl+1`…`Ctrl+8`, the command palette, and the last-screen restore.
 
 - **Compose card (top left):** enter a target (`a3`, `PC-B/a2`, a comma list like `a2,a3`, or `@team`) and a message, then click **SEND** or press Enter. **TEAMS** chips under the inputs fill in `@name` when named teams exist (see `buffdeck-msg team`). A team or comma list sends one broadcast (at most 12 targets) with one thread per target. Answers to messages sent from this screen stay in the message log and thread; no dropped row is made for a missing terminal.
 - **Search and filters:** search all entry text and labels, filter by participant (`who`), and pick a state chip (**ALL**, **WAITING**, **ANSWERED**, **DROPPED**) with live counts. **CLEAR OLD** asks for a second click (**CONFIRM CLEAR**); it removes answered, dropped, and retried rows from the log and keeps waiting messages.
 - **Thread list:** one row per thread with its state pill, participants, last entry, message count, and age, newest activity first. Threads from one broadcast are grouped under a **BROADCAST** header with OK / WAIT / FAIL counts.
 - **Thread detail:** the full ordered timeline (prompt, attempt, dropped, retried, answer, follow-up, cancelled) with times and sender → target labels. Attached files appear as `file <name> (<size>) <path>` lines in the timeline and in a **FILES** block with **COPY PATH**. **COPY ID** copies the thread id; **EXPORT MD** writes `<buffdeck_home>/exports/<thread-id>.md` and copies the Markdown; **SEND** (or Enter) in the reply box adds a follow-up in the same thread or answers the latest incoming message.
 - **Broadcast detail:** click a **BROADCAST** header to see the answered, pending, and failed counts and a table of targets with columns for target, state, latest answer, and thread id; open a row to see its timeline.
+
+### 7. Prompts
+
+Prompts (`Ctrl+7`) is the History-like manager for saved and recovered prompts. It has two panes:
+
+- **Left list:** a search box, then **SAVED QUEUES** (every chat tab with at least one queued prompt) and **RECOVERED PROMPTS** (batches recovered from desktop or removed from a queue without being sent). Each row shows the tab or batch label, prompt count, first lines, and age. The rail badge shows queued plus recovered counts.
+- **Right detail:** for a saved queue, the tab name, prompt count, queue/session state, **OPEN IN DECK**, **COPY ALL**, **CLEAR QUEUE** (two clicks: **CONFIRM CLEAR**), and an **ENABLE QUEUE** button when the queue is off. Every row shows its full text and character count with **COPY**, **EDIT** (loads the row in the Deck queue editor), **UP**, **DOWN**, **DELETE**, and send order. For a recovered batch, it shows the batch reason, time, full prompt cards, **RESTORE ALL** (adds to the active tab queue in original order, up to its 20-prompt limit), and **DISMISS BATCH** (two clicks: **CONFIRM DISMISS**).
+- **Recovered prompts survive close:** every prompt that leaves a queue without being sent (CLEAR, DELETE, tab close, STOP) is kept in `prompt_queue_recovery.json`. The queue editor's **RECENTLY REMOVED** list and the PROMPTS screen read the same file.
+- **Recovered desktop queue:** the four queued prompts from Freebuff Desktop account `bindles2@gmail.com` are exported to `~/.config/buffdeck/recovered_desktop_queue.json` and `~/Desktop/recovered-freebuff-desktop-queues.json`. Their batches are seeded in `prompt_queue_recovery.json`, so they appear under **RECOVERED PROMPTS** in PROMPTS.
+
+### 8. Visual Overview
+
+Visual Overview (`Ctrl+8`, rail item **VISUAL**) is a desktop-style alternative to Deck. Deck stays unchanged.
+
+- **Header:** title, subtitle, and a two-mode switch: **OVERVIEW** and **CHAT**.
+- **KPI strip:** **LIVE CHATS** (with working count), **TODAY TOKENS** (sessions and tools), **TRACKED WORK** (credits and projects), and **SAVED PROMPTS** (queued and recovered).
+- **Saved prompts strip:** shows the first saved or recovered prompt with **OPEN PROMPTS** and **REVIEW RECOVERED** shortcuts.
+- **Running windows:** one desktop-style window card per open chat tab. It shows the account accent, chat name, live dot, status (`WORKING · 12s`, `IDLE`, `NOT RUNNING`, or `ENDED`), model and effort pills, working folder, last prompt, last answer, context usage bar, queue badge, and buttons **OPEN DECK**, **CHAT**, **RESTART** (when needed), and **PROMPTS** with that tab's queued count.
+- **Accounts & launchers:** one card per account slot with login state, session state, **START** / **RESTART**, and **CHAT**.
+- **Recent chats:** recent CLI and desktop chats with **HISTORY** and **RESUME** shortcuts.
+- **CHAT mode:** the optional graphical chat interface. It shows the selected chat's status bands, model, folder, context use, and a scrollable rich timeline: **YOU** bubbles, **AGENT** cards with **THINKING** blocks, **TOOL** pills, answer text, **COMPLETE** / **WORKING** state, credits, and elapsed time. The composer at the bottom has **SEND** and **BYPASS · ALT+ENTER**. **Enter** follows the current mode: when `queue_enabled` is on, the prompt is added to that tab's BuffDeck queue; when it is off, the text and Enter are written to the CLI (the CLI's own queue holds it mid-task). **Alt+Enter** writes the text with ESC then CR to bypass both queues and run at once. No terminal is needed in this view.
 
 ---
 
@@ -486,8 +513,10 @@ The prompt queue is modeled on the Freebuff Desktop queue. It is **off by defaul
 - **Enter** or **ADD** appends a prompt to the queue. When the tab is idle and the queue is not on hold, the next tick types the head prompt into the terminal. While a turn runs, prompts stay in the queue and never touch the terminal. When the turn ends, the next prompt is typed as the next turn. A short **0.2 s** stable-idle check after work is seen avoids sending during a working-flag flicker; a prompt whose turn never looks working waits **2.2 s** before the next prompt is allowed. A row open in **EDIT** is never typed while you edit it; **SAVE** or **CANCEL** releases it.
 - **EDIT** loads a row into the draft box (its place in the queue stays the same); **SAVE** or Enter updates it, **CANCEL** leaves it unchanged. **UP** / **DOWN** reorder rows. **DELETE** removes one row. **HOLD** / **RESUME** pauses and resumes automatic sending for this tab; **CLEAR** needs a second **CONFIRM CLEAR** click and deletes this tab's queued prompts. A prompt that was already typed is out of the queue and cannot be unsent, the same as Desktop.
 - The queue editor belongs to the active tab. Switching tabs (even with the queue panel hidden or collapsed) clears the editor and draft, and queue actions sync the tab first; CLEAR needs a second click only on the same tab. A fix/undo command refreshes the open editor only when its own row changed, so an untouched unsaved draft on another row survives. `prompt_queue.json` from a newer version is ignored instead of being overwritten.
-- Queued prompts are held (not dropped) when the tab has no session, is signing in, or is not ready. Automatic session replacement keeps the prompts and their hold state: login Retry, the plain `freebuff login` fallback and automatic restart, terminal/keyboard RESTART, History import replacing an idle primary, the CLI update stop, and the brain chat's automatic restart. Explicit **×** tab close, **END** / **STOP**, remote STOP, or closing the brain chat drops that tab's prompts. BuffDeck types only one prompt at a time, waits for the CLI to settle (the same readiness check and 0.5 s gap as agent messages), and holds while the tab looks busy. Regular agent messages have priority when both are ready in one tick. On the brain's reserved chat tab, queued prompts also have priority: while queued prompts wait or a queued turn is in flight, the brain does not type its own instruction or away tick there.
+- Queued prompts are held (not dropped) when the tab has no session, is signing in, or is not ready. Automatic session replacement keeps the prompts and their hold state: login Retry, the plain `freebuff login` fallback and automatic restart, terminal/keyboard RESTART, History import replacing an idle primary, the CLI update stop, and the brain chat's automatic restart. Explicit **×** tab close, **END** / **STOP**, remote STOP, or closing the brain chat drops that tab's prompts, but the removed prompts are kept in **RECENTLY REMOVED** so they can be restored. BuffDeck types only one prompt at a time, waits for the CLI to settle (the same readiness check and 0.5 s gap as agent messages), and holds while the tab looks busy. Regular agent messages have priority when both are ready in one tick. On the brain's reserved chat tab, queued prompts also have priority: while queued prompts wait or a queued turn is in flight, the brain does not type its own instruction or away tick there.
 - Queue items, pause state, and undo snapshots are saved in `<buffdeck_home>/prompt_queue.json` on every change and restored at startup, paused or not. A sent prompt is removed and saved before it is typed, so a restart after typing cannot send it twice. Turning the queue off keeps saved prompts held until it is turned on again.
+- **RECENTLY REMOVED** in the PROMPT QUEUE panel keeps the last **100** prompts that left a queue without being sent (`CLEAR`, `DELETE`, helper delete/clear, tab close, `END` / `STOP`, remote STOP, or closing the brain chat) in `<buffdeck_home>/prompt_queue_recovery.json`. The newest removal shows a **RESTORE N** button that puts the whole batch back into the active chat tab in original order; each saved row also has its own **RESTORE**. Restored prompts are appended (up to the 20-prompt limit; anything that does not fit stays saved). **DISMISS** forgets the saved list. The list is kept across restarts and is shown whether the queue is on or off. The **PROMPTS** screen (`Ctrl+7`) shows the same saved rows and recovered batches with full text, search, copy, edit, reorder, restore, and dismiss.
+- **CLI queue and Alt+Enter bypass:** normal terminal typing goes straight to the CLI. When the CLI is mid-task, the CLI holds plain text in its own queue; **Alt+Enter** in the terminal sends ESC then CR, which bypasses that queue and runs the prompt now. When the CLI is idle, plain Enter sends the prompt normally. In **VISUAL → CHAT**, **Enter** adds to the BuffDeck queue if it is on, or writes text + Enter to the CLI if it is off; **BYPASS · ALT+ENTER** writes ESC then CR to the CLI, skipping both queues.
 - **Fast turn caveat:** BuffDeck infers “working” from local chat files and terminal output (see [How BuffDeck decides that a session is working](#how-buffdeck-decides-that-a-session-is-working)). If a turn ends faster than BuffDeck can see it working, the queue waits the 2.2 s grace before sending the next prompt. If the CLI shows no work signal at all for more than 2.2 s after a prompt, BuffDeck treats it as a fast turn and may send the next prompt; this is the limit of the local heuristic. If the CLI is waiting for an approval or answer, the queue holds until the tab is back to ready/idle.
 
 ### Local spelling fix and free undo
@@ -620,6 +649,8 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 | `~/.config/buffdeck/ctl.env` | Loopback control port and token for `buffdeck-msg`. Mode `0600`. Removed on a clean exit. |
 | `~/.config/buffdeck/messages.json` | Saved message log: answered, dropped, and retried entries (up to 100) and pending messages. Written through `messages.json.tmp` and a rename. |
 | `~/.config/buffdeck/prompt_queue.json` | Saved opt-in prompt queues per chat tab: items, hold state, and exact pre-spelling-fix undo text. Removed when all queues are empty. Written through `prompt_queue.json.tmp` and a rename. |
+| `~/.config/buffdeck/prompt_queue_recovery.json` | Saved prompts removed from a queue without being sent (newest first, up to 100) for **RECENTLY REMOVED**, **PROMPTS**, and **REVIEW RECOVERED** restore. Removed when the list is empty. Written through `prompt_queue_recovery.json.tmp` and rename. |
+| `~/.config/buffdeck/recovered_desktop_queue.json` | Read-only export of the Freebuff Desktop queued prompts recovered for `bindles2@gmail.com`. A copy is also on the Desktop as `recovered-freebuff-desktop-queues.json`. |
 | `~/.config/buffdeck/history_meta.json` | Chat pins, tags, and notes. |
 | `~/.config/buffdeck/templates.json` | Saved prompt templates with `{{field}}` fields. |
 | `~/.config/buffdeck/rules.json` | Saved rules. |
@@ -802,14 +833,15 @@ BuffDeck uses `std` threads, `Arc`, `Mutex`, channels, and atomics. It has no as
 | --- | --- |
 | `src/main.rs` | Entry point, `--version`, `--fleet-json`, `--scan-bench`, `--doctor`, `msg` CLI dispatch, log init, single-instance lock, signal handlers, window setup with restored bounds. |
 | `src/app.rs` | `AppView` state, tick loop, tabs, inputs, session lifecycle, snapshots, CLI installer, screen metadata parsing, `ui_state.json` restore/save, clean shutdown and **RESTORE SESSION**, notifications and bell, command palette and global shortcuts, action dispatch, root render, top bar, rail. |
-| `src/queue.rs` | Opt-in prompt queue model: per-tab items (max 20, 8,000 chars), edit with undo snapshot, reorder, delete, clear, pause, local spell fix for one/all, exact undo, turn-ready gate (working seen, 0.2 s idle settle, 2.2 s fast-turn grace), JSON persistence. |
+| `src/queue.rs` | Opt-in prompt queue model: per-tab items (max 20, 8,000 chars), edit with undo snapshot, reorder, delete, clear, pause, local spell fix for one/all, exact undo, turn-ready gate (working seen, 0.2 s idle settle, 2.2 s fast-turn grace), JSON persistence, removed-prompt recovery batches (`prompt_queue_recovery.json`). |
+| `src/prompts.rs` | Pure helpers for the PROMPTS screen: saved-queue and recovery-batch keys, recovery grouping, copy text, search matching. |
 | `src/spellfix.rs` + `src/spell_words.txt` | Embedded local spell corrector (10,150 common words, bounded edit distance, typo shortcuts); skips code, paths, URLs, emails, flags, acronyms, and camelCase; no network or model. |
 | `src/actions.rs` | Action registry: screens in rail order, actions with ids, titles, groups, and keys; palette search, key lookup, display keys, shortcut rows. |
 | `src/notify.rs` | Bell event list (last 50, unread count), per-kind switches, quiet rule, desktop notifier seam (`BUFFDECK_NOTIFY_CMD` or `gdbus`). |
 | `src/config.rs` | Settings load/save and migration, paths, profiles, login detection, hostname and machine ID, env overrides, peer address normalization. |
 | `src/peers.rs` | Pure-Rust SHA-256 and HMAC-SHA256, 6-digit pairing offers and key derivation, signed request create/verify, nonce replay cache, `peers.json` store (mode 0600), trust levels. |
 | `src/pty_session.rs` | PTY spawn, vt100 parsing, screen snapshots, scrollback history, color mapping, resize, key encoding, termination. |
-| `src/history.rs` | CLI chat folder scanning and parsing into chats, steps, agents, tools, and context series. |
+| `src/history.rs` | CLI chat folder scanning and parsing into chats, steps, agents, tools, context series, and ordered transcript entries (user/assistant text, reasoning, tools, completion, credits) for CHAT.
 | `src/scan.rs` | Background scan worker: incremental chat cache, desktop cache, live-tab lookups, generation-tagged result snapshots. |
 | `src/scan_bench.rs` | `buffdeck --scan-bench [N]` synthetic history scan benchmark. |
 | `src/ui_state.rs` | Saved window bounds, last screen, and active tab; fit to connected displays. |
@@ -842,6 +874,9 @@ BuffDeck uses `std` threads, `Arc`, `Mutex`, channels, and atomics. It has no as
 | `src/views_stats.rs` | Stats KPIs, range pills (7/14/30 days), TODAY DIGEST card, budget bars, credits trend, and chart cards. |
 | `src/views_history.rs` | History search (titles and answers), account/desktop/source/date filters, list, chat meta card (pin, tags, notes), Markdown export, CLI detail, desktop detail. |
 | `src/views_messages.rs` | MESSAGES screen: compose, team chips, search, state/participant filters, thread list with broadcast groups, thread timeline with reply/follow-up, export, broadcast detail. |
+| `src/views_prompts.rs` | PROMPTS screen: search, saved queues and recovered batches list, detail pane, copy/edit/reorder/delete/clear/restore/dismiss actions. |
+| `src/views_overview.rs` | VISUAL OVERVIEW screen: KPI tiles, saved-prompt strip, live desktop-style window cards, account launchers, recent chats. |
+| `src/views_chat.rs` | VISUAL → CHAT mode: header, rich transcript timeline (thinking, tools, text, status), queue strip, composer, SEND/BYPASS send plan. |
 | `src/views_settings.rs` | Config cards and controls: CLI update and rollback, CHECKUP, templates, budgets, rules, backup and reset, plus the shared background ticks. |
 | `src/views_common.rs` | Shared page header, card, and text input box (scaled by `ui_scale`). |
 | `src/widgets.rs` | Pills, dots, labels, icons, buttons, progress bars, key/value rows, KPI tiles, empty states, font names (sized by `ui_scale`). |
@@ -858,13 +893,17 @@ Debug builds read optional test variables. Release builds ignore them.
 | `BUFFDECK_DEV_EDIT=1` | Open the sidebar in layout edit mode. |
 | `BUFFDECK_DEV_START=0` (or `1`, `2`, `3`, `both`, `all`) | Start one slot or all four slots on launch. |
 | `BUFFDECK_DEV_THEME=neon` (or `midnight`, `daylight`) | Apply a theme on launch. |
-| `BUFFDECK_DEV_NAV=deck` (or `fleet`, `stats`, `history`, `settings`, `messages`) | Open a screen on launch. |
+| `BUFFDECK_DEV_NAV=deck` (or `fleet`, `stats`, `history`, `settings`, `messages`, `prompts`, `visual`) | Open a screen on launch. |
 | `BUFFDECK_DEV_PICK=desktop` | Select a desktop thread in History on launch. |
 | `BUFFDECK_DEV_MSG=target|text` | Send one message from the AGENT MESSAGE box on launch. |
 | `BUFFDECK_DEV_QUEUE=1` | Enable the prompt queue on launch. |
 | `BUFFDECK_DEV_QUEUE_TEXT=text` | Prefill the queue draft box on launch (used with `BUFFDECK_DEV_QUEUE=1`). |
 | `BUFFDECK_DEV_QUEUE_FIX=1` | Run the local spelling fix on the queue draft after prefilling it (used with `BUFFDECK_DEV_QUEUE_TEXT`). |
 | `BUFFDECK_DEV_RESTORE=1` | Click **RESTORE SESSION** on launch when a restore offer exists. |
+| `BUFFDECK_DEV_VISUAL_CHAT=1` | Open VISUAL → CHAT on launch and focus the CHAT composer. |
+| `BUFFDECK_DEV_CHAT_TEXT=text` | Prefill the CHAT composer on launch. |
+| `BUFFDECK_DEV_CHAT_SEND=1` | Send the prefilled CHAT prompt at once on launch. |
+| `BUFFDECK_DEV_CHAT_SEND_MS=900` | Send the prefilled CHAT prompt after this delay (waits for the fake CLI in tests). |
 
 Example:
 
@@ -876,7 +915,7 @@ BUFFDECK_DEV_NAV=stats BUFFDECK_DEV_THEME=midnight cargo run
 
 ## Tests
 
-`cargo test` runs 303 unit tests: log file, rotation, panic hook, and health checks (including secret redaction), action registry (unique ids and keys, search, pretty keys, chat tab shortcuts), notifications (event list, quiet rule, fake notifier command), delivery mailbox, peer signing, pairing, replay cache, and key storage, message router (including signed requests, pairing, legacy key migration, threads, follow-ups, broadcast groups, handoff context, and CLEAR OLD), typed log states, drop constructors, prompt delivery rules, threads, teams, chat history parsing and small-log PID lookups, scan cache and engine, desktop database cache, terminal snapshot cache, window-state helpers, single-instance lock, restore file, palette contrast, message target helpers, layout migration, chat-tab mapping (4 accounts x 3 chat slots), brain tab mapping, single-line brain prompts and playbook, brain settings clamp, brain auto account pick, `/ctl/brain` validation plus brain-tab reply routing, prompt queue model (limits, edit/reorder/delete, untrimmed exact undo snapshots, persistence, turn-ready gating with idle settle, local spelling fix with real-word and accented-word protection, helper argument parsing that keeps flags inside prompts and rejects bad ids/positions, future-version file loading, and the brain-block check), `/ctl/queue` validation, login stage/URL unwrap and auto-retry logic, browser opener candidates, and external CLI takeover/stop helpers. `snapshot_bench` is an ignored benchmark test (see above).
+`cargo test` runs 309 unit tests: log file, rotation, panic hook, and health checks (including secret redaction), action registry (unique ids and keys, search, pretty keys, chat tab shortcuts), notifications (event list, quiet rule, fake notifier command), delivery mailbox, peer signing, pairing, replay cache, and key storage, message router (including signed requests, pairing, legacy key migration, threads, follow-ups, broadcast groups, handoff context, and CLEAR OLD), typed log states, drop constructors, prompt delivery rules, threads, teams, chat history parsing and small-log PID lookups, scan cache and engine, desktop database cache, terminal snapshot cache, window-state helpers, single-instance lock, restore file, palette contrast, message target helpers, layout migration, chat-tab mapping (4 accounts x 3 chat slots), brain tab mapping, single-line brain prompts and playbook, brain settings clamp, brain auto account pick, `/ctl/brain` validation plus brain-tab reply routing, prompt queue model (limits, edit/reorder/delete, untrimmed exact undo snapshots, persistence, turn-ready gating with idle settle, local spelling fix with real-word and accented-word protection, helper argument parsing that keeps flags inside prompts and rejects bad ids/positions, future-version file loading, and the brain-block check), `/ctl/queue` validation, login stage/URL unwrap and auto-retry logic, browser opener candidates, external CLI takeover/stop helpers, PROMPTS helpers (queue/batch keys, recovery batch grouping, copy text, search), chat transcript parsing (order, reasoning, tools, completion, credits), and CHAT send decisions (queue vs CLI vs Alt+Enter bypass). `snapshot_bench` is an ignored benchmark test (see above).
 
 `scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all]` runs end-to-end checks against the real debug binary under a headless `sway` session, with `scripts/fake-freebuff` as a stand-in CLI and `grim` for screenshots. It needs `sway`, `swaymsg`, `grim`, `python3`, and a Rust toolchain. Every suite uses its own temp folder, a private `HOME` and `BUFFDECK_HOME`, and does not read or change `~/.config/buffdeck`, `~/.config/manicode`, or `~/.local`. The script kills only the processes it started itself.
 
@@ -890,7 +929,7 @@ BUFFDECK_DEV_NAV=stats BUFFDECK_DEV_THEME=midnight cargo run
 | `login` | A logged-out tab signs in without a key press: auto Enter retries after one dropped press, the full wrapped link opens once, credentials are written, and the normal CLI answers `ask`. The plain `freebuff login` fallback opens its full wrapped URL, restarts the normal CLI, keeps a paused queued prompt on tab 2 across the fallback, and sends it after resume. |
 | `new-project` | Helper project creation in a temporary ProjMap root: checks the new folder, `.projmap.json` entry, live Deck tab, refused invalid names, and the `--check` / `--full` / `--idea` options. |
 | `project-tools` | Project helper checks in a temporary root: preflight, simple and full project creation, ProjMap popup/helper paths, and clean refusals. |
-| `ui` | Open each of the six screens (MESSAGES with a seeded thread), take a `grim` screenshot, check that the screens differ and the app stays alive; render the New Project dialog, the multi-chat deck (primary + 2 extra chats), and the Brain dialog. |
+| `ui` | Open each of the eight screens (MESSAGES with a seeded thread; PROMPTS and VISUAL with seeded queue and recovery files), take a `grim` screenshot, check that the screens differ and the app stays alive; render the New Project dialog, the multi-chat deck (primary + 2 extra chats), the Brain dialog, the live Visual Overview window card, and the CHAT view with a real fake-CLI turn in the transcript. |
 | `threads` | `ask` then `followup` stay in one thread; `list --thread` shows both prompts and answers; `messages.json` stores the thread id; `--with-context` adds the handoff block; `team add/list/rm`; `ask @team` prints one broadcast summary and exits 0 with two answered targets; both legs share a broadcast id and keep one thread each; unknown teams and 13 targets are refused; a cancelled message, its retry, and the final answer stay in one thread timeline (a slow turn keeps the target busy for a deterministic cancel). |
 | `restart` | A saved pending message becomes dropped after a restart; `buffdeck-msg retry` starts the tab and gets an answer. |
 | `lan` | Two instances on loopback: pair once with a 6-digit code (wrong code refused), peers.json keys match and are mode 0600, an unpaired `/msg` gets 403, `/fleet` stays readable, settings keep no `msg_key`; fleet poll both ways, ask both ways, two asks to one busy tab, cancel, queued delivery to an offline peer with automatic retry when the peer is back, a broadcast with one live target and one offline target that prints a partial summary (`1 answered, 1 pending, 0 failed`) and exits 2, and queued messages keeping the same thread id and broadcast id on both PCs. |
@@ -944,7 +983,7 @@ BUFFDECK_DEV_NAV=stats BUFFDECK_DEV_THEME=midnight cargo run
 - When the queue is off (the default), direct typing in the terminal is never intercepted. When it is on, BuffDeck sends the head prompt as a raw terminal line only after it decides the tab is ready and idle. It does not know the CLI's private state: fast turns use the 2.2 s grace, and if the CLI shows no work signal for more than 2.2 s the next prompt may be sent; a turn that looks busy (approval, login, long tool call) holds the queue. An open EDIT row is not sent.
 - Helper commands are applied on the next app tick after `/ctl/queue` accepts them. The helper exits 0 on acceptance, not after validation; refusals (queue full, unknown id, empty text) appear as an app toast and leave the queue unchanged. Use `queue list --json` to confirm the result.
 - Queue limits are 20 prompts per chat tab and 8,000 characters per prompt, stored in one single-line terminal input. Multi-line text is flattened to one line. Queued prompts cannot carry attachments, move between tabs, or be sent early with `Ctrl+Enter`; there is no stop-and-send-now action, and rows reorder with UP/DOWN rather than drag.
-- The queue is per tab. Closing the chat tab (`×`) or stopping its CLI clears that tab's saved queue. Turning the queue off keeps the saved prompts held, not sent. Queue state is not part of CONFIG backup or reset; it lives in `prompt_queue.json`.
+- The queue is per tab. Closing the chat tab (`×`) or stopping its CLI clears that tab's saved queue, but the removed prompts are kept in **RECENTLY REMOVED** (`prompt_queue_recovery.json`) so you can restore them. The saved list keeps the last 100 removed prompts; older ones are pruned. Turning the queue off keeps the saved prompts held, not sent. Queue state and the recovery list are not part of CONFIG backup or reset; they live in `prompt_queue.json` and `prompt_queue_recovery.json`.
 - The local spelling fix uses a fixed common-word list (10,150 words) and small edit distance. It can miss rare names, change a project word, or skip mixed tokens; it is not grammar correction. Undo keeps one exact snapshot per row or draft until the next manual edit or another fix, and the row UNDO is also cleared when the prompt is typed and leaves the queue.
 - The helper `--tab N` maps 1–12 across the 4 accounts × 3 chats (primary chats first, then chat 2 and chat 3 per account). Without a live tab the queue still saves prompts, but delivery waits until the tab is started.
 

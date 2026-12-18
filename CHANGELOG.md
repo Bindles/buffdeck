@@ -9,6 +9,23 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- Prompt recovery for lost or removed queues: prompts that leave a queue without
+  being sent (CLEAR, DELETE, tab close, STOP) are saved in
+  `prompt_queue_recovery.json` and can be restored. The **PROMPTS** screen
+  (`Ctrl+7`) is a History-like manager for saved queues and recovered batches
+  with search, full text, copy, edit, reorder, restore, dismiss, and clear.
+- The recovered Freebuff Desktop queue for `bindles2@gmail.com` (4 prompts from
+  3 chats) is exported to `~/.config/buffdeck/recovered_desktop_queue.json` and
+  `~/Desktop/recovered-freebuff-desktop-queues.json`, and seeded into the
+  recovered list.
+- **VISUAL OVERVIEW** screen (`Ctrl+8`): a desktop-style control room with KPI
+  tiles, saved-prompt strip, live window cards (status, model, folder, last
+  prompt, last answer, context bar, queue badge, actions), account launchers,
+  and recent chats. Deck is unchanged.
+- Graphical **CHAT** mode in Visual Overview: rich timeline with user bubbles,
+  agent cards, thinking blocks, tool pills, completion/credits, context use,
+  and a composer. Enter follows the prompt mode (BuffDeck queue when on, CLI
+  text when off); Alt+Enter or **BYPASS** sends ESC CR to skip the queue.
 - One-step Linux install: `scripts/install.sh` copies `buffdeck` and the
   `buffdeck-msg` wrapper to `~/.local/bin` (or `--prefix DIR`), installs
   `buffdeck.desktop` and the `buffdeck.svg` icon, and refreshes the desktop and
@@ -18,8 +35,9 @@ release tags use semantic versioning (`vX.Y.Z`).
 - End-to-end test harness: `scripts/e2e.sh [tabs|ui|threads|restart|lan|lifecycle|all]`
   drives the real debug binary under a headless sway compositor, with
   `scripts/fake-freebuff` as a stand-in CLI and `grim` for screenshots. The
-  suites cover tabs and auto-replies, all six screens (MESSAGES with a seeded
-  thread), threads/follow-ups/teams (including a cancelled message, its retry,
+  suites cover tabs and auto-replies, all eight screens (MESSAGES with a seeded
+  thread; PROMPTS and VISUAL seeded, plus a live CHAT transcript turn),
+  threads/follow-ups/teams (including a cancelled message, its retry,
   and the final answer in one thread timeline), restart and retry, two-instance
   LAN messaging on one PC (including a broadcast with one live and one offline
   target that exits 2), and lifecycle (single instance, window close cleanup,

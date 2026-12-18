@@ -1452,7 +1452,7 @@ impl AppView {
                 .text_size(px(9.))
                 .text_color(hx(p.faint))
                 .whitespace_normal()
-                .child("Queue panel: edit, reorder, delete, hold/resume, fix spelling, undo. Up to 20 prompts per chat tab; saved in prompt_queue.json."),
+                .child("Queue panel: edit, reorder, delete, hold/resume, fix spelling, undo. Up to 20 prompts per chat tab; saved in prompt_queue.json. Cleared, deleted, or closed-tab prompts stay in RECENTLY REMOVED so they can be restored."),
         );
         scroll = scroll.child(card(
             "PROMPT QUEUE",

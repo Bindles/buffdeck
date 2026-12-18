@@ -56,6 +56,28 @@ pub struct StepInfo {
     pub running: bool,
 }
 
+/// Who wrote one transcript entry in the graphical CHAT view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranscriptRole {
+    #[default]
+    User,
+    Assistant,
+}
+
+/// One ordered item in a CLI chat's conversation, with the detail the
+/// graphical CHAT view shows: final text, thinking, tool calls, and whether
+/// the assistant message is complete.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TranscriptEntry {
+    pub role: TranscriptRole,
+    pub timestamp_ms: i64,
+    pub text: String,
+    pub reasoning: String,
+    pub tools: Vec<String>,
+    pub complete: bool,
+    pub credits: f64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatSummary {
     pub slot: usize,
@@ -91,6 +113,8 @@ pub struct ChatSummary {
     pub context_series: Vec<u64>,
     pub unclosed_steps: u32,
     pub active_tool: Option<String>,
+    /// Ordered conversation for the graphical CHAT view.
+    pub transcript: Vec<TranscriptEntry>,
     /// Set for chats of the Freebuff desktop app (slot is then DESKTOP_SLOT).
     pub desktop: Option<crate::desktop::DesktopThread>,
 }
@@ -497,7 +521,7 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                 let content = m.content.trim();
                 if !content.is_empty() {
                     chat.prompts.push(content.to_string());
-                    chat.prompt_times.push(m.timestamp);
+                    chat.prompt_times.push(m.timestamp.clone());
                     if chat.first_prompt.is_empty() {
                         chat.first_prompt = content.to_string();
                     }
@@ -505,7 +529,14 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                     let ts =
                         m.id.as_deref()
                             .and_then(|id| id_ms(id, "user-"))
+                            .or_else(|| parse_iso_str(&m.timestamp))
                             .unwrap_or(0);
+                    chat.transcript.push(TranscriptEntry {
+                        role: TranscriptRole::User,
+                        timestamp_ms: ts,
+                        text: content.to_string(),
+                        ..Default::default()
+                    });
                     user_turns.push((mi, ts, content.to_string()));
                 }
                 continue;
@@ -575,11 +606,50 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             } else if let Some(last) = segments.last() {
                 chat.last_ai = last.clone();
             }
-            let start_ts = m.id.as_deref().and_then(|id| id_ms(id, "ai-")).unwrap_or(0);
+            let start_ts =
+                m.id.as_deref()
+                    .and_then(|id| id_ms(id, "ai-"))
+                    .or_else(|| parse_iso_str(&m.timestamp))
+                    .unwrap_or(0);
+            // Build the ordered CHAT transcript entry: final text, reasoning,
+            // and tool chips. Content is a fallback when no text block exists.
+            let mut reasoning_parts: Vec<String> = Vec::new();
+            let mut tool_names: Vec<String> = Vec::new();
+            for b in &m.blocks {
+                if b.kind == "tool" {
+                    let tool = b.tool_name.as_deref().unwrap_or("tool").trim();
+                    if !tool.is_empty() {
+                        tool_names.push(tool.to_string());
+                    }
+                } else if b.kind == "text"
+                    && b.text_type.as_deref().unwrap_or("text") == "reasoning"
+                {
+                    let c = b.content.trim();
+                    if !c.is_empty() {
+                        reasoning_parts.push(c.to_string());
+                    }
+                }
+            }
+            let mut transcript_text = segments.last().cloned().unwrap_or_default();
+            if transcript_text.trim().is_empty() {
+                let fallback = m.content.trim();
+                if !fallback.is_empty() {
+                    transcript_text = fallback.to_string();
+                }
+            }
             // The CLI flushes a running chat every few seconds with no
             // `isComplete` field, and writes `isComplete: true` when the
             // message is finished. Missing means not finished yet.
             let complete = m.complete;
+            chat.transcript.push(TranscriptEntry {
+                role: TranscriptRole::Assistant,
+                timestamp_ms: start_ts,
+                text: transcript_text,
+                reasoning: reasoning_parts.join("\n\n"),
+                tools: tool_names,
+                complete,
+                credits: m.credits.unwrap_or(0.0),
+            });
             ai_turns.push((mi, start_ts, complete, segments));
         }
         chat.last_ai_done = ai_turns.last().map(|a| a.2).unwrap_or(false);
@@ -1560,6 +1630,51 @@ mod tests {
         assert!(log_has_pid(&path, 2000));
         assert!(!log_has_pid(&path, 3000));
         assert!(!log_has_pid(&path, 100));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn transcript_keeps_order_text_thinking_tools_and_complete_flag() {
+        let base = std::env::temp_dir().join(format!("bd_hist_tr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("projects/Work/chats/tr");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("chat-messages.json"),
+            r#"[
+                {"variant":"user","id":"user-1000","content":"build the thing"},
+                {"variant":"ai","id":"ai-1100-x","isComplete":true,"credits":0.5,
+                 "blocks":[
+                    {"type":"text","textType":"reasoning","content":"think one"},
+                    {"type":"tool","toolName":"bash","agentId":"main-agent"},
+                    {"type":"tool","toolName":"read_file"},
+                    {"type":"text","textType":"reasoning","content":"think two"},
+                    {"type":"text","textType":"text","content":"final answer"}
+                 ]},
+                {"variant":"ai","id":"ai-2000-y","blocks":[
+                    {"type":"text","textType":"reasoning","content":"still thinking"}
+                 ]},
+                {"variant":"ai","id":"ai-3000-z","isComplete":true,"content":"plain fallback"}
+            ]"#,
+        )
+        .unwrap();
+        let chat = parse_chat_dir(0, "Work", &dir).expect("chat summary");
+        assert_eq!(chat.transcript.len(), 4);
+        assert_eq!(chat.transcript[0].role, TranscriptRole::User);
+        assert_eq!(chat.transcript[0].text, "build the thing");
+        assert_eq!(chat.transcript[0].timestamp_ms, 1000);
+        assert_eq!(chat.transcript[1].role, TranscriptRole::Assistant);
+        assert_eq!(chat.transcript[1].text, "final answer");
+        assert_eq!(chat.transcript[1].reasoning, "think one\n\nthink two");
+        assert_eq!(chat.transcript[1].tools, vec!["bash", "read_file"]);
+        assert!(chat.transcript[1].complete);
+        assert_eq!(chat.transcript[1].credits, 0.5);
+        assert_eq!(chat.transcript[1].timestamp_ms, 1100);
+        assert!(!chat.transcript[2].complete);
+        assert!(chat.transcript[2].text.is_empty());
+        assert_eq!(chat.transcript[2].reasoning, "still thinking");
+        assert_eq!(chat.transcript[3].text, "plain fallback");
+        assert!(chat.transcript[3].complete);
         let _ = fs::remove_dir_all(&base);
     }
 

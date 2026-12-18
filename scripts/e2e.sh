@@ -1757,9 +1757,19 @@ suite_ui() {
   mkdir -p "$D"
   start_sway "$D" || return 1
   local screen hashes="" png info uniq main_pid
-  for screen in deck fleet stats history settings messages; do
+  for screen in deck fleet stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
+      # Seed saved queues and recovered prompts so PROMPTS and the VISUAL
+      # saved-prompt strip render with real rows.
+      cat > "$c/prompt_queue.json" <<'JSON'
+{"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
+JSON
+      cat > "$c/prompt_queue_recovery.json" <<'JSON'
+{"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2},{"text":"run the full e2e suite","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2},{"text":"Pol","removed_at":1797320736086,"tab":"a1","reason":"deleted","batch":1}]}
+JSON
+    fi
     if [ "$screen" = "messages" ]; then
       # Seed one answered thread so the MESSAGES list and timeline render with data.
       cat > "$c/messages.json" <<'JSON'
@@ -1830,11 +1840,79 @@ JSON
   kill -9 "$main_pid" 2>/dev/null || true
   wait "$main_pid" 2>/dev/null || true
   uniq="$(printf '%s\n' $hashes | sort -u | wc -l | tr -d ' ')"
-  if [ "$uniq" -lt 4 ]; then
-    fail "screens look identical: only $uniq distinct screenshots out of 6"
+  if [ "$uniq" -lt 5 ]; then
+    fail "screens look identical: only $uniq distinct screenshots out of 8"
     return 1
   fi
   echo "  screenshots: $uniq distinct images in $D/*.png"
+
+  # VISUAL OVERVIEW + CHAT render check with one live fake CLI tab.
+  local vh="$D/visual-home" vc="$D/visual-cfg" vw="$D/visual-work"
+  mkdir -p "$vh" "$vc" "$vw"
+  seed_login "$vh" "$vc" "alpha"
+  write_settings "$vc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$vw\",\"share_fleet\":false}"
+  launch_app "$vh" "$vc" "$D/visual.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$vc" 12; then
+    fail "app did not start on VISUAL OVERVIEW: $(head -c 300 "$D/visual.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 2.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited on VISUAL OVERVIEW: $(head -c 300 "$D/visual.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  png="$D/visual-live.png"
+  if ! take_shot "$png"; then
+    fail "grim failed on VISUAL OVERVIEW"
+    return 1
+  fi
+  if ! info="$(check_png "$png" 10000 2>&1)"; then
+    fail "screenshot for VISUAL OVERVIEW is not usable: $info"
+    return 1
+  fi
+  printf '  %-9s %s\n' "visual" "$info"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # Graphical CHAT mode render check (composer + live session header).
+  local gh="$D/chatview-home" gc="$D/chatview-cfg" gw="$D/chatview-work"
+  mkdir -p "$gh" "$gc" "$gw"
+  seed_login "$gh" "$gc" "alpha"
+  write_settings "$gc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$gw\",\"share_fleet\":false}"
+  launch_app "$gh" "$gc" "$D/chatview.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual FAKE_FREEBUFF_READY_MS=400 BUFFDECK_DEV_VISUAL_CHAT=1 BUFFDECK_DEV_CHAT_TEXT="preview prompt" BUFFDECK_DEV_CHAT_SEND_MS=900
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$gc" 12; then
+    fail "app did not start in CHAT view: $(head -c 300 "$D/chatview.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 2.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited in CHAT view: $(head -c 300 "$D/chatview.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  png="$D/chatview.png"
+  if ! take_shot "$png"; then
+    fail "grim failed on CHAT view"
+    return 1
+  fi
+  if ! info="$(check_png "$png" 10000 2>&1)"; then
+    fail "screenshot for CHAT view is not usable: $info"
+    return 1
+  fi
+  printf '  %-9s %s\n' "chatview" "$info"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
 
   # Multi-chat deck render check: primary chat + 2 extra chats in the strip.
   local ch="$D/chats-home" cc="$D/chats-cfg" cw="$D/chats-work"

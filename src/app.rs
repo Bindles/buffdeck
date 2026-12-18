@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 40] = [
+pub const INPUT_IDS: [&str; 42] = [
     "cwd",
     "search",
     "peer",
@@ -74,6 +74,8 @@ pub const INPUT_IDS: [&str; 40] = [
     "newprojname",
     "newprojidea",
     "braintell",
+    "chat",
+    "promptsearch",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,17 +86,21 @@ pub enum Nav {
     History,
     Settings,
     Messages,
+    Prompts,
+    Visual,
 }
 
 impl Nav {
-    /// Rail order, matching `actions::screens()` and `Ctrl+1`..`Ctrl+6`.
-    pub const ALL: [Nav; 6] = [
+    /// Rail order, matching `actions::screens()` and `Ctrl+1`..`Ctrl+8`.
+    pub const ALL: [Nav; 8] = [
         Nav::Deck,
         Nav::Fleet,
         Nav::Stats,
         Nav::History,
         Nav::Settings,
         Nav::Messages,
+        Nav::Prompts,
+        Nav::Visual,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -104,6 +110,8 @@ impl Nav {
             Nav::History => "HISTORY",
             Nav::Settings => "CONFIG",
             Nav::Messages => "MESSAGES",
+            Nav::Prompts => "PROMPTS",
+            Nav::Visual => "VISUAL",
         }
     }
     pub fn icon(self) -> IconName {
@@ -114,6 +122,8 @@ impl Nav {
             Nav::History => IconName::Clock,
             Nav::Settings => IconName::Settings,
             Nav::Messages => IconName::Inbox,
+            Nav::Prompts => IconName::MessageSquare,
+            Nav::Visual => IconName::Sparkles,
         }
     }
     pub fn idx(self) -> usize {
@@ -124,6 +134,8 @@ impl Nav {
             Nav::History => 3,
             Nav::Settings => 4,
             Nav::Messages => 5,
+            Nav::Prompts => 6,
+            Nav::Visual => 7,
         }
     }
     /// Key stored in `ui_state.json`.
@@ -135,6 +147,8 @@ impl Nav {
             Nav::History => "history",
             Nav::Settings => "settings",
             Nav::Messages => "messages",
+            Nav::Prompts => "prompts",
+            Nav::Visual => "visual",
         }
     }
     pub fn from_key(key: &str) -> Option<Nav> {
@@ -145,6 +159,8 @@ impl Nav {
             "history" => Some(Nav::History),
             "settings" => Some(Nav::Settings),
             "messages" => Some(Nav::Messages),
+            "prompts" => Some(Nav::Prompts),
+            "visual" => Some(Nav::Visual),
             _ => None,
         }
     }
@@ -370,6 +386,15 @@ pub struct AppView {
     pub prompt_queues: Vec<crate::queue::PromptQueue>,
     /// PROMPT QUEUE panel editor state (composer, edit row, free undo).
     pub queue_ui: crate::views_deck::QueueUi,
+    /// PROMPTS screen state (selection and two-step confirms).
+    pub prompts_ui: crate::views_prompts::PromptsUi,
+    /// VISUAL OVERVIEW state (overview or graphical chat, selected tab).
+    pub visual_ui: crate::views_overview::VisualUi,
+    /// Prompts removed from a queue without being sent, newest first.
+    /// Saved in prompt_queue_recovery.json so a lost queue can be restored.
+    pub queue_recovery: Vec<crate::queue::RemovedPrompt>,
+    /// Next batch number shared by prompts removed in one action.
+    pub next_recovery_batch: u64,
     /// Last time the helper-facing queue snapshot was refreshed by the tick.
     pub last_queue_status_ms: i64,
     /// Away mode: the brain gets a heartbeat when idle (runtime only).
@@ -494,6 +519,8 @@ pub struct AppView {
     /// Background project job (send to PC); tick shows the result toast.
     pub project_result: Arc<Mutex<Option<(bool, String)>>>,
     pub project_inflight: bool,
+    /// Debug render hook: time to send the CHAT composer text (0 = off).
+    pub dev_chat_send_at: i64,
 }
 
 /// Turn the router's `/ctl/send` JSON into the result shown in the message box.
@@ -715,6 +742,19 @@ impl AppView {
         peers.set_peers(settings.peers.clone());
         let control = Control::start();
         let notify_prefs = notify_prefs_from_settings(&settings);
+        let prompt_queues = crate::queue::load(
+            &config::buffdeck_home().join(crate::queue::QUEUE_FILE),
+            MAX_CHAT_TABS,
+        );
+        let queue_recovery =
+            crate::queue::load_recovery(&config::buffdeck_home().join(crate::queue::RECOVERY_FILE));
+        let next_recovery_batch = queue_recovery
+            .iter()
+            .map(|e| e.batch)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
         let mut app = Self {
             settings,
             profiles,
@@ -740,11 +780,12 @@ impl AppView {
             }),
             brain_open: false,
             brain_pending: VecDeque::new(),
-            prompt_queues: crate::queue::load(
-                &config::buffdeck_home().join(crate::queue::QUEUE_FILE),
-                MAX_CHAT_TABS,
-            ),
+            prompt_queues,
             queue_ui: Default::default(),
+            prompts_ui: Default::default(),
+            visual_ui: Default::default(),
+            queue_recovery,
+            next_recovery_batch,
             last_queue_status_ms: 0,
             brain_away: false,
             brain_sleeping: false,
@@ -784,6 +825,7 @@ impl AppView {
             newproj_confirm_warn: false,
             project_result: Arc::new(Mutex::new(None)),
             project_inflight: false,
+            dev_chat_send_at: 0,
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,
             toast: None,
@@ -905,6 +947,8 @@ impl AppView {
                     "history" => Nav::History,
                     "settings" => Nav::Settings,
                     "messages" => Nav::Messages,
+                    "prompts" => Nav::Prompts,
+                    "visual" => Nav::Visual,
                     _ => Nav::Deck,
                 };
             }
@@ -940,6 +984,31 @@ impl AppView {
             if std::env::var("BUFFDECK_DEV_QUEUE_FIX").ok().as_deref() == Some("1") {
                 app.queue_fix_composer(cx);
             }
+            // BUFFDECK_DEV_VISUAL_CHAT=1 opens VISUAL in CHAT mode (render check).
+            if std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1") {
+                app.nav = Nav::Visual;
+                app.visual_ui.mode = crate::views_overview::VisualMode::Chat;
+                let tab = (0..MAX_PROFILES)
+                    .find(|slot| app.live[*slot].is_some())
+                    .unwrap_or(0);
+                app.visual_ui.selected_tab = Some(tab);
+                app.active_tab = Some(tab);
+                app.visual_ui.chat_seen_len = usize::MAX;
+                if let Ok(t) = std::env::var("BUFFDECK_DEV_CHAT_TEXT") {
+                    app.set_input_text("chat", t);
+                }
+                // Render check with a real transcript: send one prompt through
+                // the graphical composer to the fake CLI at startup.
+                if std::env::var("BUFFDECK_DEV_CHAT_SEND").ok().as_deref() == Some("1") {
+                    app.chat_submit(window, cx);
+                }
+                // Delayed variant waits for the fake CLI to be ready, so the
+                // turn writes chat-messages.json and the transcript renders.
+                if let Ok(ms) = std::env::var("BUFFDECK_DEV_CHAT_SEND_MS") {
+                    let ms = ms.parse::<u64>().unwrap_or(900);
+                    app.dev_chat_send_at = now_ms() + ms as i64;
+                }
+            }
         }
         // A crash in the last run left a marker: tell the user where the log is.
         if let Some(crash) = log::take_crash_marker() {
@@ -963,7 +1032,8 @@ impl AppView {
         app.ui_dev_tab = app.active_tab != Some(start_tab);
         #[cfg(debug_assertions)]
         {
-            app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok();
+            app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok()
+                || std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1");
         }
 
         // Background tick loop: event-driven redraws, faster only while a session is working.
@@ -1391,7 +1461,11 @@ impl AppView {
         let alt = ks.modifiers.alt;
         match ks.key.as_str() {
             "enter" => {
-                self.input_submit(id, window, cx);
+                if id == "chat" && alt {
+                    self.chat_bypass(window, cx);
+                } else {
+                    self.input_submit(id, window, cx);
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -1479,7 +1553,8 @@ impl AppView {
             }
             "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
             "braintell" => self.brain_tell_submit(window, cx),
-            "search" => {}
+            "chat" => self.chat_submit(window, cx),
+            "search" | "promptsearch" => {}
             "peer" => {
                 let raw = self.input_text("peer").to_string();
                 if let Some(addr) = config::normalize_peer_addr(&raw, self.settings.fleet_port) {
@@ -2414,12 +2489,22 @@ impl AppView {
             let dropped = self.prompt_queues[slot].clear();
             self.prompt_queues[slot].paused = false;
             if !dropped.is_empty() {
+                let n = dropped.len();
                 bd_log!(
                     info,
                     "queue",
                     "closed {} and dropped {} queued prompt(s)",
                     self.tab_name(slot),
-                    dropped.len()
+                    n
+                );
+                self.archive_queue_removed(slot, dropped, "tab closed");
+                self.toast(
+                    format!(
+                        "{} queued prompt{} saved in RECENTLY REMOVED. RESTORE puts them back.",
+                        n,
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    pal().amber,
                 );
             }
             if self.queue_ui.edit.is_some_and(|(t, _)| t == slot) {
@@ -3246,11 +3331,159 @@ impl AppView {
         config::buffdeck_home().join(crate::queue::QUEUE_FILE)
     }
 
+    fn queue_recovery_path() -> std::path::PathBuf {
+        config::buffdeck_home().join(crate::queue::RECOVERY_FILE)
+    }
+
     pub fn save_queues(&self) {
         if let Err(e) = crate::queue::save(&Self::queue_path(), &self.prompt_queues) {
             bd_log!(error, "queue", "could not save prompt queues: {}", e);
         }
         self.publish_queue_status();
+    }
+
+    pub fn save_queue_recovery(&self) {
+        if let Err(e) =
+            crate::queue::save_recovery(&Self::queue_recovery_path(), &self.queue_recovery)
+        {
+            bd_log!(error, "queue", "could not save prompt recovery list: {}", e);
+        }
+    }
+
+    /// Keep prompts that leave a queue without being sent, newest first.
+    pub fn archive_queue_removed(
+        &mut self,
+        tab: usize,
+        removed: Vec<crate::queue::QueuedPrompt>,
+        reason: &str,
+    ) {
+        if removed.is_empty() {
+            return;
+        }
+        let n = removed.len();
+        let now = now_ms();
+        let batch = self.next_recovery_batch.max(1);
+        self.next_recovery_batch = batch.saturating_add(1);
+        let name = self.tab_name(tab);
+        let entries = crate::queue::recovery_entries(&removed, &name, reason, now, batch);
+        // Insert in reverse so one batch stays in original queue order at the top.
+        for entry in entries.into_iter().rev() {
+            self.queue_recovery.insert(0, entry);
+        }
+        self.queue_recovery
+            .truncate(crate::queue::MAX_RECOVERY_ITEMS);
+        self.save_queue_recovery();
+        bd_log!(
+            info,
+            "queue",
+            "saved {} removed prompt(s) from {} for recovery ({})",
+            n,
+            name,
+            reason
+        );
+    }
+
+    /// Put one saved removed prompt back at the end of the active tab's queue.
+    pub fn queue_recovery_restore(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.queue_recovery.get(index).cloned() else {
+            return;
+        };
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        match self.prompt_queues[tab].add(&entry.text) {
+            Ok(id) => {
+                self.queue_recovery.remove(index);
+                self.save_queue_recovery();
+                self.save_queues();
+                self.queue_ui.clear_armed = false;
+                let name = self.tab_name(tab);
+                let note = if self.settings.queue_enabled {
+                    format!("Restored prompt #{} to {}.", id, name)
+                } else {
+                    format!(
+                        "Restored prompt #{} to {} (held until the queue is on).",
+                        id, name
+                    )
+                };
+                self.toast(note, pal().cyan);
+            }
+            Err(e) => self.toast(e, pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Put every prompt from the newest removal back into the active tab's queue.
+    pub fn queue_recovery_restore_latest(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.queue_recovery.first().map(|e| e.batch) else {
+            return;
+        };
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let indices: Vec<usize> = self
+            .queue_recovery
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.batch == batch)
+            .map(|(i, _)| i)
+            .collect();
+        let mut restored = 0usize;
+        let mut remove_idx: Vec<usize> = Vec::new();
+        let mut err: Option<String> = None;
+        for i in indices {
+            let text = self.queue_recovery[i].text.clone();
+            match self.prompt_queues[tab].add(&text) {
+                Ok(_) => {
+                    remove_idx.push(i);
+                    restored += 1;
+                }
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        for i in remove_idx.into_iter().rev() {
+            self.queue_recovery.remove(i);
+        }
+        if restored > 0 {
+            self.queue_ui.clear_armed = false;
+            self.save_queue_recovery();
+            self.save_queues();
+            let name = self.tab_name(tab);
+            let held = if self.settings.queue_enabled {
+                ""
+            } else {
+                " Queue is off, so they wait."
+            };
+            match err {
+                Some(e) => self.toast(
+                    format!("Restored {} prompt(s) to {}. {}{}", restored, name, e, held),
+                    pal().amber,
+                ),
+                None => self.toast(
+                    format!("Restored {} lost prompt(s) to {}.{}", restored, name, held),
+                    pal().cyan,
+                ),
+            }
+        } else if let Some(e) = err {
+            self.toast(e, pal().rose);
+        }
+        cx.notify();
+    }
+
+    /// Forget the saved removed-prompt list.
+    pub fn queue_recovery_dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.queue_recovery.is_empty() {
+            return;
+        }
+        let n = self.queue_recovery.len();
+        self.queue_recovery.clear();
+        self.save_queue_recovery();
+        self.toast(
+            format!("Cleared {} saved prompt(s) from recovery.", n),
+            pal().muted,
+        );
+        cx.notify();
     }
 
     /// Publish the queue snapshot for `buffdeck-msg queue list` and the brain.
@@ -3393,7 +3626,11 @@ impl AppView {
                 }
                 "delete" => {
                     let id = cmd.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let removed = self.prompt_queues[tab].get(id).cloned();
                     if self.prompt_queues[tab].remove(id) {
+                        if let Some(item) = removed {
+                            self.archive_queue_removed(tab, vec![item], "deleted");
+                        }
                         if self.queue_ui.edit == Some((tab, id)) {
                             self.queue_ui.edit = None;
                             self.queue_ui.edit_undo = None;
@@ -3403,7 +3640,9 @@ impl AppView {
                     }
                 }
                 "clear" => {
-                    if !self.prompt_queues[tab].clear().is_empty() {
+                    let dropped = self.prompt_queues[tab].clear();
+                    if !dropped.is_empty() {
+                        self.archive_queue_removed(tab, dropped, "cleared");
                         if self.queue_ui.edit.is_some_and(|(t, _)| t == tab) {
                             self.queue_ui.edit = None;
                             self.queue_ui.edit_undo = None;
@@ -3833,7 +4072,11 @@ impl AppView {
     pub fn queue_delete(&mut self, id: u64, cx: &mut Context<Self>) {
         let tab = self.active_tab_idx();
         self.queue_editor_sync_tab(tab);
+        let removed = self.prompt_queues[tab].get(id).cloned();
         if self.prompt_queues[tab].remove(id) {
+            if let Some(item) = removed {
+                self.archive_queue_removed(tab, vec![item], "deleted");
+            }
             if self
                 .queue_ui
                 .edit
@@ -3845,7 +4088,10 @@ impl AppView {
             }
             self.queue_ui.clear_armed = false;
             self.save_queues();
-            self.toast(format!("Deleted queued prompt #{}.", id), pal().amber);
+            self.toast(
+                format!("Deleted queued prompt #{} (saved in RECENTLY REMOVED).", id),
+                pal().amber,
+            );
             cx.notify();
         }
     }
@@ -3868,6 +4114,8 @@ impl AppView {
             cx.notify();
             return;
         }
+        let n = dropped.len();
+        self.archive_queue_removed(tab, dropped, "cleared");
         if self.queue_ui.edit.is_some_and(|(t, _)| t == tab) {
             self.queue_ui.edit = None;
             self.queue_ui.edit_undo = None;
@@ -3876,9 +4124,9 @@ impl AppView {
         self.save_queues();
         self.toast(
             format!(
-                "Deleted {} queued prompt{} in this tab.",
-                dropped.len(),
-                if dropped.len() == 1 { "" } else { "s" }
+                "Cleared {} queued prompt{} in this tab. RESTORE is in RECENTLY REMOVED.",
+                n,
+                if n == 1 { "" } else { "s" }
             ),
             pal().amber,
         );
@@ -4807,6 +5055,8 @@ impl AppView {
                 ActionScreen::History => Nav::History,
                 ActionScreen::Config => Nav::Settings,
                 ActionScreen::Messages => Nav::Messages,
+                ActionScreen::Prompts => Nav::Prompts,
+                ActionScreen::Visual => Nav::Visual,
             };
             self.bell_open = false;
             window.focus(&self.focus_root, cx);
@@ -5728,6 +5978,14 @@ impl AppView {
         // Remember window bounds, last screen, and active tab (debounced write).
         self.persist_ui_state(now);
 
+        #[cfg(debug_assertions)]
+        if self.dev_chat_send_at > 0 && now >= self.dev_chat_send_at {
+            self.dev_chat_send_at = 0;
+            if !self.input_text("chat").trim().is_empty() {
+                self.chat_send_deferred(false, cx);
+                dirty = true;
+            }
+        }
         if dirty {
             cx.notify();
         }
@@ -6487,6 +6745,14 @@ impl AppView {
             } else {
                 None
             }
+        } else if nav == Nav::Prompts {
+            let queued: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+            let n = queued + self.queue_recovery.len();
+            if n > 0 {
+                Some((n, if queued == 0 { p.amber } else { p.cyan }))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -6554,7 +6820,7 @@ impl AppView {
             .flex_col()
             .items_center()
             .py(px(12.))
-            .gap_2()
+            .gap(px(5.))
             .bg(hx(p.bg_deep))
             .border_r_1()
             .border_color(hx(p.border))
@@ -6770,6 +7036,8 @@ impl Render for AppView {
             Nav::History => self.render_history(window, cx).into_any_element(),
             Nav::Settings => self.render_settings(window, cx).into_any_element(),
             Nav::Messages => self.render_messages(window, cx).into_any_element(),
+            Nav::Prompts => self.render_prompts(window, cx).into_any_element(),
+            Nav::Visual => self.render_visual(window, cx).into_any_element(),
         };
 
         let bell_open = self.bell_open;

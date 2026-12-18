@@ -16,6 +16,8 @@ pub enum Screen {
     History,
     Config,
     Messages,
+    Prompts,
+    Visual,
 }
 
 impl Screen {
@@ -27,6 +29,8 @@ impl Screen {
             Screen::History => "history",
             Screen::Config => "config",
             Screen::Messages => "messages",
+            Screen::Prompts => "prompts",
+            Screen::Visual => "visual",
         }
     }
 
@@ -38,17 +42,21 @@ impl Screen {
             Screen::History => "History",
             Screen::Config => "Config",
             Screen::Messages => "Messages",
+            Screen::Prompts => "Prompts",
+            Screen::Visual => "Visual Overview",
         }
     }
 }
 
-static SCREENS: [Screen; 6] = [
+static SCREENS: [Screen; 8] = [
     Screen::Deck,
     Screen::Fleet,
     Screen::Stats,
     Screen::History,
     Screen::Config,
     Screen::Messages,
+    Screen::Prompts,
+    Screen::Visual,
 ];
 
 /// The screens in rail order.
@@ -71,7 +79,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 34] = [
+static ACTIONS: [Action; 36] = [
     Action {
         id: "go-deck",
         title: "Go to Deck",
@@ -113,6 +121,20 @@ static ACTIONS: [Action; 34] = [
         group: "Screens",
         key: Some("ctrl-6"),
         screen: Some(Screen::Messages),
+    },
+    Action {
+        id: "go-prompts",
+        title: "Go to Prompts (saved queues and recovered prompts)",
+        group: "Screens",
+        key: Some("ctrl-7"),
+        screen: Some(Screen::Prompts),
+    },
+    Action {
+        id: "go-visual",
+        title: "Go to Visual Overview (desktop-style chats and graphical chat view)",
+        group: "Screens",
+        key: Some("ctrl-8"),
+        screen: Some(Screen::Visual),
     },
     Action {
         id: "tab-1",
@@ -426,11 +448,17 @@ mod tests {
                 Some(id.as_str())
             );
         }
-        assert_eq!(screens().len(), 6);
+        assert_eq!(screens().len(), 8);
         assert_eq!(Screen::Deck.label(), "Deck");
         assert_eq!(Screen::Config.id(), "config");
         assert_eq!(Screen::Messages.id(), "messages");
         assert_eq!(Screen::Messages.label(), "Messages");
+        assert_eq!(Screen::Prompts.id(), "prompts");
+        assert_eq!(Screen::Prompts.label(), "Prompts");
+        assert_eq!(Screen::Visual.id(), "visual");
+        assert_eq!(Screen::Visual.label(), "Visual Overview");
+        assert_eq!(by_key("ctrl-7").map(|a| a.id), Some("go-prompts"));
+        assert_eq!(by_key("ctrl-8").map(|a| a.id), Some("go-visual"));
     }
 
     #[test]
@@ -463,7 +491,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 34);
+        assert_eq!(actions().len(), 36);
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");

@@ -2756,6 +2756,163 @@ impl AppView {
     // ------------------------------------------------------------------ panel: agent message
 
     /// Compose box: ask a logged-in account or online PC and show the reply.
+    /// Saved prompts removed without being sent, with one-click restore.
+    /// Shown in the PROMPT QUEUE panel whether the queue is on or off.
+    fn panel_queue_recovery(&mut self, accent: u32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        if self.queue_recovery.is_empty() {
+            return div().into_any_element();
+        }
+        let total = self.queue_recovery.len();
+        let latest_batch = self.queue_recovery[0].batch;
+        let latest_count = self
+            .queue_recovery
+            .iter()
+            .filter(|e| e.batch == latest_batch)
+            .count();
+        let target_name = self.tab_name(self.active_tab_idx());
+        let rows: Vec<(usize, crate::queue::RemovedPrompt)> = self
+            .queue_recovery
+            .iter()
+            .take(5)
+            .cloned()
+            .enumerate()
+            .collect();
+        let latest_label = if latest_count == 1 {
+            "RESTORE".to_string()
+        } else {
+            format!("RESTORE {}", latest_count)
+        };
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .p(px(7.))
+            .rounded(px(8.))
+            .bg(hxa(p.amber, 0.06))
+            .border_1()
+            .border_color(hxa(p.amber, 0.3))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(9.))
+                            .text_color(hx(p.amber))
+                            .child(format!("RECENTLY REMOVED · {} saved", total)),
+                    )
+                    .child(
+                        queue_btn(
+                            "queue-recovery-restore-last".to_string(),
+                            latest_label,
+                            p.lime,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue_recovery_restore_latest(cx);
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(format!(
+                        "Cleared, deleted, or closed-tab prompts are kept here. RESTORE puts them back in {}.",
+                        target_name
+                    )),
+            );
+        for (idx, entry) in rows {
+            let mut meta = String::new();
+            if !entry.tab.is_empty() {
+                meta.push_str(&entry.tab);
+            }
+            if !entry.reason.is_empty() {
+                if !meta.is_empty() {
+                    meta.push_str(" · ");
+                }
+                meta.push_str(&entry.reason);
+            }
+            if entry.removed_at > 0 {
+                if !meta.is_empty() {
+                    meta.push_str(" · ");
+                }
+                meta.push_str(&fmt_ago(entry.removed_at));
+            }
+            let restore = queue_btn(
+                format!("queue-recovery-restore-{}", idx),
+                "RESTORE",
+                accent,
+                true,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.queue_recovery_restore(idx, cx);
+            }));
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.text))
+                                    .child(one_line(&entry.text, 80)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(8.))
+                                    .text_color(hx(p.faint))
+                                    .child(meta),
+                            ),
+                    )
+                    .child(restore),
+            );
+        }
+        if total > 5 {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.))
+                    .text_color(hx(p.faint))
+                    .child(format!("+{} older saved prompt(s)", total - 5)),
+            );
+        }
+        col = col.child(
+            div().flex().justify_end().w_full().child(
+                queue_btn(
+                    "queue-recovery-dismiss".to_string(),
+                    "DISMISS",
+                    p.muted,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.queue_recovery_dismiss(cx);
+                })),
+            ),
+        );
+        col.into_any_element()
+    }
+
     /// PROMPT QUEUE: opt-in Desktop-style queue for the active chat tab.
     /// Edit, reorder, delete, hold/resume, and local spelling fix with free undo.
     fn panel_queue(
@@ -2831,6 +2988,7 @@ impl AppView {
                 this.queue_enable(true, cx);
             }));
             col = col.child(div().flex().w_full().child(btn));
+            col = col.child(self.panel_queue_recovery(accent, cx));
             return col.into_any_element();
         }
 
@@ -3126,6 +3284,7 @@ impl AppView {
             tool_row = tool_row.child(clear);
         }
         col = col.child(tool_row);
+        col = col.child(self.panel_queue_recovery(accent, cx));
         col = col.child(
             div()
                 .font_family(FONT_MONO)

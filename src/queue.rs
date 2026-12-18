@@ -15,6 +15,12 @@ pub const MAX_PROMPT_CHARS: usize = 8000;
 pub const QUEUE_FILE: &str = "prompt_queue.json";
 /// File format version for `prompt_queue.json`.
 pub const QUEUE_FILE_VERSION: u32 = 1;
+/// Removed prompts kept so a cleared, deleted, or closed queue can be restored.
+pub const RECOVERY_FILE: &str = "prompt_queue_recovery.json";
+/// File format version for `prompt_queue_recovery.json`.
+pub const RECOVERY_FILE_VERSION: u32 = 1;
+/// Maximum number of removed prompts kept in the recovery list.
+pub const MAX_RECOVERY_ITEMS: usize = 100;
 /// How long a sent prompt with no visible working state waits before the next
 /// queued prompt may go (a very fast turn can finish before the UI sees work).
 pub const QUEUE_FAST_TURN_MS: i64 = 2200;
@@ -30,6 +36,50 @@ pub struct QueuedPrompt {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
+}
+
+/// One prompt that left a queue without being sent. The recovery list keeps
+/// these in `<buffdeck_home>/prompt_queue_recovery.json` so CLEAR, DELETE,
+/// STOP, or closing a tab never destroys prompt text for good.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemovedPrompt {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+    /// Unix milliseconds when the prompt left the queue.
+    #[serde(default)]
+    pub removed_at: i64,
+    /// Chat tab name at removal time (for example `a1 chat 2`).
+    #[serde(default)]
+    pub tab: String,
+    /// Short reason: `cleared`, `deleted`, or `tab closed`.
+    #[serde(default)]
+    pub reason: String,
+    /// Prompts removed by one action share a batch number.
+    #[serde(default)]
+    pub batch: u64,
+}
+
+/// Build recovery rows for prompts removed together, in queue order.
+pub fn recovery_entries(
+    removed: &[QueuedPrompt],
+    tab: &str,
+    reason: &str,
+    now: i64,
+    batch: u64,
+) -> Vec<RemovedPrompt> {
+    removed
+        .iter()
+        .filter(|item| !item.text.trim().is_empty())
+        .map(|item| RemovedPrompt {
+            text: item.text.clone(),
+            undo: item.undo.clone(),
+            removed_at: now,
+            tab: tab.to_string(),
+            reason: reason.to_string(),
+            batch,
+        })
+        .collect()
 }
 
 /// Runtime wait marker for the prompt that was just typed into the tab.
@@ -309,6 +359,62 @@ impl PromptQueue {
 }
 
 #[derive(Serialize, Deserialize)]
+struct RecoveryFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    items: Vec<RemovedPrompt>,
+}
+
+/// Load removed prompts (newest first). A missing or broken file gives an
+/// empty list; a newer-format file is left alone.
+pub fn load_recovery(path: &Path) -> Vec<RemovedPrompt> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = serde_json::from_str::<RecoveryFile>(&raw) else {
+        return Vec::new();
+    };
+    if file.version > RECOVERY_FILE_VERSION {
+        return Vec::new();
+    }
+    let mut items = file.items;
+    items.retain(|item| !item.text.trim().is_empty());
+    items.truncate(MAX_RECOVERY_ITEMS);
+    items
+}
+
+/// Save removed prompts atomically. An empty list removes the file.
+pub fn save_recovery(path: &Path, items: &[RemovedPrompt]) -> io::Result<()> {
+    let kept: Vec<RemovedPrompt> = items
+        .iter()
+        .filter(|item| !item.text.trim().is_empty())
+        .take(MAX_RECOVERY_ITEMS)
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        return Ok(());
+    }
+    let file = RecoveryFile {
+        version: RECOVERY_FILE_VERSION,
+        items: kept,
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(
+        &tmp,
+        serde_json::to_string_pretty(&file).unwrap_or_default(),
+    )?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
 struct QueueFile {
     #[serde(default)]
     version: u32,
@@ -551,6 +657,55 @@ mod tests {
         .unwrap();
         let loaded = load(&path, 3);
         assert!(loaded.iter().all(|q| q.is_empty() && !q.paused));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn recovery_save_load_and_limits() {
+        let path = tmp_file("recovery");
+        let mut q = PromptQueue::default();
+        let a = q.add("first lost prompt").unwrap();
+        let b = q.add("fix teh second").unwrap();
+        q.fix_item(b);
+        let entries = recovery_entries(&q.items, "a1 chat 2", "cleared", 1234, 7);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].text, "first lost prompt");
+        assert_eq!(entries[1].text, "fix the second");
+        assert_eq!(entries[1].undo.as_deref(), Some("fix teh second"));
+        assert_eq!(entries[0].tab, "a1 chat 2");
+        assert_eq!(entries[0].reason, "cleared");
+        assert_eq!(entries[0].batch, 7);
+        assert_eq!(entries[0].removed_at, 1234);
+        assert_eq!(a, q.items[0].id);
+        // Newest first, as the app stores them.
+        let stored = vec![entries[1].clone(), entries[0].clone()];
+        save_recovery(&path, &stored).unwrap();
+        let loaded = load_recovery(&path);
+        assert_eq!(loaded, stored);
+        // Empty and blank-only lists remove the file.
+        save_recovery(&path, &[]).unwrap();
+        assert!(!path.exists());
+        // A broken file is ignored safely.
+        fs::write(&path, "{not json").unwrap();
+        assert!(load_recovery(&path).is_empty());
+        // A future-format file is ignored instead of being overwritten.
+        fs::write(&path, r#"{"version": 99, "items":[{"text":"newer"}]}"#).unwrap();
+        assert!(load_recovery(&path).is_empty());
+        // The list keeps at most MAX_RECOVERY_ITEMS rows.
+        let many: Vec<RemovedPrompt> = (0..MAX_RECOVERY_ITEMS + 5)
+            .map(|i| RemovedPrompt {
+                text: format!("p{}", i),
+                undo: None,
+                removed_at: i as i64,
+                tab: "a1".into(),
+                reason: "deleted".into(),
+                batch: i as u64 + 1,
+            })
+            .collect();
+        save_recovery(&path, &many).unwrap();
+        let loaded = load_recovery(&path);
+        assert_eq!(loaded.len(), MAX_RECOVERY_ITEMS);
+        assert_eq!(loaded[0].text, "p0");
         let _ = fs::remove_file(&path);
     }
 
