@@ -92,7 +92,7 @@ L 1–2 weeks), and a check that can fail.
 
 ### A — AI takeover and autonomy
 
-- [ ] **A1. Night mode real smoke test (M).** With a signed-in brain: turn
+- [x] **A1. Night mode real smoke test (M).** With a signed-in brain: turn
   NIGHT MODE on, confirm `systemd-inhibit` runs, the brain chat starts, a tick
   arrives, `brain idle` wakes after the recheck, a killed brain chat restarts
   (up to 3x), `MORNING.md` is written, and off/expiry stops the inhibitor.
