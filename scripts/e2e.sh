@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -21,6 +21,7 @@
 #   project-tools new-project checks (overlap + machine fit), ProjMap launch, send-to-pc via Lan Mouse clipboard
 #   ui       open each screen (incl. MESSAGES), take a grim screenshot, check the app is alive
 #   narrow   open the main screens at 960x700, take a grim screenshot, check sizes
+#   tiny     open key screens at 420x800 (tiled window size), take a grim screenshot, check sizes
 #   threads  follow-ups stay in one thread; timeline; --with-context; @team broadcast
 #   restart  a pending message becomes dropped on restart; retry gets an answer
 #   lan      two instances on loopback: poll, ask both ways, busy pair, cancel,
@@ -325,10 +326,11 @@ open(sys.argv[2], "w").write(json.dumps(d))
 PY
 }
 
-check_png() { # check_png <file> <min-bytes>; prints "WxH, N bytes"
-  python3 - "$1" "$2" <<'PY'
+check_png() { # check_png <file> <min-bytes> [min-w] [min-h]; prints "WxH, N bytes"
+  python3 - "$1" "$2" "${3:-640}" "${4:-480}" <<'PY'
 import struct, sys
 path, min_bytes = sys.argv[1], int(sys.argv[2])
+min_w, min_h = int(sys.argv[3]), int(sys.argv[4])
 try:
     data = open(path, "rb").read()
 except OSError as e:
@@ -338,7 +340,7 @@ if data[:8] != b"\x89PNG\r\n\x1a\n":
 if len(data) < 24:
     sys.exit("PNG is truncated")
 w, h = struct.unpack(">II", data[16:24])
-if w < 640 or h < 480:
+if w < min_w or h < min_h:
     sys.exit(f"image is too small: {w}x{h}")
 if len(data) < min_bytes:
     sys.exit(f"image is only {len(data)} bytes (a blank screen compresses to about 1 KB)")
@@ -3069,6 +3071,63 @@ JSON
   return 0
 }
 
+suite_tiny() {
+  local D="$WORK/tiny"
+  mkdir -p "$D"
+  start_sway "$D" "420x800" || return 1
+  local screen info png main_pid
+  for screen in deck fleet history messages visual settings prompts stats; do
+    local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
+    mkdir -p "$h" "$c"
+    if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
+      cat > "$c/prompt_queue.json" <<'JSON'
+{"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
+JSON
+      cat > "$c/prompt_queue_recovery.json" <<'JSON'
+{"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2}]}
+JSON
+    fi
+    if [ "$screen" = "messages" ]; then
+      cat > "$c/messages.json" <<'JSON'
+{"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
+JSON
+    fi
+    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    main_pid="$LAST_PID"
+    if ! wait_ctl "$c" 12; then
+      fail "tiny app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    sleep 1.5
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "tiny app exited on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    png="$D/tiny-$screen.png"
+    if ! take_shot "$png"; then
+      fail "grim failed on tiny screen $screen"
+      return 1
+    fi
+    if ! info="$(check_png "$png" 5000 420 800 2>&1)"; then
+      fail "tiny screenshot for $screen is not usable: $info"
+      return 1
+    fi
+    case "$info" in
+      420x800*) ;;
+      *) fail "tiny screenshot for $screen is $info (want 420x800, ...)"; return 1 ;;
+    esac
+    printf '  %-9s %s\n' "$screen" "$info"
+    kill "$main_pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do
+      kill -0 "$main_pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    kill -9 "$main_pid" 2>/dev/null || true
+    wait "$main_pid" 2>/dev/null || true
+  done
+  return 0
+}
+
 suite_link() {
   local D="$WORK/link"
   mkdir -p "$D/a/work" "$D/b/work"
@@ -3368,13 +3427,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
   -h|--help|help)
-    sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
     exit 2
     ;;
 esac
@@ -3403,7 +3462,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow threads restart lan lifecycle autonomy autopilot link coord claims; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot link coord claims; do
     run_suite "$s"
   done
 else

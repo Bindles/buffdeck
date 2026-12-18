@@ -359,6 +359,7 @@ impl AppView {
             ))
             .into_any_element();
 
+        let compact = f32::from(window.viewport_size().width) < 780.0;
         let mut left = div()
             .w(relative(0.42))
             .min_w(px(240.))
@@ -368,7 +369,10 @@ impl AppView {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_2()
+            .when(compact, |el| {
+                el.w_full().max_w(px(9999.)).h(relative(0.42))
+            });
         left = left.child(self.input_box(
             "promptsearch",
             "Search saved queues and recovered prompts…",
@@ -647,7 +651,10 @@ impl AppView {
                 linear_color_stop(hsa(p.card, 1.0), 1.),
             ))
             .border_1()
-            .border_color(hxa(p.amber, 0.22));
+            .border_color(hxa(p.amber, 0.22))
+            .when(compact, |el| {
+                el.w_full().h(relative(0.55)).flex_none()
+            });
 
         let selected_tab = selected_key
             .as_deref()
@@ -1294,6 +1301,7 @@ impl AppView {
 
         let body = div()
             .flex()
+            .when(compact, |el| el.flex_col())
             .flex_1()
             .min_h_0()
             .w_full()

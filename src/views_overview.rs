@@ -541,7 +541,7 @@ impl AppView {
                             .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
-                            .child("Buffy is resting. Turn on NIGHT MODE (or BRAIN in the top bar) and it will run this queue for you, even while you sleep."),
+                            .child("Buffy is resting. Turn on NIGHT MODE here, or the BRAIN chip in DECK, and it will run this queue for you, even while you sleep."),
                     ),
             );
         }

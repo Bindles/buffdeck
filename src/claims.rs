@@ -73,12 +73,8 @@ pub fn clean_path(raw: &str) -> String {
         .chars()
         .take(MAX_CLAIM_CHARS.saturating_mul(2))
         .collect();
-    loop {
-        if let Some(rest) = s.strip_prefix("./") {
-            s = rest.to_string();
-        } else {
-            break;
-        }
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
     }
     while s.contains("//") {
         s = s.replace("//", "/");

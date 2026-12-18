@@ -165,6 +165,7 @@ impl AppView {
             }
         }
 
+        let compact = f32::from(window.viewport_size().width) < 780.0;
         let mut left = div()
             .w(relative(0.42))
             .min_w(px(260.))
@@ -173,7 +174,10 @@ impl AppView {
             .h_full()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_2()
+            .when(compact, |el| {
+                el.w_full().max_w(px(9999.)).h(relative(0.42))
+            });
 
         // Search + filter row.
         left = left.child(
@@ -794,12 +798,21 @@ impl AppView {
                     } else {
                         div()
                             .flex()
+                            .when(compact, |el| el.flex_col())
                             .gap_3()
                             .flex_1()
                             .min_h_0()
                             .w_full()
                             .child(left)
-                            .child(detail)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .when(compact, |el| el.w_full())
+                                    .child(detail),
+                            )
                             .into_any_element()
                     }),
             )

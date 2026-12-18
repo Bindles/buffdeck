@@ -814,8 +814,10 @@ impl AppView {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(px(11.5))
                         .text_color(hx(p.text_soft))
+                        .whitespace_normal()
                         .child("Fleet sharing is off. Other PCs cannot see this PC until you share its fleet address on the LAN."),
                 )
                 .child(

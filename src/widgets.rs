@@ -277,11 +277,14 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
         .justify_center()
         .gap_3()
         .p(px(24.))
+        .w_full()
+        .min_w_0()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_none()
                 .size(px(40.))
                 .rounded(px(999.))
                 .border_1()
@@ -305,9 +308,13 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
         )
         .child(
             div()
+                .w_full()
+                .max_w(px(340.))
+                .min_w_0()
                 .text_size(px(12.))
                 .text_color(hx(p.text_soft))
                 .text_center()
+                .whitespace_normal()
                 .child(sub.to_string()),
         )
 }
