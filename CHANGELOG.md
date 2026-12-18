@@ -9,6 +9,71 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- Code workspace: a tenth screen, **CODE** (`Ctrl+0`, rail item after DECK),
+  follows the project folder and shows a sorted file tree with a read-only
+  preview (line numbers, 200 KB cap, binary notice, path-safe reads), git branch
+  and working-tree status with a colored per-file diff viewer (including
+  untracked files), a background command runner (60 s timeout, 64 KB output
+  cap, exit status and duration, nothing logged), and parallel git worktrees
+  (`<buffdeck_home>/worktrees/<repo>-<name>` on branch `buffdeck/<name>`, with
+  non-forced removal that refuses dirty, main, or current worktrees; removal
+  keeps the branch). Git status uses NUL-separated paths so spaces, non-ASCII
+  names, renames, untracked folders, and repository subfolders work; diffs
+  compare against `HEAD` so staged and unstaged edits show together; status is
+  capped at 400 rows. The command runner stops leftover background children
+  after the shell exits so it cannot stay stuck on RUNNING. The viewer never
+  stages, commits, resets, or restores files; commands run as the user and are
+  not a sandbox. New local helper commands work with or without a
+  running app: `buffdeck-msg code status|files|diff <file> [folder]` and
+  `buffdeck-msg worktree list|new <name>|rm <path> [folder]`. New
+  `docs/DESKTOP-PARITY.md` is a kanban roadmap with DONE cards DP1–DP5 and NEXT
+  cards DP6–DP12 (browser preview, per-turn undo, Plan mode, incognito chats,
+  MCP server manager, shell tabs, packaging); the README, `ROADMAP-1.0.md`, and
+  the `ui` suite (ten screens) are updated. New `scripts/e2e.sh code` suite
+  checks code status/files/diff, worktree create and remove, the CODE screen
+  at 1280x720 and 420x800, real clicks on the CHANGES/RUN/WORKTREES tabs and a
+  changed-file diff, and a UI RUN command that writes and prints a marker file
+  in the project folder.
+- Autonomous Mode: one runtime switch for the hands-free pipeline. The first
+  card in VISUAL OVERVIEW has **START AUTONOMOUS** / **STOP AUTONOMOUS** and
+  **RUN NOW**; START auto-picks a signed-in brain account when needed, turns on
+  the brain, away mode, and AUTO-DISPATCH, and turns on a2a AUTO-IMPORT when an
+  a2a hub exists. STOP ends away/night automatic work. RUN NOW runs a build
+  step, imports a2a when auto-import is on, wakes the brain tick when away
+  mode is on, and dispatches one task. The same card holds a kanban **TASK
+  BOARD** with WAITING / RUNNING / NEEDS YOU / DONE columns (title, project,
+  build/stage, worker, tries, verify state, checks, and A2A pill; needs-you
+  cards add the check or result line and **RETRY** to reopen with fresh tries
+  through the control gate, or **BUILD NOT ACTIVE** when the build cannot take
+  work), plus blockers, next step, and run count. START replaces a locked or
+  off brain slot with another eligible signed-in account and saves no new auto
+  setting if it cannot start.
+  The brain dialog adds an **AUTONOMY** button, the top-bar brain chip shows
+  **AUTO** while active, and the mode is runtime only (off after restart).
+  New `POST /ctl/autonomy` returns the status snapshot and queues on/off/run;
+  `buffdeck-msg autonomy [status|on|off|run]` (aliases `autonomous`, `auto`)
+  exposes it from a shell. New `docs/AUTONOMY-ROADMAP.md` is a kanban card
+  board for delivered cards AM1–AM4 and next cards AM5–AM10; the autonomy,
+  build loop, and README guides are updated. New `scripts/e2e.sh autonomy-mode`
+  suite covers status/on/auto-import/dispatch/run/off, START/STOP card clicks,
+  a locked-brain fallback without a hub, and a 1280x720 VISUAL OVERVIEW
+  screenshot.
+- Build Loop v2: evidence, reports, and a2a builds. Every verify run is kept
+  in `task.checks` (last 8); closing a build writes a redacted Markdown report
+  to `<buffdeck_home>/builds/<id>.md`, and `buffdeck-msg build report <id>`
+  (with `/ctl/build-report`) prints it. An open a2a ask/task can become a
+  linked build with `buffdeck-msg build from-a2a <message-id> --folder <path>
+  [--verify <cmd>]` (`/ctl/a2a-build`, `source = a2a:<id>`); closing it replies
+  in the thread, adding a `done` receipt for done builds (failed or cancelled
+  reply only and leave the thread open). AGENTS shows a **BUILD** pill and
+  adds an **AUTO-IMPORT** toggle (`settings.a2a_auto_import`, default off) that
+  imports open asks/tasks in the background while away/night mode runs with
+  **AUTO-DISPATCH** and the brain; `buffdeck-msg a2a import|publish` exposes
+  import and retry from a shell (`/ctl/a2a-publish` accepts a task or build
+  id). VISUAL OVERVIEW adds a **TASKS** expander with per-task stage, status,
+  tries, verify state, latest check output, and check count, an **A2A** pill
+  on linked builds, and failed-try/check-count pills in the WORK QUEUE.
+  `scripts/e2e.sh build` now checks reports, a2a import, and linked builds.
 - Build Loop (software that builds itself): `buffdeck-msg build create <title>
   --goal <text> --folder <path> [--verify <cmd>]` creates a build in
   `builds.json` with a `plan` task; the planner adds ordered build tasks with
@@ -21,19 +86,25 @@ release tags use semantic versioning (`vX.Y.Z`).
   `failed`). A capped `review` task (or `Recover` when tasks failed) can fix
   gaps or add follow-up tasks (`--rounds`, default 2, max 5; `--no-review`).
   Completed builds write a `status` memory note and a `builds` bus line.
-  VISUAL OVERVIEW has a **BUILD LOOP** card with progress, **STEP**,
-  **PAUSE**/**RESUME**, two-click **CANCEL**, and **NEW BUILD** (title +
-  folder). The AGENTS screen has **IMPORT TO TASKS** for open a2a asks/tasks
-  (deduped by `source = a2a:<id>`, marked **IN TASKS** in the thread) and task
-  results reply in the a2a thread with a `done` receipt (failed tasks send the
-  failure reply and stay open). New control endpoints: `/ctl/build-create`,
-  `/ctl/build-list`, `/ctl/build-status`, `/ctl/build-set`, `/ctl/build-step`,
-  `/ctl/a2a-import`, `/ctl/a2a-publish`; extended `/ctl/task-add` fields
-  (`build_id`, `stage`, `folder`, `verify`, `after`, `source`). Brain prompts
-  and away ticks include active builds and run one build step per tick while
-  away/night mode and **AUTO-DISPATCH** are on. New `scripts/e2e.sh build`
-  suite covers the pass and failed-verify paths plus 1280x720 and 420x800
-  VISUAL OVERVIEW screenshots. See `docs/BUILD-LOOP.md`.
+  VISUAL OVERVIEW puts the **BUILD LOOP** card first, with progress, **STEP**,
+  **PAUSE**/**RESUME**, two-click **CANCEL**, and title + folder inputs with
+  **START BUILD**. The AGENTS screen has **IMPORT TO TASKS** for open a2a
+  asks/tasks (deduped by `source = a2a:<id>`, marked **IN TASKS** in the
+  thread) and task results reply in the a2a thread with a `done` receipt
+  (failed tasks send the failure reply and stay open). Finished a2a tasks show
+  **PUBLISH** in VISUAL OVERVIEW for a manual retry. New control endpoints:
+  `/ctl/build-create`, `/ctl/build-list`, `/ctl/build-status`, `/ctl/build-set`,
+  `/ctl/build-step`, `/ctl/a2a-import`, `/ctl/a2a-publish`; extended
+  `/ctl/task-add` fields (`build_id`, `stage`, `folder`, `verify`, `after`,
+  `source`). Brain prompts and away ticks include active builds; every app tick
+  runs a throttled build step to verify closed tasks and advance reviews, and
+  away/night mode with **AUTO-DISPATCH** on also sends ready tasks. Build
+  tasks must stay inside the build folder; paused and finished build tasks are
+  not dispatched or claimed; verify rejects push/reset/commit, deploy, publish,
+  sudo, and destructive delete patterns, runs in its own process group, and
+  kills the group on timeout. New `scripts/e2e.sh build` suite covers the pass
+  and failed-verify paths plus 1280x720 and 420x800 VISUAL OVERVIEW
+  screenshots. See `docs/BUILD-LOOP.md`.
 - Freebuff Desktop activity in DECK: a blue **DESKTOP** card shows the desktop
   status (`N WORKING` / `IDLE`), signed-in email, thread counts, and recent
   desktop thread events (up to 3 rows, 2 on narrow windows) with a **DESKTOP**

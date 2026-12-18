@@ -33,8 +33,11 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 48] = [
+pub const INPUT_IDS: [&str; 51] = [
     "cwd",
+    "codepath",
+    "codecmd",
+    "codewt",
     "search",
     "peer",
     "nudge",
@@ -87,6 +90,7 @@ pub const INPUT_IDS: [&str; 48] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Nav {
     Deck,
+    Code,
     Fleet,
     A2a,
     Stats,
@@ -99,7 +103,14 @@ pub enum Nav {
 
 impl Nav {
     /// Main rail items. The other screens live under MORE so the rail stays simple.
-    pub const PRIMARY: [Nav; 5] = [Nav::Deck, Nav::Fleet, Nav::A2a, Nav::History, Nav::Settings];
+    pub const PRIMARY: [Nav; 6] = [
+        Nav::Deck,
+        Nav::Code,
+        Nav::Fleet,
+        Nav::A2a,
+        Nav::History,
+        Nav::Settings,
+    ];
     /// Extra screens collapsed behind MORE.
     pub const MORE: [Nav; 4] = [Nav::Stats, Nav::Messages, Nav::Prompts, Nav::Visual];
     pub fn is_primary(self) -> bool {
@@ -108,6 +119,7 @@ impl Nav {
     pub fn label(self) -> &'static str {
         match self {
             Nav::Deck => "DECK",
+            Nav::Code => "CODE",
             Nav::Fleet => "FLEET",
             Nav::A2a => "AGENTS",
             Nav::Stats => "STATS",
@@ -121,6 +133,7 @@ impl Nav {
     pub fn icon(self) -> IconName {
         match self {
             Nav::Deck => IconName::Terminal,
+            Nav::Code => IconName::FileText,
             Nav::Fleet => IconName::Monitor,
             Nav::A2a => IconName::Network,
             Nav::Stats => IconName::ChartPie,
@@ -134,6 +147,7 @@ impl Nav {
     pub fn idx(self) -> usize {
         match self {
             Nav::Deck => 0,
+            Nav::Code => 9,
             Nav::Fleet => 1,
             Nav::A2a => 8,
             Nav::Stats => 2,
@@ -148,6 +162,7 @@ impl Nav {
     pub fn key(self) -> &'static str {
         match self {
             Nav::Deck => "deck",
+            Nav::Code => "code",
             Nav::Fleet => "fleet",
             Nav::A2a => "a2a",
             Nav::Stats => "stats",
@@ -161,6 +176,7 @@ impl Nav {
     pub fn from_key(key: &str) -> Option<Nav> {
         match key {
             "deck" => Some(Nav::Deck),
+            "code" | "workspace" => Some(Nav::Code),
             "fleet" => Some(Nav::Fleet),
             "a2a" | "agents" => Some(Nav::A2a),
             "stats" => Some(Nav::Stats),
@@ -424,6 +440,8 @@ pub struct AppView {
     pub prompts_ui: crate::views_prompts::PromptsUi,
     /// VISUAL OVERVIEW state (overview or graphical chat, selected tab).
     pub visual_ui: crate::views_overview::VisualUi,
+    /// CODE workspace state (files, git, command runner, worktrees).
+    pub code_ui: crate::views_code::CodeUi,
     /// Prompts removed from a queue without being sent, newest first.
     /// Saved in prompt_queue_recovery.json so a lost queue can be restored.
     pub queue_recovery: Vec<crate::queue::RemovedPrompt>,
@@ -439,6 +457,15 @@ pub struct AppView {
     pub night_restarts: u32,
     /// Earliest time for the next automatic task dispatch (away/night).
     pub auto_dispatch_next_ms: i64,
+    /// AUTONOMOUS MODE: runtime switch for brain + away + auto-dispatch +
+    /// a2a import. Off at every app start.
+    pub autonomy_on: bool,
+    /// When AUTONOMOUS MODE was turned on (ms, 0 when off).
+    pub autonomy_started_ms: i64,
+    /// Last autonomy action or note for the card and CLI status.
+    pub autonomy_last_action: String,
+    /// Manual RUN NOW triggers in this session.
+    pub autonomy_runs: u32,
     /// Last time the night schedule tried to start or stop night mode.
     pub night_sched_try_ms: i64,
     pub(crate) night_inhibit: Option<std::process::Child>,
@@ -834,7 +861,7 @@ impl AppView {
         let mut inputs: HashMap<&'static str, InputState> = HashMap::new();
         for id in INPUT_IDS {
             let text = match id {
-                "cwd" => {
+                "cwd" | "codepath" => {
                     if !settings.last_cwd.trim().is_empty() {
                         settings.last_cwd.clone()
                     } else {
@@ -909,6 +936,7 @@ impl AppView {
             queue_ui: Default::default(),
             prompts_ui: Default::default(),
             visual_ui: Default::default(),
+            code_ui: Default::default(),
             queue_recovery,
             next_recovery_batch,
             last_queue_status_ms: 0,
@@ -917,6 +945,10 @@ impl AppView {
             night_wake_at: 0,
             night_restarts: 0,
             auto_dispatch_next_ms: 0,
+            autonomy_on: false,
+            autonomy_started_ms: 0,
+            autonomy_last_action: String::new(),
+            autonomy_runs: 0,
             night_sched_try_ms: 0,
             night_inhibit: None,
             nav_more_open: false,
@@ -1101,6 +1133,7 @@ impl AppView {
             }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_NAV") {
                 app.nav = match v.as_str() {
+                    "code" | "workspace" => Nav::Code,
                     "fleet" => Nav::Fleet,
                     "a2a" | "agents" => Nav::A2a,
                     "stats" => Nav::Stats,
@@ -1963,6 +1996,7 @@ impl AppView {
                     self.settings.brain_enabled = false;
                     self.brain_away = false;
                     self.brain_sleeping = false;
+                    self.autonomy_mark_off("Brain account signed out");
                 }
                 self.settings.enabled_accounts[account] = true;
                 self.save_settings();
@@ -2019,6 +2053,7 @@ impl AppView {
                 self.settings.brain_enabled = false;
                 self.brain_away = false;
                 self.brain_sleeping = false;
+                self.autonomy_mark_off("Brain account signed out");
             }
             self.save_settings();
             bd_log!(info, "accounts", "turned off {}", name);
@@ -2510,12 +2545,21 @@ impl AppView {
         cx.notify();
     }
 
-    /// Reopen a task from the VISUAL OVERVIEW task list.
+    /// Reopen a task from the VISUAL OVERVIEW task list or task board. Goes
+    /// through the control handler so the build-state gate and bus mirror
+    /// stay the same as the CLI and HTTP paths.
     pub fn task_reopen_ui(&mut self, id: &str, cx: &mut Context<Self>) {
-        match crate::autopilot::reopen(id, now_ms()) {
-            Ok(_) => self.toast("Task reopened.", pal().cyan),
-            Err(e) => self.toast(format!("Could not reopen task: {}", e), pal().rose),
+        let out = self.control.handle_task_reopen(id);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            self.toast("Task reopened.", pal().cyan);
+        } else {
+            let e = out
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("reopen failed");
+            self.toast(format!("Could not reopen task: {}", e), pal().rose);
         }
+        self.publish_brain_status();
         cx.notify();
     }
 
@@ -3543,6 +3587,7 @@ impl AppView {
             self.brain_pending
                 .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
             self.brain_last_note = "Away mode off: the brain chat closed".into();
+            self.autonomy_mark_off("Brain chat closed");
             bd_log!(info, "brain", "away mode off: the brain chat closed");
         }
         self.publish_brain_status();
@@ -6331,6 +6376,7 @@ impl AppView {
             );
             self.nav = match screen {
                 ActionScreen::Deck => Nav::Deck,
+                ActionScreen::Code => Nav::Code,
                 ActionScreen::Fleet => Nav::Fleet,
                 ActionScreen::A2a => Nav::A2a,
                 ActionScreen::Stats => Nav::Stats,
@@ -6532,6 +6578,9 @@ impl AppView {
         }
         let now = now_ms();
         let mut dirty = false;
+        if self.code_poll() {
+            dirty = true;
+        }
 
         // Named teams can change from the helper CLI at any time; keep the copy in
         // step so pickers and saves never drop a team.
@@ -6640,6 +6689,8 @@ impl AppView {
 
         // Brain commands from `buffdeck-msg brain ...`.
         self.handle_brain_commands(cx);
+        // Autonomous mode commands from `buffdeck-msg autonomy ...`.
+        self.handle_autonomy_commands(cx);
         // Prompt queue commands from `buffdeck-msg queue ...`.
         let active_tab = self.active_tab_idx();
         self.queue_editor_sync_tab(active_tab);
@@ -8189,8 +8240,20 @@ impl AppView {
                 .and_then(|x| x.as_u64())
                 .unwrap_or(0);
             let mail = bs.get("mail_unread").and_then(|x| x.as_u64()).unwrap_or(0);
-            let (chip_color, off, state_word) = if self.night_on {
+            let (chip_color, off, state_word) = if self.autonomy_on {
+                (
+                    if working || alive { p.lime } else { p.amber },
+                    false,
+                    "AUTO",
+                )
+            } else if self.night_on {
                 (p.amber, false, "NIGHT")
+            } else if self.autonomy_active() {
+                (
+                    if working || alive { p.lime } else { p.amber },
+                    false,
+                    "AUTO",
+                )
             } else if away {
                 (p.amber, false, if sleeping { "IDLE" } else { "AWAY" })
             } else if working {
@@ -8702,6 +8765,7 @@ impl Render for AppView {
 
         let content = match self.nav {
             Nav::Deck => self.render_deck(window, cx).into_any_element(),
+            Nav::Code => self.render_code(window, cx).into_any_element(),
             Nav::Fleet => self.render_fleet(window, cx).into_any_element(),
             Nav::A2a => self.render_a2a(window, cx).into_any_element(),
             Nav::Stats => self.render_stats(window, cx).into_any_element(),

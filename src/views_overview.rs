@@ -34,6 +34,8 @@ pub struct VisualUi {
     pub chat_seen_working: bool,
     /// Build id waiting for a second click on CANCEL.
     pub build_cancel_armed: Option<String>,
+    /// Build id whose task details are expanded in the BUILD LOOP card.
+    pub build_detail_id: Option<String>,
 }
 
 impl Default for VisualUi {
@@ -45,6 +47,7 @@ impl Default for VisualUi {
             chat_seen_len: usize::MAX,
             chat_seen_working: false,
             build_cancel_armed: None,
+            build_detail_id: None,
         }
     }
 }
@@ -298,11 +301,13 @@ impl AppView {
                 ),
                 p.amber,
             ));
-        col = col.child(kpis);
-
+        // AUTONOMOUS MODE: one switch for the hands-free pipeline and task
+        // board. It goes first so the mode and board are visible in 420 px
+        // wide windows too.
+        col = col.child(self.render_autonomy_card(cx));
         // BUILD LOOP: goals that plan, build, verify and review themselves.
-        // It comes before AUTOPILOT so the card is visible without scrolling.
         col = col.child(self.render_visual_build_card(window, cx));
+        col = col.child(kpis);
 
         // AUTOPILOT: what Buffy is working on and what it remembers.
         let tasks = crate::autopilot::list(None, None);
@@ -466,6 +471,43 @@ impl AppView {
                             let (label, color) = verify_pill.unwrap_or(("VERIFY", p.muted));
                             el.child(pill(label, color, 0.12, color))
                         })
+                        .when(t.check_state == "failed", |el| {
+                            el.child(pill(
+                                format!("TRY {}/{}", t.tries, crate::autopilot::MAX_TASK_TRIES),
+                                p.rose,
+                                0.1,
+                                p.rose,
+                            ))
+                        })
+                        .when(!t.checks.is_empty(), |el| {
+                            el.child(pill(
+                                format!("{} CHECKS", t.checks.len()),
+                                p.cyan,
+                                0.1,
+                                p.cyan,
+                            ))
+                        })
+                        .when(t.source.starts_with("a2a:"), |el| {
+                            el.child(pill("A2A", p.cyan, 0.12, p.cyan))
+                        })
+                        .when(
+                            t.source.starts_with("a2a:")
+                                && matches!(t.status.as_str(), "done" | "failed"),
+                            |el| {
+                                let id = t.id.clone();
+                                el.child(
+                                    button_base(
+                                        format!("task-a2a-publish-{}", t.id),
+                                        "PUBLISH",
+                                        p.cyan,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| this.task_publish_a2a_ui(&id, cx),
+                                    )),
+                                )
+                            },
+                        )
                         .child(pill(task_status_word(&t.status), tcolor, 0.12, tcolor))
                         .when(t.status == "pending" || t.status == "claimed", |el| {
                             let id = t.id.clone();
@@ -885,6 +927,25 @@ impl AppView {
         col.into_any_element()
     }
 
+    /// Re-publish one finished a2a task to its thread.
+    fn task_publish_a2a_ui(&mut self, id: &str, cx: &mut Context<Self>) {
+        let out = self.control.handle_a2a_publish(id);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let note = out
+                .get("result")
+                .and_then(|v| v.as_str())
+                .unwrap_or("published");
+            self.toast(format!("A2A: {}", note), pal().cyan);
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("publish failed");
+            self.toast(format!("A2A publish failed: {}", err), pal().rose);
+        }
+        cx.notify();
+    }
+
     /// Start one build-loop step on a background thread (verify or state tick).
     fn build_step_from_ui(&mut self, cx: &mut Context<Self>) {
         if self.control.build_step_in_background() {
@@ -1038,6 +1099,7 @@ impl AppView {
     /// and the controls to start, step, pause, resume, or cancel a build.
     fn render_visual_build_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let all_tasks = crate::autopilot::list(None, None);
         let mut views = crate::build::list_views(None);
         let active_n = views.iter().filter(|v| v.build.status == "active").count();
         let paused_n = views.iter().filter(|v| v.build.status == "paused").count();
@@ -1194,6 +1256,32 @@ impl AppView {
                                     0.1,
                                     p.amber,
                                 ))
+                            })
+                            .when(!b.source.trim().is_empty(), |el| {
+                                el.child(pill("A2A", p.cyan, 0.12, p.cyan))
+                            })
+                            .child({
+                                let id = b.id.clone();
+                                let open = self.visual_ui.build_detail_id.as_deref()
+                                    == Some(b.id.as_str());
+                                button_base(
+                                    format!("build-details-{}", b.id),
+                                    if open { "HIDE" } else { "TASKS" },
+                                    p.cyan,
+                                    open,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if this.visual_ui.build_detail_id.as_deref()
+                                            == Some(id.as_str())
+                                        {
+                                            this.visual_ui.build_detail_id = None;
+                                        } else {
+                                            this.visual_ui.build_detail_id = Some(id.clone());
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
                             }),
                     )
                     .child(
@@ -1289,6 +1377,117 @@ impl AppView {
                         })),
                     );
                     row = row.child(acts);
+                }
+                if self.visual_ui.build_detail_id.as_deref() == Some(b.id.as_str()) {
+                    let mut build_tasks: Vec<&crate::autopilot::Task> =
+                        all_tasks.iter().filter(|t| t.build_id == b.id).collect();
+                    build_tasks
+                        .sort_by(|a, c| a.created_at.cmp(&c.created_at).then(a.id.cmp(&c.id)));
+                    build_tasks.truncate(8);
+                    let mut panel = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .pt(px(4.))
+                        .child(section_label("TASKS", p.muted));
+                    if build_tasks.is_empty() {
+                        panel = panel.child(hint_line("No tasks yet."));
+                    } else {
+                        for t in &build_tasks {
+                            let tc = task_status_color(&t.status, &p);
+                            let vp: Option<(&'static str, u32)> = match t.check_state.as_str() {
+                                "pending" => Some(("VERIFY PENDING", p.amber)),
+                                "passed" => Some(("VERIFY PASSED", p.lime)),
+                                "failed" => Some(("VERIFY FAILED", p.rose)),
+                                _ => None,
+                            };
+                            let stage_label = if t.stage.trim().is_empty() {
+                                "BUILD".to_string()
+                            } else {
+                                t.stage.trim().to_ascii_uppercase()
+                            };
+                            let mut tline = div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .w_full()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(8.))
+                                .bg(hxa(p.bg_deep, 0.5))
+                                .border_1()
+                                .border_color(hxa(tc, 0.18))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .child(pill(task_status_word(&t.status), tc, 0.12, tc))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(110.))
+                                                .font_family(FONT_MONO)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(10.))
+                                                .text_color(hx(p.text))
+                                                .truncate()
+                                                .child(one_line(&t.title, 70)),
+                                        )
+                                        .child(pill(stage_label, p.violet, 0.1, p.violet))
+                                        .child(pill(
+                                            format!("TRY {}", t.tries),
+                                            p.muted,
+                                            0.08,
+                                            p.muted,
+                                        ))
+                                        .when(vp.is_some(), |el| {
+                                            let (label, color) = vp.unwrap_or(("VERIFY", p.muted));
+                                            el.child(pill(label, color, 0.12, color))
+                                        })
+                                        .when(!t.checks.is_empty(), |el| {
+                                            el.child(pill(
+                                                format!("{} CHECKS", t.checks.len()),
+                                                p.cyan,
+                                                0.1,
+                                                p.cyan,
+                                            ))
+                                        })
+                                        .when(t.source.starts_with("a2a:"), |el| {
+                                            el.child(pill("A2A", p.cyan, 0.12, p.cyan))
+                                        }),
+                                );
+                            if !t.check.trim().is_empty() {
+                                tline = tline.child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.text_soft))
+                                        .whitespace_normal()
+                                        .child(format!("CHECK: {}", one_line(&t.check, 110))),
+                                );
+                            }
+                            if !t.result.trim().is_empty() {
+                                tline = tline.child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.text_soft))
+                                        .whitespace_normal()
+                                        .child(format!("RESULT: {}", one_line(&t.result, 110))),
+                                );
+                            }
+                            panel = panel.child(tline);
+                        }
+                    }
+                    panel = panel.child(hint_line(&format!(
+                        "Report saves on close: builds/{}.md",
+                        b.id
+                    )));
+                    row = row.child(panel);
                 }
                 rows = rows.child(row);
             }

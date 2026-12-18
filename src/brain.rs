@@ -64,6 +64,8 @@ pub struct BrainContext {
     pub builds_active: usize,
     /// Title and phase of the first active build.
     pub builds_next: Option<String>,
+    /// Open a2a asks/tasks addressed directly to this agent.
+    pub a2a_open: usize,
     /// Unread mail for the brain account.
     pub mail_unread: usize,
     /// Prompts waiting in the prompt queues across tabs.
@@ -139,16 +141,27 @@ You coordinate the user's projects and BuffDeck chat tabs.
   shared task list. Claim the next task with `task next`, close it with
   `task done`, and record the outcome in memory.
 - Build loop: `buffdeck-msg build list`, `build status <id>`,
-  `build create <title> --goal \"...\" --folder <path> [--verify \"cmd\"]
-  [--rounds N]`, `build step [<id>]`, and `build pause|resume|cancel <id>`. A
-  build starts with a plan task; add concrete tasks with
-  `buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project P
-  --build <id> --stage build --folder \"<dir>\" --verify \"<cmd>\" --after
-  <task-id>` (comma-separated ids for several dependencies). BuffDeck
+  `build report <id>`, `build create <title> --goal \"...\" --folder <path>
+  [--verify \"cmd\"] [--rounds N]`, `build from-a2a <message-id> --folder
+  <path> [--verify \"cmd\"]`, `build step [<id>]`, and `build
+  pause|resume|cancel <id>`. A build starts with a plan task; add concrete
+  tasks with `buffdeck-msg task add \"<title>\" --detail \"<what to do>\"
+  --project P --build <id> --stage build --folder \"<dir>\" --verify \"<cmd>\"
+  --after <task-id>` (comma-separated ids for several dependencies). BuffDeck
   auto-dispatches ready tasks, runs each verify command in the task folder,
   reopens a failed check with the error, and adds a review task when all work
-  closes. Never put secrets in a verify command. Never run git push/reset or
-  deploy from a build or task.
+  closes. Reports save to the BuffDeck home `builds/<id>.md` and include task
+  results and verify check history. Never put secrets in a verify command.
+  BuffDeck blocks push/reset/commit, deploy, publish, sudo, and destructive
+  delete patterns; only add verify commands you trust (verify is not a sandbox).
+- A2A work: `buffdeck-msg a2a import` turns open asks/tasks addressed to this
+  agent into autopilot tasks (deduped; `a2a publish <task-or-build-id>` retries
+  a reply). `buffdeck-msg build from-a2a <message-id> --folder <path> [--verify
+  \"cmd\"]` turns one open ask/task into a linked build; its result replies in
+  the thread when the build finishes. With AUTO-IMPORT on (AGENTS toggle),
+  away/night mode with AUTO-DISPATCH and the brain on imports open asks/tasks
+  automatically; replies go out when tasks and builds finish. Never send
+  secrets.
 - `buffdeck-msg memory add <kind> <text> [--project P]` / `memory read` /
   `memory search <words>` — shared notes, decisions, status and handoffs.
   Never store secrets in the task list or memory.
@@ -294,6 +307,7 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
     if let Some(b) = &ctx.builds_next {
         work.push_str(&format!(" (next build: \"{}\")", collapse(&clip(b, 36))));
     }
+    work.push_str(&format!("; a2a {} open", ctx.a2a_open));
     work.push_str(&format!(
         "; mail {} unread; queue {}; idle accounts {}",
         ctx.mail_unread,
@@ -343,11 +357,20 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
             } else {
                 "Check buffdeck-msg task next for a queued task first;"
             };
+            let a2a_hint = if ctx.a2a_open > 0 {
+                format!(
+                    " {} a2a open: run buffdeck-msg a2a import or let AUTO-IMPORT handle it;",
+                    ctx.a2a_open
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} {} otherwise do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
+                "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{}{} {} otherwise do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
                 tick.max(1),
                 state,
                 first,
+                a2a_hint,
                 if ctx.night {
                     " NIGHT MODE is on: the user is asleep. Lead the other agents: check mail, bus and the prompt queue, keep useful work going in safe steps, and keep NIGHT-TASKS.md and MORNING.md in this brain folder up to date."
                 } else {
@@ -414,7 +437,7 @@ impl AppView {
         self.settings.brain_enabled && tab == brain_tab_for(self.brain_account_index())
     }
 
-    fn brain_profile_name(&self, account: usize) -> String {
+    pub(crate) fn brain_profile_name(&self, account: usize) -> String {
         self.profiles
             .get(account)
             .map(|p| p.name.clone())
@@ -491,6 +514,7 @@ impl AppView {
             }
         }
         let tasks = crate::autopilot::list(None, None);
+        let a2a_open = crate::a2a::open_direct_count_cached(crate::util::now_ms());
         let active_builds = crate::build::list(Some("active"));
         let builds_active = active_builds.len();
         let builds_next = active_builds.first().map(|b| {
@@ -532,6 +556,7 @@ impl AppView {
             next_task,
             builds_active,
             builds_next,
+            a2a_open,
             mail_unread,
             queue_waiting,
             idle_accounts,
@@ -587,6 +612,7 @@ impl AppView {
 
     pub(crate) fn publish_brain_status(&self) {
         self.control.set_brain_status(self.brain_status_json());
+        self.publish_autonomy_status();
     }
 
     pub fn open_brain_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,6 +781,7 @@ impl AppView {
         self.brain_failover_count = 0;
         self.brain_next_tick_ms = 0;
         self.brain_last_note = "Brain off".into();
+        self.autonomy_mark_off("Brain turned off");
         if was {
             bd_log!(info, "brain", "disabled");
         }
@@ -898,6 +925,7 @@ impl AppView {
             self.brain_pending
                 .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
             self.brain_last_note = "Away mode off".into();
+            self.autonomy_mark_off("Away mode off");
             if self.settings.brain_enabled {
                 bd_log!(info, "brain", "away mode off");
             }
@@ -909,7 +937,7 @@ impl AppView {
 
     /// Signed-in accounts with no working chat, as `aN` labels. The enabled
     /// brain account is not a worker and is skipped.
-    fn idle_account_labels(&self) -> Vec<String> {
+    pub(crate) fn idle_account_labels(&self) -> Vec<String> {
         let brain = self.brain_account_index();
         let mut out = Vec::new();
         for a in 0..MAX_PROFILES {
@@ -992,9 +1020,13 @@ impl AppView {
         if !active {
             return false;
         }
+        if self.settings.a2a_auto_import {
+            let _ = self.control.a2a_import_in_background();
+        }
         let all_tasks = crate::autopilot::list(None, None);
-        let paused_builds: Vec<String> = crate::build::list(Some("paused"))
+        let blocked_builds: Vec<String> = crate::build::list(None)
             .into_iter()
+            .filter(|b| b.status != "active")
             .map(|b| b.id)
             .collect();
         let pending = all_tasks
@@ -1002,7 +1034,7 @@ impl AppView {
             .filter(|t| {
                 t.tries < crate::autopilot::MAX_TASK_TRIES
                     && crate::autopilot::is_ready(t, &all_tasks)
-                    && (t.build_id.is_empty() || !paused_builds.contains(&t.build_id))
+                    && (t.build_id.is_empty() || !blocked_builds.contains(&t.build_id))
             })
             .count();
         let idle = self.idle_account_labels().len();
@@ -1567,6 +1599,10 @@ impl AppView {
                 self.brain_pending.clear();
                 changed = true;
             }
+            if self.autonomy_on {
+                self.autonomy_mark_off("Brain turned off");
+                changed = true;
+            }
             return self.finish_brain_tick(now, changed, cx);
         }
         let account = self.brain_account_index();
@@ -1947,6 +1983,7 @@ mod tests {
             next_task: None,
             builds_active: 0,
             builds_next: None,
+            a2a_open: 0,
             mail_unread: 0,
             queue_waiting: 0,
             idle_accounts: vec!["a2".into()],
@@ -2108,19 +2145,27 @@ mod tests {
         let book = playbook();
         assert!(book.contains("buffdeck-msg build list"));
         assert!(book.contains("build step"));
+        assert!(book.contains("build report"));
+        assert!(book.contains("from-a2a"));
+        assert!(book.contains("a2a import"));
+        assert!(book.contains("a2a publish"));
         assert!(book.contains("--verify"));
         assert!(book.contains("--build"));
-        assert!(book.contains("git push/reset"));
+        assert!(book.contains("blocks push/reset/"));
+        assert!(book.contains("not a sandbox"));
         let mut c = ctx();
         c.builds_active = 1;
         c.builds_next = Some("Self build (plan)".into());
+        c.a2a_open = 2;
         let p = build_prompt(&BrainPrompt::AwayTick, &c, 2);
         assert!(p.contains("builds 1 active"));
         assert!(p.contains("next build: \"Self build (plan)\""));
+        assert!(p.contains("a2a 2 open"));
+        assert!(p.contains("buffdeck-msg a2a import"));
         assert!(p.contains("buffdeck-msg build step"));
         assert!(
             p.len() < 1400,
-            "tick stays compact with builds: {}",
+            "tick stays compact with builds and a2a: {}",
             p.len()
         );
         // Builds come before queued tasks and mail in the away tick hint.

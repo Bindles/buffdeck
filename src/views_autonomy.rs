@@ -1,0 +1,396 @@
+//! AUTONOMOUS MODE card and kanban task board for VISUAL OVERVIEW.
+//!
+//! `AppView::render_autonomy_card` renders the one-switch mode card at the top
+//! of VISUAL OVERVIEW: status, blockers, the kanban task board, and the
+//! START/STOP and RUN NOW controls.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::*;
+
+use crate::app::AppView;
+use crate::autonomy::{BOARD_COLUMN_LIMIT, BOARD_COLUMNS, BoardColumn, blockers, board, next_step};
+use crate::theme::{Palette, hsa, hx, hxa, pal};
+use crate::util::{now_ms, one_line};
+use crate::widgets::*;
+
+fn column_color(col: BoardColumn, p: &Palette) -> u32 {
+    match col {
+        BoardColumn::Waiting => p.amber,
+        BoardColumn::Running => p.cyan,
+        BoardColumn::NeedsYou => p.rose,
+        BoardColumn::Done => p.lime,
+    }
+}
+
+fn board_card(
+    task: &crate::autopilot::Task,
+    col: BoardColumn,
+    retry_ok: bool,
+    cx: &mut Context<AppView>,
+) -> Div {
+    let p = pal();
+    let color = column_color(col, &p);
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .w_full()
+        .p(px(5.))
+        .rounded(px(8.))
+        .bg(hxa(p.bg_deep, 0.65))
+        .border_1()
+        .border_color(hxa(color, 0.2))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(10.))
+                .text_color(hx(p.text))
+                .truncate()
+                .child(one_line(&task.title, 64)),
+        );
+    let mut meta = div().flex().items_center().gap_1().flex_wrap();
+    if !task.project.trim().is_empty() {
+        meta = meta.child(pill(one_line(&task.project, 16), p.violet, 0.1, p.violet));
+    }
+    if !task.build_id.trim().is_empty() {
+        let stage = if task.stage.trim().is_empty() {
+            "build"
+        } else {
+            task.stage.trim()
+        };
+        meta = meta.child(pill(
+            format!("BUILD · {}", stage.to_uppercase()),
+            p.violet,
+            0.1,
+            p.violet,
+        ));
+    }
+    if !task.account.trim().is_empty() {
+        meta = meta.child(pill(task.account.to_uppercase(), p.cyan, 0.1, p.cyan));
+    }
+    if task.tries > 0 {
+        meta = meta.child(pill(format!("TRY {}", task.tries), p.muted, 0.08, p.muted));
+    }
+    let verify: Option<(&'static str, u32)> = match task.check_state.as_str() {
+        "failed" => Some(("VERIFY FAILED", p.rose)),
+        "passed" => Some(("VERIFY PASSED", p.lime)),
+        "pending" => Some(("VERIFY PENDING", p.amber)),
+        _ => None,
+    };
+    if let Some((label, vcolor)) = verify {
+        meta = meta.child(pill(label, vcolor, 0.12, vcolor));
+    }
+    if !task.checks.is_empty() {
+        meta = meta.child(pill(
+            format!("{} CHECKS", task.checks.len()),
+            p.cyan,
+            0.1,
+            p.cyan,
+        ));
+    }
+    if task.source.starts_with("a2a:") {
+        meta = meta.child(pill("A2A", p.cyan, 0.12, p.cyan));
+    }
+    card = card.child(meta);
+    if col == BoardColumn::NeedsYou {
+        // Needs-you cards keep the failing check or last result next to RETRY;
+        // other cards stay compact so the Build Loop stays above the fold.
+        if !task.check.trim().is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child(format!("CHECK: {}", one_line(&task.check, 90))),
+            );
+        } else if !task.result.trim().is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(format!("RESULT: {}", one_line(&task.result, 90))),
+            );
+        }
+        if retry_ok {
+            let id = task.id.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .pt(px(2.))
+                    .child(
+                        button_base(format!("board-retry-{}", task.id), "RETRY", p.lime, false)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.task_reopen_ui(&id, cx)),
+                            ),
+                    ),
+            );
+        } else {
+            card = card.child(pill("BUILD NOT ACTIVE", p.muted, 0.08, p.muted));
+        }
+    }
+    card
+}
+
+impl AppView {
+    /// AUTONOMOUS MODE card in VISUAL OVERVIEW: one switch for brain, away
+    /// ticks, auto-dispatch, build step and a2a import, plus the task board.
+    pub fn render_autonomy_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let now = now_ms();
+        let active = self.autonomy_active();
+        let accent = if active { p.lime } else { p.violet };
+        let tasks = crate::autopilot::list(None, None);
+        let builds = crate::build::list(None);
+        let cols = board(&tasks, now);
+        let brain = self.brain_account_index();
+        let idle_labels = self.idle_account_labels();
+        let idle_n = idle_labels.len();
+        let ready = self.autonomy_ready();
+        let a2a_hub = crate::a2a::resolve_hub().is_some();
+        let a2a_open = crate::a2a::open_direct_count_cached(now);
+        let lines = blockers(&tasks, &builds, idle_n, ready);
+        let next = next_step(
+            &tasks,
+            &builds,
+            self.settings.brain_enabled,
+            self.brain_away || self.night_on,
+            self.settings.auto_dispatch,
+            self.brain_sleeping,
+            idle_n,
+            a2a_open,
+        );
+
+        let run_btn = button_base("autonomy-run-now", "RUN NOW", p.cyan, false)
+            .on_click(cx.listener(|this, _, _, cx| this.autonomy_run_now(cx)));
+        let toggle_btn = button_base(
+            "autonomy-toggle",
+            if active {
+                "STOP AUTONOMOUS"
+            } else {
+                "START AUTONOMOUS"
+            },
+            if active { p.rose } else { p.lime },
+            !active,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.autonomy_toggle(cx)));
+
+        let mut head = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(icon(IconName::Sparkles, accent, 16.))
+            .child(section_label("AUTONOMOUS MODE · HANDS-FREE TEAM", p.violet));
+        if active {
+            head = head.child(pill("ON", p.lime, 0.12, p.lime));
+        } else {
+            head = head.child(pill("OFF", p.muted, 0.08, p.muted));
+        }
+        if self.night_on {
+            head = head.child(pill("NIGHT", p.amber, 0.12, p.amber));
+        }
+        head = head.child(div().flex_1()).child(run_btn).child(toggle_btn);
+
+        let a2a_word = if self.settings.a2a_auto_import {
+            if a2a_hub { "ON" } else { "ON (NO HUB)" }
+        } else {
+            "OFF"
+        };
+        let mut status = format!(
+            "BRAIN a{} · AWAY {} · AUTO-DISPATCH {} · A2A IMPORT {} · {} IDLE WORKER{}",
+            brain + 1,
+            if self.brain_away || self.night_on {
+                "ON"
+            } else {
+                "OFF"
+            },
+            if self.settings.auto_dispatch {
+                "ON"
+            } else {
+                "OFF"
+            },
+            a2a_word,
+            idle_n,
+            if idle_n == 1 { "" } else { "S" },
+        );
+        if !idle_labels.is_empty() {
+            status.push_str(&format!(" ({})", idle_labels.join(" ")));
+        }
+        if self.brain_sleeping {
+            status.push_str(" · SLEEPING");
+        }
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsa(accent, 0.14), 0.),
+                linear_color_stop(hsa(p.panel, 0.98), 1.),
+            ))
+            .border_1()
+            .border_color(hxa(accent, 0.34))
+            .child(head)
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child(status),
+            );
+        if !self.autonomy_last_action.trim().is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(accent))
+                    .whitespace_normal()
+                    .child(format!(
+                        "LAST: {}",
+                        one_line(&self.autonomy_last_action, 120)
+                    )),
+            );
+        }
+        for line in lines.iter().take(3) {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.rose))
+                    .whitespace_normal()
+                    .child(format!("NEEDS YOU: {}", line)),
+            );
+        }
+
+        // Kanban task board: WAITING / RUNNING / NEEDS YOU / DONE.
+        let mut board_el = div().flex().flex_col().gap_1().w_full().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(section_label("TASK BOARD", p.muted))
+                .child(pill(
+                    format!("{} WAITING", cols.waiting.len()),
+                    p.amber,
+                    0.1,
+                    p.amber,
+                ))
+                .child(pill(
+                    format!("{} RUNNING", cols.running.len()),
+                    p.cyan,
+                    0.1,
+                    p.cyan,
+                ))
+                .child(pill(
+                    format!("{} NEEDS YOU", cols.needs_you.len()),
+                    p.rose,
+                    0.1,
+                    p.rose,
+                ))
+                .child(pill(
+                    format!("{} DONE", cols.done.len()),
+                    p.lime,
+                    0.1,
+                    p.lime,
+                )),
+        );
+        let mut cols_el = div().flex().flex_wrap().items_start().gap_2().w_full();
+        for col in BOARD_COLUMNS {
+            let color = column_color(col, &p);
+            let items = cols.column(col);
+            let mut col_el = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w(px(132.))
+                .p(px(6.))
+                .rounded(px(10.))
+                .bg(hxa(p.bg_deep, 0.5))
+                .border_1()
+                .border_color(hxa(color, 0.24))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .w_full()
+                        .child(dot(color, col == BoardColumn::Running))
+                        .child(section_label(col.title(), color))
+                        .child(div().flex_1())
+                        .child(pill(format!("{}", items.len()), color, 0.1, color)),
+                );
+            if items.is_empty() {
+                col_el = col_el.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(col.empty_hint()),
+                );
+            } else {
+                for task in items.iter().take(BOARD_COLUMN_LIMIT) {
+                    let retry_ok = task.build_id.trim().is_empty()
+                        || builds
+                            .iter()
+                            .any(|b| b.id == task.build_id.trim() && b.status == "active");
+                    col_el = col_el.child(board_card(task, col, retry_ok, cx));
+                }
+                if items.len() > BOARD_COLUMN_LIMIT {
+                    col_el = col_el.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .child(format!("+{} more", items.len() - BOARD_COLUMN_LIMIT)),
+                    );
+                }
+            }
+            cols_el = cols_el.child(col_el);
+        }
+        board_el = board_el.child(cols_el);
+        card = card.child(board_el).child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(hxa(p.bg_deep, 0.5))
+                .border_1()
+                .border_color(hxa(accent, 0.22))
+                .child(icon(IconName::Sparkles, accent, 13.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(format!("NEXT: {}", next)),
+                ),
+        );
+        card = card.child(hint_line(
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work.",
+        ));
+        card.into_any_element()
+    }
+}

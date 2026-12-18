@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -133,6 +134,9 @@ fn print_help() {
         "  buffdeck-msg brain idle | wake             pause or resume away ticks (the brain can call idle itself)"
     );
     println!(
+        "  buffdeck-msg autonomy [status|on|off|run]   one-switch hands-free mode: brain, away ticks, AUTO-DISPATCH, build loop, a2a import; status shows the task board counts and blockers"
+    );
+    println!(
         "  buffdeck-msg queue [list] [--tab N] [--json]   show the opt-in prompt queues (1-based tabs: a1=1, a2=2 …)"
     );
     println!("  buffdeck-msg queue on|off                  turn the opt-in prompt queue on or off");
@@ -208,7 +212,19 @@ fn print_help() {
         "                                             create a build loop: plan -> build -> verify -> review; agents add tasks with task add --build/--after/--verify"
     );
     println!(
-        "  buffdeck-msg build list [--status S] | status <id> | step [<id>] | pause|resume|cancel <id>"
+        "  buffdeck-msg build from-a2a <message-id> --folder <path> [--verify <cmd>] [--rounds N] [--no-review]"
+    );
+    println!(
+        "                                             turn an open a2a ask/task into a linked build; its result replies in the thread"
+    );
+    println!(
+        "  buffdeck-msg build list [--status S] | status <id> | report <id> | step [<id>] | pause|resume|cancel <id>"
+    );
+    println!(
+        "  buffdeck-msg a2a import                   import open a2a asks/tasks into the autopilot task list"
+    );
+    println!(
+        "  buffdeck-msg a2a publish <task-or-build-id>   publish a finished task or linked build result to its a2a thread"
     );
     println!(
         "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
@@ -240,6 +256,22 @@ fn print_help() {
     println!("  buffdeck-msg team list|add <name> <targets> | rm <name>");
     println!(
         "                                             list, add or remove a team (@name = a3,a4,PC-B/a2)"
+    );
+    println!(
+        "  buffdeck-msg code status [folder]          show git branch and changed files (folder defaults to the current folder)"
+    );
+    println!(
+        "  buffdeck-msg code files [folder]           list project files and folders (local; no git needed)"
+    );
+    println!(
+        "  buffdeck-msg code diff <file> [folder]     show the working-tree diff for one file"
+    );
+    println!("  buffdeck-msg worktree list [folder]        list git worktrees for a project");
+    println!(
+        "  buffdeck-msg worktree new <name> [folder]  create a clean side worktree on branch buffdeck/<name>"
+    );
+    println!(
+        "  buffdeck-msg worktree rm <path> [folder]   remove a clean linked worktree (main and current refused)"
     );
     println!(
         "  buffdeck-msg list --thread <tid>           print the ordered timeline of one thread"
@@ -789,6 +821,208 @@ fn team_cli(args: &[String]) -> i32 {
     }
 }
 
+/// Resolve the project folder for a local code/worktree command.
+fn local_code_root(folder: Option<&String>, usage: &str) -> Result<PathBuf, String> {
+    match folder {
+        Some(f) => {
+            let t = f.trim();
+            if t.is_empty() {
+                return Err(format!("usage: {}", usage));
+            }
+            Ok(PathBuf::from(t))
+        }
+        None => std::env::current_dir().map_err(|e| format!("cannot read current folder: {}", e)),
+    }
+}
+
+fn code_files_text(entries: &[crate::code::TreeEntry]) -> String {
+    if entries.is_empty() {
+        return "(empty)".into();
+    }
+    entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{}{}",
+                e.path.trim_end_matches('/'),
+                if e.is_dir { "/" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn code_status_text(st: &crate::code::GitStatus) -> Result<String, String> {
+    if !st.is_git {
+        return Err(if st.error.trim().is_empty() {
+            "not a git repository".into()
+        } else {
+            st.error.trim().to_string()
+        });
+    }
+    let mut lines = vec![format!(
+        "branch: {}",
+        if st.branch.trim().is_empty() {
+            "(detached)"
+        } else {
+            st.branch.trim()
+        }
+    )];
+    if st.files.is_empty() {
+        lines.push("working tree clean".into());
+    } else {
+        for f in &st.files {
+            lines.push(format!("{} {}", f.code, f.path));
+        }
+        if st.truncated {
+            lines.push(format!("(showing first {} changes)", st.files.len()));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+fn worktree_text(list: &[crate::code::Worktree]) -> String {
+    if list.is_empty() {
+        return "(none)".into();
+    }
+    list.iter()
+        .map(|w| {
+            let mut line = format!("{}  {}", w.path, w.branch);
+            if w.main {
+                line.push_str("  [main]");
+            }
+            if w.current {
+                line.push_str("  [current]");
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Build the output for `buffdeck-msg code status|files|diff`. Local only.
+fn code_command(args: &[String]) -> Result<String, String> {
+    let sub = args
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "status".into());
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    match sub.as_str() {
+        "status" | "show" => {
+            if rest.len() > 1 {
+                return Err("usage: buffdeck-msg code status [folder]".into());
+            }
+            let root = local_code_root(rest.first(), "buffdeck-msg code status [folder]")?;
+            code_status_text(&crate::code::git_status(&root))
+        }
+        "files" | "ls" => {
+            if rest.len() > 1 {
+                return Err("usage: buffdeck-msg code files [folder]".into());
+            }
+            let root = local_code_root(rest.first(), "buffdeck-msg code files [folder]")?;
+            let (entries, err) = crate::code::scan_tree(&root);
+            if !err.trim().is_empty() {
+                return Err(err.trim().to_string());
+            }
+            Ok(code_files_text(&entries))
+        }
+        "diff" => {
+            if rest.is_empty() || rest.len() > 2 {
+                return Err("usage: buffdeck-msg code diff <file> [folder]".into());
+            }
+            let file = rest[0].trim();
+            if file.is_empty() {
+                return Err("usage: buffdeck-msg code diff <file> [folder]".into());
+            }
+            let root = local_code_root(rest.get(1), "buffdeck-msg code diff <file> [folder]")?;
+            let d = crate::code::git_diff(&root, file);
+            if !d.error.trim().is_empty() {
+                return Err(d.error.trim().to_string());
+            }
+            Ok(if d.text.trim().is_empty() {
+                "(no diff)".into()
+            } else {
+                d.text.trim_end().to_string()
+            })
+        }
+        other => Err(format!(
+            "unknown code command '{}' (use status|files|diff)",
+            other
+        )),
+    }
+}
+
+/// Build the output for `buffdeck-msg worktree list|new|rm`. Local only.
+fn worktree_command(args: &[String]) -> Result<String, String> {
+    let sub = args
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "list".into());
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    match sub.as_str() {
+        "list" | "ls" => {
+            if rest.len() > 1 {
+                return Err("usage: buffdeck-msg worktree list [folder]".into());
+            }
+            let root = local_code_root(rest.first(), "buffdeck-msg worktree list [folder]")?;
+            let list = crate::code::worktree_list(&root)?;
+            Ok(worktree_text(&list))
+        }
+        "new" | "add" => {
+            if rest.is_empty() || rest.len() > 2 {
+                return Err("usage: buffdeck-msg worktree new <name> [folder]".into());
+            }
+            let name = rest[0].trim();
+            if name.is_empty() {
+                return Err("usage: buffdeck-msg worktree new <name> [folder]".into());
+            }
+            let root = local_code_root(rest.get(1), "buffdeck-msg worktree new <name> [folder]")?;
+            let base = crate::config::buffdeck_home().join("worktrees");
+            let w = crate::code::worktree_create(&root, name, &base)?;
+            Ok(format!("created worktree {}\nbranch: {}", w.path, w.branch))
+        }
+        "rm" | "remove" => {
+            if rest.is_empty() || rest.len() > 2 {
+                return Err("usage: buffdeck-msg worktree rm <path> [folder]".into());
+            }
+            let path = rest[0].trim();
+            if path.is_empty() {
+                return Err("usage: buffdeck-msg worktree rm <path> [folder]".into());
+            }
+            let root = local_code_root(rest.get(1), "buffdeck-msg worktree rm <path> [folder]")?;
+            crate::code::worktree_remove(&root, path)?;
+            Ok(format!("removed worktree {}", path))
+        }
+        other => Err(format!(
+            "unknown worktree command '{}' (use list|new|rm)",
+            other
+        )),
+    }
+}
+
+fn print_local_result(result: Result<String, String>) -> i32 {
+    match result {
+        Ok(text) => {
+            if !text.is_empty() {
+                println!("{}", text);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            1
+        }
+    }
+}
+
+fn code_cli(args: &[String]) -> i32 {
+    print_local_result(code_command(args))
+}
+
+fn worktree_cli(args: &[String]) -> i32 {
+    print_local_result(worktree_command(args))
+}
+
 /// Entry point for `buffdeck msg ...` (called by the `buffdeck-msg` wrapper).
 pub fn cli(args: &[String]) -> i32 {
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
@@ -801,6 +1035,14 @@ pub fn cli(args: &[String]) -> i32 {
     // is closed. The app reloads teams from disk before it saves settings.
     if cmd == "team" {
         return team_cli(rest);
+    }
+    // Code workspace helpers read the local folder and git directly, so they
+    // work even when BuffDeck is closed.
+    if cmd == "code" {
+        return code_cli(rest);
+    }
+    if cmd == "worktree" {
+        return worktree_cli(rest);
     }
     let env = match read_ctl_env() {
         Ok(e) => e,
@@ -1729,6 +1971,7 @@ pub fn cli(args: &[String]) -> i32 {
             }
         }
         "night" => night_cli(&env, rest),
+        "autonomy" | "autonomous" | "auto" => autonomy_cli(&env, rest),
         "bus" => bus_cli(&env, rest, from_slot),
         "coord" => coord_cli(&env, rest, from_slot),
         "claim" => claims_cli(&env, rest, "claim", from_slot),
@@ -1737,10 +1980,137 @@ pub fn cli(args: &[String]) -> i32 {
         "memory" => memory_cli(&env, rest, from_slot),
         "build" => build_cli(&env, rest, from_slot),
         "task" => task_cli(&env, rest, from_slot),
+        "a2a" => a2a_cli(&env, rest),
         "mail" => mail_cli(&env, rest, from_slot),
         other => {
             eprintln!("buffdeck-msg: unknown command '{}'", other);
             print_help();
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg autonomy [status|on|off|run]`: one-switch hands-free mode.
+fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sub = if sub.is_empty() {
+        "status".to_string()
+    } else {
+        sub
+    };
+    let is_status = matches!(sub.as_str(), "status" | "show");
+    let req = match sub.as_str() {
+        "status" | "show" => json!({"action": "status"}),
+        "on" | "start" | "enable" => json!({"action": "on"}),
+        "off" | "stop" | "disable" => json!({"action": "off"}),
+        "run" | "now" => json!({"action": "run"}),
+        other => {
+            eprintln!(
+                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run)",
+                other
+            );
+            eprintln!("buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run]");
+            return 1;
+        }
+    };
+    match ctl_request(env, "POST", "/ctl/autonomy", Some(&req.to_string()), 5000) {
+        Ok(resp) => {
+            let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+            if is_status {
+                let on_off = |b: bool| if b { "on" } else { "off" };
+                let yes_no = |b: bool| if b { "yes" } else { "no" };
+                let get_bool = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+                let get_str = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+                let get_u = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                println!("autonomy: {}", on_off(get_bool("on")));
+                println!(
+                    "  brain: {} ({})  away: {}  night: {}  auto-dispatch: {}  a2a auto-import: {}  a2a hub: {}",
+                    on_off(get_bool("brain")),
+                    if get_str("brain_account_name").is_empty() {
+                        if get_str("brain_account_label").is_empty() {
+                            "-".to_string()
+                        } else {
+                            get_str("brain_account_label").to_string()
+                        }
+                    } else if get_str("brain_account_label").is_empty() {
+                        get_str("brain_account_name").to_string()
+                    } else {
+                        format!(
+                            "{} {}",
+                            get_str("brain_account_label"),
+                            get_str("brain_account_name")
+                        )
+                    },
+                    on_off(get_bool("away")),
+                    on_off(get_bool("night")),
+                    on_off(get_bool("auto_dispatch")),
+                    on_off(get_bool("a2a_auto_import")),
+                    yes_no(get_bool("a2a_hub"))
+                );
+                println!(
+                    "  board: waiting {} / running {} / needs you {} / done {}; builds active {}, paused {}, failed {}",
+                    get_u("waiting"),
+                    get_u("running"),
+                    get_u("needs_you"),
+                    get_u("done"),
+                    get_u("builds_active"),
+                    get_u("builds_paused"),
+                    get_u("builds_failed")
+                );
+                let labels = v
+                    .get("idle_labels")
+                    .and_then(|x| x.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "none".into());
+                println!("  workers idle: {} ({})", get_u("idle_workers"), labels);
+                println!("  next: {}", get_str("next_step"));
+                let blockers: Vec<&str> = v
+                    .get("blockers")
+                    .and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                    .unwrap_or_default();
+                if blockers.is_empty() {
+                    println!("  blockers: none");
+                } else {
+                    for b in blockers {
+                        println!("  blocker: {}", b);
+                    }
+                }
+                println!("  runs: {}", get_u("runs"));
+                let note = get_str("last_action");
+                if !note.is_empty() {
+                    println!("  note: {}", note);
+                }
+                0
+            } else if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                let word = match sub.as_str() {
+                    "on" | "start" | "enable" => "on",
+                    "off" | "stop" | "disable" => "off",
+                    _ => "run",
+                };
+                println!("Autonomy: {} requested.", word);
+                0
+            } else {
+                eprintln!(
+                    "buffdeck-msg: {}",
+                    v.get("error")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("autonomy command failed")
+                );
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
             1
         }
     }
@@ -2695,6 +3065,14 @@ fn print_task_row(t: &Value) {
         };
         extra.push_str(&format!(" [verify: {}]", state));
     }
+    let checks = t
+        .get("checks")
+        .and_then(|x| x.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if checks > 0 {
+        extra.push_str(&format!(" [checks {}]", checks));
+    }
     println!(
         "[{}] {}{}{} {} {}: {}",
         id, status, pri, extra, acct, proj, title
@@ -2959,14 +3337,15 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
     };
     let usage = || {
         eprintln!(
-            "buffdeck-msg: usage: buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify CMD] [--rounds N] [--no-review] | list [--status S] | status <id> | step [<id>] | pause|resume|cancel <id>"
+            "buffdeck-msg: usage: buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify CMD] [--rounds N] [--no-review] | from-a2a <message-id> --folder <path> [--verify CMD] [--rounds N] [--no-review] | list [--status S] | status <id> | report <id> | step [<id>] | pause|resume|cancel <id>"
         );
     };
     match sub.as_str() {
         "create" | "new" | "add" => {
             let no_review = rest.iter().any(|w| w == "--no-review");
-            let words: Vec<String> = rest[1..]
+            let words: Vec<String> = rest
                 .iter()
+                .skip(1)
                 .filter(|w| w.as_str() != "--no-review")
                 .cloned()
                 .collect();
@@ -3015,8 +3394,89 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 Err(c) => c,
             }
         }
+        "from-a2a" | "a2a" => {
+            let Some(msg_id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                usage();
+                return 1;
+            };
+            let no_review = rest.iter().any(|w| w == "--no-review");
+            let words: Vec<String> = rest
+                .iter()
+                .skip(2)
+                .filter(|w| w.as_str() != "--no-review")
+                .cloned()
+                .collect();
+            let (folder, words) = take_flag(&words, "--folder");
+            let (verify, words) = take_flag(&words, "--verify");
+            let (rounds_raw, words) = take_flag(&words, "--rounds");
+            if !words.is_empty() {
+                eprintln!(
+                    "buffdeck-msg: unexpected words after from-a2a: {}",
+                    words.join(" ")
+                );
+                usage();
+                return 1;
+            }
+            let rounds = match rounds_raw {
+                Some(raw) => match raw.trim().parse::<u32>() {
+                    Ok(n) => n,
+                    Err(_) => {
+                        eprintln!("buffdeck-msg: bad --rounds '{}' (use a number 1..5)", raw);
+                        return 1;
+                    }
+                },
+                None => 0,
+            };
+            let body = json!({
+                "id": msg_id,
+                "folder": folder.unwrap_or_default(),
+                "verify": verify.unwrap_or_default(),
+                "rounds": rounds,
+                "review": !no_review
+            });
+            match call("/ctl/a2a-build", &body, 5000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let id = v["build"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = v["build"]
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    let plan = v["task"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    println!(
+                        "build created {}: {} (plan task {} from a2a)",
+                        id, title, plan
+                    );
+                    0
+                }
+                Ok(v) => fail(&v, "a2a build failed"),
+                Err(c) => c,
+            }
+        }
+        "report" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                usage();
+                return 1;
+            };
+            match call("/ctl/build-report", &json!({"id": id}), 10_000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    if let Some(md) = v.get("markdown").and_then(|x| x.as_str()) {
+                        print!("{}", md);
+                        if !md.ends_with('\n') {
+                            println!();
+                        }
+                    }
+                    if let Some(path) = v.get("path").and_then(|x| x.as_str()) {
+                        eprintln!("report saved: {}", path);
+                    }
+                    0
+                }
+                Ok(v) => fail(&v, "build report failed"),
+                Err(c) => c,
+            }
+        }
         "" | "list" | "ls" => {
-            let (status, _) = take_flag(&rest[1..], "--status");
+            let args: Vec<String> = rest.iter().skip(1).cloned().collect();
+            let (status, _) = take_flag(&args, "--status");
             match call("/ctl/build-list", &json!({"status": status}), 5000) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                     let builds = v
@@ -3165,6 +3625,80 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         }
         _ => {
             eprintln!("buffdeck-msg: unknown build command '{}'", sub);
+            usage();
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg a2a import|publish`: bridge to the shared a2a mailbox.
+fn a2a_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let call = |path: &str, body: &Value, timeout_ms: u64| -> Result<Value, i32> {
+        match ctl_request(env, "POST", path, Some(&body.to_string()), timeout_ms) {
+            Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                Ok(v) => Ok(v),
+                Err(_) => {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    Err(1)
+                }
+            },
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                Err(1)
+            }
+        }
+    };
+    let fail = |v: &Value, fallback: &str| -> i32 {
+        eprintln!(
+            "buffdeck-msg: {}",
+            v.get("error").and_then(|x| x.as_str()).unwrap_or(fallback)
+        );
+        1
+    };
+    let usage = || {
+        eprintln!("buffdeck-msg: usage: buffdeck-msg a2a import | a2a publish <task-or-build-id>");
+    };
+    match sub.as_str() {
+        "import" | "pull" | "sync-tasks" => match call("/ctl/a2a-import", &json!({}), 15_000) {
+            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                let n = v.get("imported").and_then(|x| x.as_u64()).unwrap_or(0);
+                println!("imported {} a2a task(s)", n);
+                if let Some(tasks) = v.get("tasks").and_then(|x| x.as_array()) {
+                    for t in tasks {
+                        let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                        let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                        println!("  {} {}", id, title);
+                    }
+                }
+                0
+            }
+            Ok(v) => fail(&v, "a2a import failed"),
+            Err(c) => c,
+        },
+        "publish" | "send-result" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                usage();
+                return 1;
+            };
+            match call("/ctl/a2a-publish", &json!({"id": id}), 15_000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let result = v
+                        .get("result")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("published");
+                    println!("a2a publish {}: {}", id, result);
+                    0
+                }
+                Ok(v) => fail(&v, "a2a publish failed"),
+                Err(c) => c,
+            }
+        }
+        _ => {
+            eprintln!("buffdeck-msg: unknown a2a command '{}'", sub);
             usage();
             1
         }
@@ -3397,5 +3931,128 @@ mod queue_arg_tests {
         assert!(queue_request("delete", &args(&["0"])).is_err());
         assert!(queue_request("add", &[]).is_err());
         assert!(queue_request("add", &["x".repeat(crate::queue::MAX_PROMPT_CHARS + 1)]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod code_cli_tests {
+    use super::*;
+    use crate::code::{GitFile, GitStatus, TreeEntry, Worktree};
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn code_and_worktree_args_are_validated() {
+        for bad in [
+            args(&["status", "a", "b"]),
+            args(&["files", "a", "b"]),
+            args(&["diff"]),
+            args(&["diff", "a", "b", "c"]),
+        ] {
+            let e = code_command(&bad).unwrap_err();
+            assert!(e.contains("usage"), "{}", e);
+        }
+        assert!(
+            code_command(&args(&["bogus"]))
+                .unwrap_err()
+                .contains("unknown code command")
+        );
+        for bad in [
+            args(&["list", "a", "b"]),
+            args(&["new"]),
+            args(&["new", "a", "b", "c"]),
+            args(&["rm"]),
+            args(&["rm", "a", "b", "c"]),
+        ] {
+            let e = worktree_command(&bad).unwrap_err();
+            assert!(e.contains("usage"), "{}", e);
+        }
+        assert!(
+            worktree_command(&args(&["bogus"]))
+                .unwrap_err()
+                .contains("unknown worktree command")
+        );
+    }
+
+    #[test]
+    fn code_text_formatters_are_plain() {
+        let entries = vec![
+            TreeEntry {
+                path: "src".into(),
+                name: "src".into(),
+                depth: 0,
+                is_dir: true,
+            },
+            TreeEntry {
+                path: "src/main.rs".into(),
+                name: "main.rs".into(),
+                depth: 1,
+                is_dir: false,
+            },
+        ];
+        assert_eq!(code_files_text(&entries), "src/\nsrc/main.rs");
+        assert_eq!(code_files_text(&[]), "(empty)");
+
+        let main = Worktree {
+            path: "/repo".into(),
+            branch: "main".into(),
+            head: "abc".into(),
+            main: true,
+            current: true,
+            ..Default::default()
+        };
+        let side = Worktree {
+            path: "/wt/demo".into(),
+            branch: "buffdeck/demo".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            worktree_text(&[main, side]),
+            "/repo  main  [main]  [current]\n/wt/demo  buffdeck/demo"
+        );
+        assert_eq!(worktree_text(&[]), "(none)");
+
+        let changed = GitStatus {
+            is_git: true,
+            branch: "main".into(),
+            files: vec![GitFile {
+                path: "a.txt".into(),
+                code: " M".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            code_status_text(&changed).unwrap(),
+            "branch: main\n M a.txt"
+        );
+        let clean = GitStatus {
+            is_git: true,
+            branch: "dev".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            code_status_text(&clean).unwrap(),
+            "branch: dev\nworking tree clean"
+        );
+        let nongit = GitStatus {
+            is_git: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            code_status_text(&nongit).unwrap_err(),
+            "not a git repository"
+        );
+    }
+
+    #[test]
+    fn code_status_outside_git_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("buffdeck-code-cli-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let err = code_command(&args(&["status", &dir.to_string_lossy()])).unwrap_err();
+        assert!(!err.trim().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

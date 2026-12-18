@@ -464,6 +464,7 @@ impl AppView {
         if self.brain_away {
             self.brain_set_away(false, cx);
         }
+        self.autonomy_mark_off("Night mode off");
         self.publish_brain_status();
     }
 

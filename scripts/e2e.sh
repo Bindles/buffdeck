@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -30,10 +30,15 @@
 #            stale lock, and SIGTERM
 #   autonomy passive mail round trip, shared bus post/read/wait timeout,
 #            signed /pair/auto route present, night status
+#   autonomy-mode one-switch AUTONOMOUS MODE: status off, on (brain, away,
+#            auto-dispatch, a2a auto-import), auto-import + dispatch, run, off;
+#            VISUAL OVERVIEW 1280x720 screenshot with the autonomy card/board
 #   autopilot shared memory notes add/read/search and autopilot task list
 #            add/list/next claim/done/fail/reopen/rm
 #   build    build loop: plan -> build task -> verify pass -> review -> done;
 #            failing verify keeps the error and reopens the task; VISUAL screenshots
+#   code     CODE workspace: seeded git repo, code CLI status/files/diff,
+#            worktree create/list/remove, and a 1280x720 CODE screenshot
 #   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
 #   coord    coordinator lease claim/renew/status/release, bus pull with no
 #            peers, signed /bus-pull route present
@@ -1956,7 +1961,7 @@ suite_ui() {
   mkdir -p "$D"
   start_sway "$D" || return 1
   local screen hashes="" png info uniq main_pid
-  for screen in deck fleet agents stats history settings messages prompts visual; do
+  for screen in deck code fleet agents stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
     if [ "$screen" = "agents" ]; then
@@ -2007,6 +2012,21 @@ JSON
     fi
     printf '  %-9s %s\n' "$screen" "$info"
     hashes="$hashes $(sha256sum "$png" | cut -c1-16)"
+    if [ "$screen" = "agents" ]; then
+      # AUTO-IMPORT toggle sits in the TASK LOOP strip (saves to settings.json).
+      VPTR="$D/vptr"
+      if ! build_vptr "$D"; then
+        fail "could not build the virtual pointer helper for the AUTO-IMPORT click"
+        return 1
+      fi
+      click_at 1044 347
+      sleep 0.4
+      if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$c/settings.json" 2>/dev/null; then
+        fail "AUTO-IMPORT click did not save a2a_auto_import true: $(head -c 200 "$c/settings.json" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      printf '  %-9s %s\n' "auto-imp" "AUTO-IMPORT click saved a2a_auto_import true"
+    fi
     kill "$main_pid" 2>/dev/null || true
     for _ in $(seq 1 30); do
       kill -0 "$main_pid" 2>/dev/null || break
@@ -2050,7 +2070,7 @@ JSON
   wait "$main_pid" 2>/dev/null || true
   uniq="$(printf '%s\n' $hashes | sort -u | wc -l | tr -d ' ')"
   if [ "$uniq" -lt 5 ]; then
-    fail "screens look identical: only $uniq distinct screenshots out of 9"
+    fail "screens look identical: only $uniq distinct screenshots out of 10"
     return 1
   fi
   echo "  screenshots: $uniq distinct images in $D/*.png"
@@ -3896,15 +3916,31 @@ PY
 
 suite_build() {
   local D="$WORK/build"
-  mkdir -p "$D/work"
+  mkdir -p "$D/work" "$D/work-a2a"
+  seed_a2a_hub "$D/a2a-hub"
+  cat > "$D/fake-a2a" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >> "$FAKE_A2A_LOG"
+echo '{}'
+SH
+  chmod +x "$D/fake-a2a"
+  : > "$D/a2a-calls.log"
   start_sway "$D" || return 1
   seed_login "$D/home" "$D/cfg" "alpha"
   write_settings "$D/cfg" "{\"machine_name\":\"BUILD-PC\",\"last_cwd\":\"$D/work\",\"share_fleet\":false}"
-  local out rc bid plan tid review bid2 plan2 tid2 st i info main_pid
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0
+  local out rc bid plan tid review bid2 plan2 tid2 st i info main_pid bid_a2a plan_a2a tid_a2a review_a2a a2a_ok
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy" A2A_BIN="$D/fake-a2a" FAKE_A2A_LOG="$D/a2a-calls.log"
   main_pid="$LAST_PID"
   if ! wait_ctl "$D/cfg" 12; then
     fail "build app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+
+  # 0) Bare `build` lists builds without crashing.
+  out="$(msg_cmd "$D/home" "$D/cfg" build 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "No builds."; then
+    fail "bare build list failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
 
@@ -4023,7 +4059,23 @@ PY
     fail "build status failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
+  # 3b) Build report: CLI markdown and saved file with verify evidence.
+  out="$(msg_cmd "$D/home" "$D/cfg" build report "$bid" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "# Build: Self build" \
+    || ! printf '%s\n' "$out" | grep -Fq "Verify and review evidence" \
+    || ! printf '%s\n' "$out" | grep -Fq "Write made.txt" \
+    || ! printf '%s\n' "$out" | grep -Fq "verify passed"; then
+    fail "build report missing evidence (exit $rc): $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  if [ ! -s "$D/cfg/builds/$bid.md" ] || ! grep -Fq "verify passed" "$D/cfg/builds/$bid.md"; then
+    fail "saved build report missing: $D/cfg/builds/$bid.md"
+    return 1
+  fi
   printf '  %-12s %s\n' "build-pass" "plan, build, verify, review and done loop passed"
+  printf '  %-12s %s\n' "build-report" "markdown report and saved evidence file passed"
 
   # 4) Failing verify: task returns to pending with check_state failed and output.
   out="$(msg_cmd "$D/home" "$D/cfg" build create "Fail build" --goal "prove verify failure" --folder "$D/work" --verify "false" --rounds 1 2>&1)"
@@ -4094,7 +4146,187 @@ PY
     fail "task list did not show the failed verify: $(printf '%s' "$out" | head -c 400)"
     return 1
   fi
+  out="$(msg_cmd "$D/home" "$D/cfg" build report "$bid2" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "Fail check" \
+    || ! printf '%s\n' "$out" | grep -Fq "Verify: failed"; then
+    fail "failing build report did not show the failed verify (exit $rc): $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
   printf '  %-12s %s\n' "build-fail" "failed verify stayed pending with the error shown"
+  printf '  %-12s %s\n' "build-evidence" "failed check kept in the saved report"
+
+  # 4b) A2A: import an open ask and turn one into a linked build.
+  local a2a_msg="20261218T100000.000000Z-aaaa"
+  out="$(export A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy"; msg_cmd "$D/home" "$D/cfg" a2a import 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "imported 1 a2a task(s)"; then
+    fail "a2a import failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --project a2a 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "check the queue"; then
+    fail "a2a import did not add the task: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  out="$(export A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy"; msg_cmd "$D/home" "$D/cfg" build from-a2a "$a2a_msg" --folder "$D/work-a2a" --verify "test -f done.txt" 2>&1)"
+  rc=$?
+  bid_a2a="$(printf '%s\n' "$out" | sed -n 's/^build created \([^: ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$bid_a2a" ] \
+    || ! printf '%s\n' "$out" | grep -Fq "from a2a"; then
+    fail "build from-a2a failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(export A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy"; msg_cmd "$D/home" "$D/cfg" build from-a2a "$a2a_msg" --folder "$D/work-a2a" --verify "test -f done.txt" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "already exists"; then
+    fail "duplicate build from-a2a was not refused (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "a2a-build" "imported ask and linked build creation passed"
+
+  # 4c) Complete the linked build and prove close publishes the a2a reply and
+  # done receipt through the control step path (fake a2a logs every call).
+  plan_a2a="$(python3 - "$D/cfg/tasks.json" "$bid_a2a" <<'PY'
+import json, sys
+path, bid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("build_id") == bid and t.get("stage") == "plan":
+        print(t.get("id", ""))
+        break
+PY
+)"
+  if [ -z "$plan_a2a" ]; then
+    fail "linked a2a build has no plan task"
+    return 1
+  fi
+  if [ -n "$(python3 - "$D/cfg/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+print("\n".join(t.get("id", "") for t in tasks if t.get("source") == "a2a:20261218T100000.000000Z-aaaa"))
+PY
+)" ]; then
+    fail "a2a message still has both a task and a linked build"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$plan_a2a" a2 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $plan_a2a for"; then
+    fail "task claim did not claim the linked a2a plan task (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$plan_a2a" "planned linked work" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "task $plan_a2a done"; then
+    fail "linked a2a plan task done failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "Linked work" --project a2a --build "$bid_a2a" --stage build --folder "$D/work-a2a" --verify "test -f done.txt" --after "$plan_a2a" 2>&1)"
+  rc=$?
+  tid_a2a="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$tid_a2a" ]; then
+    fail "linked a2a build task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$tid_a2a" a2 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $tid_a2a for"; then
+    fail "task claim did not claim the linked a2a build task: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  touch "$D/work-a2a/done.txt"
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$tid_a2a" "wrote linked file" 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+    fail "linked a2a task done did not wait for verify: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+  review_a2a=""
+  for i in $(seq 1 8); do
+    review_a2a="$(python3 - "$D/cfg/tasks.json" "$bid_a2a" <<'PY'
+import json, sys
+path, bid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("build_id") == bid and t.get("stage") == "review" and t.get("status") in ("pending", "claimed"):
+        print(t.get("id", ""))
+        break
+PY
+)"
+    [ -n "$review_a2a" ] && break
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  if [ -z "$review_a2a" ]; then
+    fail "linked a2a build did not create a review task: $(msg_cmd "$D/home" "$D/cfg" build status "$bid_a2a" 2>&1 | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$review_a2a" a2 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $review_a2a for"; then
+    fail "task claim did not claim the linked a2a review task: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$review_a2a" "reviewed linked work" 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+    fail "linked a2a review done did not wait for verify: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st=""
+  for i in $(seq 1 8); do
+    st="$(python3 - "$D/cfg/builds.json" "$bid_a2a" <<'PY'
+import json, sys
+path, bid = sys.argv[1], sys.argv[2]
+try:
+    builds = json.load(open(path)).get("builds", [])
+except Exception:
+    builds = []
+for b in builds:
+    if b.get("id") == bid:
+        print(b.get("status", ""))
+        break
+PY
+)"
+    [ "$st" = "done" ] && break
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  if [ "$st" != "done" ]; then
+    fail "linked a2a build did not finish after review (status '$st'): $(msg_cmd "$D/home" "$D/cfg" build status "$bid_a2a" 2>&1 | head -c 300)"
+    return 1
+  fi
+  a2a_ok=""
+  for i in $(seq 1 20); do
+    if [ -s "$D/a2a-calls.log" ] \
+      && grep -qx "reply" "$D/a2a-calls.log" \
+      && grep -qx "done" "$D/a2a-calls.log" \
+      && grep -Fq "$a2a_msg" "$D/a2a-calls.log"; then
+      a2a_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$a2a_ok" ]; then
+    fail "linked a2a build did not publish reply and done receipt: $(head -c 400 "$D/a2a-calls.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  out="$(export A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy"; msg_cmd "$D/home" "$D/cfg" a2a import 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "imported 0 a2a task(s)"; then
+    fail "a2a import after linked build duplicated work (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "a2a-loop" "linked build done replied in the thread with a done receipt"
+  printf '  %-12s %s\n' "a2a-dedupe" "handled a2a message was not imported twice"
 
   # 5) VISUAL OVERVIEW screenshots at 1280x720 and 420x800.
   sleep 1.2
@@ -4115,6 +4347,27 @@ PY
     *) fail "Visual Overview screenshot is $info (want 1280x720, ...)"; return 1 ;;
   esac
   printf '  %-12s %s\n' "visual" "$info"
+  # Expand the first build's task list (TASKS button in the first BUILD LOOP row).
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer helper for the build details click"
+    return 1
+  fi
+  click_at 1203 703
+  sleep 0.5
+  if ! take_shot "$D/build-detail.png"; then
+    fail "grim failed on the expanded build task details"
+    return 1
+  fi
+  if ! info="$(check_png "$D/build-detail.png" 5000 1280 720 2>&1)"; then
+    fail "expanded build details screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/visual.png" "$D/build-detail.png"; then
+    fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "details" "$info"
   kill "$main_pid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$main_pid" 2>/dev/null || break
@@ -4153,6 +4406,262 @@ PY
   esac
   printf '  %-12s %s\n' "tiny" "$info"
   kill "$main_pid" 2>/dev/null || true
+  return 0
+}
+
+suite_autonomy_mode() {
+  local D="$WORK/autonomy-mode"
+  mkdir -p "$D/work"
+  seed_a2a_hub "$D/a2a-hub"
+  cat > "$D/fake-a2a" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >> "$FAKE_A2A_LOG"
+echo '{}'
+SH
+  chmod +x "$D/fake-a2a"
+  : > "$D/a2a-calls.log"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  write_settings "$D/cfg" "{\"machine_name\":\"AUTONOMY-PC\",\"share_fleet\":false,\"last_cwd\":\"$D/work\"}"
+  local out rc i info main_pid st st_ok
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy" A2A_BIN="$D/fake-a2a" FAKE_A2A_LOG="$D/a2a-calls.log"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$D/cfg" 12; then
+    fail "autonomy app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+
+  # 1) Add a pending task, then the mode starts off.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "autonomy smoke task" --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "autonomy smoke task"; then
+    fail "autonomy task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "autonomy: off" \
+    || ! printf '%s\n' "$out" | grep -Fq "brain: off ("; then
+    fail "autonomy status before on was wrong (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+
+  # 2) START: one switch turns on brain, away mode, auto-dispatch, and a2a auto-import.
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy on 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "autonomy on failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: on" \
+      && printf '%s\n' "$out" | grep -Fq "brain: on (" \
+      && printf '%s\n' "$out" | grep -Fq "away: on" \
+      && printf '%s\n' "$out" | grep -Fq "auto-dispatch: on"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy on did not reach brain/away/auto-dispatch: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$D/cfg/settings.json" 2>/dev/null; then
+    fail "autonomy on did not enable a2a_auto_import with a hub present: $(head -c 300 "$D/cfg/settings.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-on" "START turned on brain, away mode, auto-dispatch and a2a auto-import"
+
+  # 3) Auto-import adds the open a2a ask; auto-dispatch claims work for the idle worker.
+  st_ok=""
+  for i in $(seq 1 32); do
+    st="$(python3 - "$D/cfg/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+imp = any(str(t.get("source", "")).startswith("a2a:") for t in tasks)
+e2e_claimed = any(t.get("title") == "autonomy smoke task" and t.get("status") in ("claimed", "verifying") for t in tasks)
+a2a_claimed = any(str(t.get("source", "")).startswith("a2a:") and t.get("status") in ("claimed", "verifying") for t in tasks)
+print(("imp" if imp else "-"), ("e2e" if e2e_claimed else "-"), ("a2a" if a2a_claimed else "-"))
+PY
+)"
+    if printf '%s\n' "$st" | grep -q "imp" \
+      && printf '%s\n' "$st" | grep -Eq 'e2e|a2a'; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy auto-import/auto-dispatch did not claim work (state: $st): $(head -c 300 "$D/cfg/tasks.json" 2>/dev/null)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-auto" "auto-import added the open a2a task and auto-dispatch claimed work"
+
+  # 4) RUN NOW records one manual run in the status snapshot.
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy run 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -iq "run"; then
+    fail "autonomy run failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 16); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Eq 'runs[: ]+[1-9]'; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy status did not record the manual run: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-run" "RUN NOW queued a cycle and status recorded the manual run"
+
+  # 5) STOP returns the mode to off.
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy off 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "autonomy off failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 12); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: off"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy off did not return status to off: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-off" "STOP returned autonomy to off"
+
+  # 6) VISUAL OVERVIEW 1280x720 screenshot with the autonomy card and task board.
+  sleep 1.0
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "autonomy app exited before the visual screenshot"
+    return 1
+  fi
+  if ! take_shot "$D/visual.png"; then
+    fail "grim failed on Visual Overview"
+    return 1
+  fi
+  if ! info="$(check_png "$D/visual.png" 5000 1280 720 2>&1)"; then
+    fail "Visual Overview screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x720*) ;;
+    *) fail "Visual Overview screenshot is $info (want 1280x720, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "visual" "$info"
+
+  # 7) Click START AUTONOMOUS / STOP AUTONOMOUS on the card, check status each time.
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer helper for the autonomy click"
+    return 1
+  fi
+  click_at 1172 203
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: on"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "START AUTONOMOUS click did not turn the mode on: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  click_at 1172 203
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: off"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "STOP AUTONOMOUS click did not turn the mode off: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-click" "START and STOP on the mode card turned autonomy on and off"
+  printf '  %-12s %s\n' "autonomy-loop" "status, on, auto-import/dispatch, run, off and card clicks passed"
+  kill "$main_pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+
+  # 8) Locked current brain slot: START picks another signed-in, unlocked account
+  #    and leaves a2a auto-import off when no hub exists.
+  local lh="$D/lock-home" lc="$D/lock-cfg" llog="$D/lock.log" lpid
+  mkdir -p "$D/lock-work" "$D/nohub-bin"
+  printf '#!/bin/sh\nexit 1\n' > "$D/nohub-bin/a2a"
+  chmod +x "$D/nohub-bin/a2a"
+  start_sway "$D/lock" || return 1
+  seed_login "$lh" "$lc" "alpha"
+  write_settings "$lc" "{\"machine_name\":\"AUTONOMY-LOCK\",\"share_fleet\":false,\"last_cwd\":\"$D/lock-work\",\"brain_enabled\":true,\"brain_account\":0,\"locked_account\":0}"
+  launch_app "$lh" "$lc" "$llog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 "PATH=$D/nohub-bin:$PATH"
+  lpid="$LAST_PID"
+  if ! wait_ctl "$lc" 12; then
+    fail "locked-brain app did not start: $(head -c 300 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  out="$(msg_cmd "$lh" "$lc" autonomy on 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "autonomy on with a locked brain slot failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: on" \
+      && printf '%s\n' "$out" | grep -Fq "brain: on (a2"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy on did not switch from locked a1 to signed-in a2: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*false' "$lc/settings.json" 2>/dev/null; then
+    fail "autonomy on enabled a2a_auto_import without a hub: $(head -c 300 "$lc/settings.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-lock" "locked brain slot switched to signed-in a2 and kept a2a import off without a hub"
+  kill "$lpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$lpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$lpid" 2>/dev/null || true
+  wait "$lpid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
   return 0
 }
 
@@ -4357,17 +4866,290 @@ suite_autopilot() {
   return 0
 }
 
+suite_code() {
+  local D="$WORK/code"
+  local REPO="$D/repo" WT="$D/cfg/worktrees/repo-wt1"
+  mkdir -p "$D/work" "$REPO" "$D/home" "$D/cfg"
+  if ! command -v git >/dev/null 2>&1; then
+    fail "git is required for the code suite"
+    return 1
+  fi
+  git -C "$REPO" init -q 2>/dev/null || true
+  git -C "$REPO" symbolic-ref HEAD refs/heads/main
+  git -C "$REPO" config user.email "e2e@example.test"
+  git -C "$REPO" config user.name "BuffDeck E2E"
+  printf '# Demo repo\n\nHello from BuffDeck code workspace.\n' > "$REPO/README.md"
+  printf '# Agent rules\n\nRun tests before done.\n' > "$REPO/AGENTS.md"
+  mkdir -p "$REPO/src"
+  printf 'fn main() {\n    println!("hello");\n}\n' > "$REPO/src/main.rs"
+  git -C "$REPO" add .
+  git -C "$REPO" commit -qm "initial commit"
+  printf '\nChanged line for diff\n' >> "$REPO/README.md"
+  printf 'An untracked note.\n' > "$REPO/NOTES.md"
+
+  local out rc info i main_pid
+  # 1) Local code CLI: status, files, and diff work without the app.
+  out="$(msg_cmd "$D/home" "$D/cfg" code status "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "README.md" \
+    || ! printf '%s\n' "$out" | grep -Fq "NOTES.md" \
+    || ! printf '%s\n' "$out" | grep -Fq "main"; then
+    fail "code status did not show branch main with README.md and NOTES.md (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" code files "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "README.md" \
+    || ! printf '%s\n' "$out" | grep -Fq "AGENTS.md"; then
+    fail "code files did not list README.md and AGENTS.md (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" code diff README.md "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "Changed line for diff"; then
+    fail "code diff README.md missed the changed line (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "code-cli" "status, files and diff showed the seeded change"
+
+  # 2) Worktrees: create wt1 under <buffdeck_home>/worktrees, see it, remove it cleanly.
+  out="$(msg_cmd "$D/home" "$D/cfg" worktree list "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "$REPO"; then
+    fail "worktree list did not show the repo worktree (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" worktree new wt1 "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ ! -d "$WT" ]; then
+    fail "worktree new wt1 failed (exit $rc, want $WT): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" worktree list "$REPO" 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "$WT"; then
+    fail "worktree list did not show $WT: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" worktree rm "$WT" "$REPO" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -d "$WT" ]; then
+    fail "worktree rm did not remove $WT (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" worktree list "$REPO" 2>&1)"
+  if printf '%s\n' "$out" | grep -Fq "$WT"; then
+    fail "worktree list still shows the removed worktree: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "worktree" "created and removed repo-wt1 on branch buffdeck/wt1"
+
+  # 3) CODE screen 1280x720 screenshot with the seeded project.
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  write_settings "$D/cfg" "{\"machine_name\":\"CODE-PC\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$D/cfg" 12; then
+    fail "code app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.5
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "code app exited before the CODE screenshot: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$D/visual.png"; then
+    fail "grim failed on the CODE screen"
+    return 1
+  fi
+  if ! info="$(check_png "$D/visual.png" 5000 1280 720 2>&1)"; then
+    fail "CODE screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x720*) ;;
+    *) fail "CODE screenshot is $info (want 1280x720, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "visual" "$info"
+
+  # 4) Click the CHANGES tab and take a second screenshot (must differ).
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer helper for the CODE tabs click"
+    return 1
+  fi
+  click_at 197 250
+  sleep 0.4
+  if ! take_shot "$D/changes.png"; then
+    fail "grim failed on the CODE changes tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/changes.png" 5000 1280 720 2>&1)"; then
+    fail "CODE changes screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/visual.png" "$D/changes.png"; then
+    fail "CHANGES tab click did not change the CODE screenshot"
+    return 1
+  fi
+  printf '  %-12s %s\n' "changes" "$info"
+  # 5) Click README.md in the changed list to open its diff.
+  click_at 124 344
+  sleep 0.4
+  if ! take_shot "$D/diff.png"; then
+    fail "grim failed on the CODE diff view"
+    return 1
+  fi
+  if ! info="$(check_png "$D/diff.png" 5000 1280 720 2>&1)"; then
+    fail "CODE diff screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/changes.png" "$D/diff.png"; then
+    fail "changed-file click did not open the diff view"
+    return 1
+  fi
+  printf '  %-12s %s\n' "diff" "$info"
+  # 6) RUN and WORKTREES tabs render after real clicks.
+  click_at 282 250
+  sleep 0.4
+  if ! take_shot "$D/run.png"; then
+    fail "grim failed on the CODE run tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/run.png" 5000 1280 720 2>&1)"; then
+    fail "CODE run screenshot is not usable: $info"
+    return 1
+  fi
+  if ! cmp -s "$D/diff.png" "$D/run.png"; then
+    :
+  else
+    fail "RUN tab click did not change the CODE screenshot"
+    return 1
+  fi
+  printf '  %-12s %s\n' "run-tab" "$info"
+  click_at 368 250
+  sleep 0.4
+  if ! take_shot "$D/worktrees.png"; then
+    fail "grim failed on the CODE worktrees tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/worktrees.png" 5000 1280 720 2>&1)"; then
+    fail "CODE worktrees screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/run.png" "$D/worktrees.png"; then
+    fail "WORKTREES tab click did not change the CODE screenshot"
+    return 1
+  fi
+  printf '  %-12s %s\n' "worktrees-tab" "$info"
+  kill "$main_pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # 7) RUN tab command runs in the project folder through the UI path
+  #    (BUFFDECK_DEV_CODE_CMD hook), writes a file, and shows output.
+  local rh="$D/run-home" rc="$D/run-cfg" rlog="$D/run.log" rpid
+  mkdir -p "$rh" "$rc"
+  seed_login "$rh" "$rc" "alpha"
+  write_settings "$rc" "{\"machine_name\":\"CODE-RUN\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$rh" "$rc" "$rlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 BUFFDECK_DEV_CODE_CMD="printf 'ui-ran-ok\n' > ui-ran.txt && cat ui-ran.txt"
+  rpid="$LAST_PID"
+  if ! wait_ctl "$rc" 12; then
+    fail "code run app did not start: $(head -c 300 "$rlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 40); do
+    if [ -f "$REPO/ui-ran.txt" ] && grep -Fq "ui-ran-ok" "$REPO/ui-ran.txt" 2>/dev/null; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "UI command runner did not write ui-ran.txt in the project folder: $(tail -c 300 "$rlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.6
+  if ! take_shot "$D/run-result.png"; then
+    fail "grim failed on the CODE command result"
+    return 1
+  fi
+  if ! info="$(check_png "$D/run-result.png" 5000 1280 720 2>&1)"; then
+    fail "CODE command result screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "run-cmd" "UI RUN wrote ui-ran.txt in the project folder ($info)"
+  kill "$rpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$rpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$rpid" 2>/dev/null || true
+  wait "$rpid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+
+  # 8) 420x800 CODE screen: header, path bar, and tabs fit and wrap.
+  local th="$D/tiny-home" tc="$D/tiny-cfg" tlog="$D/tiny.log" tpid
+  start_sway "$D/tiny" "420x800" || return 1
+  mkdir -p "$th" "$tc"
+  seed_login "$th" "$tc" "alpha"
+  write_settings "$tc" "{\"machine_name\":\"CODE-TINY\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$th" "$tc" "$tlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0
+  tpid="$LAST_PID"
+  if ! wait_ctl "$tc" 12; then
+    fail "tiny code app did not start: $(head -c 300 "$tlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.5
+  if ! kill -0 "$tpid" 2>/dev/null; then
+    fail "tiny code app exited before the screenshot"
+    return 1
+  fi
+  if ! take_shot "$D/tiny.png"; then
+    fail "grim failed on the 420x800 CODE screen"
+    return 1
+  fi
+  if ! info="$(check_png "$D/tiny.png" 5000 420 800 2>&1)"; then
+    fail "tiny CODE screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    420x800*) ;;
+    *) fail "tiny CODE screenshot is $info (want 420x800, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "tiny" "$info"
+  printf '  %-12s %s\n' "code-loop" "CLI status/files/diff, worktree create/remove, tab/file clicks, UI RUN and 420x800 passed"
+  kill "$tpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$tpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$tpid" 2>/dev/null || true
+  wait "$tpid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+  return 0
+}
+
 # ------------------------------------------------------------------ main
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all) ;;
   -h|--help|help)
-    sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all)" >&2
     exit 2
     ;;
 esac
@@ -4396,7 +5178,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot build link coord claims desktop clicks scale; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale; do
     run_suite "$s"
   done
 else

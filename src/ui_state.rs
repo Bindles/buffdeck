@@ -18,7 +18,9 @@ pub const DEFAULT_WINDOW: WindowRect = WindowRect {
 pub const MIN_VISIBLE_W: f32 = 120.0;
 pub const MIN_VISIBLE_H: f32 = 40.0;
 /// Screen keys accepted in `ui_state.json`.
-pub const SCREENS: [&str; 6] = ["deck", "fleet", "stats", "history", "settings", "messages"];
+pub const SCREENS: [&str; 7] = [
+    "deck", "code", "fleet", "stats", "history", "settings", "messages",
+];
 /// Time without a change before the state is written (milliseconds).
 pub const SAVE_DEBOUNCE_MS: i64 = 900;
 

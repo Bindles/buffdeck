@@ -98,7 +98,6 @@ impl Snapshot {
     }
 
     /// Root id of the thread that holds `id`.
-    #[cfg(test)]
     pub fn root_of(&self, id: &str) -> String {
         let by_id: HashMap<&str, &Message> =
             self.messages.iter().map(|m| (m.id.as_str(), m)).collect();
@@ -125,7 +124,6 @@ impl Snapshot {
             .collect::<Vec<_>>()
     }
 
-    #[cfg(test)]
     pub fn message(&self, id: &str) -> Option<&Message> {
         self.messages.iter().find(|m| m.id == id)
     }
@@ -959,22 +957,15 @@ pub fn import_open_work_from(
     if !snapshot.installed {
         return Ok(Vec::new());
     }
-    let mut messages: Vec<&Message> = snapshot
-        .messages
-        .iter()
-        .filter(|m| {
-            snapshot.is_open(&m.id)
-                && !m.from.eq_ignore_ascii_case(&snapshot.agent)
-                && m.to.eq_ignore_ascii_case(&snapshot.agent)
-                && matches!(m.kind.as_str(), "ask" | "task")
-        })
-        .collect();
+    let mut messages = open_direct_messages(snapshot);
     messages
         .sort_by(|a, b| (a.date.as_str(), a.id.as_str()).cmp(&(b.date.as_str(), b.id.as_str())));
     let mut created = Vec::new();
     for m in messages {
         let source = format!("a2a:{}", m.id);
-        if crate::autopilot::find_by_source(&source).is_some() {
+        if crate::autopilot::find_by_source(&source).is_some()
+            || crate::build::find_by_source(&source).is_some()
+        {
             continue;
         }
         let subject = if m.subject.trim().is_empty() {
@@ -1072,6 +1063,216 @@ pub fn publish_task_result_async(task: crate::autopilot::Task) {
             Ok(None) => {}
             Err(e) => crate::log::bd_log!(error, "a2a", "task {} publish failed: {}", id, e),
         });
+}
+
+/// Open `ask` or `task` messages addressed directly to this agent.
+pub fn open_direct_messages(snapshot: &Snapshot) -> Vec<&Message> {
+    snapshot
+        .messages
+        .iter()
+        .filter(|m| {
+            snapshot.is_open(&m.id)
+                && !m.from.eq_ignore_ascii_case(&snapshot.agent)
+                && m.to.eq_ignore_ascii_case(&snapshot.agent)
+                && matches!(m.kind.as_str(), "ask" | "task")
+        })
+        .collect()
+}
+
+/// True when a message already has an autopilot task or a linked build, so
+/// import, auto-import, and the build hint skip it (one a2a message, one work
+/// item).
+pub fn message_handled(message_id: &str) -> bool {
+    let source = format!("a2a:{}", message_id.trim());
+    crate::autopilot::find_by_source(&source).is_some()
+        || crate::build::find_by_source(&source).is_some()
+}
+
+/// Open direct asks/tasks that are not yet handled by a task or build.
+pub fn open_direct_count(snapshot: &Snapshot) -> usize {
+    open_direct_messages(snapshot)
+        .into_iter()
+        .filter(|m| !message_handled(&m.id))
+        .count()
+}
+
+/// Throttled `open_direct_count` for status ticks. The mailbox scan runs at
+/// most once per 5 s per hub instead of on every 250 ms UI tick.
+pub fn open_direct_count_cached(now: i64) -> usize {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(i64, PathBuf, usize)>> = Mutex::new(None);
+    let Some(hub) = resolve_hub() else {
+        return 0;
+    };
+    if let Ok(cache) = CACHE.lock()
+        && let Some((at, cached_hub, count)) = cache.as_ref()
+        && *cached_hub == hub
+        && now >= *at
+        && now.saturating_sub(*at) < 5000
+    {
+        return *count;
+    }
+    let snap = load_hub(&hub, None, now);
+    let count = if snap.installed {
+        open_direct_count(&snap)
+    } else {
+        0
+    };
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((now, hub, count));
+    }
+    count
+}
+
+/// Turn one open a2a ask/task addressed to this agent into a linked build.
+pub fn create_build_from_message(
+    msg_id: &str,
+    folder: &str,
+    verify: &str,
+    rounds: u32,
+    review: bool,
+    at: i64,
+) -> Result<(crate::build::Build, crate::autopilot::Task), String> {
+    let snap = load();
+    if !snap.installed {
+        return Err("no a2a mailbox found (install a2a or set A2A_HUB)".into());
+    }
+    let msg_id = msg_id.trim();
+    if msg_id.is_empty() {
+        return Err("missing a2a message id".into());
+    }
+    let Some(m) = snap.message(msg_id) else {
+        return Err("a2a message not found".into());
+    };
+    if m.from.eq_ignore_ascii_case(&snap.agent) || !m.to.eq_ignore_ascii_case(&snap.agent) {
+        return Err("message is not addressed to this agent".into());
+    }
+    if !matches!(m.kind.as_str(), "ask" | "task") {
+        return Err("only open asks or tasks can become builds".into());
+    }
+    if !snap.is_open(&m.id) {
+        return Err("a2a message is not open".into());
+    }
+    let subject = m.subject.trim();
+    let title = if !subject.is_empty() {
+        subject.to_string()
+    } else {
+        let p = preview(&m.body, 60);
+        if p.trim().is_empty() {
+            format!("A2A build from {}", m.from)
+        } else {
+            p
+        }
+    };
+    let goal = if m.body.trim().is_empty() {
+        title.clone()
+    } else {
+        m.body.clone()
+    };
+    let from = format!("a2a:{}", m.from);
+    let source = format!("a2a:{}", m.id);
+    if let Some(prev) = crate::build::find_by_source(&source)
+        && matches!(prev.status.as_str(), "active" | "paused")
+    {
+        return Err(format!(
+            "an active build already exists for this source: {}",
+            prev.id
+        ));
+    }
+    // One work item per message: a fresh pending imported task is upgraded to
+    // the linked build by removing it; any task already in progress or done
+    // blocks the build.
+    if let Some(task) = crate::autopilot::find_by_source(&source) {
+        if task.status == "pending" && task.tries == 0 {
+            crate::autopilot::remove(&task.id)?;
+        } else {
+            return Err(format!("a2a message already has task {}", task.id));
+        }
+    }
+    crate::build::create_with_source(
+        &title, &goal, folder, "a2a", verify, rounds, review, &from, &source, at,
+    )
+}
+
+/// Publish a finished build summary to its linked a2a thread. Returns
+/// `Ok(None)` when the build has no a2a source or is not finished.
+pub fn publish_build_result(
+    build: &crate::build::Build,
+    tasks: &[crate::autopilot::Task],
+) -> Result<Option<String>, String> {
+    let Some(msg_id) = build.source.strip_prefix("a2a:") else {
+        return Ok(None);
+    };
+    if msg_id.trim().is_empty() || !matches!(build.status.as_str(), "done" | "failed" | "cancelled")
+    {
+        return Ok(None);
+    }
+    let hub = resolve_hub()
+        .ok_or_else(|| "no a2a mailbox found (install a2a or set A2A_HUB)".to_string())?;
+    let agent = effective_agent(&hub, None);
+    let done_n = tasks
+        .iter()
+        .filter(|t| t.build_id == build.id && t.status == "done")
+        .count();
+    let failed_n = tasks
+        .iter()
+        .filter(|t| t.build_id == build.id && t.status == "failed")
+        .count();
+    let tail = if build.result.trim().is_empty() {
+        "no result"
+    } else {
+        build.result.trim()
+    };
+    let raw = format!(
+        "Build {} {}: {} — {}. Tasks: {} done, {} failed.",
+        build.id, build.status, build.title, tail, done_n, failed_n
+    );
+    let text = preview(&crate::control::redact_secrets(&raw), 600);
+    reply(&hub, &agent, msg_id, "normal", &text)?;
+    if build.status == "done" {
+        receipt(&hub, &agent, msg_id, true, "build done")?;
+        Ok(Some("Build reply and done receipt sent.".into()))
+    } else if build.status == "failed" {
+        Ok(Some("Build failure reply sent (thread stays open).".into()))
+    } else {
+        Ok(Some(
+            "Build cancelled reply sent (thread stays open).".into(),
+        ))
+    }
+}
+
+/// Run [`publish_build_result`] on a background thread and log the outcome.
+pub fn publish_build_result_async(build: crate::build::Build, tasks: Vec<crate::autopilot::Task>) {
+    if !build.source.starts_with("a2a:")
+        || !matches!(build.status.as_str(), "done" | "failed" | "cancelled")
+    {
+        return;
+    }
+    let id = build.id.clone();
+    let _ = std::thread::Builder::new()
+        .name("a2a-build-publish".into())
+        .spawn(move || match publish_build_result(&build, &tasks) {
+            Ok(Some(msg)) => crate::log::bd_log!(info, "a2a", "build {} published: {}", id, msg),
+            Ok(None) => {}
+            Err(e) => crate::log::bd_log!(error, "a2a", "build {} publish failed: {}", id, e),
+        });
+}
+
+/// Build linked to a thread, if any. Matches the selected message, the thread
+/// root, or any message in the thread by `source = a2a:<id>`.
+pub fn build_for_thread(snapshot: &Snapshot, selected: &str) -> Option<crate::build::Build> {
+    let root = snapshot.root_of(selected);
+    let mut ids = vec![selected.to_string(), root.clone()];
+    for m in snapshot.thread_messages(&root) {
+        ids.push(m.id.clone());
+    }
+    ids.sort();
+    ids.dedup();
+    let sources: Vec<String> = ids.iter().map(|id| format!("a2a:{}", id)).collect();
+    crate::build::list(None)
+        .into_iter()
+        .find(|b| sources.iter().any(|s| s == &b.source))
 }
 
 /// Flush queued hub writes and sync the mailbox through git.
@@ -1461,6 +1662,194 @@ mod tests {
             let log_fail = fs::read_to_string(&log).unwrap();
             assert!(log_fail.contains("reply"));
             assert!(!log_fail.contains("\ndone\n"));
+            for (k, v) in prev {
+                match v {
+                    Some(val) => unsafe { std::env::set_var(&k, val) },
+                    None => unsafe { std::env::remove_var(&k) },
+                }
+            }
+            let _ = fs::remove_dir_all(&hub);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_builds_from_open_a2a_messages_and_publishes_results() {
+        use std::os::unix::fs::PermissionsExt;
+        with_task_home("a2abuild", |_home| {
+            let hub = tmp_hub("a2abuild");
+            let work = hub.join("work");
+            fs::create_dir_all(&work).unwrap();
+            let msg_id = "20261218T110000.000000Z-eeee";
+            write_msg(
+                &hub,
+                msg_id,
+                "windows-buffy",
+                "linux-buffy",
+                "2026-12-18T11:00:00Z",
+                "type: task\npriority: high\nneeds_reply: true\nsubject: Ship the report\n",
+                "Please add the report and test it",
+            );
+            write_msg(
+                &hub,
+                "20261218T110100.000000Z-ffff",
+                "linux-buffy",
+                "windows-buffy",
+                "2026-12-18T11:01:00Z",
+                "type: task\nneeds_reply: true\n",
+                "my own task",
+            );
+            write_msg(
+                &hub,
+                "20261218T110200.000000Z-gggg",
+                "windows-buffy",
+                "linux-buffy",
+                "2026-12-18T11:02:00Z",
+                "type: message\nneeds_reply: false\n",
+                "just a note",
+            );
+            let closed = "20261218T110300.000000Z-hhhh";
+            write_msg(
+                &hub,
+                closed,
+                "windows-buffy",
+                "linux-buffy",
+                "2026-12-18T11:03:00Z",
+                "type: ask\nneeds_reply: true\n",
+                "already done",
+            );
+            fs::create_dir_all(hub.join(format!("receipts/{}", closed))).unwrap();
+            fs::write(
+                hub.join(format!("receipts/{}/linux-buffy.md", closed)),
+                format!(
+                    "---\nmessage: {}\nagent: linux-buffy\nkind: done\ndate: 2026-12-18T11:04:00Z\n---\n\ndone\n",
+                    closed
+                ),
+            )
+            .unwrap();
+            let script = hub.join("fake-a2a");
+            fs::write(
+                &script,
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_A2A_LOG\"\necho '{}'\n",
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            let log = hub.join("args.log");
+            let keys = ["A2A_HUB", "A2A_AGENT", "A2A_BIN", "FAKE_A2A_LOG"];
+            let prev: Vec<(String, Option<std::ffi::OsString>)> = keys
+                .iter()
+                .map(|k| (k.to_string(), std::env::var_os(k)))
+                .collect();
+            unsafe {
+                std::env::set_var("A2A_HUB", &hub);
+                std::env::set_var("A2A_AGENT", "linux-buffy");
+                std::env::set_var("A2A_BIN", &script);
+                std::env::set_var("FAKE_A2A_LOG", &log);
+            }
+            let now = 1_700_000_000_000i64;
+            let folder = work.to_string_lossy().to_string();
+            assert!(
+                create_build_from_message("missing", &folder, "", 0, true, now)
+                    .unwrap_err()
+                    .contains("not found")
+            );
+            assert!(
+                create_build_from_message(
+                    "20261218T110100.000000Z-ffff",
+                    &folder,
+                    "",
+                    0,
+                    true,
+                    now
+                )
+                .unwrap_err()
+                .contains("not addressed")
+            );
+            assert!(
+                create_build_from_message(
+                    "20261218T110200.000000Z-gggg",
+                    &folder,
+                    "",
+                    0,
+                    true,
+                    now
+                )
+                .unwrap_err()
+                .contains("only open asks")
+            );
+            assert!(
+                create_build_from_message(closed, &folder, "", 0, true, now)
+                    .unwrap_err()
+                    .contains("not open")
+            );
+            // A fresh imported task for the same message is upgraded to the
+            // build, so one a2a message never has both a task and a build.
+            let import_snap = load_hub(&hub, Some("linux-buffy"), now - 1);
+            let imported = import_open_work_from(&import_snap, now - 1).unwrap();
+            assert!(
+                imported
+                    .iter()
+                    .any(|t| t.source == format!("a2a:{}", msg_id))
+            );
+            assert!(message_handled(msg_id));
+            let (b, plan) =
+                create_build_from_message(msg_id, &folder, "true", 2, true, now).unwrap();
+            assert!(
+                crate::autopilot::find_by_source(&format!("a2a:{}", msg_id)).is_none(),
+                "pending imported task was not replaced by the linked build"
+            );
+            assert_eq!(b.source, format!("a2a:{}", msg_id));
+            assert_eq!(b.title, "Ship the report");
+            assert!(b.goal.contains("add the report"));
+            assert_eq!(b.project, "a2a");
+            assert_eq!(b.from, "a2a:windows-buffy");
+            assert_eq!(b.verify, "true");
+            assert_eq!(plan.stage, "plan");
+            assert_eq!(plan.build_id, b.id);
+            assert_eq!(plan.folder, folder);
+            let dup =
+                create_build_from_message(msg_id, &folder, "true", 2, true, now + 1).unwrap_err();
+            assert!(dup.contains("already exists"), "{}", dup);
+            let snap = load_hub(&hub, Some("linux-buffy"), now);
+            assert_eq!(build_for_thread(&snap, msg_id).unwrap().id, b.id);
+            assert!(build_for_thread(&snap, "20261218T000000.000000Z-zzzz").is_none());
+            // Done build: reply plus done receipt.
+            crate::autopilot::claim(&plan.id, "a1", now + 2).unwrap();
+            crate::autopilot::finish(&plan.id, "planned", true, now + 3).unwrap();
+            let tasks: Vec<crate::autopilot::Task> = crate::autopilot::list(None, None)
+                .into_iter()
+                .filter(|t| t.build_id == b.id)
+                .collect();
+            let mut done_b = b.clone();
+            done_b.status = "done".into();
+            done_b.result = "all tasks done".into();
+            fs::write(&log, "").unwrap();
+            let out = publish_build_result(&done_b, &tasks).unwrap();
+            assert!(out.as_deref().unwrap().contains("done receipt"));
+            let log_text = fs::read_to_string(&log).unwrap();
+            assert!(log_text.contains("reply"));
+            assert!(log_text.contains(msg_id));
+            assert!(log_text.contains("done"));
+            assert!(log_text.contains(&format!("Build {}", b.id)));
+            assert!(log_text.contains("1 done, 0 failed"));
+            // Failed build: reply only, thread stays open.
+            fs::write(&log, "").unwrap();
+            let mut fail_b = b.clone();
+            fail_b.status = "failed".into();
+            fail_b.result = "broke".into();
+            let out_fail = publish_build_result(&fail_b, &tasks).unwrap();
+            assert!(out_fail.as_deref().unwrap().contains("failure reply"));
+            let log_fail = fs::read_to_string(&log).unwrap();
+            assert!(log_fail.contains("reply"));
+            assert!(!log_fail.contains("\ndone\n"));
+            assert!(log_fail.contains("Build"));
+            // Non-a2a build and unfinished build are ignored.
+            let mut plain = b.clone();
+            plain.source.clear();
+            assert!(publish_build_result(&plain, &tasks).unwrap().is_none());
+            let mut active = b.clone();
+            active.status = "active".into();
+            assert!(publish_build_result(&active, &tasks).unwrap().is_none());
             for (k, v) in prev {
                 match v {
                     Some(val) => unsafe { std::env::set_var(&k, val) },

@@ -1,0 +1,287 @@
+# Freebuff Desktop parity roadmap: kanban cards
+
+Status: active board (2026-12-18). This is the plan to make BuffDeck the
+stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
+Autonomy, and history strengths, and close the code-workspace gap against
+Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
+[AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md), [AUTONOMY.md](AUTONOMY.md),
+[BUILD-LOOP.md](BUILD-LOOP.md), and [NIGHT-MODE.md](NIGHT-MODE.md).
+
+## BuffDeck and Freebuff Desktop
+
+| Area | Freebuff Desktop | BuffDeck |
+| --- | --- | --- |
+| Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs |
+| Accounts | One desktop sign-in (paid cap allows two) | Four CLI slots, HOLD, LOG OUT, LOG OUT ALL, login limits, brain failover, today's usage |
+| Parallel work | Parallel agents in separate worktrees | Parallel chats and accounts, Build Loop, Autonomous Mode, and now git worktrees in CODE |
+| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, read-only preview, git status and diff viewer, command runner, worktrees |
+| Review and undo | Per-turn diffs with inverse-patch undo | Git status and per-file diff viewer now; per-turn snapshots and undo are DP7 |
+| Terminal | Built-in shell with up to 12 live terminals | CLI PTY tabs now; command runner in CODE; general shell tabs are DP11 |
+| Automation | Mission mode, local scheduling | Brain, away and night mode, Build Loop, a2a bridge, Autonomous Mode kanban, Fleet across LAN PCs |
+| Data and privacy | Local files; ad-funded service | Local data, no tracking, LAN only, optional a2a mailbox |
+| Platforms | macOS, Windows, Linux AppImage | Linux release tarball and Windows build from source; installers and packages are DP12 |
+
+BuffDeck is stronger for many accounts, team-style handoffs, local history,
+LAN Fleet, and unattended work. The CODE workspace closes the first workspace
+gap; the NEXT cards cover browser preview, turn undo, Plan mode, incognito,
+MCP, shell tabs, and packaging.
+
+## Board rules
+
+- One card is one small deliverable with one owner file set. Do not start a
+  card while another open card owns the same file.
+- A card moves to DONE only when its acceptance check passes on the combined
+  tree and its docs match the code.
+- Keep the human in charge of goals, caps, and risky choices. The mode must
+  never change account login, fleet sharing, pairing, trust, or remote
+  control. It never approves remote requests and never reads, prints, or saves
+  secrets, tokens, cookies, credentials, pairing codes, or personal data.
+- Do not run `git push`, `git reset`, `git commit`, or deploy from automation.
+  Worktree removal must never use `--force`; dirty worktrees are refused.
+- Commands in the CODE runner run as the user's own account and are not a
+  sandbox. The build verify guard stays a guard, not a sandbox.
+- If a card is blocked or unclear, stop and write the blocker on the card. Do
+  not invent a risky decision.
+
+## Definition of done
+
+- The named files are on disk and match the deliverable.
+- The acceptance command passes on the combined tree (or the card states the
+  read-through check for docs).
+- Unit tests cover new pure logic; an end-to-end check covers user-visible
+  behavior where a temporary test setup can run.
+- Docs and CLI help use plain words and list limits honestly.
+- No new secret path, no new login or trust change from automation.
+
+## DONE (this pass)
+
+### DP1 — CODE workspace shell and project files (M)
+
+- **Owns:** `src/code.rs`, `src/views_code.rs`, `src/app.rs`, `src/actions.rs`,
+  `src/ui_state.rs`, `src/main.rs`
+- **Reads:** `docs/DESKTOP-PARITY.md`, `README.md`, `src/views_common.rs`,
+  `src/widgets.rs`, `src/theme.rs`
+- **Do not touch:** `src/control.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`
+- **Deliverable:** A tenth screen, **CODE** (`Ctrl+0`, primary rail item after
+  DECK), follows a project folder from the path bar or `last_cwd`. **FILES**
+  shows a sorted project tree (directories first; skip `.git`, `node_modules`,
+  `target`, `dist`, `build`, caches; cap 400 entries) and a read-only file
+  preview with line numbers (200 KB cap, binary notice, path-safe reads that
+  never leave the project root). `.git` is skipped even when it is a worktree
+  file. The tab stays selected while the app runs and starts on FILES after a
+  restart.
+- **Acceptance:** `cargo test code::` passes file-tree and preview tests;
+  `scripts/e2e.sh code` takes a 1280x720 CODE screenshot; `cargo test actions`
+  passes with ten screens and `Ctrl+0`.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### DP2 — Git changes and diff viewer (M)
+
+- **Owns:** `src/code.rs`, `src/views_code.rs`
+- **Reads:** `src/app.rs`, `src/theme.rs`, `src/widgets.rs`
+- **Do not touch:** `src/msg_cli.rs`, `src/control.rs`, `scripts/e2e.sh`
+- **Deliverable:** **CHANGES** shows the current branch, working-tree status
+  (staged, modified, deleted, untracked, conflicts; capped at 400 rows), and
+  a per-file diff against `HEAD` with colored added and removed lines,
+  added/removed counts, and a byte cap. Staged and unstaged edits show
+  together. NUL-separated status handles spaces, non-ASCII names, renames,
+  untracked folders, and repository subfolders (paths stay relative to the
+  open folder). Untracked files show their content as added lines. Non-git
+  folders show a clear message. The viewer is read-only and never commits,
+  stages, resets, or restores files.
+- **Acceptance:** `cargo test code::` covers NUL porcelain parsing, diff
+  counts, spaces/non-ASCII/rename/subfolder paths, untracked folders, staged
+  plus unstaged edits, the row cap, and non-git folders; the `code` e2e checks
+  modified and untracked files plus the changed README line.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### DP3 — Command runner (M)
+
+- **Owns:** `src/code.rs`, `src/views_code.rs`, `src/app.rs`
+- **Reads:** `docs/DESKTOP-PARITY.md`, `docs/BUILD-LOOP.md`
+- **Do not touch:** `src/build.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`
+- **Deliverable:** **RUN** has a command box that runs one shell command in
+  the project folder on a background thread with a 60 s timeout, a 64 KB
+  output cap, exit status, and duration. When the shell exits, leftover
+  background children in its process group are stopped after a short drain so
+  the tab cannot stay stuck on RUNNING. The UI shows **RUNNING** while it runs
+  and keeps the last result in memory only; command text and output are never
+  logged. Commands run as the user's own account, not a sandbox.
+- **Acceptance:** `cargo test code::` covers exit status, output cap, and
+  timeout; `cargo check` passes; the CODE screen stays responsive.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### DP4 — Parallel git worktrees (M)
+
+- **Owns:** `src/code.rs`, `src/views_code.rs`, `src/msg_cli.rs`
+- **Reads:** `src/config.rs`, `docs/DESKTOP-PARITY.md`
+- **Do not touch:** `src/control.rs`, `src/views_fleet.rs`, `scripts/e2e.sh`
+- **Deliverable:** **WORKTREES** lists git worktrees with branch and current
+  marker, creates `<buffdeck_home>/worktrees/<repo>-<name>` on a new branch
+  `buffdeck/<name>` with a short validated name, and removes a linked worktree
+  only when git accepts a non-forced remove. Main and current worktrees cannot
+  be removed (the current marker uses the repository top-level, so a subfolder
+  of a linked worktree is still protected); dirty worktrees refuse with the
+  git reason. Removal keeps the branch, so a clear message asks for another
+  name when the branch already exists. The operation never commits, pushes,
+  or resets.
+- **Acceptance:** `cargo test code::` covers list parsing, create, duplicate
+  and branch-refusal, dirty refusal, subfolder current protection, and remove
+  in a temporary git repo; the `code` e2e creates and removes `wt1`.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### DP5 — Code CLI, docs, and e2e (S)
+
+- **Owns:** `src/msg_cli.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`,
+  `README.md`, `CHANGELOG.md`, `docs/ROADMAP-1.0.md`
+- **Reads:** `src/code.rs`, `src/views_code.rs`, `src/app.rs`, `src/actions.rs`
+- **Do not touch:** `src/control.rs`, `src/config.rs`, `src/views_code.rs`
+- **Deliverable:** Local helper commands work with or without a running app:
+  `buffdeck-msg code status|files|diff <file> [folder]` and
+  `buffdeck-msg worktree list|new <name>|rm <path> [folder]`. Help text,
+  README (ten screens, CLI, e2e table, limits), this board, the changelog,
+  and a new `code` e2e suite are updated. The `ui` suite renders all ten
+  screens.
+- **Acceptance:** `cargo test msg_cli` passes; `bash -n scripts/e2e.sh` exits
+  0; `scripts/e2e.sh code` passes on the combined tree.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+## NEXT (ready cards)
+
+Cards that share an owned path land in separate serial passes; never run two of
+them in one parallel wave. Every card lists what it may write, what it reads
+only, and the sibling paths it must not touch.
+
+### DP6 — Embedded browser preview (L)
+
+- **Owns:** `src/preview.rs`, `src/views_code.rs`, `src/config.rs`,
+  `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/code.rs`, `src/app.rs`, `src/views_common.rs`
+- **Do not touch:** `src/msg_cli.rs`, `src/control.rs`, `src/views_fleet.rs`
+- **Deliverable:** A **PREVIEW** tab shows a local HTML file or a
+  `http://127.0.0.1` dev-server URL with a reload button, a status line, and
+  a clear error when the server is down. It loads local addresses only and
+  never sends data off the PC. The card opens with a candidate URL list from
+  the project (for example `package.json` scripts and common local ports).
+- **Acceptance:** unit tests for URL validation and candidate detection;
+  `scripts/e2e.sh code` serves a temporary local page and checks the preview
+  status and screenshot; docs updated.
+
+### DP7 — Per-turn snapshots and undo (L)
+
+- **Owns:** `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs`,
+  `src/control.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/code.rs`, `src/pty_session.rs`, `src/history.rs`
+- **Do not touch:** `src/build.rs`, `src/autonomy.rs`, `src/views_fleet.rs`
+- **Deliverable:** Before BuffDeck types a prompt into a chat from CHAT mode
+  or the prompt queue, it saves a capped project snapshot (files listed by
+  git, skip rules, size and count caps). After the turn, the CHAT view shows
+  the changed files and a **UNDO TURN** action that restores files from the
+  snapshot only when they still match the turn's result. Binary, conflicted,
+  oversized, and manually changed files are skipped, not forced. Snapshots
+  stay local, are capped, and never use `git reset`.
+- **Acceptance:** unit tests for snapshot cap, changed-file list, inverse
+  restore, and skip rules; e2e edits a file through a fake turn, undoes it,
+  checks the original content, and checks a skipped manual edit stays.
+
+### DP8 — Plan and Build mode guard (M)
+
+- **Owns:** `src/plan.rs`, `src/views_chat.rs`, `src/views_deck.rs`,
+  `src/control.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/actions.rs`, `src/build.rs`, `src/config.rs`
+- **Do not touch:** `src/views_fleet.rs`, `src/views_stats.rs`, `src/scan.rs`
+- **Deliverable:** A **PLAN / BUILD** switch in the chat composer records the
+  selected mode for the chat. PLAN wraps the prompt with read-only
+  instructions, shows a PLAN badge in the chat, and marks verify commands and
+  build writes in BuffDeck as blocked until the user switches to BUILD. The
+  copy is honest: the CLI root agent is still a rule-based guard, not a
+  sandbox.
+- **Acceptance:** unit tests for mode storage, prompt prefix, and build gate;
+  e2e checks a PLAN prompt text and a refused build task write; docs updated.
+
+### DP9 — Incognito chats (M)
+
+- **Owns:** `src/config.rs`, `src/app.rs`, `src/pty_session.rs`,
+  `src/history.rs`, `src/scan.rs`, `src/views_deck.rs`, `scripts/e2e.sh`,
+  `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/queue.rs`, `src/restore.rs`, `src/actions.rs`
+- **Do not touch:** `src/control.rs`, `src/views_fleet.rs`, `src/build.rs`
+- **Deliverable:** A **NEW INCOGNITO CHAT** action opens a tab marked
+  incognito: it is left out of recent chats, history lists, prompt queues,
+  stats, the Fleet last-prompt field, and the restore offer. Closing the tab
+  drops its BuffDeck metadata. Existing CLI files that the CLI itself writes
+  are unchanged and are not deleted or rewritten; the card says this clearly.
+- **Acceptance:** unit tests for tab flags, filtering from snapshots and
+  restore, and no queue use; e2e starts one incognito chat and checks it is
+  absent from `list`, History, and restore while the tab still works.
+
+### DP10 — MCP server manager (M)
+
+- **Owns:** `src/mcp.rs`, `src/views_code.rs`, `src/config.rs`,
+  `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/code.rs`, `src/views_settings.rs`, `src/views_common.rs`
+- **Do not touch:** `src/control.rs`, `src/msg_cli.rs`, `src/views_fleet.rs`
+- **Deliverable:** A **PROJECT → MCP** panel reads `.agents/mcp.json` (and
+  the user-level config when present), lists server names, commands, and
+  enabled state, and lets the user add or remove one project server with
+  explicit confirmation. It never starts a server, approves a tool call, or
+  prints environment values or secrets; it shows a trust note that project
+  config is executable and must be reviewed.
+- **Acceptance:** unit tests for JSON validation, path scope, and secret-safe
+  display; e2e adds and removes a server in a temp project; docs updated.
+
+### DP11 — Embedded shell terminal tabs (M)
+
+- **Owns:** `src/views_terminal.rs` (new), `src/pty_session.rs`, `src/app.rs`,
+  `src/views_code.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/terminal_buffer.rs`, `src/widgets.rs`, `src/actions.rs`
+- **Do not touch:** `src/build.rs`, `src/autonomy.rs`, `src/control.rs`
+- **Deliverable:** A **TERMINAL** tab in CODE opens a real `$SHELL` login
+  shell in the project folder with keyboard input, scrollback, copy, and
+  resize, separate from the Freebuff CLI tabs. It keeps at most 4 live shell
+  tabs and closes the least recently used unattached one. The tab states that
+  shells run as the user, not in a sandbox.
+- **Acceptance:** unit tests for tab cap and command/key encoding; e2e runs
+  `printf 'shell-ok\n'` in the shell and checks the screen text and clean
+  exit.
+
+### DP12 — Cross-platform installers and packaging (M)
+
+- **Owns:** `scripts/package.sh` (new), `scripts/install.sh`, `.github/workflows/`,
+  `packaging/`, `README.md`, `docs/DESKTOP-PARITY.md`
+- **Reads:** `docs/ROADMAP-1.0.md`, `Cargo.toml`, `scripts/e2e.sh`
+- **Do not touch:** `src/` (any card that needs a version string reports it)
+- **Deliverable:** Release scripts produce a Linux archive plus AppImage or
+  `.deb` metadata, a Windows zip with the same install notes, and a documented
+  macOS source-build note. CI checks formatting, tests, and package contents
+  on Linux and Windows without publishing. No secrets, signing keys, or
+  release pushes are added.
+- **Acceptance:** `bash -n scripts/package.sh` passes; CI workflow checks pass
+  locally with `cargo test`; read-through confirms no publish or signing key
+  steps; README install section matches the real outputs.
+
+## BACKLOG (later)
+
+- **DP-B1 — Project-wide search.** Search text across the CODE file tree with
+  hit counts and jump-to-file, with skip rules and a result cap.
+- **DP-B2 — File editing.** Safe save and create in the CODE viewer with
+  external-change detection; diffs refresh after save. Editing waits for the
+  snapshot and trust work.
+- **DP-B3 — Shortcut remapping.** Edit action keys in CONFIG with conflict
+  checks and a reset-to-default action.
+- **DP-B4 — Launcher polish.** Recent projects with worktree badges, "open in
+  CODE" from chat rows, and a compact narrow-window CODE layout check.
+- **DP-B5 — Goal templates.** Saved short goals that prefill a build and task
+  board from CODE.
+
+## Links
+
+- [TASKS.md](../TASKS.md) — master task board, decisions, and open questions.
+- [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md) — multi-provider slots, grouped left sidebar, Accounts manager, and provider adapters.
+- [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) — checked provider terms, free tiers, Luna, ChatGPT, and Hermes analysis.
+- [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
+- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards AM1–AM10.
+- [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
+- [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
+- [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.
+- [CROSS-PC-TASKS.md](CROSS-PC-TASKS.md) — shared board and coordinator design.

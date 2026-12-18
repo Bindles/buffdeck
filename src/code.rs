@@ -1,0 +1,1483 @@
+//! Code workspace core: project file tree, read-only preview, git status and
+//! diff, command runner, and parallel git worktrees.
+//!
+//! Pure helpers plus local git/process calls. Nothing here logs command text or
+//! output, and nothing changes git history (no commit, push, reset, or force
+//! worktree removal).
+
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const CODE_MAX_FILES: usize = 400;
+pub const CODE_MAX_FILE_BYTES: usize = 200 * 1024;
+pub const CODE_MAX_DIFF_BYTES: usize = 120 * 1024;
+pub const CODE_MAX_OUTPUT_BYTES: usize = 64 * 1024;
+pub const CODE_MAX_STATUS_FILES: usize = 400;
+pub const CODE_MAX_GIT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const CODE_CMD_TIMEOUT_MS: u64 = 60_000;
+pub const CODE_GIT_TIMEOUT_MS: u64 = 20_000;
+pub const CODE_SKIP_DIRS: [&str; 10] = [
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    ".cache",
+    "__pycache__",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeEntry {
+    /// Path relative to the project root, with `/` separators.
+    pub path: String,
+    pub name: String,
+    pub depth: u8,
+    pub is_dir: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilePreview {
+    pub path: String,
+    pub text: String,
+    pub lines: usize,
+    pub truncated: bool,
+    pub binary: bool,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitFile {
+    pub path: String,
+    /// Two-character porcelain status, for example `" M"`, `"M "`, `"??"`.
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitStatus {
+    pub is_git: bool,
+    pub branch: String,
+    pub files: Vec<GitFile>,
+    pub truncated: bool,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitDiff {
+    pub path: String,
+    pub text: String,
+    pub added: usize,
+    pub removed: usize,
+    pub truncated: bool,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandResult {
+    pub command: String,
+    pub cwd: String,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub truncated: bool,
+    pub duration_ms: u64,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: String,
+    pub head: String,
+    /// Short branch name, or `"(detached)"`.
+    pub branch: String,
+    pub main: bool,
+    pub current: bool,
+    pub bare: bool,
+    pub detached: bool,
+}
+
+/// List project entries under `root`, sorted with directories before files.
+/// Returns the entries (capped at [`CODE_MAX_FILES`]) and an optional error.
+pub fn scan_tree(root: &Path) -> (Vec<TreeEntry>, String) {
+    if !root.exists() {
+        return (
+            Vec::new(),
+            format!("folder does not exist: {}", root.display()),
+        );
+    }
+    if !root.is_dir() {
+        return (Vec::new(), format!("not a folder: {}", root.display()));
+    }
+    let mut entries = Vec::new();
+    let error = scan_dir(root, "", 0, &mut entries);
+    (entries, error)
+}
+
+fn scan_dir(root: &Path, rel: &str, depth: u8, out: &mut Vec<TreeEntry>) -> String {
+    if out.len() >= CODE_MAX_FILES {
+        return String::new();
+    }
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let iter = match fs::read_dir(&dir) {
+        Ok(it) => it,
+        Err(e) => {
+            return if rel.is_empty() {
+                format!("cannot read folder: {}", e)
+            } else {
+                String::new()
+            };
+        }
+    };
+    let mut items: Vec<(String, bool)> = Vec::new();
+    for entry in iter.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ft = match entry.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let mut is_dir = ft.is_dir();
+        if ft.is_symlink() {
+            // Skip symlinked directories so a loop can never trap the walker;
+            // symlinked files stay visible as files.
+            if fs::metadata(entry.path())
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            is_dir = false;
+        }
+        if name == ".git" || (is_dir && CODE_SKIP_DIRS.contains(&name.as_str())) {
+            // Skip `.git` even when it is a worktree file instead of a folder.
+            continue;
+        }
+        items.push((name, is_dir));
+    }
+    items.sort_by(|a, b| {
+        (!a.1, a.0.to_ascii_lowercase(), &a.0).cmp(&(!b.1, b.0.to_ascii_lowercase(), &b.0))
+    });
+    for (name, is_dir) in items {
+        if out.len() >= CODE_MAX_FILES {
+            break;
+        }
+        let path = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", rel, name)
+        };
+        out.push(TreeEntry {
+            path: path.clone(),
+            name: name.clone(),
+            depth,
+            is_dir,
+        });
+        if is_dir {
+            scan_dir(root, &path, depth.saturating_add(1), out);
+        }
+    }
+    String::new()
+}
+
+/// Read a text preview of `rel` under `root` (never outside `root`).
+pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
+    let rel = rel.trim();
+    let mut out = FilePreview {
+        path: rel.to_string(),
+        ..FilePreview::default()
+    };
+    let clean = match validate_rel(rel) {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = e;
+            return out;
+        }
+    };
+    let root_canon = match fs::canonicalize(root) {
+        Ok(p) => p,
+        Err(e) => {
+            out.error = format!("cannot open folder: {}", e);
+            return out;
+        }
+    };
+    let target = match fs::canonicalize(root_canon.join(&clean)) {
+        Ok(p) => p,
+        Err(e) => {
+            out.error = format!("cannot read {}: {}", clean, e);
+            return out;
+        }
+    };
+    if !target.starts_with(&root_canon) {
+        out.error = "path is outside the project".into();
+        return out;
+    }
+    let meta = match fs::metadata(&target) {
+        Ok(m) => m,
+        Err(e) => {
+            out.error = format!("cannot read {}: {}", clean, e);
+            return out;
+        }
+    };
+    if meta.is_dir() {
+        out.error = "is a directory".into();
+        return out;
+    }
+    let mut file = match fs::File::open(&target) {
+        Ok(f) => f,
+        Err(e) => {
+            out.error = format!("cannot read {}: {}", clean, e);
+            return out;
+        }
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = file
+        .by_ref()
+        .take((CODE_MAX_FILE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+    {
+        out.error = format!("cannot read {}: {}", clean, e);
+        return out;
+    }
+    let truncated = bytes.len() > CODE_MAX_FILE_BYTES;
+    if bytes.len() > CODE_MAX_FILE_BYTES {
+        bytes.truncate(CODE_MAX_FILE_BYTES);
+    }
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        out.binary = true;
+        out.error = "binary file".into();
+        return out;
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    out.lines = if text.is_empty() {
+        0
+    } else {
+        text.lines().count().max(1)
+    };
+    out.text = text;
+    out.truncated = truncated;
+    out
+}
+
+struct GitCtx {
+    top: PathBuf,
+    prefix: String,
+}
+
+impl GitCtx {
+    fn repo_rel(&self, workspace_rel: &str) -> String {
+        if self.prefix.is_empty() {
+            workspace_rel.to_string()
+        } else {
+            format!("{}/{}", self.prefix, workspace_rel)
+        }
+    }
+
+    fn workspace_rel(&self, repo_rel: &str) -> Option<String> {
+        if self.prefix.is_empty() {
+            return Some(repo_rel.to_string());
+        }
+        let prefix = format!("{}/", self.prefix);
+        repo_rel.strip_prefix(&prefix).map(str::to_string)
+    }
+}
+
+fn git_ctx(root: &Path) -> Result<GitCtx, String> {
+    let top = git_out(root, &["rev-parse", "--show-toplevel"])?;
+    let top_path = PathBuf::from(top.trim());
+    let top_canon = fs::canonicalize(&top_path).unwrap_or(top_path);
+    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let prefix = root_canon
+        .strip_prefix(&top_canon)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    Ok(GitCtx {
+        top: top_canon,
+        prefix: prefix.trim_matches('/').to_string(),
+    })
+}
+
+fn branch_from_header(rest: &str) -> String {
+    let rest = rest.trim();
+    if let Some(b) = rest.strip_prefix("No commits yet on ") {
+        b.trim().to_string()
+    } else if let Some(b) = rest.strip_prefix("Initial commit on ") {
+        b.trim().to_string()
+    } else if rest.starts_with("HEAD (no branch)") {
+        "HEAD".into()
+    } else {
+        rest.split("...")
+            .next()
+            .unwrap_or(rest)
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    }
+}
+
+/// Read git branch and working-tree changes for `root`.
+pub fn git_status(root: &Path) -> GitStatus {
+    let ctx = match git_ctx(root) {
+        Ok(c) => c,
+        Err(e) => {
+            return GitStatus {
+                is_git: false,
+                error: e,
+                ..GitStatus::default()
+            };
+        }
+    };
+    match git_out(
+        &ctx.top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-b",
+            "--untracked-files=all",
+        ],
+    ) {
+        Ok(text) => parse_status(&text, &ctx),
+        Err(e) => GitStatus {
+            is_git: false,
+            error: e,
+            ..GitStatus::default()
+        },
+    }
+}
+
+fn parse_status(text: &str, ctx: &GitCtx) -> GitStatus {
+    let mut st = GitStatus {
+        is_git: true,
+        ..GitStatus::default()
+    };
+    let tokens: Vec<&str> = text.split('\0').collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i].trim_end_matches('\r');
+        i += 1;
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix("## ") {
+            st.branch = branch_from_header(rest);
+            continue;
+        }
+        if token.len() < 4 || token.as_bytes().get(2) != Some(&b' ') {
+            continue;
+        }
+        let code = token[..2].to_string();
+        let path = token[3..].to_string();
+        // With -z, a rename or copy is followed by one extra NUL field that
+        // holds the original path. Consume it so it cannot look like a status.
+        let first = code.chars().next().unwrap_or(' ');
+        if (first == 'R' || first == 'C') && i < tokens.len() {
+            i += 1;
+        }
+        let Some(workspace_path) = ctx.workspace_rel(&path) else {
+            continue;
+        };
+        if workspace_path.is_empty() {
+            continue;
+        }
+        if st.files.len() >= CODE_MAX_STATUS_FILES {
+            st.truncated = true;
+            break;
+        }
+        st.files.push(GitFile {
+            path: workspace_path,
+            code,
+        });
+    }
+    st
+}
+
+/// Read the diff for one file (`rel`) from HEAD, including untracked files.
+pub fn git_diff(root: &Path, rel: &str) -> GitDiff {
+    let mut out = GitDiff {
+        path: rel.trim().to_string(),
+        ..GitDiff::default()
+    };
+    let clean = match validate_rel(rel) {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = e;
+            return out;
+        }
+    };
+    let ctx = match git_ctx(root) {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = e;
+            return out;
+        }
+    };
+    let repo_rel = ctx.repo_rel(&clean);
+    let tracked = git_out(&ctx.top, &["ls-files", "--error-unmatch", "--", &repo_rel]).is_ok();
+    if !tracked {
+        let preview = read_preview(root, &clean);
+        if !preview.error.is_empty() {
+            out.error = preview.error;
+            return out;
+        }
+        let mut text = String::new();
+        for line in preview.text.lines() {
+            text.push('+');
+            text.push_str(line);
+            text.push('\n');
+        }
+        out.added = text.lines().count();
+        let (cut, truncated) = utf8_prefix(text.as_bytes(), CODE_MAX_DIFF_BYTES);
+        out.text = cut;
+        out.truncated = preview.truncated || truncated;
+        return out;
+    }
+    // HEAD shows staged and unstaged edits together. An unborn branch has no
+    // HEAD, so fall back to the staged diff and then the unstaged diff.
+    let full = match git_out(&ctx.top, &["diff", "--no-color", "HEAD", "--", &repo_rel]) {
+        Ok(t) => t,
+        Err(_) => {
+            let staged = git_out(
+                &ctx.top,
+                &["diff", "--cached", "--no-color", "--", &repo_rel],
+            )
+            .unwrap_or_default();
+            if staged.trim().is_empty() {
+                git_out(&ctx.top, &["diff", "--no-color", "--", &repo_rel]).unwrap_or_default()
+            } else {
+                staged
+            }
+        }
+    };
+    for line in full.lines() {
+        if line.starts_with("+++ ") || line.starts_with("--- ") {
+            continue;
+        }
+        if line.starts_with('+') {
+            out.added += 1;
+        } else if line.starts_with('-') {
+            out.removed += 1;
+        }
+    }
+    let (cut, truncated) = utf8_prefix(full.as_bytes(), CODE_MAX_DIFF_BYTES);
+    out.text = cut;
+    out.truncated = truncated;
+    out
+}
+
+/// Run one shell command in `root` with a timeout and capped output.
+pub fn run_command(root: &Path, command: &str, timeout_ms: u64) -> CommandResult {
+    let command = command.trim().to_string();
+    let mut res = CommandResult {
+        command: command.clone(),
+        cwd: root.to_string_lossy().to_string(),
+        ..CommandResult::default()
+    };
+    let started = Instant::now();
+    if command.is_empty() {
+        res.error = "enter a command to run".into();
+        return res;
+    }
+    if !root.is_dir() {
+        res.error = format!("folder does not exist: {}", root.display());
+        return res;
+    }
+    let mut cmd = shell_command(&command);
+    cmd.current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            // Own process group so a timeout can stop shell children too.
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            res.error = format!("could not start command: {}", e);
+            res.duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            return res;
+        }
+    };
+    let capture = Arc::new(Capture::default());
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        let cap = Arc::clone(&capture);
+        readers.push(thread::spawn(move || {
+            read_capped(out, cap, CODE_MAX_OUTPUT_BYTES)
+        }));
+    }
+    if let Some(err) = child.stderr.take() {
+        let cap = Arc::clone(&capture);
+        readers.push(thread::spawn(move || {
+            read_capped(err, cap, CODE_MAX_OUTPUT_BYTES)
+        }));
+    }
+    let timeout = Duration::from_millis(if timeout_ms == 0 {
+        CODE_CMD_TIMEOUT_MS
+    } else {
+        timeout_ms
+    });
+    let mut timed_out = false;
+    let mut status = None;
+    let mut wait_error = String::new();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => {
+                status = Some(s);
+                break;
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    kill_child_tree(&mut child);
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                wait_error = format!("wait failed: {}", e);
+                kill_child_tree(&mut child);
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    // A background child can keep the stdout/stderr pipes open after the shell
+    // exits. Wait briefly for the readers, then kill the whole process group so
+    // pipe readers cannot block forever (and RUN cannot stay stuck).
+    let grace_end = Instant::now() + Duration::from_millis(250);
+    for r in &readers {
+        while !r.is_finished() && Instant::now() < grace_end {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if readers.iter().any(|r| !r.is_finished()) {
+        kill_child_tree(&mut child);
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    res.duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    if let Some(s) = status {
+        res.exit_code = s.code();
+    }
+    res.timed_out = timed_out;
+    if timed_out {
+        res.error = format!("command timed out after {} ms", timeout.as_millis());
+    } else if !wait_error.is_empty() {
+        res.error = wait_error;
+    }
+    let (buf, truncated) = {
+        let st = capture.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (st.buf.clone(), st.truncated)
+    };
+    res.truncated = truncated;
+    res.output = strip_ansi(&String::from_utf8_lossy(&buf));
+    res
+}
+
+#[derive(Default)]
+struct CaptureInner {
+    buf: Vec<u8>,
+    truncated: bool,
+}
+
+#[derive(Default)]
+struct Capture {
+    inner: Mutex<CaptureInner>,
+}
+
+fn read_capped<R: Read>(mut reader: R, cap: Arc<Capture>, limit: usize) {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let mut st = cap.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let room = limit.saturating_sub(st.buf.len());
+                if n > room {
+                    st.buf.extend_from_slice(&chunk[..room]);
+                    st.truncated = true;
+                } else {
+                    st.buf.extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
+    }
+}
+
+fn kill_child_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
+fn shell_command(command: &str) -> Command {
+    let mut c = Command::new("sh");
+    c.arg("-lc").arg(command);
+    c
+}
+
+#[cfg(windows)]
+fn shell_command(command: &str) -> Command {
+    let mut c = Command::new("cmd");
+    c.arg("/C").arg(command);
+    c
+}
+
+fn strip_ansi(text: &str) -> String {
+    // CSI sequences (colors, cursor movement, erase-line).
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for n in chars.by_ref() {
+                if ('@'..='~').contains(&n) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn utf8_prefix(bytes: &[u8], max: usize) -> (String, bool) {
+    if bytes.len() <= max {
+        return (String::from_utf8_lossy(bytes).into_owned(), false);
+    }
+    let slice = &bytes[..max];
+    if let Ok(s) = std::str::from_utf8(slice) {
+        return (s.to_string(), true);
+    }
+    if let Err(e) = std::str::from_utf8(slice) {
+        let valid = e.valid_up_to();
+        if valid > 0
+            && let Ok(s) = std::str::from_utf8(&slice[..valid])
+        {
+            return (s.to_string(), true);
+        }
+    }
+    (String::from_utf8_lossy(slice).into_owned(), true)
+}
+
+/// Validate a path relative to the project root (no absolute paths, no `..`).
+fn validate_rel(rel: &str) -> Result<String, String> {
+    let rel = rel.trim();
+    if rel.is_empty() {
+        return Err("no file selected".into());
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return Err("path must be relative to the project".into());
+    }
+    let mut clean = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return Err("path must stay inside the project".into()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("no file selected".into());
+    }
+    Ok(clean.to_string_lossy().replace('\\', "/"))
+}
+
+fn git_error_message(stderr: &str, args: &[&str]) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let pick = lines
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or_else(|| lines.last());
+    match pick {
+        Some(line) => line
+            .trim_start_matches("fatal:")
+            .trim_start_matches("error:")
+            .trim()
+            .to_string(),
+        None => format!("git {} failed", args.first().copied().unwrap_or("")),
+    }
+}
+
+fn git_out(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("git is not available: {}", e))?;
+    let stdout_cap = Arc::new(Capture::default());
+    let stderr_cap = Arc::new(Capture::default());
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        let cap = Arc::clone(&stdout_cap);
+        readers.push(thread::spawn(move || {
+            read_capped(out, cap, CODE_MAX_GIT_OUTPUT_BYTES)
+        }));
+    }
+    if let Some(err) = child.stderr.take() {
+        let cap = Arc::clone(&stderr_cap);
+        readers.push(thread::spawn(move || {
+            read_capped(err, cap, CODE_MAX_OUTPUT_BYTES)
+        }));
+    }
+    let timeout = Duration::from_millis(CODE_GIT_TIMEOUT_MS);
+    let started = Instant::now();
+    let mut status = None;
+    let mut timed_out = false;
+    let mut wait_error = String::new();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => {
+                status = Some(s);
+                break;
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    kill_child_tree(&mut child);
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                wait_error = format!("wait failed: {}", e);
+                kill_child_tree(&mut child);
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    if timed_out {
+        return Err(format!(
+            "git {} timed out after {} ms",
+            args.first().copied().unwrap_or(""),
+            timeout.as_millis()
+        ));
+    }
+    if !wait_error.is_empty() {
+        return Err(wait_error);
+    }
+    let stderr = {
+        let st = stderr_cap.inner.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&st.buf).into_owned()
+    };
+    if let Some(s) = status
+        && !s.success()
+    {
+        return Err(git_error_message(&stderr, args));
+    }
+    let stdout = {
+        let st = stdout_cap.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.buf.clone()
+    };
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// List git worktrees for `root`. The current marker comes from the repo
+/// top-level, so opening a subfolder of a linked worktree still marks it.
+pub fn worktree_list(root: &Path) -> Result<Vec<Worktree>, String> {
+    let text = git_out(root, &["worktree", "list", "--porcelain"])?;
+    let current = git_out(root, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .and_then(|s| fs::canonicalize(s.trim()).ok())
+        .or_else(|| fs::canonicalize(root).ok());
+    Ok(parse_worktrees(&text, current.as_deref()))
+}
+
+fn parse_worktrees(text: &str, root_canon: Option<&Path>) -> Vec<Worktree> {
+    let mut out = Vec::new();
+    let mut path = String::new();
+    let mut head = String::new();
+    let mut branch = String::new();
+    let mut bare = false;
+    let mut detached = false;
+    let mut have = false;
+    let push = |out: &mut Vec<Worktree>,
+                path: &mut String,
+                head: &mut String,
+                branch: &mut String,
+                bare: &mut bool,
+                detached: &mut bool,
+                have: &mut bool| {
+        if !*have || path.is_empty() {
+            return;
+        }
+        let p = Path::new(path.as_str());
+        let current = match (root_canon, fs::canonicalize(p).ok().as_deref()) {
+            (Some(r), Some(w)) => r == w,
+            (Some(r), None) => r == p,
+            _ => false,
+        };
+        let main = out.is_empty();
+        let is_detached = *detached || branch.is_empty();
+        out.push(Worktree {
+            path: path.clone(),
+            head: head.clone(),
+            branch: if is_detached {
+                "(detached)".into()
+            } else {
+                branch.clone()
+            },
+            main,
+            current,
+            bare: *bare,
+            detached: is_detached,
+        });
+        path.clear();
+        head.clear();
+        branch.clear();
+        *bare = false;
+        *detached = false;
+        *have = false;
+    };
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            push(
+                &mut out,
+                &mut path,
+                &mut head,
+                &mut branch,
+                &mut bare,
+                &mut detached,
+                &mut have,
+            );
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("worktree ") {
+            path = v.trim().to_string();
+            have = true;
+        } else if let Some(v) = line.strip_prefix("HEAD ") {
+            head = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("branch ") {
+            let v = v.trim();
+            branch = v.strip_prefix("refs/heads/").unwrap_or(v).to_string();
+        } else if line.trim() == "detached" {
+            detached = true;
+        } else if line.trim() == "bare" {
+            bare = true;
+        }
+    }
+    push(
+        &mut out,
+        &mut path,
+        &mut head,
+        &mut branch,
+        &mut bare,
+        &mut detached,
+        &mut have,
+    );
+    out
+}
+
+/// Create a worktree at `base/<repo>-<name>` on a new branch `buffdeck/<name>`.
+pub fn worktree_create(root: &Path, name: &str, base: &Path) -> Result<Worktree, String> {
+    let name = name.trim();
+    if !valid_worktree_name(name) {
+        return Err("worktree name must be 1-32 lowercase letters, digits, '_' or '-'".into());
+    }
+    let top = git_out(root, &["rev-parse", "--show-toplevel"])?;
+    let repo_root = PathBuf::from(top.trim());
+    let repo_root = fs::canonicalize(&repo_root).unwrap_or(repo_root);
+    fs::create_dir_all(base).map_err(|e| format!("cannot create worktree folder: {}", e))?;
+    let base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let raw_name = repo_root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let repo_name: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let repo_name = repo_name.trim_matches('-').to_string();
+    let repo_name = if repo_name.is_empty() {
+        "project".to_string()
+    } else {
+        repo_name
+    };
+    let dest = base.join(format!("{}-{}", repo_name, name));
+    if dest.exists() {
+        return Err(format!("worktree path already exists: {}", dest.display()));
+    }
+    let branch = format!("buffdeck/{}", name);
+    let branch_ref = format!("refs/heads/{}", branch);
+    if git_out(
+        &repo_root,
+        &["rev-parse", "--verify", "--quiet", &branch_ref],
+    )
+    .is_ok()
+    {
+        return Err(format!(
+            "branch {} already exists; pick another name (removed worktrees keep their branch)",
+            branch
+        ));
+    }
+    let dest_s = dest.to_string_lossy().to_string();
+    git_out(
+        &repo_root,
+        &["worktree", "add", "-b", &branch, &dest_s, "HEAD"],
+    )
+    .map_err(|e| format!("could not create worktree: {}", e))?;
+    let canon = fs::canonicalize(&dest).unwrap_or(dest.clone());
+    if let Ok(list) = worktree_list(&repo_root)
+        && let Some(found) = list.into_iter().find(|w| {
+            fs::canonicalize(&w.path)
+                .map(|p| p == canon)
+                .unwrap_or_else(|_| Path::new(&w.path) == dest)
+        })
+    {
+        return Ok(found);
+    }
+    let head = git_out(&repo_root, &["rev-parse", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Ok(Worktree {
+        path: dest_s,
+        head,
+        branch,
+        main: false,
+        current: false,
+        bare: false,
+        detached: false,
+    })
+}
+
+/// Remove one linked worktree. Refuses main/current worktrees and dirty trees.
+pub fn worktree_remove(root: &Path, path: &str) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("no worktree path given".into());
+    }
+    let list = worktree_list(root)?;
+    let want_canon = fs::canonicalize(path).ok();
+    let found = list.into_iter().find(|w| {
+        w.path == path
+            || (want_canon.is_some()
+                && fs::canonicalize(&w.path)
+                    .map(|p| Some(p) == want_canon)
+                    .unwrap_or(false))
+    });
+    let Some(wt) = found else {
+        return Err(format!("worktree not found: {}", path));
+    };
+    if wt.main {
+        return Err("cannot remove the main worktree".into());
+    }
+    if wt.current {
+        return Err("cannot remove the worktree in use".into());
+    }
+    git_out(root, &["worktree", "remove", &wt.path])
+        .map(|_| ())
+        .map_err(|e| format!("could not remove worktree: {}", e))
+}
+
+/// True for a short worktree name: 1-32 lowercase letters, digits, `_`, or `-`.
+pub fn valid_worktree_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(tag: &str) -> TempDir {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "buffdeck-code-test-{}-{}-{}",
+                std::process::id(),
+                tag,
+                n
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            TempDir { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "BuffDeck Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "BuffDeck Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .expect("run git")
+    }
+
+    fn init_repo(dir: &Path) {
+        assert!(git(dir, &["init", "-q"]).status.success());
+        assert!(
+            git(dir, &["config", "user.name", "BuffDeck Test"])
+                .status
+                .success()
+        );
+        assert!(
+            git(dir, &["config", "user.email", "test@example.invalid"])
+                .status
+                .success()
+        );
+    }
+
+    fn commit_all(dir: &Path, msg: &str) {
+        assert!(git(dir, &["add", "-A"]).status.success());
+        assert!(git(dir, &["commit", "-q", "-m", msg]).status.success());
+    }
+
+    #[test]
+    fn valid_worktree_name_rules() {
+        assert!(valid_worktree_name("fix-1"));
+        assert!(valid_worktree_name("a_b2"));
+        assert!(valid_worktree_name("x"));
+        assert!(!valid_worktree_name(""));
+        assert!(!valid_worktree_name("   "));
+        assert!(!valid_worktree_name("Bad"));
+        assert!(!valid_worktree_name("has space"));
+        assert!(!valid_worktree_name("a/b"));
+        assert!(!valid_worktree_name("../x"));
+        assert!(!valid_worktree_name(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn scan_tree_sorts_skips_and_reports_errors() {
+        let tmp = TempDir::new("tree");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join("README.md"), "hi").unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn x() {}").unwrap();
+        fs::write(root.join("node_modules/pkg.js"), "x").unwrap();
+        fs::write(root.join("target/out"), "x").unwrap();
+        fs::write(root.join(".git"), "gitdir: /tmp/example\n").unwrap();
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(root.join("src"), root.join("loop"));
+        }
+        let (entries, err) = scan_tree(root);
+        assert!(err.is_empty(), "err={}", err);
+        let names: Vec<_> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, vec!["src", "src/lib.rs", "src/main.rs", "README.md"]);
+        let src = entries.iter().find(|e| e.path == "src").unwrap();
+        assert!(src.is_dir);
+        assert_eq!(src.depth, 0);
+        let main = entries.iter().find(|e| e.path == "src/main.rs").unwrap();
+        assert!(!main.is_dir);
+        assert_eq!(main.name, "main.rs");
+        assert_eq!(main.depth, 1);
+        assert!(!entries.iter().any(|e| e.path.contains("node_modules")));
+        assert!(!entries.iter().any(|e| e.path.contains("target")));
+        assert!(!entries.iter().any(|e| e.path == "loop"));
+        assert!(!entries.iter().any(|e| e.path == ".git"));
+        let (_, err) = scan_tree(&root.join("missing"));
+        assert!(err.contains("does not exist"), "err={}", err);
+        let (_, err) = scan_tree(&root.join("README.md"));
+        assert!(err.contains("not a folder"), "err={}", err);
+    }
+
+    #[test]
+    fn read_preview_handles_text_binary_truncation_and_escape() {
+        let tmp = TempDir::new("preview");
+        let root = tmp.path();
+        fs::write(root.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+        let p = read_preview(root, "notes.txt");
+        assert!(p.error.is_empty(), "err={}", p.error);
+        assert_eq!(p.lines, 3);
+        assert_eq!(p.text, "one\ntwo\nthree\n");
+        assert!(!p.truncated);
+        assert!(!p.binary);
+
+        let mut big = "a".repeat(CODE_MAX_FILE_BYTES + 50);
+        big.push('Z');
+        fs::write(root.join("big.txt"), &big).unwrap();
+        let p = read_preview(root, "big.txt");
+        assert!(p.error.is_empty(), "err={}", p.error);
+        assert!(p.truncated);
+        assert!(p.text.len() <= CODE_MAX_FILE_BYTES);
+        assert!(!p.text.contains('Z'));
+
+        fs::write(root.join("blob.bin"), [b'a', 0, b'b']).unwrap();
+        let p = read_preview(root, "blob.bin");
+        assert!(p.binary);
+        assert!(p.error.contains("binary"), "err={}", p.error);
+
+        let p = read_preview(root, "../outside.txt");
+        assert!(p.error.contains("inside the project"), "err={}", p.error);
+        let abs = root.join("notes.txt");
+        let p = read_preview(root, &abs.to_string_lossy());
+        assert!(!p.error.is_empty());
+        let p = read_preview(root, "src");
+        assert!(p.error.contains("directory"), "err={}", p.error);
+        let p = read_preview(root, "nope.txt");
+        assert!(!p.error.is_empty());
+        assert_eq!(p.lines, 0);
+    }
+
+    #[test]
+    fn git_status_and_diff_cover_modified_staged_and_untracked() {
+        let tmp = TempDir::new("git");
+        let root = tmp.path();
+        init_repo(root);
+        fs::write(root.join("tracked.txt"), "line1\nline2\n").unwrap();
+        fs::write(root.join("staged.txt"), "old\n").unwrap();
+        commit_all(root, "init");
+        let branch = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let clean = git_status(root);
+        assert!(clean.is_git, "err={}", clean.error);
+        assert_eq!(clean.branch, branch);
+        assert!(clean.files.is_empty());
+
+        fs::write(root.join("tracked.txt"), "line1\nchanged\nline3\n").unwrap();
+        fs::write(root.join("staged.txt"), "new\n").unwrap();
+        assert!(git(root, &["add", "staged.txt"]).status.success());
+        fs::write(root.join("new.txt"), "fresh\nfile\n").unwrap();
+
+        let st = git_status(root);
+        assert!(st.is_git, "err={}", st.error);
+        let codes: Vec<_> = st
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.code.as_str()))
+            .collect();
+        assert!(codes.contains(&("tracked.txt", " M")), "codes={:?}", codes);
+        assert!(codes.contains(&("staged.txt", "M ")), "codes={:?}", codes);
+        assert!(codes.contains(&("new.txt", "??")), "codes={:?}", codes);
+
+        let diff = git_diff(root, "tracked.txt");
+        assert!(diff.error.is_empty(), "err={}", diff.error);
+        assert!(diff.text.contains("+changed"), "diff={}", diff.text);
+        assert!(diff.text.contains("-line2"), "diff={}", diff.text);
+        assert_eq!(diff.added, 2, "diff={}", diff.text);
+        assert_eq!(diff.removed, 1, "diff={}", diff.text);
+
+        let staged = git_diff(root, "staged.txt");
+        assert!(staged.error.is_empty(), "err={}", staged.error);
+        assert!(staged.text.contains("+new"), "diff={}", staged.text);
+        assert_eq!(staged.added, 1);
+        assert_eq!(staged.removed, 1);
+
+        let untracked = git_diff(root, "new.txt");
+        assert!(untracked.error.is_empty(), "err={}", untracked.error);
+        assert_eq!(untracked.text, "+fresh\n+file\n");
+        assert_eq!(untracked.added, 2);
+        assert_eq!(untracked.removed, 0);
+
+        let bad = git_diff(root, "../escape");
+        assert!(!bad.error.is_empty());
+
+        let plain = TempDir::new("nogit");
+        let st = git_status(plain.path());
+        assert!(!st.is_git);
+        assert!(
+            st.error.contains("not a git repository"),
+            "err={}",
+            st.error
+        );
+    }
+
+    #[test]
+    fn git_paths_cover_spaces_non_ascii_subfolders_renames_and_untracked_dirs() {
+        let tmp = TempDir::new("gitpaths");
+        let root = tmp.path();
+        init_repo(root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(root.join("my file.txt"), "base\n").unwrap();
+        fs::write(root.join("caf\u{e9}.txt"), "one\n").unwrap();
+        fs::write(root.join("old.txt"), "old\n").unwrap();
+        commit_all(root, "init");
+
+        fs::write(root.join("my file.txt"), "staged line\n").unwrap();
+        assert!(git(root, &["add", "my file.txt"]).status.success());
+        fs::write(
+            root.join("my file.txt"),
+            "base\nstaged line\nunstaged line\n",
+        )
+        .unwrap();
+        fs::write(root.join("caf\u{e9}.txt"), "two\n").unwrap();
+        fs::write(root.join("sub/main.rs"), "fn main() { work(); }\n").unwrap();
+        fs::create_dir_all(root.join("ud/sub")).unwrap();
+        fs::write(root.join("ud/sub/a.txt"), "fresh\n").unwrap();
+        assert!(
+            git(root, &["mv", "old.txt", "new name.txt"])
+                .status
+                .success()
+        );
+        fs::write(root.join("new name.txt"), "old\nchanged\n").unwrap();
+
+        let st = git_status(root);
+        assert!(st.is_git, "err={}", st.error);
+        let get = |p: &str| st.files.iter().find(|f| f.path == p);
+        assert_eq!(get("my file.txt").map(|f| f.code.as_str()), Some("MM"));
+        assert_eq!(get("caf\u{e9}.txt").map(|f| f.code.as_str()), Some(" M"));
+        assert_eq!(get("sub/main.rs").map(|f| f.code.as_str()), Some(" M"));
+        assert_eq!(get("ud/sub/a.txt").map(|f| f.code.as_str()), Some("??"));
+        let renamed = get("new name.txt").expect("rename target in status");
+        assert!(renamed.code.starts_with('R'), "code={}", renamed.code);
+        assert!(!st.files.iter().any(|f| f.path == "old.txt"));
+        assert!(!st.files.iter().any(|f| f.path == "ud"));
+
+        let both = git_diff(root, "my file.txt");
+        assert!(both.error.is_empty(), "err={}", both.error);
+        assert!(both.text.contains("+staged line"), "diff={}", both.text);
+        assert!(both.text.contains("+unstaged line"), "diff={}", both.text);
+        assert_eq!(both.added, 2, "diff={}", both.text);
+
+        let accent = git_diff(root, "caf\u{e9}.txt");
+        assert!(accent.error.is_empty(), "err={}", accent.error);
+        assert!(accent.text.contains("+two"), "diff={}", accent.text);
+        assert!(accent.text.contains("-one"), "diff={}", accent.text);
+
+        let untracked = git_diff(root, "ud/sub/a.txt");
+        assert!(untracked.error.is_empty(), "err={}", untracked.error);
+        assert_eq!(untracked.text, "+fresh\n");
+        assert_eq!(untracked.added, 1);
+
+        let sub = root.join("sub");
+        let sub_status = git_status(&sub);
+        assert!(sub_status.is_git, "err={}", sub_status.error);
+        let names: Vec<_> = sub_status.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, vec!["main.rs"]);
+        let sub_diff = git_diff(&sub, "main.rs");
+        assert!(sub_diff.error.is_empty(), "err={}", sub_diff.error);
+        assert!(
+            sub_diff.text.contains("+fn main() { work(); }"),
+            "diff={}",
+            sub_diff.text
+        );
+        assert!(!sub_diff.text.contains("staged line"));
+        let dir = git_diff(&sub, "..");
+        assert!(!dir.error.is_empty());
+        let missing = git_diff(root, "nope.txt");
+        assert!(!missing.error.is_empty());
+    }
+
+    #[test]
+    fn status_parser_handles_nul_renames_and_caps_rows() {
+        let ctx = GitCtx {
+            top: PathBuf::from("/repo"),
+            prefix: String::new(),
+        };
+        let mut raw = String::from("## main\0RM new name.txt\0old.txt\0?? next.txt\0");
+        for i in 0..(CODE_MAX_STATUS_FILES + 5) {
+            raw.push_str(&format!("?? extra-{}.txt\0", i));
+        }
+        let st = parse_status(&raw, &ctx);
+        assert_eq!(st.branch, "main");
+        assert!(st.truncated);
+        assert_eq!(st.files.len(), CODE_MAX_STATUS_FILES);
+        assert_eq!(st.files[0].path, "new name.txt");
+        assert_eq!(st.files[0].code, "RM");
+        assert_eq!(st.files[1].path, "next.txt");
+        assert_eq!(st.files[1].code, "??");
+
+        let sub = GitCtx {
+            top: PathBuf::from("/repo"),
+            prefix: "pkg/sub".into(),
+        };
+        let raw = "## main\0 M pkg/sub/a.txt\0 M pkg/other.txt\0?? pkg/sub\0";
+        let st = parse_status(raw, &sub);
+        let names: Vec<_> = st.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, vec!["a.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_reports_exit_output_timeout_and_cap() {
+        let tmp = TempDir::new("cmd");
+        let root = tmp.path();
+        let ok = run_command(root, "echo hello", 2_000);
+        assert!(ok.error.is_empty(), "err={}", ok.error);
+        assert_eq!(ok.exit_code, Some(0));
+        assert!(ok.output.contains("hello"), "out={}", ok.output);
+        assert!(!ok.timed_out);
+
+        let fail = run_command(root, "echo bad >&2; exit 3", 2_000);
+        assert_eq!(fail.exit_code, Some(3));
+        assert!(fail.output.contains("bad"), "out={}", fail.output);
+        assert!(!fail.timed_out);
+
+        let empty = run_command(root, "   ", 2_000);
+        assert!(
+            empty.error.contains("enter a command"),
+            "err={}",
+            empty.error
+        );
+
+        let slow = run_command(root, "sleep 5", 150);
+        assert!(slow.timed_out, "res={:?}", slow);
+        assert!(slow.exit_code.is_none());
+        assert!(slow.duration_ms < 3_000, "duration={}", slow.duration_ms);
+
+        // A background child that keeps stdout open must not hang the runner.
+        let bg = run_command(root, "sleep 5 & echo bg-started", 1_500);
+        assert!(!bg.timed_out, "res={:?}", bg);
+        assert_eq!(bg.exit_code, Some(0));
+        assert!(bg.output.contains("bg-started"), "out={}", bg.output);
+        assert!(bg.duration_ms < 2_000, "duration={}", bg.duration_ms);
+
+        let big = run_command(root, "yes x | head -n 45000", 4_000);
+        assert!(big.truncated, "len={}", big.output.len());
+        assert!(big.output.len() <= CODE_MAX_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn worktrees_create_list_and_remove_safely() {
+        let tmp = TempDir::new("wt");
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        init_repo(&root);
+        fs::write(root.join("README.md"), "hello\n").unwrap();
+        commit_all(&root, "init");
+        let base = tmp.path().join("worktrees");
+
+        let list = worktree_list(&root).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].main);
+        assert!(list[0].current);
+        assert!(!list[0].detached);
+
+        let wt = worktree_create(&root, "demo", &base).unwrap();
+        assert_eq!(wt.branch, "buffdeck/demo");
+        assert!(!wt.main);
+        assert!(!wt.current);
+        assert!(Path::new(&wt.path).is_dir());
+        assert!(wt.path.ends_with("repo-demo"), "path={}", wt.path);
+        let list = worktree_list(&root).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|w| w.branch == "buffdeck/demo"));
+        assert!(list[0].main, "first entry stays main");
+
+        let dup = worktree_create(&root, "demo", &base);
+        assert!(dup.is_err());
+        let bad = worktree_create(&root, "Bad Name", &base);
+        assert!(bad.is_err());
+        assert!(worktree_remove(&root, &list[0].path).is_err());
+
+        // A subfolder of a linked worktree is still the current worktree.
+        let sub = Path::new(&wt.path).join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let sub_list = worktree_list(&sub).unwrap();
+        let linked = sub_list
+            .iter()
+            .find(|w| w.branch == "buffdeck/demo")
+            .expect("linked worktree in subfolder list");
+        assert!(linked.current, "subfolder must mark its worktree current");
+        let in_use = worktree_remove(&sub, &wt.path).unwrap_err();
+        assert!(in_use.contains("in use"), "err={}", in_use);
+        fs::remove_dir(&sub).unwrap();
+
+        // Dirty linked worktrees refuse removal without --force.
+        fs::write(Path::new(&wt.path).join("dirty.txt"), "wip\n").unwrap();
+        let err = worktree_remove(&root, &wt.path).unwrap_err();
+        assert!(!err.is_empty());
+        assert!(Path::new(&wt.path).is_dir(), "dirty worktree was removed");
+        fs::remove_file(Path::new(&wt.path).join("dirty.txt")).unwrap();
+        worktree_remove(&root, &wt.path).unwrap();
+        assert!(!Path::new(&wt.path).exists());
+        let list = worktree_list(&root).unwrap();
+        assert_eq!(list.len(), 1);
+
+        // Removal keeps the branch; a clear error tells the user to pick a
+        // different name, and a new name works.
+        let again = worktree_create(&root, "demo", &base).unwrap_err();
+        assert!(again.contains("already exists"), "err={}", again);
+        assert!(
+            git(
+                &root,
+                &["rev-parse", "--verify", "refs/heads/buffdeck/demo"]
+            )
+            .status
+            .success()
+        );
+        let wt2 = worktree_create(&root, "demo2", &base).unwrap();
+        worktree_remove(&root, &wt2.path).unwrap();
+        assert_eq!(worktree_list(&root).unwrap().len(), 1);
+    }
+}

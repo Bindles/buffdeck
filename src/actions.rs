@@ -19,6 +19,7 @@ pub enum Screen {
     Prompts,
     Visual,
     A2a,
+    Code,
 }
 
 impl Screen {
@@ -33,6 +34,7 @@ impl Screen {
             Screen::Prompts => "prompts",
             Screen::Visual => "visual",
             Screen::A2a => "a2a",
+            Screen::Code => "code",
         }
     }
 
@@ -47,11 +49,12 @@ impl Screen {
             Screen::Prompts => "Prompts",
             Screen::Visual => "Visual Overview",
             Screen::A2a => "Agents",
+            Screen::Code => "Code Workspace",
         }
     }
 }
 
-static SCREENS: [Screen; 9] = [
+static SCREENS: [Screen; 10] = [
     Screen::Deck,
     Screen::Fleet,
     Screen::Stats,
@@ -61,6 +64,7 @@ static SCREENS: [Screen; 9] = [
     Screen::Prompts,
     Screen::Visual,
     Screen::A2a,
+    Screen::Code,
 ];
 
 /// The screens in rail order.
@@ -83,7 +87,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 38] = [
+static ACTIONS: [Action; 39] = [
     Action {
         id: "go-deck",
         title: "Go to Deck",
@@ -146,6 +150,13 @@ static ACTIONS: [Action; 38] = [
         group: "Screens",
         key: Some("ctrl-9"),
         screen: Some(Screen::A2a),
+    },
+    Action {
+        id: "go-code",
+        title: "Go to Code (project files, git changes, commands, worktrees)",
+        group: "Screens",
+        key: Some("ctrl-0"),
+        screen: Some(Screen::Code),
     },
     Action {
         id: "tab-1",
@@ -457,16 +468,15 @@ mod tests {
                 .find(|a| a.id == id)
                 .unwrap_or_else(|| panic!("missing action {} for screen {:?}", id, screen));
             assert_eq!(action.screen, Some(*screen));
-            assert_eq!(
-                action.key.map(normalize_key),
-                Some(format!("ctrl-{}", i + 1))
-            );
-            assert_eq!(
-                by_key(&format!("ctrl-{}", i + 1)).map(|a| a.id),
-                Some(id.as_str())
-            );
+            let key = if *screen == Screen::Code {
+                "ctrl-0".to_string()
+            } else {
+                format!("ctrl-{}", i + 1)
+            };
+            assert_eq!(action.key.map(normalize_key), Some(key.clone()));
+            assert_eq!(by_key(&key).map(|a| a.id), Some(id.as_str()));
         }
-        assert_eq!(screens().len(), 9);
+        assert_eq!(screens().len(), 10);
         assert_eq!(Screen::Deck.label(), "Deck");
         assert_eq!(Screen::Config.id(), "config");
         assert_eq!(Screen::Messages.id(), "messages");
@@ -480,6 +490,9 @@ mod tests {
         assert_eq!(Screen::A2a.id(), "a2a");
         assert_eq!(Screen::A2a.label(), "Agents");
         assert_eq!(by_key("ctrl-9").map(|a| a.id), Some("go-a2a"));
+        assert_eq!(Screen::Code.id(), "code");
+        assert_eq!(Screen::Code.label(), "Code Workspace");
+        assert_eq!(by_key("ctrl-0").map(|a| a.id), Some("go-code"));
     }
 
     #[test]
@@ -512,7 +525,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 38);
+        assert_eq!(actions().len(), 39);
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");

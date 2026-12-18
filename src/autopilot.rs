@@ -82,7 +82,24 @@ pub struct Task {
     pub check: String,
     #[serde(default)]
     pub verified_at: i64,
+    /// Recent verify runs for this task, oldest first (max `MAX_CHECK_RUNS`).
+    #[serde(default)]
+    pub checks: Vec<CheckRun>,
 }
+
+/// One verify run kept as evidence for reports and the UI.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRun {
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub output: String,
+}
+
+/// Most verify runs kept on one task.
+pub const MAX_CHECK_RUNS: usize = 8;
 
 /// Longest verify command.
 pub const MAX_VERIFY_CMD_CHARS: usize = 300;
@@ -273,6 +290,7 @@ pub fn add_full(spec: &NewTask, at: i64) -> Result<Task, String> {
         check_state: String::new(),
         check: String::new(),
         verified_at: 0,
+        checks: Vec::new(),
     };
     f.tasks.push(task.clone());
     while f.tasks.len() > MAX_TASKS {
@@ -366,10 +384,19 @@ pub fn find_by_source(source: &str) -> Option<Task> {
 /// Next ready pending task: high priority first, then normal, then low; oldest
 /// first inside the same priority. Tasks with unmet dependencies are skipped.
 pub fn next_pending() -> Option<Task> {
+    next_pending_excluding_builds(&[])
+}
+
+/// Like [`next_pending`], but skips tasks whose `build_id` is in
+/// `excluded_builds` (paused or finished builds).
+pub fn next_pending_excluding_builds(excluded_builds: &[String]) -> Option<Task> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let all = load_file().tasks;
     all.iter()
-        .filter(|t| is_ready(t, &all))
+        .filter(|t| {
+            is_ready(t, &all)
+                && (t.build_id.is_empty() || !excluded_builds.iter().any(|b| b == &t.build_id))
+        })
         .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
         .cloned()
 }
@@ -500,7 +527,7 @@ pub fn task_prompt_with_memory(t: &Task, memory: &[String]) -> String {
                 format!("build {}", t.build_id)
             };
             s.push_str(&format!(
-                ". This is the review step for {}. Inspect the result against the goal, run the verify command yourself ({}), and fix small gaps. If more work is needed, add follow-up tasks with: buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project \"{}\" --build {} --stage build --folder \"{}\"{} --after <task-id>. Then run: buffdeck-msg task done {} \"<one-line review result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
+                ". This is the review step for {}. Inspect the result against the goal, run the verify command yourself ({}), and fix small gaps. If more work is needed, add follow-up tasks with: buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project \"{}\" --build {} --stage build --folder \"{}\"{} --after <task-id>. If the detail lists failed tasks, reopen each one with buffdeck-msg task reopen <id>; a new fix task does not clear a failed task. Then run: buffdeck-msg task done {} \"<one-line review result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
                 build,
                 if t.verify.trim().is_empty() {
                     "if one is set"
@@ -628,6 +655,18 @@ pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
     Ok(out)
 }
 
+fn push_check(t: &mut Task, ok: bool, output: &str, now: i64) {
+    t.checks.push(CheckRun {
+        at: now,
+        ok,
+        output: output.to_string(),
+    });
+    if t.checks.len() > MAX_CHECK_RUNS {
+        let extra = t.checks.len() - MAX_CHECK_RUNS;
+        t.checks.drain(0..extra);
+    }
+}
+
 /// Mark a task's verify command as passed and close it as done.
 pub fn verify_pass(id: &str, output: &str, now: i64) -> Result<Task, String> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -640,7 +679,9 @@ pub fn verify_pass(id: &str, output: &str, now: i64) -> Result<Task, String> {
     }
     t.status = "done".into();
     t.check_state = "passed".into();
-    t.check = one_line(output, MAX_CHECK_CHARS);
+    let check = one_line(output, MAX_CHECK_CHARS);
+    t.check = check.clone();
+    push_check(t, true, &check, now);
     t.verified_at = now;
     t.updated_at = now;
     let out = t.clone();
@@ -669,8 +710,10 @@ pub fn verify_fail(id: &str, output: &str, now: i64) -> Result<Task, String> {
     if t.status != "verifying" {
         return Err("task is not waiting for verify".into());
     }
-    t.check = one_line(output, MAX_CHECK_CHARS);
+    let check = one_line(output, MAX_CHECK_CHARS);
+    t.check = check.clone();
     t.check_state = "failed".into();
+    push_check(t, false, &check, now);
     t.verified_at = now;
     t.updated_at = now;
     if t.tries >= MAX_TASK_TRIES {

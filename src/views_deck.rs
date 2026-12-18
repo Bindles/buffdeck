@@ -1716,6 +1716,21 @@ impl AppView {
                 }
             },
         ));
+        let autonomy_btn = button_base(
+            "brain-autonomy-toggle",
+            if self.autonomy_active() {
+                "AUTONOMOUS: ON"
+            } else {
+                "AUTONOMOUS: OFF"
+            },
+            if self.autonomy_active() {
+                p.lime
+            } else {
+                p.violet
+            },
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.autonomy_toggle(cx)));
         let away_btn = button_base(
             "brain-away-toggle",
             if self.brain_away {
@@ -1753,6 +1768,7 @@ impl AppView {
             .items_center()
             .gap_2()
             .child(open_btn)
+            .child(autonomy_btn)
             .child(away_btn)
             .child(night_btn)
             .child(div().flex_1());

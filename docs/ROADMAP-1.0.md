@@ -42,7 +42,7 @@ fail.
 | Zero-cost agent link | Passive mail, shared agent bus, quick prompt from any PC, unread counts, shared `a2a` mailbox |
 | Autonomy | Brain mode, away ticks, night mode (lead agent, restart up to 3x, `MORNING.md`), task list with dependencies and verify commands, shared memory, **Build Loop** (plan → build → verify → review → done with capped rounds) |
 | History | Unified CLI + Desktop history, search, filters, pins, notes, export, FIND CURRENT CHAT; desktop activity arrives in DECK, the bell, and notifications with blue **DESKTOP** marks |
-| Quality | 400+ unit tests, 24 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
+| Quality | 400+ unit tests, 26 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
 | Windows | Platform layer, Win32 tiler, and guardrails merged into main; GitHub Actions CI runs Linux and Windows checks |
 | Discoverability | Top bar **COMMAND** chip opens the `Ctrl+K` palette (`Search` icon only on narrow windows); CONFIG and DECK account actions use plain wording |
 
@@ -188,23 +188,92 @@ fail.
   pause|resume|cancel` and the `/ctl/build-*` endpoints expose it. Check:
   `cargo test build:: autopilot:: control::`.
 - [x] **B2. AI workflow, brain, and UI (M).** Brain playbook, work line, and
-  away tick mention active builds; the brain tick runs one build step while
-  away/night mode and **AUTO-DISPATCH** are on. VISUAL OVERVIEW has a
-  **BUILD LOOP** card with progress, **STEP**, **PAUSE**/**RESUME**, two-click
-  **CANCEL**, and **NEW BUILD**. Check: `cargo test brain::`, screenshots at
-  1280x720 and 420x800 in `scripts/e2e.sh build`.
+  away tick mention active builds; every app tick runs a throttled build step
+  to verify closed tasks and advance reviews, and away/night mode with
+  **AUTO-DISPATCH** on sends ready tasks. VISUAL OVERVIEW puts the **BUILD
+  LOOP** card first, with progress, **STEP**, **PAUSE**/**RESUME**, two-click
+  **CANCEL**, and title + folder inputs with **START BUILD**. Check: `cargo
+  test brain::`, screenshots at 1280x720 and 420x800 in `scripts/e2e.sh
+  build`.
 - [x] **B3. Agent-to-agent bridge (M).** AGENTS screen **IMPORT TO TASKS**
   imports open a2a asks/tasks (deduped by `source = a2a:<id>`); closing an
-  imported task replies in the a2a thread and marks a completed task done. See
-  `docs/BUILD-LOOP.md`. Check: `cargo test a2a::`, `scripts/e2e.sh build`.
+  imported task replies in the a2a thread and marks a completed task done.
+  Finished a2a tasks show **PUBLISH** in VISUAL OVERVIEW for a manual retry.
+  See `docs/BUILD-LOOP.md`. Check: `cargo test a2a::`, `scripts/e2e.sh build`.
+- [x] **B4. Build evidence, reports, and a2a builds (M).** Every verify run is
+  kept in `task.checks` (last 8). Closing a build writes a redacted Markdown
+  report to `<buffdeck_home>/builds/<id>.md`; `buffdeck-msg build report <id>`
+  and `/ctl/build-report` print it. Open a2a asks/tasks can become linked
+  builds (`buffdeck-msg build from-a2a <message-id> --folder <path>`, `/ctl/
+  a2a-build`, `source = a2a:<id>`): closing a linked build replies in the
+  thread (done adds a `done` receipt; failed or cancelled reply only and stay
+  open). AGENTS shows a **BUILD** pill and adds an **AUTO-IMPORT** toggle for
+  away/night auto-dispatch; `buffdeck-msg a2a import|publish` exposes import
+  and retry, and `/ctl/a2a-publish` accepts a task or build id. VISUAL
+  OVERVIEW adds a **TASKS** expander with per-task evidence and an **A2A**
+  pill on linked builds. Check: `cargo test build:: autopilot:: a2a::`,
+  `scripts/e2e.sh build`.
+
+## Post-1.0: autonomous mode
+
+The next board is [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md), a
+kanban card plan for one easy Autonomous Mode on top of the build loop and
+a2a bridge. Delivered in this work tree:
+
+- [x] **AM1. Autonomy core and one switch.** `AUTONOMOUS MODE` turns on the
+  brain, away mode, auto-dispatch, and a2a auto-import (when a hub exists);
+  STOP ends hands-free work; RUN NOW runs one cycle. The mode is runtime only.
+- [x] **AM2. Control API and CLI.** `POST /ctl/autonomy` and
+  `buffdeck-msg autonomy [status|on|off|run]`.
+- [x] **AM3. Mode card and kanban task board.** VISUAL OVERVIEW first card
+  with WAITING / RUNNING / NEEDS YOU / DONE columns, blockers, next step, and
+  RETRY on needs-you cards; brain dialog AUTONOMY button.
+- [x] **AM4. Roadmap, docs, and e2e.** This board, guide updates, and the
+  `autonomy-mode` e2e suite.
+
+See the board for NEXT cards AM5–AM10 (scheduled hours, limits,
+auto-recovery, digest, multi-PC board, project from a goal).
+
+## Post-1.0: Freebuff Desktop parity
+
+The next board is [DESKTOP-PARITY.md](DESKTOP-PARITY.md), a kanban
+plan to make BuffDeck the better Freebuff Desktop alternative: keep the
+account, Fleet, and Autonomy strengths and close the code-workspace gap.
+Delivered in this work tree:
+
+- [x] **DP1. CODE workspace and project files.** Tenth screen with `Ctrl+0`, a
+  path bar, a sorted project tree, and a read-only file preview.
+- [x] **DP2. Git changes and diff viewer.** Branch, working-tree status, and a
+  colored per-file diff for modified and untracked files.
+- [x] **DP3. Command runner.** One shell command in the project folder with a
+  60 s timeout, 64 KB output cap, exit status, and duration.
+- [x] **DP4. Parallel git worktrees.** List, create, and clean-remove worktrees
+  under `<buffdeck_home>/worktrees` on `buffdeck/<name>` branches.
+- [x] **DP5. Code CLI, docs, and e2e.** `buffdeck-msg code` and `worktree`
+  commands, this board, README, changelog, and the `code` e2e suite.
+
+See the board for NEXT cards DP6–DP12 (embedded browser preview, per-turn
+snapshots and undo, Plan/Build guard, incognito chats, MCP server manager,
+shell terminal tabs, and cross-platform packaging).
+
+## Post-1.0: multi-provider workbench (planning)
+
+The next board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md),
+with checked evidence in [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md)
+and the master index in [TASKS.md](../TASKS.md). It plans provider-neutral
+8-slot accounts, strict Freebuff limits, a simple Accounts manager, a
+Freebuff-Desktop-like grouped workbench sidebar, and adapters for OpenCode,
+Kilo Code, Antigravity CLI, Junie Lite (Luna), and a parked paid ChatGPT slot.
+It is **planning only** and waits on answers to Q1–Q7 before code starts.
 
 ## Remaining for 1.0
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
   the user's OK).** The accumulated work (build loop, AGENTS screen, desktop
-  activity, logout and polish wave) is committed locally; `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, `cargo test` (416 unit + 10
-  integration), and `scripts/e2e.sh all` (24 suites, after a two-way discovery
+  activity, logout and polish wave, and the CODE workspace) is in the work
+  tree; `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test` (437 unit + 10
+  integration), and `scripts/e2e.sh all` (26 suites, after a two-way discovery
   wait in the `link` suite) pass; `README.md` and `CHANGELOG.md` counts and
   notes are updated; `buffdeck --version` prints `1.0.0`. Left: tag `v1.0.0`,
   push, and the CI release archive install on a clean home after the user says

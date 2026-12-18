@@ -281,20 +281,11 @@ impl AppView {
         let notes_n = snap.notes.len();
         let agent = snap.agent.clone();
         // Open asks/tasks addressed directly to this agent can become tasks.
-        let open_direct: Vec<&crate::a2a::Message> = snap
-            .messages
-            .iter()
-            .filter(|m| {
-                snap.is_open(&m.id)
-                    && !m.from.eq_ignore_ascii_case(&snap.agent)
-                    && m.to.eq_ignore_ascii_case(&snap.agent)
-                    && matches!(m.kind.as_str(), "ask" | "task")
-            })
-            .collect();
+        let open_direct = crate::a2a::open_direct_messages(&snap);
         let open_direct_n = open_direct.len();
         let in_tasks_n = open_direct
             .iter()
-            .filter(|m| crate::autopilot::find_by_source(&format!("a2a:{}", m.id)).is_some())
+            .filter(|m| crate::a2a::message_handled(&m.id))
             .count();
         let import_btn = button_base(
             "a2a-import-tasks",
@@ -303,6 +294,31 @@ impl AppView {
             open_direct_n > in_tasks_n,
         )
         .on_click(cx.listener(|this, _, _, cx| this.a2a_import_tasks_ui(cx)));
+        let auto_import_on = self.settings.a2a_auto_import;
+        let auto_import_btn = button_base(
+            "a2a-auto-import",
+            if auto_import_on {
+                "AUTO-IMPORT ON"
+            } else {
+                "AUTO-IMPORT OFF"
+            },
+            if auto_import_on { p.lime } else { p.muted },
+            auto_import_on,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.settings.a2a_auto_import = !this.settings.a2a_auto_import;
+            this.save_settings();
+            let on = this.settings.a2a_auto_import;
+            this.toast(
+                if on {
+                    "A2A auto-import ON: away/night mode imports open work and replies automatically"
+                } else {
+                    "A2A auto-import OFF"
+                },
+                if on { pal().lime } else { pal().muted },
+            );
+            cx.notify();
+        }));
         let mut header_row = div()
             .flex()
             .flex_wrap()
@@ -433,15 +449,16 @@ impl AppView {
             ))
             .when(in_tasks_n > 0, |el| {
                 el.child(pill(
-                    format!("{} IN TASKS", in_tasks_n),
+                    format!("{} HANDLED", in_tasks_n),
                     p.cyan,
                     0.1,
                     p.cyan,
                 ))
             })
             .child(div().flex_1().min_w(px(150.)).child(hint_line(
-                "Open asks can become autopilot tasks; results reply here.",
+                "Open asks import as tasks; big asks can become builds (`buffdeck-msg build from-a2a`).",
             )))
+            .child(auto_import_btn)
             .child(import_btn);
 
         let mut agents_strip = div()
@@ -1126,6 +1143,7 @@ impl AppView {
                     .rev()
                     .find_map(|m| crate::autopilot::find_by_source(&format!("a2a:{}", m.id)))
             });
+        let linked_build = crate::a2a::build_for_thread(snap, &t.id);
         let mut head = div()
             .flex()
             .flex_wrap()
@@ -1171,6 +1189,69 @@ impl AppView {
                     tc,
                 ));
         }
+        if let Some(build) = &linked_build {
+            let bc = match build.status.as_str() {
+                "active" => p.cyan,
+                "paused" => p.amber,
+                "done" => p.lime,
+                "failed" => p.rose,
+                _ => p.muted,
+            };
+            head = head
+                .child(pill(
+                    format!("BUILD · {}", build.status.to_uppercase()),
+                    bc,
+                    0.12,
+                    bc,
+                ))
+                .child(pill(
+                    format!("{} {}", build.id, build.phase.to_uppercase()),
+                    bc,
+                    0.1,
+                    bc,
+                ));
+        }
+        let open_for_build = msgs.iter().rev().find(|m| {
+            snap.is_open(&m.id)
+                && !m.from.eq_ignore_ascii_case(&snap.agent)
+                && m.to.eq_ignore_ascii_case(&snap.agent)
+                && matches!(m.kind.as_str(), "ask" | "task")
+                && !crate::a2a::message_handled(&m.id)
+        });
+        let build_notice: Option<AnyElement> = if let Some(build) = &linked_build {
+            if matches!(build.status.as_str(), "done" | "failed" | "cancelled")
+                && !build.result.trim().is_empty()
+            {
+                Some(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(format!("BUILD RESULT: {}", preview(&build.result, 140)))
+                        .into_any_element(),
+                )
+            } else {
+                None
+            }
+        } else {
+            open_for_build.map(|m| {
+                div()
+                    .w_full()
+                    .flex_none()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(format!(
+                        "Turn into a build: buffdeck-msg build from-a2a {} --folder <path>",
+                        m.id
+                    ))
+                    .into_any_element()
+            })
+        };
 
         let sub = div()
             .flex()
@@ -1374,6 +1455,7 @@ impl AppView {
             .border_color(hxa(p.violet, 0.26))
             .child(head)
             .child(sub)
+            .children(build_notice)
             .child(timeline)
             .child(composer)
             .into_any_element()

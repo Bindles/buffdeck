@@ -1,0 +1,228 @@
+# Autonomous mode roadmap: kanban cards
+
+Status: active board (2026-12-18). This is the post-1.0 plan for one clear
+Autonomous Mode in BuffDeck. Use it with
+[ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
+[BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
+[CROSS-PC-TASKS.md](CROSS-PC-TASKS.md).
+
+## Board rules
+
+- One card is one small deliverable with one owner file set. Do not start a
+  card while another open card owns the same file.
+- A card moves to DONE only when its acceptance check passes on the combined
+  tree and its docs match the code.
+- Keep the human in charge of goals, caps, and risky choices. The mode must
+  never change account login, fleet sharing, pairing, trust, or remote
+  control. It never approves remote requests and never reads, prints, or saves
+  secrets, tokens, cookies, credentials, pairing codes, or personal data.
+- Do not run `git push`, `git reset`, or deploy from automation. Tag and push
+  wait for the user's OK (R5 in ROADMAP-1.0).
+- If a card is blocked or unclear, stop and write the blocker on the card. Do
+  not invent a risky decision.
+
+## Definition of done
+
+- The named files are on disk and match the deliverable.
+- The acceptance command passes on the combined tree (or the card states the
+  read-through check for docs).
+- Unit tests cover new pure logic; an end-to-end check covers user-visible
+  behavior where a temporary test setup can run.
+- Docs and CLI help use plain words and list limits honestly.
+- No new secret path, no new login or trust change from automation.
+
+## DONE (this pass)
+
+### AM1 — Autonomy core and one switch (M)
+
+- **Owns:** `src/autonomy.rs`, `src/brain.rs`, `src/app.rs`, `src/night.rs`
+- **Reads:** `src/autopilot.rs`, `src/build.rs`, `src/control.rs`,
+  `docs/AUTONOMY.md`
+- **Do not touch:** `src/msg_cli.rs`, `src/views_autonomy.rs`,
+  `scripts/e2e.sh`
+- **Deliverable:** `AUTONOMOUS MODE` is a runtime mode for brain + away +
+  auto-dispatch + a2a import. START auto-picks an on, unlocked, signed-in brain
+  account when needed (replacing a locked or off slot), turns on the brain,
+  away mode, and AUTO-DISPATCH only after away mode succeeds, and turns on a2a
+  auto-import only when an a2a hub exists. STOP ends away/night auto work. RUN
+  NOW runs a build step, imports a2a when auto-import is on, wakes the brain
+  tick when away mode is on, and dispatches one task. The brain status includes
+  the autonomy snapshot and the top-bar chip shows AUTO while the mode is
+  active (even when night mode is also on).
+- **Acceptance:** `cargo test autonomy::` passes (board, blockers, next step);
+  `cargo test` passes on the combined tree; a locked or off brain slot with
+  another signed-in account still starts the mode, and a failed start saves no
+  new auto-dispatch or auto-import setting.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### AM2 — Autonomy control API and CLI (M)
+
+- **Owns:** `src/control.rs`, `src/msg_cli.rs`
+- **Reads:** `src/autonomy.rs`, `src/app.rs`, `src/brain.rs`, `README.md`
+- **Do not touch:** `src/views_autonomy.rs`, `scripts/e2e.sh`
+- **Deliverable:** `POST /ctl/autonomy` accepts
+  `{"action":"status"|"on"|"off"|"run"}` (aliases `start`/`enable`,
+  `stop`/`disable`, `now`). Status returns `ok`, `on`, `ready`, `since_ms`,
+  `last_action`, `runs`, `brain`, `away`, `night`, `sleeping`, `auto_dispatch`,
+  `a2a_auto_import`, `a2a_hub`, `brain_account_label`, `brain_account_name`,
+  `idle_workers`, `idle_labels`, `waiting`, `running`, `needs_you`, `done`,
+  `builds_active`, `builds_paused`, `builds_failed`, `blockers`, and
+  `next_step`. CLI: `buffdeck-msg autonomy [status|on|off|run]` with aliases
+  `autonomous` and `auto`; status prints the same state in short lines,
+  including brain on/off with its account label and name.
+- **Acceptance:** `cargo test control::tests::autonomy` passes; `cargo test
+  control::` and `cargo test msg_cli` pass; the `autonomy-mode` e2e suite
+  covers on/status/run/off and asserts brain off/on.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### AM3 — Autonomous Mode card and kanban task board (M)
+
+- **Owns:** `src/views_autonomy.rs`, `src/views_overview.rs`,
+  `src/views_deck.rs`
+- **Reads:** `src/autonomy.rs`, `src/autopilot.rs`, `src/build.rs`,
+  `src/control.rs`, `docs/AUTONOMY.md`
+- **Do not touch:** `src/msg_cli.rs`, `src/app.rs`, `scripts/e2e.sh`
+- **Deliverable:** VISUAL OVERVIEW first card is **AUTONOMOUS MODE** with
+  **START AUTONOMOUS** / **STOP AUTONOMOUS** (`autonomy-toggle`), **RUN NOW**
+  (`autonomy-run-now`), live board counts, blockers, and next step. The card
+  holds a **TASK BOARD** with columns **WAITING**, **RUNNING**, **NEEDS YOU**,
+  and **DONE**; up to 2 cards per column, with a count for more. Cards show
+  title, project, build/stage, worker, tries, verify state, check count, and
+  A2A pill. **NEEDS YOU** cards also show the latest check or result line and
+  **RETRY**, which goes through the control reopen gate so paused, failed, or
+  cancelled build tasks refuse with a toast (the button is replaced by **BUILD
+  NOT ACTIVE** when the build is not active). The brain dialog has an
+  **AUTONOMY** button, and the Build Loop card follows the mode card.
+- **Acceptance:** `cargo check` passes; `scripts/e2e.sh autonomy-mode` takes a
+  1280x720 VISUAL OVERVIEW screenshot and `scripts/e2e.sh build` still passes;
+  integrator checks the screenshots.
+- **Status:** [x] delivered in work tree (final combined check by integrator).
+
+### AM4 — Roadmap, docs, and e2e (S)
+
+- **Owns:** `docs/AUTONOMY-ROADMAP.md`, `docs/AUTONOMY.md`,
+  `docs/ROADMAP-1.0.md`, `docs/BUILD-LOOP.md`, `README.md`, `CHANGELOG.md`,
+  `scripts/e2e.sh`
+- **Reads:** `src/autonomy.rs`, `src/views_autonomy.rs`, `src/control.rs`,
+  `src/msg_cli.rs`, `src/views_overview.rs`, `src/views_deck.rs`
+- **Do not touch:** `src/autonomy.rs`, `src/views_autonomy.rs`,
+  `src/control.rs`, `src/msg_cli.rs`
+- **Deliverable:** This kanban board plus updates to the autonomy guide, build
+  loop guide, roadmap link, README feature/CLI list, and changelog. New
+  `autonomy-mode` e2e suite starts the mode, checks auto-import and dispatch,
+  runs one manual cycle, stops the mode, takes a 1280x720 screenshot, clicks
+  START/STOP on the card, and checks a locked brain slot switches to another
+  signed-in account without enabling a2a import when no hub exists.
+- **Acceptance:** `bash -n scripts/e2e.sh` passes; the suite is in the script
+  dispatch and `all` list; read-through of the docs matches the contract.
+  Integrator runs `scripts/e2e.sh autonomy-mode` on the combined tree.
+- **Status:** [x] delivered in work tree (final e2e run by integrator).
+
+## NEXT (ready cards)
+
+Cards that share an owned path land in separate serial passes; never run two of
+them in one parallel wave. Every card lists what it may write, what it reads
+only, and the sibling paths it must not touch.
+
+### AM5 — Scheduled autonomy hours (M)
+
+- **Owns:** `src/config.rs`, `src/autonomy.rs`, `src/night.rs`,
+  `src/views_autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`
+- **Reads:** `src/brain.rs`, `src/app.rs`, `docs/NIGHT-MODE.md`,
+  `docs/AUTONOMY.md`
+- **Do not touch:** `src/views_deck.rs`, `src/views_overview.rs`,
+  `src/build.rs`
+- **Deliverable:** A local-time window (for example 22:00 → 07:00) that starts
+  AUTONOMOUS MODE when a signed-in account is available and stops it at the end,
+  shown on the autonomy card and CLI status. It never changes login or pairing.
+- **Acceptance:** unit tests for the window helper and settings round trip;
+  `cargo test autonomy:: night::` passes; CLI status shows the window and the
+  next action; e2e checks a forced window boundary.
+
+### AM6 — Autonomy limits (M)
+
+- **Owns:** `src/config.rs`, `src/autonomy.rs`, `src/brain.rs`,
+  `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
+- **Reads:** `src/autopilot.rs`, `src/night.rs`, `src/app.rs`, `docs/AUTONOMY.md`
+- **Do not touch:** `src/build.rs`, `src/views_overview.rs`, `src/views_deck.rs`
+- **Deliverable:** Two clear caps: maximum parallel workers (1–4) and a daily
+  dispatch cap. Reaching a cap sets a visible blocker and stops dispatch with
+  one toast and one log line; raising the cap or the next day resumes work.
+- **Acceptance:** unit tests for the cap checks and day reset; status JSON and
+  CLI print the limits and current counts; e2e shows the cap stop and resume.
+
+### AM7 — Auto-recovery reviewer (M)
+
+- **Owns:** `src/autonomy.rs`, `src/brain.rs`, `src/autopilot.rs`,
+  `src/build.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
+- **Reads:** `src/control.rs`, `src/config.rs`, `docs/BUILD-LOOP.md`,
+  `docs/AUTONOMY.md`
+- **Do not touch:** `src/msg_cli.rs`, `src/views_overview.rs`, `src/views_deck.rs`
+- **Deliverable:** When a task uses all tries or a build fails, one capped
+  recovery pass can reopen the task with fresh tries after writing a memory
+  note. The attempt is capped (one per task/build per day) and shows as
+  **RECOVERED** on the board; the user can still press **RETRY** by hand.
+- **Acceptance:** unit tests for the once-per-day cap and fresh tries; e2e
+  fails a verify check to the limit, sees one recovery pass, and sees the cap
+  hold on the second failure.
+
+### AM8 — Autonomy digest (S)
+
+- **Owns:** `src/autonomy.rs`, `src/brain.rs`, `src/views_overview.rs`,
+  `src/msg_cli.rs`, `scripts/e2e.sh`
+- **Reads:** `src/night.rs`, `src/app.rs`, `docs/NIGHT-MODE.md`,
+  `docs/AUTONOMY.md`
+- **Do not touch:** `src/views_autonomy.rs`, `src/control.rs`, `src/build.rs`
+- **Deliverable:** STOP or a mode summary writes `AUTONOMY.md` in the brain
+  folder with what ran, board counts, blockers, and the next step, like the
+  night `MORNING.md` report outside night mode. The card links the last digest.
+- **Acceptance:** unit test for digest text; e2e stops the mode and checks the
+  file in the temp brain folder; docs updated.
+
+### AM9 — Multi-PC task board (L)
+
+- **Owns:** `src/autonomy.rs`, `src/claims.rs`, `src/fleet.rs`,
+  `src/views_autonomy.rs`, `src/control.rs`, `docs/CROSS-PC-TASKS.md`,
+  `scripts/e2e.sh`
+- **Reads:** `src/peers.rs`, `src/bus.rs`, `src/views_a2a.rs`, `src/build.rs`
+- **Do not touch:** `src/brain.rs`, `src/views_deck.rs`, `src/autopilot.rs`
+- **Deliverable:** The board shows tasks and claims from paired PCs over the
+  signed agent trust level, one home PC per task, with the same WAITING /
+  RUNNING / NEEDS YOU / DONE columns. Remote assign stays signed and rate
+  limited; trust changes stay human-only.
+- **Acceptance:** `scripts/e2e.sh link` shows a task from both PCs in the right
+  columns; unit tests cover conflict and duplicate events; no new remote
+  settings path.
+
+### AM10 — Auto-create a project from a goal (M)
+
+- **Owns:** `src/project.rs`, `src/autonomy.rs`, `src/control.rs`,
+  `src/msg_cli.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
+- **Reads:** `src/views_overview.rs`, `src/config.rs`, `docs/AUTONOMY.md`
+- **Do not touch:** `src/brain.rs`, `src/build.rs`, `src/views_deck.rs`
+- **Deliverable:** A goal on the autonomy card can make a simple project folder
+  (the existing `new-project --idea` path), then start a build in it with a
+  plan task. It refuses bad names and never writes outside the chosen projects
+  root.
+- **Acceptance:** unit tests for the preflight and folder path; e2e starts a
+  build from a goal and finds the plan task and project folder; docs updated.
+
+## BACKLOG (later)
+
+- **AM-B1 — Goal templates.** Saved short goals that prefill a new build and
+  task list (templates store plus the autonomy card).
+- **AM-B2 — Notification hooks.** Optional bell or desktop notice when the
+  mode stops on a cap or reaches NEEDS YOU (reuse the existing notifier, never
+  put task text in a notice).
+- **AM-B3 — Adaptive brain sleep.** Longer tick gaps while the board is quiet,
+  shorter gaps while a build verifies; keep the current quota stop.
+- **AM-B4 — Board filters and history.** Filter the kanban board by project or
+  build and browse finished cards older than 24 hours from the saved reports.
+
+## Links
+
+- [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
+- [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
+- [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
+- [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.
+- [CROSS-PC-TASKS.md](CROSS-PC-TASKS.md) — shared board and coordinator design.

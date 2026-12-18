@@ -8,6 +8,55 @@ charge of goals, caps, and risky decisions.
 No new LLM backend, API key, or daemon is added. The brain is a normal chat in
 the account the user already signed in, using `buffdeck-msg` on PATH.
 
+## 0. Autonomous mode: one switch
+
+**AUTONOMOUS MODE** is the easy, hands-free switch. It joins the brain, away
+ticks, auto-dispatch, the build loop, and a2a import into one runtime mode.
+The kanban plan for the next autonomy work is
+[AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md).
+
+- **Start it:** click **START AUTONOMOUS** on the first **AUTONOMOUS MODE** card
+  in VISUAL OVERVIEW, use the **AUTONOMY** button in the brain dialog, or run
+  `buffdeck-msg autonomy on` (aliases `autonomous` and `auto`). If no brain is
+  set, or its slot is locked or off, BuffDeck picks an eligible signed-in
+  account with the lowest usage today and turns the brain on. It turns on away
+  mode first, then **AUTO-DISPATCH**, and turns on a2a **AUTO-IMPORT** only
+  when an a2a hub exists. If no account is signed in, the mode refuses to
+  start, says why, and saves no new auto-dispatch or auto-import setting.
+- **What runs:** the brain takes away ticks and wakes on new work; ready tasks
+  go to idle signed-in worker accounts; every app tick advances the build loop
+  (verify, review, close); and open a2a asks/tasks import when AUTO-IMPORT is
+  on. The top-bar brain chip shows **AUTO** while the mode is active.
+- **RUN NOW:** runs one manual cycle at once: a build step, an a2a import when
+  auto-import is on, a wake of the brain tick when away mode is on, and
+  dispatch of one ready task. Use it when the board is quiet or after you add
+  work.
+- **Stop it:** click **STOP AUTONOMOUS**, the **AUTONOMY** button in the brain
+  dialog, or run `buffdeck-msg autonomy off`. STOP ends away mode (and night
+  mode if it is on) so no new ticks or automatic dispatch start. The brain chat
+  stays open as a normal chat, and the mode is runtime only: it is off after
+  every app restart.
+- **Task board:** the same card holds a kanban board with **WAITING**,
+  **RUNNING**, **NEEDS YOU**, and **DONE** columns (up to 2 cards per column,
+  with a count for more). Cards show project, build/stage, worker, tries,
+  verify state, check count, and A2A pill. **NEEDS YOU** holds failed tasks
+  and pending tasks that used all 3 tries; those cards also show the latest
+  check or result line, and **RETRY** reopens the task with a fresh try budget
+  through the same build-state gate as the CLI. Cards from a paused, failed,
+  or cancelled build show **BUILD NOT ACTIVE** instead of **RETRY**. Finished
+  cards leave **DONE** after 24 hours.
+- **Status and blockers:** the card and `buffdeck-msg autonomy status` show
+  board counts, active/paused/failed builds, idle workers, blockers (no signed
+  in brain, failed or stuck tasks, failed or paused builds, no worker), the
+  next step, the last action, and the manual run count. The CLI takes
+  `status|on|off|run`; the control route is `POST /ctl/autonomy`.
+- **Safety:** the mode uses existing CLI logins and never changes account
+  login, fleet sharing, pairing, trust, or remote control. It never approves a
+  remote request and never stores secrets in tasks, memory, notes, logs, or
+  messages. Verify commands keep the build guard (60 s timeout, redacted
+  output, blocked push/reset/commit/deploy/publish/sudo/delete patterns; this
+  is a guard, not a sandbox).
+
 ## 1. What Buffy can do alone
 
 - Read the task list, claim the next pending task, and dispatch it.
@@ -64,8 +113,8 @@ mode ends without a fresh `MORNING.md`, BuffDeck writes a simple report from
 the task list and recent memory so there is always a summary to read.
 
 The brain dialog shows the same work state with **WAKE BRAIN**, **PAUSE**,
-**RUN NEXT TASK** and **AUTO-DISPATCH** buttons; `buffdeck-msg brain status`
-prints the work line too.
+**RUN NEXT TASK**, **AUTO-DISPATCH**, and **AUTONOMY** buttons;
+`buffdeck-msg brain status` prints the work line too.
 
 Auto-dispatch: while away mode or night mode is on, BuffDeck sends the next
 pending task to the best idle signed-in worker account on its own, at most
@@ -104,33 +153,80 @@ becomes a task graph with verify checks and a capped review pass:
    60 s timeout and redacted output. Exit 0 closes the task (`done`, check
    `passed`). A failure stores the output, sets `check_state=failed`, and puts
    the task back to `pending` so the next worker sees the error; after 3 tries
-   the task becomes `failed`.
+   the task becomes `failed`. Every verify run is also appended to `task.checks`
+   (last 8 runs) as evidence.
 4. **REVIEW** — when all build tasks are closed (or failed), BuffDeck creates a
    `review` task (or `Recover` if some failed). The reviewer checks the goal
    and verify command, fixes small gaps, or adds follow-up tasks. Review rounds
    are capped (`--rounds`, default 2, max 5; `--no-review` turns it off). With
    no follow-up work left, the build becomes `done` or `failed`, writes a
-   `status` memory note, and posts a line on the shared `builds` bus topic.
+   `status` memory note, posts a line on the shared `builds` bus topic, and
+   saves a redacted Markdown report to `<buffdeck_home>/builds/<id>.md`.
+   `buffdeck-msg build report <id>` prints the report (metadata, goal,
+   progress, task table, and per-task verify runs and results) and refreshes
+   the saved file.
 
-Auto-dispatch runs one build step on each brain tick while away or night mode
-is on and **AUTO-DISPATCH** is on. A human or agent can also run one step by
-hand with `buffdeck-msg build step [<id>]`, or use **STEP** on the **BUILD LOOP**
-card in VISUAL OVERVIEW. The card also shows progress and has **PAUSE** /
-**RESUME**, **CANCEL** (two clicks), and **NEW BUILD** (title + folder).
+Every app tick runs a throttled build step to verify closed tasks and advance
+reviews, even when the brain is off. Sending ready tasks needs away or night
+mode with **AUTO-DISPATCH** on; without it, use `buffdeck-msg task dispatch`.
+A human or agent can also run one step by hand with `buffdeck-msg build step
+[<id>]`, or use **STEP** on the **BUILD LOOP** card in VISUAL OVERVIEW. The card
+also shows progress and has **PAUSE** / **RESUME**, **CANCEL** (two clicks),
+**TASKS** to expand the build's task list (stage, status, tries, verify state,
+latest check output, check count), and title + folder inputs with **START
+BUILD**. Linked a2a builds show an **A2A** pill. Pausing holds the build's
+tasks and verify runs; cancelling closes its open tasks as failed. Finished
+a2a tasks show a **PUBLISH** button for a manual retry, and the WORK QUEUE
+shows failed verify tries and check counts.
 
 A2A bridge: open `ask` / `task` messages addressed to this agent on the
-AGENTS screen can be imported with **IMPORT TO TASKS** (`POST /ctl/a2a-import`).
-Each imported task has `source = a2a:<message id>`, so the same ask never makes
-duplicates. When the task closes, BuffDeck replies in the a2a thread with the
-result and adds a `done` receipt for a completed task; a failed task sends the
-failure reply and stays open. If the `a2a` CLI or hub is missing, the local
-result is still saved and the publish error is logged.
+AGENTS screen can be imported with **IMPORT TO TASKS** or `buffdeck-msg a2a
+import` (`POST /ctl/a2a-import`). Each imported task has `source = a2a:<message
+id>`, so the same ask never makes duplicates; import also skips messages that
+already have a linked build, and a message with a pending imported task is
+upgraded (task replaced) when a build is created. When the task closes, BuffDeck
+replies in the a2a thread with the result and adds a `done` receipt for a
+completed task; a failed task sends the failure reply and stays open.
+**AUTO-IMPORT** in the AGENTS header (`settings.a2a_auto_import`, default off)
+imports open asks/tasks in the background while away or night mode is active
+with **AUTO-DISPATCH** and the brain on; the brain work line shows the open
+unhandled a2a count (cached for 5 s). If the `a2a` CLI or hub is missing, the local result is still
+saved and the publish error is logged; a finished a2a task shows **PUBLISH**
+in VISUAL OVERVIEW for a manual retry (`POST /ctl/a2a-publish` or
+`buffdeck-msg a2a publish <id>`).
+
+A2A-linked builds: turn an open ask or task for this agent into a build with
+`buffdeck-msg build from-a2a <message-id> --folder <path> [--verify <cmd>]
+[--rounds N] [--no-review]` (`POST /ctl/a2a-build`). The build stores `source =
+a2a:<message id>`; one active or paused build may use one source, and a
+fresh pending imported task for that message is replaced by the build. The title
+comes from the message subject (or body preview), the goal from the body, and
+the plan task uses the folder and optional verify command. When the build
+closes (done, failed, or cancelled), BuffDeck replies in the thread with a
+short summary; a done build also adds a `done` receipt, while failed or
+cancelled builds reply only and leave the thread open for follow-up. The
+AGENTS thread shows a **BUILD** pill with the build status, or a CLI hint for
+open asks. Manual retry works with `buffdeck-msg a2a publish
+<task-or-build-id>` and reports an error when the task or build is unfinished
+or has no a2a source.
+
+```text
+buffdeck-msg build report <id>
+buffdeck-msg build from-a2a <message-id> --folder <path> [--verify <cmd>] [--rounds N] [--no-review]
+buffdeck-msg a2a import
+buffdeck-msg a2a publish <task-or-build-id>
+```
 
 Safety: verify commands are optional, run only inside the task's existing
-folder, have a 60 s timeout, cap output at 1200 chars, and redact secrets
-before saving or returning it. One verify runs at a time. A build never changes
-account login, fleet sharing, pairing, trust, or remote-control settings, and
-never runs `git push`, `git reset`, or a deploy.
+folder (build tasks must stay inside the build folder), have a 60 s timeout
+that kills the process group, cap output at 1200 chars, write raw output to a
+private temp log, and redact secrets before saving or returning it. Reports are
+redacted, capped at 12,000 characters, and stored under the BuffDeck home
+folder, never inside the project folder. One verify runs at a time. BuffDeck rejects verify commands that match known `git push`,
+`git reset`, commit, deploy, publish, sudo, and destructive delete patterns,
+but this is a guard, not a sandbox: only add verify commands you trust. A
+build never changes account login, fleet sharing, pairing, trust, or
+remote-control settings.
 
 ## 4. Tasks: one line from the human, closed by Buffy
 

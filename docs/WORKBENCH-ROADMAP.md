@@ -1,0 +1,567 @@
+# WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
+
+Status date: **2026-12-18**. **Planning complete — decisions locked (see
+[TASKS.md](../TASKS.md#decision-log-locked-2026-12-18)).** WB0 is DONE; **WB1 is
+READY**. No feature code has changed yet. This board owns the next workbench
+pass; the master index, goals, guardrails, and decision log are in
+[TASKS.md](../TASKS.md). Checked provider evidence and sources are in
+[PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md). The future paid ChatGPT plan is
+[CONNECT-CHATGPT.md](CONNECT-CHATGPT.md) (plan only; no slot now).
+
+## North star
+
+One daily app that feels like a simpler, more elegant Freebuff Desktop:
+grouped project sidebar on the left, Chat/Code switch at the top, and the
+workbench in the main pane. It runs the official CLIs of several providers,
+keeps Freebuff use strictly within its rules, shows the state of every slot at
+a glance, and keeps BuffDeck's existing strengths (Fleet, history, CODE
+workspace, automation for non-Freebuff providers, safety).
+
+## Normalized brief (what the user asked for)
+
+| ID | Requirement | Notes |
+| --- | --- | --- |
+| R1 | Expand from 4 profiles to **8 provider account slots** max | Freebuff 2 + four free providers + Local/BYOK + reserved slot |
+| R2 | Add **OpenCode, Kilo Code, Antigravity CLI, Junie Lite (GPT-6 Luna)**, plus Local/BYOK; support 3 heavy models | Antigravity replaces consumer Gemini CLI; Qwen Code, consumer Gemini CLI, and OmniRush are excluded from free slots |
+| R3 | **Fair-use cap and warning on Freebuff** | Hard 1 CLI + 1 Desktop per PC; required fair-use checkbox before Freebuff sign-in; CAP EXCEEDED message if Desktop has >1 account; never sign out Desktop automatically |
+| R4 | **Easy, simple way to manage providers** | Compact Accounts manager, per-slot status/actions, advanced options folded; no secrets shown |
+| R5 | **Hook up paid ChatGPT without using usage yet** | Plan only now: no slot, no login, no network, no credential read; [CONNECT-CHATGPT.md](CONNECT-CHATGPT.md) |
+| R6 | **Workbench with Freebuff-Desktop-like grouped sidebar** | New default WORKBENCH: grouped project sidebar + Chat/Code switch + main pane; DECK kept |
+| R7 | **No automatic Freebuff usage** | Block away/night, queue auto-dispatch, Fleet remote prompts, and build auto-dispatch for Freebuff slots; manual human-started prompts only; other providers keep automation |
+| R8 | **Model roles** | 3 named heavy roles + support choices; configurable model preference per slot; live model shown; never hard-code one volatile model ID as the only option |
+| R9 | **Hermes harness decision** | Trial Hermes only for non-Freebuff providers that support ACP (OpenCode/Kilo); Freebuff stays direct official PTY; disabled by default; stop/fallback to direct ACP if Hermes cannot drive them |
+| R10 | **Chat-to-project organization** | Sidebar groups by project, with Working/Settled groups, counts, collapse/expand, hover details, Map pinned like the screenshot |
+| R11 | **Hermes harness decision (research)** | Separated from R9; see [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) |
+| R12 | **Easy migration from current 4-profile setups** | Existing chats/history/targets remain reachable; extra Freebuff credentials are held, not deleted |
+| R13 | **Keep the bigger picture tracked** | TASKS.md index + this board + research doc + decision log + update ritual |
+| R14 | **Documentation and UI stay honest** | Status labels reflect real checks; no secret values in logs/docs/tests; after implementation README/CHANGELOG updated and e2e screenshots captured |
+| R15 | **Per-provider cap** | Every non-Freebuff provider: max 1 slot per PC; Freebuff: max 2 accounts per PC (1 CLI + 1 Desktop, hard cap); total 8 slots |
+
+Traceability: R1→WB1/WB2; R2→WB6.1–6.4/WB6.7; R3→WB2/WB3/WB8;
+R4→WB3; R5→CONNECT-CHATGPT.md/WB-B1; R6→WB4/WB5; R7→WB6.6/WB7;
+R8→WB4; R9→WB6.7; R10→WB4/WB5; R11→research; R12→WB1/WB7/WB8;
+R13→TASKS.md/WB0; R14→all cards + WB8; R15→WB1/WB2/WB7.
+
+## LLM best-practice guardrails
+
+1. **Contract-first; no cross-card sibling dependencies.** Fix providers,
+   limits, roles, and slot ids before parallel work. Parallel cards use only
+   the provider contract and existing code.
+2. **One owner per file per wave.** `app.rs`, `actions.rs`, `ui_state.rs`,
+   `main.rs`, `pty_session.rs`, and `login.rs` are serial seams. Never fan out
+   two cards onto one file.
+3. **Evidence over claims.** Every card records files changed, exact command
+   with exit code, result, and what was not verified. Integrator checks the
+   tree delta before the next wave.
+4. **Falsifiable acceptance.** Each card has one narrow, runnable command; no
+   "should work" reports.
+5. **Small slices, single main change.** Add icon-safe glyphs and fallbacks
+   before UI copy; no unrequested new dependencies; keep existing screens
+   reachable.
+6. **Stop on blockers; no invented decisions.** A blocked card reports the
+   blocker; the integrator decides or asks the user.
+7. **Safety by construction for parked/reserved states.** Unavailable slots
+   cannot spawn processes, touch sockets, or read credential files. Tests use
+   temp homes and fake binaries; never touch real `~/.config/freebuff-desktop`,
+   `~/.config/manicode`, `~/.config/buffdeck`, `~/.local`, or `~/.codex`.
+8. **Build only what was asked.** No extra pages, sign-in systems, backend, or
+   telemetry. Keep existing behavior unless a card requires the change.
+9. **Docs follow verified behavior.** Do not put numbers in docs before a
+   check confirms them. Keep TASKS/WORKBENCH in sync.
+
+## Decisions (canonical log lives in TASKS.md)
+
+All decisions D1–D12 are **ACCEPTED** (D11 DONE). Summary:
+
+- **8 slots:** Freebuff CLI, Freebuff Desktop, OpenCode, Kilo Code,
+  Antigravity CLI, Junie Lite (GPT-6 Luna), Local/BYOK, Reserved future slot.
+- **Caps:** Freebuff 1 CLI + 1 Desktop hard cap (max 2 accounts per PC, no
+  second Desktop); every other provider max 1 slot per PC; total ceiling 8.
+- **Fair use:** warning + required checkbox before Freebuff sign-in; no bypass;
+  never edit Freebuff Desktop sign-in files.
+- **Freebuff automation:** all automatic sends blocked; manual prompts only;
+  other providers keep automation.
+- **ChatGPT:** plan only ([CONNECT-CHATGPT.md](CONNECT-CHATGPT.md)); no slot.
+- **Hermes:** limited trial only for non-Freebuff ACP providers
+  (OpenCode/Kilo); disabled by default; Freebuff stays direct PTY.
+- **Workbench:** new default WORKBENCH; grouped left sidebar by project with
+  Working/Settled groups; Chat/Code switch; keep DECK.
+
+## Proposed 8-slot map (canonical)
+
+| # | Slot | Provider / role | Free or paid | Default | Cap (per PC) and notes |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Freebuff CLI | Freebuff; **Heavy (human-started)** | Free ad-funded | On | Hard max 1 CLI account; official CLI in PTY; no auto sends |
+| 2 | Freebuff Desktop | Freebuff; Monitor / extra slot | Free | On | Hard max 1 Desktop account; same account as CLI intended; read-only monitor; never edit Desktop login files |
+| 3 | OpenCode | OpenCode; Support / BYOK-local | Free promotional roster or BYOK/local | On | Max 1 slot; official CLI only; verify PTY-host rule before enabling free Zen (else BYOK/local) |
+| 4 | Kilo Code | Kilo; **Heavy** | Kilo Auto Free | On | Max 1 slot; data-use warning for free routing |
+| 5 | Antigravity CLI | Google Antigravity; **Heavy** | Free personal tier (quota unpublished) | On after spike | Max 1 slot; verify current install/login/terms in temp HOME |
+| 6 | Junie Lite (GPT-6 Luna) | JetBrains Junie; Support / Heavy candidate | Free Lite tier (verify end date) | On after spike | Max 1 slot; interactive only; show expiry/availability warning |
+| 7 | Local / BYOK | Ollama, llama.cpp, OpenAI-compatible endpoint | Free local or user's own key | Optional | Max 1 slot; keys managed by user/OpenCode provider config, never stored in BuffDeck logs/UI |
+| 8 | Reserved | Disabled future slot | — | Off | No ChatGPT slot now; no Qwen Code / consumer Gemini CLI / OmniRush free slot; enable only with a new verified decision |
+
+**How the 8 slots add up:** 2 Freebuff + 4 added providers + Local/BYOK + 1
+reserved slot = 8. If the user later fills the reserved slot, it still counts
+inside the 8 ceiling and must respect 1 slot per provider. Slot 2 stays empty
+if Freebuff Desktop is not signed in. If more than one Desktop sign-in email is
+found, show **CAP EXCEEDED** and block launch/promotion; the user must sign out
+in Freebuff Desktop itself.
+
+## Model roles
+
+GPT-6 Luna is free through Junie Lite; paid ChatGPT/Codex is not in the slot
+map now (future plan only). Heavy and Support roles route by provider + model
+preference; roles are configurable because free rosters and quotas are
+volatile.
+
+| Role | Provider(s) | Default model preference | How it is used |
+| --- | --- | --- | --- |
+| Heavy (human-started) | Freebuff CLI | Freebuff top current model (Freebuff Ultra; discovered labels) | Default first pick when CLI slot available and human is present |
+| Heavy 2 | Kilo Code | Kilo Auto Free | Free hosted fallback for big tasks; warn about free-tier data use |
+| Heavy 3 | Antigravity CLI | Antigravity Gemini 4 Hydrogen | Heavy fallback after spike confirms live model/quota; verify model label at launch |
+| Support | OpenCode | OpenCode live free-roster model (DeepSeek Flash, Muse Spark, Mimo, Nemotron at research; refresh live) | Default light task; fallback to local; 1 slot |
+| Support | Junie Lite | GPT-6 Luna | Secondary support while free Lite offer lasts |
+| Support | Local / BYOK | Local model or user's BYOK endpoint | Offline/fallback; no vendor quota |
+| Future (plan only) | ChatGPT / Codex | — | No slot; see [CONNECT-CHATGPT.md](CONNECT-CHATGPT.md) |
+
+Rules:
+- The role label names the role, not a permanent model. Show the model picked
+  at launch and its last-verified time.
+- Never route to a slot that is Off, Reserved, missing a binary, missing auth,
+  or over cap. Given a role, try the next eligible provider and report which
+  one was picked, or return "no eligible slot for role".
+- User can override the model per slot in the future slot settings; once a
+  custom model is set, the workbench does not silently switch it.
+- Do not call a provider API to discover models. Use local metadata, provider
+  config hints, and the user's configured preference.
+
+## Milestones and dependency-free waves
+
+| Milestone | Cards | Exit check |
+| --- | --- | --- |
+| M0 Plan + contract | PLAN-1..3, WB0, WB1 | Plan docs updated; decisions recorded; contract compiles and its unit tests pass |
+| M1 Parallel core | WB2, WB3, WB4, WB6.1, WB6.2 | Caps, Accounts UI, workbench model, OpenCode/Kilo adapters compile and pass unit tests; no real credential paths touched |
+| M2 Workbench, launch, rest of adapters | WB5, WB6.0, WB6.3, WB6.4, WB6.6, WB6.7 | WORKBENCH renders grouped sidebar + Chat/Code; launch gate works; spikes recorded; Freebuff guard tests pass |
+| M3 Integration across app | WB7 | Full `cargo test` green; CLI help shows 8 slots; Freebuff auto-send guards wired at all call sites |
+| M4 Proof and docs | WB8 | e2e providers/workbench suites pass; fmt/clippy/test/release built; README/docs/screenshots updated |
+
+Rules for waves:
+- Flat waves only (subagents cannot spawn subagents); width ≤ 6.
+- **W0 (done):** PLAN-1..3 + WB0.
+- **W1:** WB1 alone (contract first).
+- **W2:** WB2, WB3, WB4, WB6.1, WB6.2.
+- **W3:** WB5, WB6.0, WB6.3, WB6.4, WB6.6, WB6.7 (6 cards). WB5 owns
+  `app.rs`/`actions.rs`/`ui_state.rs`/`main.rs`; WB6.0 owns
+  `pty_session.rs`/`login.rs`; provider adapters own only their new files.
+- **W4:** WB7 alone (serial across slots/CLI/control/brain/fleet).
+- **W5:** WB8 alone (e2e/docs).
+- Integrate after every wave (snapshot `git status --porcelain=v1`, check owned
+  files, rerun acceptance). WB5 runs in W3 after WB3/WB4 complete and reads
+  their files on disk; if an expected sibling file or helper is missing or
+  mismatched, report the blocker to the integrator rather than editing a
+  sibling-owned file.
+
+## Cards
+
+### WB0 — Lock decisions and boards (S) — DONE
+
+- **Owns:** `TASKS.md`, `docs/WORKBENCH-ROADMAP.md`,
+  `docs/PROVIDER-RESEARCH.md`, `docs/CONNECT-CHATGPT.md`, `README.md`,
+  `docs/ROADMAP-1.0.md`, `docs/DESKTOP-PARITY.md`
+- **Reads:** all source, the screenshot
+- **Deliverable:** Decisions D1–D12 recorded; answers Q1–Q8 recorded; roadmap
+  and research docs written; links verified; ChatGPT plan written; no code.
+- **Acceptance:** Local links resolve; `git diff --check` clean; decisions and
+  slot map agree across TASKS and WORKBENCH.
+- **Do not touch:** `src/**`, `scripts/**`.
+- **Evidence (2026-12-18):** user answers recorded in TASKS; local link check
+  reported `none`; `git diff --check` exit 0. One audit ran; fixes applied and
+  verified by reading/checks.
+
+### WB1 — Provider registry and 8-slot contract (M) — READY
+
+- **Owns:** `src/providers/` (new dir: `mod.rs` and one stub per provider),
+  `src/config.rs`, `src/main.rs`
+- **Reads:** `src/app.rs`, `src/account_limits.rs`, `src/control.rs`,
+  `src/msg_cli.rs`, `src/brain.rs`, `src/views_settings.rs`,
+  `docs/PROVIDER-RESEARCH.md`, `docs/WORKBENCH-ROADMAP.md`
+- **Deliverable:** New provider module with pure types/constants and an 8-slot
+  config shape:
+  - `ProviderId` = FreebuffCli, FreebuffDesktop, OpenCode, Kilo, Antigravity,
+    JunieLite, LocalByok, Reserved (Reserved is disabled and never launches).
+  - `SlotRole` = Heavy, Support, Monitor, Parked; `LaunchKind` = Pty,
+    ReadOnlyDesktop, Parked; `ProviderSlot { id, label, provider, role,
+    model_preference, enabled }` with no tokens/cookies/secrets.
+  - `LaunchSpec { program, args, env, warnings }` with a constructors contract
+    all adapters use; `LaunchDecision` = Launch(LaunchSpec) | Parked |
+    Refused(reason).
+  - Constants `MAX_SLOTS = 8`, `MAX_FREEBUFF_CLI = 1`,
+    `MAX_FREEBUFF_DESKTOP = 1`, `MAX_FREEBUFF_ACCOUNTS = 2`,
+    `NON_FREEBUFF_SLOT_CAP = 1`; input ids `slot0..slot7` fixed; stable slot
+    ids: 0=Freebuff CLI, 1=Freebuff Desktop, 2=OpenCode, 3=Kilo,
+    4=Antigravity, 5=Junie Lite, 6=Local/BYOK, 7=Reserved.
+  - Pure shared helpers fixed here so parallel cards do not depend on each
+    other: `DesktopCapState { WithinCap, Exceeded }` +
+    `desktop_cap_state(desktop_emails: &[String])` (counts distinct emails
+    case-insensitively, no file I/O); `freebuff_account_count(slots)`;
+    `provider_slot_ok(slots, provider)` (max 1 per non-Freebuff provider; max
+    2 Freebuff accounts: 1 CLI + 1 Desktop); `freebuff_ack` boolean setting
+    (default false).
+  - 8-slot defaults; legacy config migration maps old profiles to Freebuff CLI
+    ids `slot0` (+ held extras) and keeps old chats/history readable; extra
+    credentials are never deleted. Existing Freebuff flows keep their behavior
+    where not contradicted by caps.
+  - Adapter stubs have impl-only placeholder `fn launch(_slot) ->
+    LaunchDecision` that returns Refused("adapter not implemented") so the
+    contract compiles; each real adapter card replaces only its own stub file.
+- **Acceptance:** `cargo test providers:: && cargo test config:: && cargo check`
+  pass; pack of 8 slots round-trips; legacy config migrates without deleting
+  files; mismatch >1 CLI/total caps rejected by helpers; no real home touched.
+- **Do not touch:** other `src/*.rs` implementation files, views, docs.
+- **Status:** READY (W1).
+
+### WB2 — Caps, fair-use gate, account limits (M) — NEXT
+
+- **Owns:** `src/account_limits.rs`
+- **Reads:** `src/providers/mod.rs`, `src/config.rs`, `src/pty_session.rs`,
+  `src/login.rs`, `src/onboarding.rs`
+- **Deliverable:** Enforce caps against account state using WB1 helpers:
+  - Freebuff CLI hard max 1 account (even with paid/`more_accounts`); legacy
+    extra signed-in CLI profiles are held, never deleted.
+  - Freebuff Desktop: hard max 1 distinct sign-in email (`desktop_cap_state`);
+    if 2+ emails are signed in, return Exceeded with the message to sign out
+    extra accounts in Freebuff Desktop; never write/sign out Desktop files.
+  - Fair-use gate: before a Freebuff sign-in flow, require
+    `freebuff_ack == true`; the UI text must say one account per person, extra
+    free usage is unfair and against Freebuff's terms, and accounts can be
+    suspended. No bypass for paid or "more accounts". Provide ack get/set
+    helpers.
+  - Other providers: max 1 slot per provider per PC; total 8 slots.
+  - If a non-secret CLI email is already available without reading tokens,
+    compare with Desktop email and flag a mismatch warning (same account in
+    both is desired).
+  - Status/warning text helpers for UI cards. Never read token/cookie files.
+- **Acceptance:** `cargo test account_limits:: && cargo check`; tests for 8-slot
+  ceiling, 1 CLI hard cap, 1 Desktop hard cap/2+ emails Exceeded, fair-use ack
+  required, non-Freebuff 1-per-provider cap, legacy hold without deletion,
+  mismatch warning; no real home/config touched.
+- **Do not touch:** `src/providers/*`, `config.rs` (report gap to integrator),
+  `app.rs`, views.
+
+### WB3 — Simple Accounts manager UI (M) — NEXT
+
+- **Owns:** `src/views_accounts.rs` (new), `src/views_settings.rs`
+- **Reads:** `src/providers/mod.rs`, `src/widgets.rs`, `src/theme.rs`,
+  `src/views_common.rs` (parallel with WB2: do not compile against new
+  `account_limits.rs` functions; use the helper types fixed in WB1)
+- **Deliverable:** A compact Accounts manager rendered in CONFIG and reusable
+  by WORKBENCH, showing the 8 slots as rows:
+  - Freebuff CLI and Desktop rows (hard caps; fair-use notice and required
+    checkbox in the Freebuff sign-in flow; CAP EXCEEDED state when >1 Desktop
+    email is signed in; no second Desktop row/option; never offer to sign out
+    Desktop for the user — tell them to do it in Desktop).
+  - OpenCode, Kilo, Antigravity, Junie Lite, Local/BYOK rows: status, role,
+    live model, primary action (Set up/Connect/Launch), `c` configure,
+    `p` provider info/terms; inline warnings for free-tier data use, quota
+    unpublished, Lite offer expiry.
+  - Reserved slot 8: disabled "Reserved for a future provider" row; no connect
+    action; no ChatGPT row.
+  - One primary action per row; secondary buttons fold below; no secrets
+    displayed; narrow width (420 px) stacks actions vertically.
+  - Update `views_settings.rs` for 8 slots/providers; if provider status
+    helpers are not committed by W2, render from the WB1 slot list and report
+    the missing helper to the integrator.
+- **Acceptance:** `cargo test views_accounts:: && cargo check` (pure helpers
+  for slot rows/status labels/warning gating); no secret values displayed;
+  e2e `ui`/`workbench` captures at 1280×720 and 420×800 are owned by WB8.
+- **Do not touch:** `src/views_workbench.rs`, `src/app.rs`, `src/config.rs`,
+  `src/providers/*`, `src/account_limits.rs`.
+
+### WB4 — Workbench grouping and model-role model (M) — NEXT
+
+- **Owns:** `src/workbench.rs` (new)
+- **Reads:** `src/providers/mod.rs`, `src/config.rs`, `src/history.rs`,
+  `src/code.rs`, `src/views_code.rs`, `docs/WORKBENCH-ROADMAP.md`
+- **Deliverable:** Pure, testable data model for the workbench:
+  - Sidebar tree: groups by project, then Working vs Settled sections with
+    counts, collapsed state, urgency/recent ordering, and row display fields
+    (title, project, provider badge, age, status dot, hover details: project,
+    branch, computer, age). Include New chat, New project, Search, Map actions.
+  - Chat rows come from existing chat tabs/history only; no new chat store or
+    database; terminals stay in existing DECK data, shown in the Code view.
+  - Role targets: `default_heavy_target`, `default_support_target`,
+    `target_for_role(role, slots)` choose eligible enabled slots with
+    `model_preference`; never pick Reserved/Parked/Off; skip unavailable
+    adapters and report which provider was chosen or "no eligible slot for
+    role". Manual override accepted; no provider network calls.
+  - Chat/Code view state modeled purely (no drawing in this card).
+- **Acceptance:** `cargo test workbench:: && cargo check`; tests for grouping,
+  Working/Settled counting, collapse, hover fields, role target order and
+  fallback with fake slots; no new deps; no filesystem/network.
+- **Do not touch:** `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`,
+  `src/views_*.rs`, `src/config.rs`, `src/providers/*`.
+
+### WB5 — WORKBENCH screen with grouped sidebar (L) — NEXT
+
+- **Owns:** `src/views_workbench.rs` (new), `src/actions.rs`,
+  `src/ui_state.rs`, `src/app.rs`, `src/main.rs`
+- **Reads:** `src/workbench.rs`, `src/views_accounts.rs`,
+  `src/providers/mod.rs`, `src/views_deck.rs`, `src/views_code.rs`,
+  `src/views_common.rs`, `src/theme.rs`, `src/widgets.rs`
+- **Deliverable:** New default screen (selected at startup) that matches the
+  Freebuff Desktop feel the user asked for, kept simpler:
+  - Left sidebar (about 36–42 cols): utility icons rail; New chat, New project,
+    Search; Map "Central Map of All Projects" pinned; project sections (e.g.
+    Misc, filesys, contribx, RustXPort, make-my-github-nice, Bdo-Vision) with
+    Working (n) and Settled (n) groups, counts, collapse, status dot, age, and
+    hover/details view; selection highlight.
+  - Top of main pane: Chat/Code switch and project/chat title; Chat shows the
+    active terminal/chat area; Code shows the existing code/terminal/workspace
+    view (reusing CODE/DECK rendering, not rewriting it).
+  - Empty state with New chat and Manage providers → CONFIG Accounts; status
+    footer with active slot/model and usage summary only when configured.
+  - Keyboard keys shown in footer help and actions registered for New chat,
+    New project, Search, Map, switch Chat/Code, switch project group;
+    navigation stays reachable from existing screens.
+  - Screenshot check (side-by-side with the user's screenshot at 1280×720 and
+    narrow 420×800). Keep DECK and all existing screens and their tests intact.
+  - If WB3/WB4 files are not available when this card runs, report the blocker
+    (do not edit sibling-owned files). W5 owns final e2e screenshots.
+- **Acceptance:** `cargo test views_workbench:: && cargo test actions:: &&
+  cargo test ui_state:: && cargo check`; snapshot tests confirm sidebar groups,
+  Chat/Code toggle, and 420×800 no clipping; all existing tests still list
+  (run full `cargo test` at integration).
+- **Do not touch:** `src/views_accounts.rs`, `src/views_settings.rs`,
+  `src/workbench.rs`, `src/providers/*`, `src/pty_session.rs`, `src/login.rs`,
+  `src/account_limits.rs`, `src/config.rs`, `src/control.rs`, `src/brain.rs`.
+
+### WB6.0 — Provider launch and slot gate (M) — NEXT
+
+- **Owns:** `src/pty_session.rs`, `src/login.rs`
+- **Reads:** `src/providers/mod.rs`, `src/providers/*.rs`,
+  `src/account_limits.rs`, `src/config.rs`, `src/workbench.rs`
+- **Deliverable:** Wire provider `LaunchDecision`s into the PTY spawn path.
+  Non-Freebuff providers launch their official CLI with the adapter's
+  `LaunchSpec` program/args/env and isolated per-slot config folder; Freebuff
+  keeps its existing CLI behavior. `login.rs` runs Freebuff login only for
+  Freebuff slots, only after the fair-use ack gate passes from `account_limits`,
+  and never runs provider login automatically; other providers show manual
+  instructions or official device flow. Refuse to spawn for Parked,
+  ReadOnlyDesktop, Reserved, missing binary, missing auth, or limit errors;
+  report the reason clearly. No credential contents read/logged. Existing
+  Freebuff PTY tests stay green.
+- **Acceptance:** `cargo test pty_session:: && cargo test login:: && cargo check`
+  pass; fake-CLI tests launch a non-Freebuff PTY and a parked/desktop/refused
+  case; ack gate blocks Freebuff login until acknowledged; no real home/config
+  paths are touched.
+- **Do not touch:** `src/providers/*.rs`, `src/account_limits.rs`,
+  `src/config.rs`, `src/app.rs`, `src/views_*.rs`.
+
+### WB6.1 — OpenCode adapter (M) — NEXT
+
+- **Owns:** `src/providers/opencode.rs` (new; replaces WB1 stub)
+- **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
+- **Deliverable:** Detect the official `opencode` binary/version and
+  non-secret login state; return a `LaunchDecision` with a `LaunchSpec` using
+  an isolated per-slot provider config folder; expose model/local-provider
+  hints and warnings (promotional free roster, data retention, no direct free
+  API); fail clearly when the binary is missing. Before enabling free Zen,
+  confirm in the spike note whether the official CLI inside a third-party PTY
+  host is acceptable under OpenCode's free client rule; if unclear, keep free
+  Zen disabled by default and report the blocker (BYOK/local remains the
+  path). Never call the free Zen API directly or proxy it.
+- **Acceptance:** `cargo test providers::opencode && cargo check` with fake
+  binaries and temp homes; no network call in detection; no credential file
+  read.
+- **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
+  `pty_session.rs`.
+
+### WB6.2 — Kilo Code adapter (M) — NEXT
+
+- **Owns:** `src/providers/kilo.rs` (new; replaces WB1 stub)
+- **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
+- **Deliverable:** Detect official Kilo CLI (`kilo`/`kilocode` as verified) and
+  return a `LaunchSpec` for the Auto Free / free model routing mode, with an
+  isolated per-slot config folder. Expose the free-tier data-use warning and
+  model list hints from local config only. Missing binary/unknown state gives
+  a clear setup hint. Spike records real signed-in free-model availability and
+  data-routing notices with date/source in the card report (integrator records
+  it in docs).
+- **Acceptance:** `cargo test providers::kilo && cargo check` with fake
+  binary/temp home; no network in detection; no credential read.
+- **Do not touch:** other provider files, `config.rs`, `app.rs`, views.
+
+### WB6.3 — Antigravity CLI adapter (M) — NEXT (spike first)
+
+- **Owns:** `src/providers/antigravity.rs` (new; replaces WB1 stub),
+  `docs/spikes/antigravity.md` (new)
+- **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
+- **Deliverable:** First verify current install/login/terms in a temp HOME;
+  record method, quota wording, checked date, and source URLs in
+  `docs/spikes/antigravity.md`. If allowed, ship detection + `LaunchSpec` +
+  missing-binary state + quota-unpublished warning (heavy role, Gemini 4
+  Hydrogen label verified at launch). If terms block wrapper/PTY use, record
+  that and stop; do not ship.
+- **Acceptance:** spike note exists with URLs/date; `cargo test
+  providers::antigravity && cargo check`; fake-binary and missing-binary tests.
+- **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
+  `PROVIDER-RESEARCH.md`.
+
+### WB6.4 — Junie Lite / GPT-6 Luna adapter (M) — NEXT (spike first)
+
+- **Owns:** `src/providers/junie.rs` (new; replaces WB1 stub),
+  `docs/spikes/junie.md` (new)
+- **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
+- **Deliverable:** Verify free Lite access and offer end date in a temp HOME;
+  record method, status, checked date, and URLs in `docs/spikes/junie.md`.
+  Detect official Junie CLI and return `LaunchSpec` using the Lite preset (no
+  API-key/headless promise); show expiry/availability warning when unverified
+  or expired. Stop and report if free Lite is unavailable.
+- **Acceptance:** spike note exists with URLs/date; `cargo test providers::junie
+  && cargo check`; fake-binary and missing-binary tests.
+- **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
+  `PROVIDER-RESEARCH.md`.
+
+### WB6.6 — Freebuff adapter and human-in-loop guard (M) — NEXT
+
+- **Owns:** `src/providers/freebuff.rs` (new; replaces WB1 stub),
+  `src/autonomy.rs`
+- **Reads:** `src/providers/mod.rs`, `src/account_limits.rs`, `src/brain.rs`,
+  `src/autopilot.rs`, `src/queue.rs`, `src/control.rs`, `src/msg_cli.rs`
+- **Deliverable:** Official Freebuff CLI `LaunchDecision` with one CLI slot
+  (and read-only Desktop monitor); pure helpers
+  `freebuff_automation_allowed(slot, settings)` and
+  `freebuff_remote_allowed(slot, settings)` that return false for Freebuff free
+  slots (human-started only). Apply the guard in `autonomy.rs` so Freebuff
+  slots are excluded from away/night/auto-dispatch and build auto-dispatch.
+  Document in the card report the exact call sites in queue auto-send, brain
+  selection, Fleet/remote control, and msg_cli that WB7 must guard. Terms
+  caveat: a third-party PTY host may itself be considered a wrapper; keep
+  BuffDeck a passive terminal for human-started sessions, never submit
+  automatically, and state this limit honestly. Never proxy or call Freebuff
+  APIs.
+- **Acceptance:** `cargo test providers::freebuff && cargo test autonomy:: &&
+  cargo check`; tests prove Freebuff slots are denied automation and helpers
+  cause no login changes.
+- **Do not touch:** other provider files, `config.rs`, `account_limits.rs`,
+  `app.rs`, views, `queue.rs`, `control.rs`, `msg_cli.rs`.
+
+### WB6.7 — Hermes ACP trial for non-Freebuff providers (M) — NEXT (spike first)
+
+- **Owns:** `docs/spikes/hermes-acp.md` (new), `src/providers/hermes_acp.rs`
+  (new, disabled-by-default helper; not a new slot/provider)
+- **Reads:** `src/providers/mod.rs`, `src/providers/opencode.rs`,
+  `src/providers/kilo.rs`, `docs/PROVIDER-RESEARCH.md`
+- **Deliverable:** Trial Hermes Agent only for non-Freebuff providers that
+  support ACP (OpenCode/Kilo). First verify in a temp HOME whether Nous
+  Hermes Agent can be installed and actually drive `opencode acp` / `kilo acp`
+  as an ACP client. Research shows Hermes has an ACP server and a
+  Copilot-specific ACP client; multi-agent ACP orchestration is still an open
+  proposal. If Hermes cannot drive them, record the blocker and stop
+  (recommend a direct ACP client card as fallback). If workable, implement a
+  pure eligibility helper + disabled-by-default launch-plan helper for
+  OpenCode/Kilo only; never route Freebuff, Local/BYOK without ACP, or any
+  provider that lacks ACP. No auto-login, no credential read, no automatic
+  sends in the trial, no new dependencies in this card (spike may use a temp
+  venv outside the project).
+- **Acceptance:** `docs/spikes/hermes-acp.md` records commands, results, URLs,
+  date, and whether Hermes can drive ACP; `cargo test providers::hermes_acp &&
+  cargo check`; eligibility tests reject Freebuff and non-ACP providers, accept
+  OpenCode/Kilo, and confirm default-off.
+- **Do not touch:** other provider files, `pty_session.rs`, `login.rs`,
+  `config.rs`, `app.rs`, views, `Cargo.toml`/lockfile.
+
+### WB7 — Slots across app, CLI, control, brain, fleet (L) — NEXT (serial after WB5/WB6.6)
+
+- **Owns:** `src/app.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/brain.rs`,
+  `src/mail.rs`, `src/stats.rs`, `src/checks.rs`, `src/views_history.rs`,
+  `src/views_deck.rs`, `src/views_overview.rs`, `src/views_stats.rs`,
+  `src/views_fleet.rs`, `src/theme.rs`, `src/onboarding.rs`
+- **Reads:** `src/providers/mod.rs`, `src/config.rs`, `src/account_limits.rs`,
+  `src/workbench.rs`, `src/views_workbench.rs`, `src/views_accounts.rs`,
+  `src/views_settings.rs`
+- **Deliverable:** Remove remaining 4-slot assumptions across the app:
+  expand `MAX_CHAT_TABS`/`tab_account`/chat tab ids for 8 slots and migrate
+  `PROFILE_INPUT_IDS`, `enabled_accounts`, `locked_account`, `brain_account`,
+  and `DESKTOP_SLOT` checks to provider-aware helpers (fix `slot >=
+  MAX_PROFILES` desktop checks in stats/theme/views). Update target
+  parsing/labels, brain/brain-account pick, message routing, stats, checks,
+  history theme mapping, onboarding, and CLI help to the 8-slot model.
+  Preserve legacy `a1..a4` chat/history compatibility via explicit mapping;
+  provider-aware capability checks (Off/Reserved/ReadOnlyDesktop cannot receive
+  CLI targets; paywalled/future slots refused with a clear message); default
+  heavy-role selection in dispatch. Wire the WB6.6 Freebuff guard into every
+  automatic path: queue auto-send, brain/away/night selection, Fleet/remote
+  control, and msg_cli — Freebuff slots accept only human-started prompts;
+  manual prompts work. Enforce one slot per non-Freebuff provider and the
+  Freebuff 1 CLI + 1 Desktop cap via the account helpers.
+- **Acceptance:** `cargo test && cargo check` pass; `cargo build &&
+  ./target/debug/buffdeck msg help` shows the new slot list and compatibility
+  note; migration fixture keeps old chats/history accessible; tests cover the
+  Freebuff guard at queue, brain, control, and msg_cli call sites;
+  `git diff --name-only` matches only owned files (plus integrator seams).
+- **Do not touch:** `src/views_workbench.rs`, `src/views_accounts.rs`,
+  `src/views_settings.rs`, `src/providers/*.rs`, `src/config.rs`,
+  `src/account_limits.rs`, `src/pty_session.rs`, `src/login.rs` (report
+  contract gaps to integrator).
+
+### WB8 — e2e, docs, and migration proof (M) — NEXT (serial after WB7)
+
+- **Owns:** `scripts/e2e.sh`, `README.md`, `CHANGELOG.md`,
+  `docs/ACCOUNT-GUARDRAILS.md`, `docs/USING-PROVIDERS.md` (new)
+- **Reads:** all source, `docs/PROVIDER-RESEARCH.md`,
+  `docs/WORKBENCH-ROADMAP.md`, `docs/CONNECT-CHATGPT.md`, `TASKS.md`
+- **Deliverable:** New `providers` and `workbench` e2e suites using temp homes
+  and fake provider binaries: 8-slot Accounts render; Freebuff 1 CLI + 1
+  Desktop hard caps; fair-use checkbox required before Freebuff login; second
+  Desktop sign-in produces CAP EXCEEDED; one-slot-per-provider cap; reserved
+  slot 8 disabled; no ChatGPT slot exists; Freebuff automatic sends blocked;
+  Hermes trial off by default and non-Freebuff-only; sidebar project groups,
+  Working/Settled collapse, Chat/Code toggle; legacy migration fixture;
+  1280×720 and 420×800 screenshots. Update README, CHANGELOG,
+  ACCOUNT-GUARDRAILS, a plain-language provider guide (including excluded
+  providers, Freebuff PTY-host terms caveat, and the future ChatGPT plan link),
+  and test/suite counts. Do not change TASKS.md or board statuses (integrator
+  owns those); report evidence to integrator.
+- **Acceptance:** `cargo fmt --check`, `cargo clippy --all-targets -- -D
+  warnings`, `cargo test`, `cargo build --release`, `./scripts/e2e.sh all`
+  (includes the new suites) pass, and README/docs claims match the tree.
+- **Do not touch:** `src/**`, `TASKS.md`, `docs/WORKBENCH-ROADMAP.md`.
+
+## Backlog
+
+### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
+
+- **Status:** BACKLOG. Plan only now in
+  [CONNECT-CHATGPT.md](CONNECT-CHATGPT.md). No slot, no login, no network, no
+  credential read, no plan usage until the user explicitly asks later. When
+  enabled: official Codex CLI login or SIWC with explicit plan scope, owner-only
+  secret storage, disabled-by-default prompts, parked no-op sentinel tests, and
+  a new slot-cap decision so the total stays ≤ 8.
+
+## Risks and open questions
+
+| Risk | Mitigation | Owner |
+| --- | --- | --- |
+| Freebuff terms violation (extra accounts, wrappers, automated sessions; a third-party PTY host may itself be viewed as a wrapper) | Hard 1 CLI + 1 Desktop; fair-use checkbox; no automatic sends; passive human-started PTY; state the caveat honestly | WB2, WB6.6, WB7 |
+| Desktop sign-ins exceed cap outside the app | Read-only count; CAP EXCEEDED message; block launch/promote; user signs out in Desktop; never edit Desktop files | WB2, WB3, WB8 |
+| Free tiers/terms change (Antigravity, Junie Lite, Kilo, OpenCode roster) | Spike first; record checked date/source in `docs/spikes/`; disable-able slot; roles not hard-coded | WB6.1–6.4 |
+| Hermes ACP trial fails or adds risk | Disabled by default; non-Freebuff ACP providers only; temp HOME spike; stop or use direct ACP if Hermes cannot drive `opencode acp`/`kilo acp` | WB6.7 |
+| Expanding 4 slots to 8 breaks history, targets, Fleet, brain | Contract first; legacy aliases; migration fixtures; held credentials kept | WB1, WB3, WB7, WB8 |
+| Shared-file collisions (`app.rs`, `config.rs`, `control.rs`) | One owner per file; serial waves; integration pass between waves | integrator |
+| UI overwhelm | Compact Accounts manager; advanced folded; only relevant states; 420×800 e2e | WB3, WB5, WB8 |
+| Future ChatGPT plan accidentally consumes usage | No slot now; plan-only doc; explicit user enable + official login later | WB-B1 |
+
+Open questions: none block WB1. Deferred: when to fill the reserved 8th slot;
+when/whether to enable paid ChatGPT later; Hermes trial outcome from WB6.7.
+
+## Links
+
+- Master board: [TASKS.md](../TASKS.md)
+- Provider research and sources:
+  [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md)
+- Future ChatGPT plan: [CONNECT-CHATGPT.md](CONNECT-CHATGPT.md)
+- 1.0 roadmap: [ROADMAP-1.0.md](ROADMAP-1.0.md)
+- Desktop parity board: [DESKTOP-PARITY.md](DESKTOP-PARITY.md)
+- Autonomy board: [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md)
+- Archived old task list: [archive/TASKS-0.2.md](archive/TASKS-0.2.md)

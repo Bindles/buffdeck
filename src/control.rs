@@ -719,6 +719,10 @@ struct Inner {
     brain_commands: VecDeque<Value>,
     /// Last brain snapshot written by the app (`buffdeck-msg brain status`).
     brain_status: Value,
+    /// Autonomy commands requested through `/ctl/autonomy`, for the app tick.
+    autonomy_commands: VecDeque<Value>,
+    /// Last autonomy snapshot written by the app (`buffdeck-msg autonomy status`).
+    autonomy_status: Value,
     /// Prompt queue commands requested through `/ctl/queue`, for the app tick.
     queue_commands: VecDeque<Value>,
     /// Last prompt queue snapshot written by the app (`buffdeck-msg queue list`).
@@ -1084,6 +1088,11 @@ pub struct Control {
     /// Build loop background step: one run at a time, throttled.
     build_inflight: AtomicBool,
     build_last_ms: AtomicI64,
+    /// Serializes verify/build steps across CLI, UI, and background ticks.
+    build_step_lock: Mutex<()>,
+    /// A2A auto-import background run: one at a time, throttled.
+    a2a_inflight: AtomicBool,
+    a2a_last_ms: AtomicI64,
 }
 
 // ------------------------------------------------------------------ setup
@@ -1207,6 +1216,9 @@ impl Control {
             nonces: Mutex::new(peers::NonceCache::new()),
             build_inflight: AtomicBool::new(false),
             build_last_ms: AtomicI64::new(0),
+            build_step_lock: Mutex::new(()),
+            a2a_inflight: AtomicBool::new(false),
+            a2a_last_ms: AtomicI64::new(0),
         });
         {
             let ctl = ctl.clone();
@@ -1354,6 +1366,41 @@ impl Control {
         self.inner
             .lock()
             .map(|g| g.brain_status.clone())
+            .unwrap_or(Value::Null)
+    }
+
+    /// Queue one validated autonomy command for the app tick.
+    pub fn request_autonomy_command(&self, cmd: Value) -> Value {
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        if g.autonomy_commands.len() >= 32 {
+            return err_json("too many autonomy commands queued");
+        }
+        g.autonomy_commands.push_back(cmd);
+        json!({"ok": true, "queued": true})
+    }
+
+    /// Autonomy commands queued by `buffdeck-msg autonomy ...`, for the app tick.
+    pub fn take_autonomy_commands(&self) -> Vec<Value> {
+        self.inner
+            .lock()
+            .map(|mut g| g.autonomy_commands.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Publish the app's autonomy state for `buffdeck-msg autonomy status`.
+    pub fn set_autonomy_status(&self, status: Value) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.autonomy_status = status;
+        }
+    }
+
+    /// Last autonomy state snapshot (null before the app's first tick).
+    pub fn autonomy_status(&self) -> Value {
+        self.inner
+            .lock()
+            .map(|g| g.autonomy_status.clone())
             .unwrap_or(Value::Null)
     }
 
@@ -3447,11 +3494,30 @@ impl Control {
         let title = redact_secrets(title);
         let detail = redact_secrets(detail);
         let project = redact_secrets(project);
-        let folder = redact_secrets(folder.trim());
+        let mut folder = redact_secrets(folder.trim()).to_string();
         let source = redact_secrets(source.trim());
         let build_id = build_id.trim();
-        if !build_id.is_empty() && crate::build::get(build_id).is_none() {
-            return err_json("build not found");
+        if !build_id.is_empty() {
+            if let Err(e) = build_task_gate(build_id) {
+                return err_json(&e);
+            }
+            let Some(build) = crate::build::get(build_id) else {
+                return err_json("build not found");
+            };
+            if folder.is_empty() {
+                folder = build.folder.clone();
+            } else {
+                let Ok(root) = std::fs::canonicalize(&build.folder) else {
+                    return err_json("build folder is missing");
+                };
+                let Ok(dir) = std::fs::canonicalize(&folder) else {
+                    return err_json(&format!("task folder not found: {}", folder));
+                };
+                if !dir.starts_with(&root) {
+                    return err_json("task folder must be inside the build folder");
+                }
+                folder = dir.to_string_lossy().to_string();
+            }
         }
         let mut depends_on: Vec<String> = Vec::new();
         for dep in after.split(',') {
@@ -3465,6 +3531,9 @@ impl Control {
             .chars()
             .take(crate::autopilot::MAX_VERIFY_CMD_CHARS)
             .collect();
+        if let Some(why) = crate::build::verify_block_reason(&verify) {
+            return err_json(&format!("verify command is not allowed: {}", why));
+        }
         let spec = crate::autopilot::NewTask {
             title,
             detail,
@@ -3567,7 +3636,8 @@ impl Control {
     /// signed-in worker account (lowest token use today; ties go to the lowest
     /// slot). The enabled brain account is not a worker and is skipped.
     pub fn handle_task_next(&self) -> Value {
-        let Some(task) = crate::autopilot::next_pending() else {
+        let blocked = blocked_build_ids();
+        let Some(task) = crate::autopilot::next_pending_excluding_builds(&blocked) else {
             return json!({"ok": true, "task": Value::Null});
         };
         let accounts = self
@@ -3609,16 +3679,12 @@ impl Control {
     /// task prompt. The account closes the task with `buffdeck-msg task done|fail`.
     /// If the send fails, the task goes back to pending without using a try.
     pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
-        let paused_builds: Vec<String> = crate::build::list(Some("paused"))
-            .into_iter()
-            .map(|b| b.id)
-            .collect();
-        let Some(task) = crate::autopilot::next_dispatchable_excluding_builds(&paused_builds)
-        else {
+        let blocked = blocked_build_ids();
+        let Some(task) = crate::autopilot::next_dispatchable_excluding_builds(&blocked) else {
             if !crate::autopilot::list(Some("pending"), None).is_empty() {
                 return json!({
                     "ok": false,
-                    "error": "no ready pending task (dependencies waiting, paused build, or retries used)",
+                    "error": "no ready pending task (dependencies waiting, paused or finished build, or retries used)",
                     "task": Value::Null
                 });
             }
@@ -3733,15 +3799,9 @@ impl Control {
         if let Some(t) = crate::autopilot::list(None, None)
             .into_iter()
             .find(|t| t.id == id.trim())
-            && !t.build_id.is_empty()
-            && let Some(b) = crate::build::get(&t.build_id)
+            && let Err(e) = build_task_gate(&t.build_id)
         {
-            if b.status == "paused" {
-                return err_json("build is paused; resume it first");
-            }
-            if b.status == "cancelled" {
-                return err_json("build is cancelled");
-            }
+            return err_json(&e);
         }
         let tag = crate::mail::slot_tag(slot);
         match crate::autopilot::claim(id, &tag, now_ms()) {
@@ -3823,6 +3883,13 @@ impl Control {
 
     /// `POST /ctl/task-reopen`: put a task back to pending.
     pub fn handle_task_reopen(&self, id: &str) -> Value {
+        if let Some(t) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+            && let Err(e) = build_task_gate(&t.build_id)
+        {
+            return err_json(&e);
+        }
         match crate::autopilot::reopen(id, now_ms()) {
             Ok(task) => {
                 self.mirror_bus(
@@ -7518,6 +7585,60 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
     Ok(Some(cmd))
 }
 
+/// Validate a `/ctl/autonomy` body. `Ok(None)` asks for the current status;
+/// `Ok(Some(cmd))` is queued for the app tick; `Err` is a user-facing error.
+pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return Err("bad JSON".into());
+    };
+    let action = v
+        .get("action")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let cmd = match action.as_str() {
+        "" | "status" | "show" => return Ok(None),
+        "on" | "start" | "enable" => json!({"action": "on"}),
+        "off" | "stop" | "disable" => json!({"action": "off"}),
+        "run" | "now" => json!({"action": "run"}),
+        _ => {
+            return Err(format!(
+                "unknown autonomy action '{}' (use status|on|off|run)",
+                action
+            ));
+        }
+    };
+    Ok(Some(cmd))
+}
+
+/// Build ids whose tasks must not be dispatched or claimed: paused, done,
+/// failed, or cancelled builds.
+fn blocked_build_ids() -> Vec<String> {
+    crate::build::list(None)
+        .into_iter()
+        .filter(|b| b.status != "active")
+        .map(|b| b.id)
+        .collect()
+}
+
+/// Gate for adding, claiming, or reopening a task that belongs to a build.
+fn build_task_gate(build_id: &str) -> Result<(), String> {
+    let build_id = build_id.trim();
+    if build_id.is_empty() {
+        return Ok(());
+    }
+    match crate::build::get(build_id) {
+        None => Err("build not found".into()),
+        Some(b) if b.status == "active" => Ok(()),
+        Some(b) if b.status == "paused" => Err("build is paused; resume it first".into()),
+        Some(b) => Err(format!(
+            "build is {}; only active builds accept work",
+            b.status
+        )),
+    }
+}
+
 impl Control {
     /// `POST /ctl/build-create`: create a build plus its first plan task.
     #[allow(clippy::too_many_arguments)]
@@ -7583,6 +7704,19 @@ impl Control {
         json!({"ok": true, "build": build, "progress": progress, "tasks": tasks})
     }
 
+    /// Publish a closed build's result to a linked a2a thread when the build
+    /// came from a2a. The saved report is written by `build` itself. Never
+    /// blocks local closing.
+    fn build_close_side_effects(&self, build: &crate::build::Build) {
+        if build.source.starts_with("a2a:") {
+            let tasks: Vec<crate::autopilot::Task> = crate::autopilot::list(None, None)
+                .into_iter()
+                .filter(|t| t.build_id == build.id)
+                .collect();
+            crate::a2a::publish_build_result_async(build.clone(), tasks);
+        }
+    }
+
     /// `POST /ctl/build-set`: pause, resume, or cancel a build.
     pub fn handle_build_set(&self, id: &str, action: &str) -> Value {
         match crate::build::set_status(id, action, now_ms()) {
@@ -7594,6 +7728,9 @@ impl Control {
                         &build.title,
                     ]),
                 );
+                if action.trim().eq_ignore_ascii_case("cancel") && build.status == "cancelled" {
+                    self.build_close_side_effects(&build);
+                }
                 json!({"ok": true, "build": build})
             }
             Err(e) => err_json(&e),
@@ -7603,6 +7740,10 @@ impl Control {
     /// `POST /ctl/build-step`: advance build state machines, then run one
     /// pending verify command. Returns the primary action and event lines.
     pub fn handle_build_step(&self) -> Value {
+        let _guard = self
+            .build_step_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.handle_build_step_for(None)
     }
 
@@ -7661,6 +7802,7 @@ impl Control {
                                 &t.build.result,
                             ]),
                         );
+                        self.build_close_side_effects(&t.build);
                         closed = Some((t.build.clone(), status));
                     }
                     if t.created_task.is_none() && !t.note.is_empty() && !events.contains(&t.note) {
@@ -7778,6 +7920,7 @@ impl Control {
                                             &t.build.result,
                                         ]),
                                     );
+                                    self.build_close_side_effects(&t.build);
                                     closed = Some((t.build.clone(), status));
                                 }
                                 if t.created_task.is_none()
@@ -7877,18 +8020,113 @@ impl Control {
         }
     }
 
-    /// `POST /ctl/a2a-publish`: publish one task result to its a2a thread.
+    /// `POST /ctl/a2a-publish`: publish one finished task result, or a linked
+    /// build summary, to its a2a thread.
     pub fn handle_a2a_publish(&self, id: &str) -> Value {
-        let Some(task) = crate::autopilot::list(None, None)
-            .into_iter()
-            .find(|t| t.id == id.trim())
-        else {
-            return err_json("task not found");
-        };
-        match crate::a2a::publish_task_result(&task) {
-            Ok(result) => json!({"ok": true, "result": result}),
+        let id = id.trim();
+        let all = crate::autopilot::list(None, None);
+        if let Some(task) = all.iter().find(|t| t.id == id) {
+            return match crate::a2a::publish_task_result(task) {
+                Ok(Some(result)) => json!({"ok": true, "result": result}),
+                Ok(None) => err_json("task is not finished or has no a2a source"),
+                Err(e) => err_json(&e),
+            };
+        }
+        if let Some(build) = crate::build::get(id) {
+            let tasks: Vec<crate::autopilot::Task> =
+                all.into_iter().filter(|t| t.build_id == build.id).collect();
+            return match crate::a2a::publish_build_result(&build, &tasks) {
+                Ok(Some(result)) => json!({"ok": true, "result": result}),
+                Ok(None) => err_json("build is not finished or has no a2a source"),
+                Err(e) => err_json(&e),
+            };
+        }
+        err_json("task or build not found")
+    }
+
+    /// `POST /ctl/build-report`: return the build Markdown report and refresh
+    /// the saved copy under `<buffdeck_home>/builds/<id>.md`.
+    pub fn handle_build_report(&self, id: &str) -> Value {
+        let id = id.trim();
+        if id.is_empty() {
+            return err_json("missing build id");
+        }
+        match crate::build::report_for(id) {
+            Ok(markdown) => match crate::build::write_report_for(id) {
+                Ok(path) => json!({
+                    "ok": true,
+                    "markdown": markdown,
+                    "path": path.to_string_lossy().to_string()
+                }),
+                Err(e) => err_json(&e),
+            },
             Err(e) => err_json(&e),
         }
+    }
+
+    /// `POST /ctl/a2a-build`: turn an open a2a ask/task into a linked build.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_a2a_build(
+        &self,
+        msg_id: &str,
+        folder: &str,
+        verify: &str,
+        rounds: u32,
+        review: bool,
+    ) -> Value {
+        match crate::a2a::create_build_from_message(
+            msg_id,
+            folder,
+            verify,
+            rounds,
+            review,
+            now_ms(),
+        ) {
+            Ok((build, task)) => {
+                self.mirror_bus(
+                    "builds",
+                    &Self::mirror_line(&[
+                        &format!("build {} created from a2a", build.id),
+                        &build.title,
+                        &build.folder,
+                    ]),
+                );
+                json!({"ok": true, "build": build, "task": task})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// Import open a2a asks/tasks on a background thread. Throttled to about
+    /// one run per 5 s, and only one thread at a time. Returns true when
+    /// spawned.
+    pub fn a2a_import_in_background(self: &Arc<Self>) -> bool {
+        let now = now_ms();
+        if now.saturating_sub(self.a2a_last_ms.load(Ordering::Relaxed)) < 5000 {
+            return false;
+        }
+        if self.a2a_inflight.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.a2a_last_ms.store(now, Ordering::Relaxed);
+        let ctl = self.clone();
+        thread::spawn(move || {
+            let out = ctl.handle_a2a_import();
+            if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                let n = out.get("imported").and_then(|n| n.as_u64()).unwrap_or(0);
+                if n > 0 {
+                    bd_log!(info, "a2a", "auto-imported {} task(s)", n);
+                }
+            } else {
+                let err = out
+                    .get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("import failed");
+                bd_log!(error, "a2a", "auto-import failed: {}", err);
+            }
+            ctl.a2a_inflight.store(false, Ordering::Release);
+        });
+        true
     }
 }
 
@@ -8014,6 +8252,42 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                         obj.insert("ok".into(), json!(true));
                     }
                     None => status = json!({"ok": true, "enabled": false}),
+                }
+                write_http(&mut stream, 200, "application/json", &status.to_string());
+            }
+            Err(e) => {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json(&e).to_string(),
+                );
+            }
+        },
+        ("POST", "/ctl/autonomy") => match autonomy_command_from_json(&req.body) {
+            Ok(Some(cmd)) => {
+                let out = ctl.request_autonomy_command(cmd);
+                let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    200
+                } else {
+                    400
+                };
+                write_http(&mut stream, status, "application/json", &out.to_string());
+            }
+            Ok(None) => {
+                let mut status = ctl.autonomy_status();
+                match status.as_object_mut() {
+                    Some(obj) => {
+                        obj.insert("ok".into(), json!(true));
+                    }
+                    None => {
+                        status = json!({
+                            "ok": true,
+                            "on": false,
+                            "ready": false,
+                            "last_action": "BuffDeck is starting"
+                        });
+                    }
                 }
                 write_http(&mut stream, 200, "application/json", &status.to_string());
             }
@@ -8802,6 +9076,25 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/build-report") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_build_report(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/build-set") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -8827,6 +9120,29 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let id = v.get("id").and_then(|x| x.as_str());
             let out = ctl.handle_build_step_for(id);
             write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/a2a-build") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let folder = v.get("folder").and_then(|x| x.as_str()).unwrap_or("");
+            let verify = v.get("verify").and_then(|x| x.as_str()).unwrap_or("");
+            let rounds = v.get("rounds").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let review = v.get("review").and_then(|x| x.as_bool()).unwrap_or(true);
+            let out = ctl.handle_a2a_build(id, folder, verify, rounds, review);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/a2a-import") => {
             let out = ctl.handle_a2a_import();
@@ -11740,6 +12056,71 @@ mod tests {
     }
 
     #[test]
+    fn autonomy_commands_validate_and_normalize() {
+        assert!(autonomy_command_from_json("{bad").is_err());
+        for body in [
+            r#"{}"#,
+            r#"{"action":"status"}"#,
+            r#"{"action":"show"}"#,
+            r#"{"action":"STATUS"}"#,
+        ] {
+            assert_eq!(autonomy_command_from_json(body).unwrap(), None);
+        }
+        for action in ["on", "start", "enable", "ON"] {
+            let c = autonomy_command_from_json(&format!(r#"{{"action":"{action}"}}"#))
+                .unwrap()
+                .unwrap();
+            assert_eq!(c["action"], "on", "{action}");
+        }
+        for action in ["off", "stop", "disable", "STOP"] {
+            let c = autonomy_command_from_json(&format!(r#"{{"action":"{action}"}}"#))
+                .unwrap()
+                .unwrap();
+            assert_eq!(c["action"], "off", "{action}");
+        }
+        for action in ["run", "now", "RUN"] {
+            let c = autonomy_command_from_json(&format!(r#"{{"action":"{action}"}}"#))
+                .unwrap()
+                .unwrap();
+            assert_eq!(c["action"], "run", "{action}");
+        }
+        let err = autonomy_command_from_json(r#"{"action":"dance"}"#).unwrap_err();
+        assert!(err.contains("unknown autonomy action"), "{}", err);
+        assert!(err.contains("status|on|off|run"), "{}", err);
+    }
+
+    #[test]
+    fn autonomy_commands_queue_and_status_round_trip() {
+        let ctl = Control::start();
+        assert_eq!(ctl.autonomy_status(), Value::Null);
+        let out = ctl.request_autonomy_command(json!({"action": "on"}));
+        assert_eq!(out["ok"], true, "resp is {}", out);
+        assert_eq!(out["queued"], true, "resp is {}", out);
+        let queued = ctl.take_autonomy_commands();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["action"], "on");
+        assert!(ctl.take_autonomy_commands().is_empty());
+        ctl.set_autonomy_status(json!({"on": true, "waiting": 2}));
+        assert_eq!(ctl.autonomy_status()["on"], true);
+        assert_eq!(ctl.autonomy_status()["waiting"], 2);
+        // The queue holds at most 32 commands, then refuses with a clear error.
+        for _ in 0..32 {
+            let out = ctl.request_autonomy_command(json!({"action": "run"}));
+            assert_eq!(out["ok"], true, "resp is {}", out);
+        }
+        let over = ctl.request_autonomy_command(json!({"action": "run"}));
+        assert_eq!(over["ok"], false, "resp is {}", over);
+        assert!(
+            over["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("too many autonomy commands")),
+            "resp is {}",
+            over
+        );
+        assert_eq!(ctl.take_autonomy_commands().len(), 32);
+    }
+
+    #[test]
     fn brain_commands_validate_and_normalize() {
         assert!(brain_command_from_json("{bad").is_err());
         assert_eq!(
@@ -12559,16 +12940,106 @@ mod tests {
         let r = ctl.handle_build_list(None);
         assert_eq!(r["builds"].as_array().unwrap().len(), 1);
         assert_eq!(r["builds"][0]["status"], "done");
+        // Closing writes a report; the report endpoint returns it and refreshes it.
+        let r = ctl.handle_build_report(&bid);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let md = r["markdown"].as_str().unwrap_or("");
+        assert!(md.contains("# Build: Loop"), "md is {}", md);
+        assert!(md.contains("Verify and review evidence"), "md is {}", md);
+        assert!(md.contains("looks good"), "md is {}", md);
+        let report_path = r["path"].as_str().unwrap_or("");
+        assert!(
+            std::path::Path::new(report_path).exists(),
+            "report path missing: {}",
+            report_path
+        );
         // Pause, resume, cancel on a second build.
         let r = ctl.handle_build_create("Two", "goal", &work, "proj", "", 1, false, Some(0));
         assert_eq!(r["ok"], true, "resp is {}", r);
         let bid2 = r["build"]["id"].as_str().unwrap().to_string();
+        let plan2 = r["task"]["id"].as_str().unwrap().to_string();
         let r = ctl.handle_build_set(&bid2, "pause");
         assert_eq!(r["build"]["status"], "paused", "resp is {}", r);
+        // A paused build's plan task is not handed out by task-next.
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert!(r["task"].is_null(), "paused task was offered: {}", r);
+        let r = ctl.handle_task_add_full(
+            "New",
+            "x",
+            "proj",
+            Some(0),
+            "normal",
+            &bid2,
+            "build",
+            &work,
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], false, "paused build accepted a task: {}", r);
+        assert!(r["error"].as_str().unwrap().contains("paused"));
         let r = ctl.handle_build_set(&bid2, "resume");
         assert_eq!(r["build"]["status"], "active", "resp is {}", r);
         let r = ctl.handle_build_set(&bid2, "cancel");
         assert_eq!(r["build"]["status"], "cancelled", "resp is {}", r);
+        let r = ctl.handle_build_report(&bid2);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert!(
+            std::path::Path::new(r["path"].as_str().unwrap_or("")).exists(),
+            "cancel report missing: {}",
+            r
+        );
+        // a2a-build returns an error when no matching open message exists.
+        let r = ctl.handle_a2a_build("20260101T000000.000000Z-missing", &work, "", 0, true);
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().is_some_and(|e| !e.is_empty()));
+        // a2a-publish accepts a task or a build id.
+        let r = ctl.handle_a2a_publish("no-such-task-or-build");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        // A finished build with no a2a source reports a clear error, not ok.
+        let r = ctl.handle_a2a_publish(&bid2);
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("no a2a source")),
+            "resp is {}",
+            r
+        );
+        let r = ctl.handle_task_add_full(
+            "New",
+            "x",
+            "proj",
+            Some(0),
+            "normal",
+            &bid2,
+            "build",
+            &work,
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], false, "cancelled build accepted a task: {}", r);
+        assert!(r["error"].as_str().unwrap().contains("only active"));
+        let r = ctl.handle_task_reopen(&plan2);
+        assert_eq!(r["ok"], false, "cancelled task reopened: {}", r);
+        // Verify commands with dangerous patterns are refused at task add.
+        let r = ctl.handle_task_add_full(
+            "Unsafe",
+            "x",
+            "proj",
+            Some(0),
+            "normal",
+            "",
+            "",
+            "",
+            "git push origin main",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], false, "unsafe verify accepted: {}", r);
+        assert!(r["error"].as_str().unwrap().contains("not allowed"));
         let r = ctl.handle_build_set("b-missing", "pause");
         assert_eq!(r["ok"], false, "resp is {}", r);
         let _ = fs::remove_dir_all(&home);
@@ -12679,7 +13150,7 @@ mod tests {
         assert!(r.get("ok").is_some(), "resp is {}", r);
         let r = ctl.handle_a2a_publish("t-missing");
         assert_eq!(r["ok"], false, "resp is {}", r);
-        assert!(r["error"].as_str().unwrap().contains("task not found"));
+        assert!(r["error"].as_str().unwrap().contains("not found"));
         let _ = fs::remove_dir_all(&home);
     }
 }

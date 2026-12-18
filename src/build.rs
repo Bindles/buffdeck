@@ -70,6 +70,10 @@ pub struct Build {
     pub result: String,
     #[serde(default)]
     pub from: String,
+    /// External origin key, for example `a2a:<message id>`. Used for linking
+    /// and for publishing the build result back to the a2a thread.
+    #[serde(default)]
+    pub source: String,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
@@ -219,6 +223,20 @@ pub fn get(id: &str) -> Option<Build> {
     load_file().builds.into_iter().find(|b| b.id == id)
 }
 
+/// Newest build with this external source key, if any.
+pub fn find_by_source(source: &str) -> Option<Build> {
+    let source = source.trim();
+    if source.is_empty() {
+        return None;
+    }
+    let _guard = BUILDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_file()
+        .builds
+        .into_iter()
+        .rev()
+        .find(|b| b.source == source)
+}
+
 /// Task counts for one build.
 pub fn progress(b: &Build, all_tasks: &[Task]) -> BuildProgress {
     let mut out = BuildProgress::default();
@@ -262,6 +280,26 @@ pub fn create(
     from: &str,
     at: i64,
 ) -> Result<(Build, Task), String> {
+    create_with_source(
+        title, goal, folder, project, verify, rounds, review, from, "", at,
+    )
+}
+
+/// Like [`create`], with an external source key (for example `a2a:<id>`).
+/// Only one active or paused build may use one source key.
+#[allow(clippy::too_many_arguments)]
+pub fn create_with_source(
+    title: &str,
+    goal: &str,
+    folder: &str,
+    project: &str,
+    verify: &str,
+    rounds: u32,
+    review: bool,
+    from: &str,
+    source: &str,
+    at: i64,
+) -> Result<(Build, Task), String> {
     let title = one_line(title, MAX_BUILD_TITLE);
     if title.is_empty() {
         return Err("empty build title".into());
@@ -279,6 +317,9 @@ pub fn create(
     if !Path::new(&folder).is_dir() {
         return Err(format!("build folder not found: {}", folder));
     }
+    let folder = fs::canonicalize(&folder)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(folder);
     let mut project: String = project.trim().chars().take(200).collect();
     if project.is_empty() {
         project = Path::new(&folder)
@@ -288,6 +329,9 @@ pub fn create(
             .to_string();
     }
     let verify = one_line(verify, MAX_BUILD_VERIFY);
+    if let Some(why) = verify_block_reason(&verify) {
+        return Err(format!("verify command is not allowed: {}", why));
+    }
     let max_rounds = if rounds == 0 {
         DEFAULT_ROUNDS
     } else {
@@ -299,8 +343,24 @@ pub fn create(
     } else {
         from
     };
+    let source: String = crate::control::redact_secrets(source.trim())
+        .chars()
+        .take(crate::autopilot::MAX_SOURCE_CHARS)
+        .collect();
     let _guard = BUILDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load_file();
+    if !source.is_empty()
+        && let Some(prev) = f
+            .builds
+            .iter()
+            .rev()
+            .find(|b| b.source == source && matches!(b.status.as_str(), "active" | "paused"))
+    {
+        return Err(format!(
+            "an active build already exists for this source: {}",
+            prev.id
+        ));
+    }
     f.next = f.next.max(f.builds.len() as u64).saturating_add(1);
     let r = crate::peers::random_bytes(4);
     let hex: String = r.iter().map(|b| format!("{:02x}", b)).collect();
@@ -319,6 +379,7 @@ pub fn create(
         phase: "plan".into(),
         result: String::new(),
         from: from.clone(),
+        source: source.clone(),
         created_at: at,
         updated_at: at,
         ..Build::default()
@@ -417,6 +478,10 @@ pub fn set_status(id: &str, action: &str, at: i64) -> Result<Build, String> {
     b.updated_at = at;
     let out = b.clone();
     save_file(&f)?;
+    drop(_guard);
+    if out.status == "cancelled" {
+        let _ = write_report_for(&out.id);
+    }
     Ok(out)
 }
 
@@ -444,7 +509,7 @@ fn build_review_detail(b: &Build, work: &[&Task], failed: &[&Task]) -> String {
             })
             .collect();
         s.push_str(&format!(
-            ". Failed tasks to recover: {}. Reopen a task with buffdeck-msg task reopen <id> or add a fix task.",
+            ". Failed tasks to recover: {}. Reopen each failed task with buffdeck-msg task reopen <id> before closing this review; a new fix task does not clear a failed task.",
             list.join(" | ")
         ));
     } else if work.is_empty() {
@@ -537,6 +602,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
         let out = finalize(&mut f, &id, "failed", &result, at, &mut plan_changed)?;
         drop(_guard);
         let _ = save_file(&f);
+        let _ = write_report_for(&id);
         return Ok(BuildTick {
             build: out.clone(),
             changed: plan_changed,
@@ -600,6 +666,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                     let out = finalize(&mut f, &id, "failed", &result, at, &mut changed)?;
                     drop(_guard);
                     let _ = save_file(&f);
+                    let _ = write_report_for(&id);
                     return Ok(BuildTick {
                         build: out.clone(),
                         changed,
@@ -641,6 +708,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                     note = format!("build {} {}", out.id, out.status);
                     drop(_guard);
                     let _ = save_file(&f);
+                    let _ = write_report_for(&id);
                     return Ok(BuildTick {
                         build: out,
                         changed,
@@ -704,6 +772,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                     note = format!("build {} failed: {}", out.id, e);
                     drop(_guard);
                     let _ = save_file(&f);
+                    let _ = write_report_for(&id);
                     return Ok(BuildTick {
                         build: out,
                         changed,
@@ -735,6 +804,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
             )?;
             drop(_guard);
             let _ = save_file(&f);
+            let _ = write_report_for(&id);
             return Ok(BuildTick {
                 build: out.clone(),
                 changed,
@@ -750,6 +820,7 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
             let out = finalize(&mut f, &id, "done", &result, at, &mut changed)?;
             drop(_guard);
             let _ = save_file(&f);
+            let _ = write_report_for(&id);
             return Ok(BuildTick {
                 build: out.clone(),
                 changed,
@@ -783,6 +854,235 @@ pub fn revision() -> u64 {
     sum.rotate_left(23) ^ count
 }
 
+/// Most characters kept in a saved build report.
+pub const MAX_REPORT_CHARS: usize = 12_000;
+
+fn fmt_stamp(ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| ms.to_string())
+}
+
+/// Markdown report path under `<buffdeck_home>/builds/<id>.md`.
+pub fn report_path(id: &str) -> PathBuf {
+    let safe: String = clean_id(id)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let name = if safe.is_empty() {
+        "build".to_string()
+    } else {
+        safe
+    };
+    crate::config::buffdeck_home()
+        .join("builds")
+        .join(format!("{}.md", name))
+}
+
+/// Render a build and its tasks as a Markdown report (redacted and capped).
+pub fn report_markdown(b: &Build, all_tasks: &[Task]) -> String {
+    let mut tasks: Vec<&Task> = all_tasks.iter().filter(|t| t.build_id == b.id).collect();
+    tasks.sort_by(|a, c| a.created_at.cmp(&c.created_at).then(a.id.cmp(&c.id)));
+    let pr = progress(b, all_tasks);
+    let mut s = String::new();
+    s.push_str(&format!(
+        "# Build: {}\n\n",
+        one_line(&b.title, MAX_BUILD_TITLE)
+    ));
+    s.push_str(&format!("- **ID:** `{}`\n", b.id));
+    s.push_str(&format!("- **Status:** {} ({})\n", b.status, b.phase));
+    s.push_str(&format!(
+        "- **Round:** {}/{}\n",
+        b.round.max(1),
+        b.max_rounds
+    ));
+    if !b.project.trim().is_empty() {
+        s.push_str(&format!("- **Project:** {}\n", one_line(&b.project, 200)));
+    }
+    s.push_str(&format!("- **Folder:** `{}`\n", b.folder));
+    if !b.verify.trim().is_empty() {
+        s.push_str(&format!("- **Verify:** `{}`\n", b.verify));
+    }
+    if !b.source.trim().is_empty() {
+        s.push_str(&format!("- **Source:** `{}`\n", b.source));
+    }
+    if !b.from.trim().is_empty() {
+        s.push_str(&format!("- **From:** {}\n", one_line(&b.from, 80)));
+    }
+    s.push_str(&format!(
+        "- **Created:** {}\n- **Updated:** {}\n",
+        fmt_stamp(b.created_at),
+        fmt_stamp(b.updated_at)
+    ));
+    if !b.review {
+        s.push_str("- **Review:** off\n");
+    }
+    let result_line = if b.result.trim().is_empty() {
+        "—".to_string()
+    } else {
+        one_line(&b.result, 400)
+    };
+    s.push_str(&format!(
+        "- **Result:** {}\n\n## Goal\n\n{}\n\n## Progress\n\n{}/{} done · {} in hand · {} verifying · {} waiting · {} failed\n\n",
+        result_line,
+        b.goal.trim(),
+        pr.done,
+        pr.total,
+        pr.claimed,
+        pr.verifying,
+        pr.pending,
+        pr.failed
+    ));
+    s.push_str("## Tasks\n\n");
+    if tasks.is_empty() {
+        s.push_str("No tasks yet.\n");
+    } else {
+        s.push_str("| Task | Stage | Status | Tries | Verify | Result |\n");
+        s.push_str("| --- | --- | --- | ---: | --- | --- |\n");
+        for t in &tasks {
+            let stage = if t.stage.trim().is_empty() {
+                "build"
+            } else {
+                t.stage.trim()
+            };
+            let verify = if t.verify.trim().is_empty() {
+                "—".to_string()
+            } else if t.check_state.trim().is_empty() {
+                "set".to_string()
+            } else {
+                t.check_state.clone()
+            };
+            let cell =
+                |raw: &str, max: usize| one_line(raw, max).replace('|', "/").replace('\n', " ");
+            s.push_str(&format!(
+                "| `{}` {} | {} | {} | {} | {} | {} |\n",
+                t.id,
+                cell(&t.title, 60),
+                cell(stage, 20),
+                t.status,
+                t.tries,
+                verify,
+                if t.result.trim().is_empty() {
+                    "—".to_string()
+                } else {
+                    cell(&t.result, 120)
+                }
+            ));
+        }
+    }
+    s.push_str("\n## Verify and review evidence\n\n");
+    for t in &tasks {
+        let stage = if t.stage.trim().is_empty() {
+            "build"
+        } else {
+            t.stage.trim()
+        };
+        s.push_str(&format!(
+            "### `{}` — {} ({})\n\n",
+            t.id,
+            one_line(&t.title, 120),
+            stage
+        ));
+        s.push_str(&format!(
+            "- Status: {} · tries {} · account {}\n",
+            t.status,
+            t.tries,
+            if t.account.trim().is_empty() {
+                "—"
+            } else {
+                t.account.as_str()
+            }
+        ));
+        if !t.result.trim().is_empty() {
+            s.push_str(&format!("- Result: {}\n", one_line(&t.result, 400)));
+        }
+        if !t.check_state.trim().is_empty() {
+            s.push_str(&format!(
+                "- Verify: {} — {}\n",
+                t.check_state,
+                if t.check.trim().is_empty() {
+                    "(no output)"
+                } else {
+                    t.check.as_str()
+                }
+            ));
+        }
+        if !t.checks.is_empty() {
+            s.push_str("- Check runs:\n");
+            for run in &t.checks {
+                s.push_str(&format!(
+                    "  - {} — {} — {}\n",
+                    fmt_stamp(run.at),
+                    if run.ok { "passed" } else { "failed" },
+                    one_line(&run.output, 300)
+                ));
+            }
+        }
+        s.push('\n');
+    }
+    let redacted = crate::control::redact_secrets(&s);
+    truncate_report_chars(&redacted, MAX_REPORT_CHARS)
+}
+
+/// Report markdown for one build.
+pub fn report_for(id: &str) -> Result<String, String> {
+    let b = get(id).ok_or_else(|| "build not found".to_string())?;
+    let all = autopilot::list(None, None);
+    Ok(report_markdown(&b, &all))
+}
+
+/// Write `<buffdeck_home>/builds/<id>.md` (0600) and return its path.
+pub fn write_report_for(id: &str) -> Result<PathBuf, String> {
+    let b = get(id).ok_or_else(|| "build not found".to_string())?;
+    let all = autopilot::list(None, None);
+    let md = report_markdown(&b, &all);
+    let path = report_path(&b.id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    static REPORT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = REPORT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("md.tmp.{}.{}", std::process::id(), seq));
+    fs::write(&tmp, md.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(path)
+}
+
+/// Cap report text while keeping its head (title, task list) and tail
+/// (verify and review evidence), with a marker in the middle.
+fn truncate_report_chars(s: &str, max: usize) -> String {
+    let total = s.chars().count();
+    if total <= max {
+        return s.to_string();
+    }
+    let marker = "\n\n… report truncated; saved copy keeps head and tail …\n\n";
+    let marker_len = marker.chars().count();
+    if max <= marker_len + 200 {
+        return crate::control::truncate_chars(s, max);
+    }
+    let budget = max - marker_len;
+    let head_len = budget * 3 / 5;
+    let tail_len = budget - head_len;
+    let head: String = s.chars().take(head_len).collect();
+    let tail: String = s.chars().skip(total - tail_len).collect();
+    format!("{head}{marker}{tail}")
+}
+
 /// Tail helper: keep the last `max` characters (errors matter most).
 fn tail_chars(s: &str, max: usize) -> String {
     let count = s.chars().count();
@@ -794,14 +1094,91 @@ fn tail_chars(s: &str, max: usize) -> String {
     format!("…{}", tail)
 }
 
+/// Common automation-danger patterns rejected in verify commands. This is a
+/// guard against obvious accidents, not a sandbox: only run builds and verify
+/// commands you trust.
+pub fn verify_block_reason(command: &str) -> Option<&'static str> {
+    let lower = crate::control::collapse_text(command).to_ascii_lowercase();
+    let norm = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    const BLOCKED: &[(&str, &str)] = &[
+        ("git push", "git push is not allowed"),
+        ("git reset", "git reset is not allowed"),
+        ("git clean", "git clean is not allowed"),
+        ("git rebase", "git rebase is not allowed"),
+        ("git checkout", "git checkout is not allowed"),
+        ("git restore", "git restore is not allowed"),
+        ("git switch", "git switch is not allowed"),
+        ("git commit", "git commit is not allowed"),
+        ("git tag", "git tag is not allowed"),
+        ("rm -rf", "recursive force delete is not allowed"),
+        ("rm -fr", "recursive force delete is not allowed"),
+        ("rm -r -f", "recursive force delete is not allowed"),
+        ("rm -f -r", "recursive force delete is not allowed"),
+        ("rm --recursive", "recursive delete is not allowed"),
+        ("sudo", "sudo is not allowed"),
+        ("doas", "doas is not allowed"),
+        ("pkexec", "pkexec is not allowed"),
+        ("mkfs", "mkfs is not allowed"),
+        ("dd if=", "dd is not allowed"),
+        ("shutdown", "shutdown is not allowed"),
+        ("reboot", "reboot is not allowed"),
+        ("poweroff", "poweroff is not allowed"),
+        ("deploy", "deploy commands are not allowed"),
+        ("publish", "publish commands are not allowed"),
+        ("docker push", "docker push is not allowed"),
+        ("kubectl", "kubectl is not allowed"),
+        ("terraform apply", "terraform apply is not allowed"),
+        ("terraform destroy", "terraform destroy is not allowed"),
+        ("helm upgrade", "helm upgrade is not allowed"),
+        ("chmod -r 777", "chmod -R 777 is not allowed"),
+        (":(){", "fork bomb is not allowed"),
+    ];
+    for (needle, why) in BLOCKED {
+        if norm.contains(needle) {
+            return Some(why);
+        }
+    }
+    if norm.contains("rm ") && (norm.contains(" -rf") || norm.contains(" -fr")) {
+        return Some("recursive force delete is not allowed");
+    }
+    None
+}
+
+#[cfg(unix)]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    if pid > 0 && pid <= i32::MAX as u32 {
+        // SAFETY: the child was started with process_group(0), so its pid is
+        // also its process group id; a negative pid signals the whole group.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(not(unix))]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Run a task's verify command in `folder`. Output is redacted, trimmed, and
-/// capped. A missing folder fails without running anything.
+/// capped. A missing folder fails without running anything. Commands that
+/// match [`verify_block_reason`] are rejected before the shell starts.
 pub fn run_verify(command: &str, folder: &str, timeout_ms: u64) -> VerifyOutcome {
     let command = command.trim();
     if command.is_empty() {
         return VerifyOutcome {
             ok: true,
             output: "no verify command".into(),
+        };
+    }
+    if let Some(why) = verify_block_reason(command) {
+        return VerifyOutcome {
+            ok: false,
+            output: format!("blocked verify command: {}", why),
         };
     }
     let folder = folder.trim();
@@ -857,6 +1234,11 @@ pub fn run_verify(command: &str, folder: &str, timeout_ms: u64) -> VerifyOutcome
         c.arg("-c").arg(command);
         c
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.current_dir(folder)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(log))
@@ -883,16 +1265,14 @@ pub fn run_verify(command: &str, folder: &str, timeout_ms: u64) -> VerifyOutcome
             }
             Ok(None) => {
                 if start.elapsed().as_millis() as u64 >= timeout_ms.max(1) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     timed_out = true;
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_tree(&mut child);
                 wait_err = format!("verify wait failed: {}", e);
                 break;
             }
@@ -1265,6 +1645,174 @@ mod tests {
                     .build_id,
                 b.id
             );
+        });
+    }
+
+    #[test]
+    fn verify_blocks_dangerous_commands_and_times_out() {
+        with_home("safety", |work| {
+            let folder = work.to_string_lossy().to_string();
+            for cmd in [
+                "git push origin main",
+                "git reset --hard",
+                "npm run deploy",
+                "rm -rf .",
+                "sudo true",
+                "echo ok && git commit -m x",
+            ] {
+                assert!(verify_block_reason(cmd).is_some(), "should block {}", cmd);
+                let out = run_verify(cmd, &folder, 5_000);
+                assert!(!out.ok);
+                assert!(
+                    out.output.contains("blocked verify command"),
+                    "{}",
+                    out.output
+                );
+            }
+            for cmd in [
+                "cargo test",
+                "test -f made.txt",
+                "sh ./check.sh",
+                "npm test",
+            ] {
+                assert!(verify_block_reason(cmd).is_none(), "should allow {}", cmd);
+            }
+            assert!(
+                create(
+                    "Blocked", "goal", &folder, "p", "git push", 0, true, "user", 1
+                )
+                .is_err()
+            );
+            let start = std::time::Instant::now();
+            let out = run_verify("sleep 5", &folder, 150);
+            assert!(!out.ok);
+            assert!(out.output.contains("timed out"), "{}", out.output);
+            assert!(start.elapsed().as_secs() < 3, "timeout took too long");
+        });
+    }
+
+    #[test]
+    fn reports_include_tasks_checks_and_write_file() {
+        with_home("report", |work| {
+            let now = 1_700_000_000_000i64;
+            let folder = work.to_string_lossy().to_string();
+            let (b, plan) = create(
+                "Report me",
+                "ship the report",
+                &folder,
+                "p",
+                "test -f made.txt",
+                1,
+                false,
+                "user",
+                now,
+            )
+            .unwrap();
+            autopilot::claim(&plan.id, "a1", now + 1).unwrap();
+            autopilot::finish(&plan.id, "planned", true, now + 2).unwrap();
+            let t = autopilot::add_full(
+                &NewTask {
+                    title: "Make the file".into(),
+                    project: "p".into(),
+                    build_id: b.id.clone(),
+                    stage: "build".into(),
+                    folder: folder.clone(),
+                    verify: "test -f made.txt".into(),
+                    ..NewTask::default()
+                },
+                now + 3,
+            )
+            .unwrap();
+            autopilot::claim(&t.id, "a1", now + 4).unwrap();
+            autopilot::finish(&t.id, "file written", true, now + 5).unwrap();
+            let failed = autopilot::verify_fail(&t.id, "missing file", now + 6).unwrap();
+            assert_eq!(failed.checks.len(), 1);
+            assert!(!failed.checks[0].ok);
+            autopilot::claim(&t.id, "a1", now + 7).unwrap();
+            autopilot::finish(&t.id, "file written", true, now + 8).unwrap();
+            let passed = autopilot::verify_pass(&t.id, "verify passed", now + 9).unwrap();
+            assert_eq!(passed.checks.len(), 2);
+            assert!(passed.checks[1].ok);
+            let ticked = tick(&b.id, now + 10).unwrap();
+            assert_eq!(ticked.build.status, "done");
+            let auto_path = report_path(&b.id);
+            assert!(auto_path.exists(), "closed build did not save its report");
+            let auto_body = fs::read_to_string(&auto_path).unwrap();
+            assert!(auto_body.contains("## Progress"));
+            // Long reports keep the title and the final evidence.
+            let long = format!("HEAD\n{}TAIL-EVIDENCE", "x".repeat(MAX_REPORT_CHARS + 50));
+            let capped = truncate_report_chars(&long, MAX_REPORT_CHARS);
+            assert!(capped.chars().count() <= MAX_REPORT_CHARS);
+            assert!(capped.starts_with("HEAD"));
+            assert!(capped.ends_with("TAIL-EVIDENCE"));
+            let md = report_for(&b.id).unwrap();
+            assert!(md.contains("# Build: Report me"));
+            assert!(md.contains("Make the file"));
+            assert!(md.contains("## Verify and review evidence"));
+            assert!(md.contains("missing file"));
+            assert!(md.contains("verify passed"));
+            let path = write_report_for(&b.id).unwrap();
+            assert!(path.starts_with(crate::config::buffdeck_home().join("builds")));
+            let body = fs::read_to_string(&path).unwrap();
+            assert!(body.contains("## Progress"));
+            assert!(body.contains("2/2 done"));
+        });
+    }
+
+    #[test]
+    fn source_links_are_deduped_while_active() {
+        with_home("source", |work| {
+            let now = 1_700_000_000_000i64;
+            let folder = work.to_string_lossy().to_string();
+            let (b, _) = create_with_source(
+                "Linked",
+                "goal",
+                &folder,
+                "p",
+                "true",
+                1,
+                false,
+                "a2a:peer",
+                "a2a:20260101T000000Z-aaaa",
+                now,
+            )
+            .unwrap();
+            assert_eq!(b.source, "a2a:20260101T000000Z-aaaa");
+            assert_eq!(
+                find_by_source("a2a:20260101T000000Z-aaaa").unwrap().id,
+                b.id
+            );
+            let dup = create_with_source(
+                "Again",
+                "goal",
+                &folder,
+                "p",
+                "true",
+                1,
+                false,
+                "a2a:peer",
+                "a2a:20260101T000000Z-aaaa",
+                now + 1,
+            );
+            assert!(dup.unwrap_err().contains("already exists"));
+            set_status(&b.id, "cancel", now + 2).unwrap();
+            assert!(
+                report_path(&b.id).exists(),
+                "cancelled build did not save its report"
+            );
+            let retry = create_with_source(
+                "Again",
+                "goal",
+                &folder,
+                "p",
+                "true",
+                1,
+                false,
+                "a2a:peer",
+                "a2a:20260101T000000Z-aaaa",
+                now + 3,
+            );
+            assert!(retry.is_ok());
         });
     }
 

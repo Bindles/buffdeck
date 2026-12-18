@@ -1,0 +1,1687 @@
+//! CODE workspace screen: project files, git changes and diffs, a command
+//! runner, and parallel git worktrees.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::app::AppView;
+use crate::code::{
+    self, CODE_CMD_TIMEOUT_MS, CommandResult, FilePreview, GitDiff, GitFile, GitStatus, TreeEntry,
+    Worktree,
+};
+use crate::theme::{Palette, hx, hxa, pal};
+use crate::util::one_line;
+use crate::views_common::{CARD_RADIUS, PAGE_PAD_X, PAGE_PAD_Y, page_header};
+use crate::widgets::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeTab {
+    #[default]
+    Files,
+    Changes,
+    Run,
+    Worktrees,
+}
+
+impl CodeTab {
+    fn id(self) -> &'static str {
+        match self {
+            CodeTab::Files => "files",
+            CodeTab::Changes => "changes",
+            CodeTab::Run => "run",
+            CodeTab::Worktrees => "worktrees",
+        }
+    }
+}
+
+pub struct CodeUi {
+    pub tab: CodeTab,
+    pub folder: String,
+    pub loaded_folder: String,
+    pub initialized: bool,
+    pub files: Vec<TreeEntry>,
+    pub files_error: String,
+    pub selected_file: Option<String>,
+    pub preview: Option<FilePreview>,
+    pub git: GitStatus,
+    pub selected_diff: Option<String>,
+    pub diff: Option<GitDiff>,
+    pub worktrees: Vec<Worktree>,
+    pub worktrees_error: String,
+    pub wt_note: String,
+    pub wt_action_error: String,
+    pub cmd_running: bool,
+    pub cmd_active: String,
+    pub cmd_result: Option<CommandResult>,
+    pub cmd_done: Arc<Mutex<Option<CommandResult>>>,
+    pub wt_remove_armed: Option<String>,
+}
+
+impl Default for CodeUi {
+    fn default() -> Self {
+        Self {
+            tab: CodeTab::default(),
+            folder: String::new(),
+            loaded_folder: String::new(),
+            initialized: false,
+            files: Vec::new(),
+            files_error: String::new(),
+            selected_file: None,
+            preview: None,
+            git: Default::default(),
+            selected_diff: None,
+            diff: None,
+            worktrees: Vec::new(),
+            worktrees_error: String::new(),
+            wt_note: String::new(),
+            wt_action_error: String::new(),
+            cmd_running: false,
+            cmd_active: String::new(),
+            cmd_result: None,
+            cmd_done: Arc::new(Mutex::new(None)),
+            wt_remove_armed: None,
+        }
+    }
+}
+
+fn mono(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    div()
+        .font_family(FONT_MONO)
+        .text_size(px(size))
+        .text_color(hx(color))
+        .child(text.into())
+}
+
+/// Preserve leading indentation in wrapped code lines by turning leading
+/// spaces and tabs into non-breaking spaces; the rest of the line still wraps.
+fn wrap_leading(line: &str) -> String {
+    let mut out = String::new();
+    let mut leading = true;
+    for ch in line.chars() {
+        if leading {
+            match ch {
+                ' ' => {
+                    out.push('\u{00A0}');
+                    continue;
+                }
+                '\t' => {
+                    out.push_str("\u{00A0}\u{00A0}\u{00A0}\u{00A0}");
+                    continue;
+                }
+                _ => leading = false,
+            }
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        out.push('\u{00A0}');
+    }
+    out
+}
+
+fn path_within(folder: &str, top: &str) -> bool {
+    let folder = folder.trim();
+    let top = top.trim();
+    if folder.is_empty() || top.is_empty() {
+        return false;
+    }
+    match (
+        Path::new(folder).canonicalize(),
+        Path::new(top).canonicalize(),
+    ) {
+        (Ok(f), Ok(t)) => f == t || f.starts_with(&t),
+        _ => Path::new(folder) == Path::new(top),
+    }
+}
+
+fn wrap_diff_line(line: &str) -> String {
+    if (line.starts_with('+') && !line.starts_with("+++"))
+        || (line.starts_with('-') && !line.starts_with("---"))
+    {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        if let Some(sign) = chars.next() {
+            out.push(sign);
+        }
+        out.push_str(&wrap_leading(chars.as_str()));
+        out
+    } else {
+        wrap_leading(line)
+    }
+}
+
+fn git_badge(gf: &GitFile, p: &Palette) -> Div {
+    let code = gf.code.as_str();
+    let label = if code.trim().is_empty() {
+        "?".to_string()
+    } else if code == "??" {
+        "??".to_string()
+    } else {
+        code.trim().to_string()
+    };
+    let color = if code.contains('U') {
+        p.rose
+    } else if code == "??" {
+        p.cyan
+    } else if code.starts_with(' ') {
+        p.amber
+    } else {
+        p.lime
+    };
+    pill(label, color, 0.12, color)
+}
+
+fn pane_shell(p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .min_w_0()
+        .rounded(px(CARD_RADIUS))
+        .bg(hx(p.card))
+        .border_1()
+        .border_color(hx(p.border))
+        .overflow_hidden()
+}
+
+fn pane_title(title: &str, accent: u32, right: Option<AnyElement>) -> Div {
+    let p = pal();
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .flex_none()
+        .px(px(10.))
+        .py(px(7.))
+        .border_b_1()
+        .border_color(hx(p.border))
+        .child(dot(accent, false))
+        .child(section_label(title, p.text_soft));
+    if let Some(r) = right {
+        row = row.child(div().flex_1()).child(r);
+    }
+    row
+}
+
+fn no_folder(p: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .child(empty_state(
+            "NO PROJECT OPEN",
+            "Type a project folder path above and press OPEN. The screen opens your last saved folder first when one exists.",
+            p.cyan,
+        ))
+        .into_any_element()
+}
+
+impl AppView {
+    /// Default project folder for the CODE screen: the last used folder, then
+    /// the active live tab's folder.
+    fn code_default_folder(&self) -> String {
+        let last = self.settings.last_cwd.trim();
+        if !last.is_empty() {
+            return last.to_string();
+        }
+        if let Some(live) = self
+            .live
+            .get(self.active_tab_idx())
+            .and_then(|l| l.as_ref())
+            && !live.cwd.trim().is_empty()
+        {
+            return live.cwd.clone();
+        }
+        String::new()
+    }
+
+    /// Keep the workspace in step with the path input. The initial render loads
+    /// the default folder; OPEN and REFRESH load a new folder. Clearing the
+    /// input clears the workspace. Typing a path never scans the folder until
+    /// the user asks to open it.
+    fn code_sync_folder(&mut self, cx: &mut Context<Self>) {
+        let raw = self.input_text("codepath").trim().to_string();
+        if !self.code_ui.initialized {
+            self.code_ui.initialized = true;
+            let init = if raw.is_empty() {
+                self.code_default_folder()
+            } else {
+                raw
+            };
+            if !init.is_empty() {
+                self.set_input_text("codepath", init.clone());
+                self.code_load_folder(&init, false);
+            }
+            // Debug/e2e hook: prefill and start one command in the RUN tab.
+            // Compiled out of release builds.
+            #[cfg(not(debug_assertions))]
+            let _ = cx;
+            #[cfg(debug_assertions)]
+            if let Ok(cmd) = std::env::var("BUFFDECK_DEV_CODE_CMD")
+                && !cmd.trim().is_empty()
+                && !self.code_ui.loaded_folder.is_empty()
+            {
+                self.set_input_text("codecmd", cmd);
+                self.code_ui.tab = CodeTab::Run;
+                self.code_run_start(cx);
+            }
+            return;
+        }
+        if raw.is_empty()
+            && (!self.code_ui.loaded_folder.is_empty()
+                || !self.code_ui.folder.is_empty()
+                || !self.code_ui.files.is_empty())
+        {
+            self.code_clear_workspace();
+        }
+    }
+
+    fn code_clear_workspace(&mut self) {
+        let ui = &mut self.code_ui;
+        ui.folder.clear();
+        ui.loaded_folder.clear();
+        ui.files.clear();
+        ui.files_error.clear();
+        ui.selected_file = None;
+        ui.preview = None;
+        ui.git = GitStatus::default();
+        ui.selected_diff = None;
+        ui.diff = None;
+        ui.worktrees.clear();
+        ui.worktrees_error.clear();
+        ui.wt_note.clear();
+        ui.wt_action_error.clear();
+        ui.wt_remove_armed = None;
+    }
+
+    fn code_load_folder(&mut self, folder: &str, keep_selection: bool) -> bool {
+        let folder = folder.trim().to_string();
+        let root = PathBuf::from(&folder);
+        self.code_ui.folder = folder.clone();
+        self.code_ui.loaded_folder = folder.clone();
+        self.code_ui.wt_remove_armed = None;
+        if !keep_selection && !self.code_ui.cmd_running {
+            self.code_ui.cmd_result = None;
+        }
+        if !root.is_dir() {
+            let ui = &mut self.code_ui;
+            ui.files.clear();
+            ui.files_error = format!("Folder not found: {}", folder);
+            ui.selected_file = None;
+            ui.preview = None;
+            ui.git = GitStatus::default();
+            ui.selected_diff = None;
+            ui.diff = None;
+            ui.worktrees.clear();
+            ui.worktrees_error = "No project folder open.".to_string();
+            return false;
+        }
+        let (files, files_error) = code::scan_tree(&root);
+        self.code_ui.files = files;
+        self.code_ui.files_error = files_error;
+        if keep_selection {
+            if let Some(sel) = self.code_ui.selected_file.clone() {
+                self.code_ui.preview = Some(code::read_preview(&root, &sel));
+            }
+        } else {
+            self.code_ui.selected_file = None;
+            self.code_ui.preview = None;
+        }
+        let prev_diff = if keep_selection {
+            self.code_ui.selected_diff.clone()
+        } else {
+            None
+        };
+        self.code_ui.git = code::git_status(&root);
+        if keep_selection {
+            self.code_ui.diff = prev_diff.as_deref().map(|rel| code::git_diff(&root, rel));
+        } else {
+            self.code_ui.selected_diff = None;
+            self.code_ui.diff = None;
+        }
+        self.code_refresh_worktrees();
+        true
+    }
+
+    fn code_refresh_worktrees(&mut self) {
+        let folder = self.code_ui.folder.clone();
+        let root = PathBuf::from(&folder);
+        if !root.is_dir() {
+            self.code_ui.worktrees.clear();
+            self.code_ui.worktrees_error = "No project folder open.".to_string();
+            return;
+        }
+        match code::worktree_list(&root) {
+            Ok(list) => {
+                self.code_ui.worktrees = list;
+                self.code_ui.worktrees_error.clear();
+            }
+            Err(e) => {
+                self.code_ui.worktrees.clear();
+                self.code_ui.worktrees_error = e;
+            }
+        }
+    }
+
+    pub fn code_open_clicked(&mut self, cx: &mut Context<Self>) {
+        let input = self.input_text("codepath").trim().to_string();
+        if input.is_empty() {
+            self.toast("Enter a project folder first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        if self.code_load_folder(&input, false) {
+            self.code_ui.wt_note.clear();
+            self.code_ui.wt_action_error.clear();
+            self.toast(format!("Opened {}", one_line(&input, 70)), pal().lime);
+        } else {
+            self.toast(
+                format!("Folder not found: {}", one_line(&input, 70)),
+                pal().rose,
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn code_refresh_clicked(&mut self, cx: &mut Context<Self>) {
+        let input = self.input_text("codepath").trim().to_string();
+        let folder = if input.is_empty() {
+            self.code_ui.folder.clone()
+        } else {
+            input
+        };
+        if folder.is_empty() {
+            self.toast("Enter a project folder first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let ok = self.code_load_folder(&folder, true);
+        self.code_ui.wt_action_error.clear();
+        if ok {
+            self.toast("Code workspace refreshed.", pal().lime);
+        } else {
+            self.toast(
+                format!("Folder not found: {}", one_line(&folder, 70)),
+                pal().rose,
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn code_select_file(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let root = PathBuf::from(&self.code_ui.folder);
+        if !root.is_dir() {
+            return;
+        }
+        self.code_ui.selected_file = Some(rel.to_string());
+        self.code_ui.preview = Some(code::read_preview(&root, rel));
+        cx.notify();
+    }
+
+    pub fn code_select_diff(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let root = PathBuf::from(&self.code_ui.folder);
+        if !root.is_dir() {
+            return;
+        }
+        self.code_ui.selected_diff = Some(rel.to_string());
+        self.code_ui.diff = Some(code::git_diff(&root, rel));
+        cx.notify();
+    }
+
+    pub fn code_run_start(&mut self, cx: &mut Context<Self>) {
+        if self.code_ui.cmd_running {
+            self.toast("A command is already running.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let command = self.input_text("codecmd").trim().to_string();
+        if command.is_empty() {
+            self.toast("Type a command to run.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let folder = self.code_ui.folder.trim().to_string();
+        if folder.is_empty() || !Path::new(&folder).is_dir() {
+            self.toast(
+                "Open a project folder before running a command.",
+                pal().rose,
+            );
+            cx.notify();
+            return;
+        }
+        let done = Arc::new(Mutex::new(None));
+        self.code_ui.cmd_done = done.clone();
+        self.code_ui.cmd_running = true;
+        self.code_ui.cmd_active = command.clone();
+        self.code_ui.cmd_result = None;
+        let root = PathBuf::from(folder);
+        std::thread::spawn(move || {
+            let res = code::run_command(&root, &command, CODE_CMD_TIMEOUT_MS);
+            if let Ok(mut slot) = done.lock() {
+                *slot = Some(res);
+            }
+        });
+        cx.notify();
+    }
+
+    fn code_wt_error(&mut self, msg: &str) {
+        self.code_ui.wt_action_error = msg.to_string();
+        self.toast(format!("Worktree: {}", one_line(msg, 90)), pal().rose);
+    }
+
+    pub fn code_wt_create(&mut self, cx: &mut Context<Self>) {
+        self.code_ui.wt_action_error.clear();
+        self.code_ui.wt_note.clear();
+        self.code_ui.wt_remove_armed = None;
+        let folder = self.code_ui.folder.trim().to_string();
+        if folder.is_empty() || !Path::new(&folder).is_dir() {
+            self.code_wt_error("Open a project folder first.");
+            cx.notify();
+            return;
+        }
+        let name = self.input_text("codewt").trim().to_string();
+        if !code::valid_worktree_name(&name) {
+            self.code_wt_error("Use 1-32 lowercase letters, digits, _ or - in the worktree name.");
+            cx.notify();
+            return;
+        }
+        let base = crate::config::buffdeck_home().join("worktrees");
+        match code::worktree_create(Path::new(&folder), &name, &base) {
+            Ok(wt) => {
+                self.set_input_text("codewt", String::new());
+                self.code_refresh_worktrees();
+                self.code_ui.wt_note = format!(
+                    "Created worktree {} on branch {}.",
+                    one_line(&wt.path, 100),
+                    wt.branch
+                );
+                self.toast("Worktree created.", pal().lime);
+            }
+            Err(e) => self.code_wt_error(&e),
+        }
+        cx.notify();
+    }
+
+    pub fn code_wt_remove(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.code_ui.wt_remove_armed.as_deref() != Some(path) {
+            self.code_ui.wt_remove_armed = Some(path.to_string());
+            self.code_ui.wt_action_error.clear();
+            self.code_ui.wt_note.clear();
+            self.toast(
+                "Click CONFIRM REMOVE to remove this worktree. Dirty worktrees are refused.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        self.code_ui.wt_remove_armed = None;
+        self.code_ui.wt_action_error.clear();
+        self.code_ui.wt_note.clear();
+        let folder = self.code_ui.folder.trim().to_string();
+        match code::worktree_remove(Path::new(&folder), path) {
+            Ok(()) => {
+                self.code_ui.wt_note = format!("Removed worktree {}.", one_line(path, 100));
+                self.toast("Worktree removed.", pal().lime);
+                self.code_refresh_worktrees();
+            }
+            Err(e) => self.code_wt_error(&e),
+        }
+        cx.notify();
+    }
+
+    pub fn code_wt_use(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.set_input_text("codepath", path.to_string());
+        self.code_ui.wt_remove_armed = None;
+        if self.code_load_folder(path, false) {
+            self.code_ui.wt_action_error.clear();
+            self.toast("Switched workspace to worktree.", pal().lime);
+        } else {
+            self.toast(
+                format!("Worktree folder not found: {}", one_line(path, 70)),
+                pal().rose,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Poll the background command runner. Returns true when state changed so
+    /// the tick loop redraws.
+    pub fn code_poll(&mut self) -> bool {
+        if !self.code_ui.cmd_running {
+            return false;
+        }
+        let got = match self.code_ui.cmd_done.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(res) = got {
+            self.code_ui.cmd_result = Some(res);
+            self.code_ui.cmd_running = false;
+            return true;
+        }
+        false
+    }
+
+    /// Render the CODE workspace screen.
+    pub fn render_code(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.code_sync_folder(cx);
+        let p = pal();
+        let vw = f32::from(window.viewport_size().width);
+        let narrow = vw < 900.0;
+
+        let header_right = if narrow {
+            None
+        } else {
+            Some(
+                pill(
+                    if self.code_ui.git.is_git && !self.code_ui.git.branch.is_empty() {
+                        format!("GIT · {}", one_line(&self.code_ui.git.branch, 28))
+                    } else {
+                        "READ-ONLY FILES + DIFFS".to_string()
+                    },
+                    p.cyan,
+                    0.10,
+                    p.cyan,
+                )
+                .into_any_element(),
+            )
+        };
+        let header = page_header(
+            "CODE",
+            "Project files, git changes, commands, and parallel worktrees",
+            p.cyan,
+            header_right,
+        );
+
+        let path_bar = if narrow {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .flex_none()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(12.))
+                .bg(hx(p.panel))
+                .border_1()
+                .border_color(hx(p.border))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(icon(IconName::FolderOpen, p.blue, 15.))
+                        .child(div().flex_1().min_w(px(0.)).child(self.input_box(
+                            "codepath",
+                            "/path/to/project",
+                            window,
+                            cx,
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            button_base("code-open", "OPEN", p.cyan, true)
+                                .on_click(cx.listener(|this, _, _, cx| this.code_open_clicked(cx))),
+                        )
+                        .child(
+                            button_base("code-refresh", "REFRESH", p.cyan, false).on_click(
+                                cx.listener(|this, _, _, cx| this.code_refresh_clicked(cx)),
+                            ),
+                        ),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_none()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(12.))
+                .bg(hx(p.panel))
+                .border_1()
+                .border_color(hx(p.border))
+                .child(icon(IconName::FolderOpen, p.blue, 15.))
+                .child(div().flex_1().min_w(px(110.)).child(self.input_box(
+                    "codepath",
+                    "/path/to/project",
+                    window,
+                    cx,
+                )))
+                .child(
+                    button_base("code-open", "OPEN", p.cyan, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.code_open_clicked(cx))),
+                )
+                .child(
+                    button_base("code-refresh", "REFRESH", p.cyan, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.code_refresh_clicked(cx))),
+                )
+        };
+
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .flex_wrap();
+        for tab in [
+            CodeTab::Files,
+            CodeTab::Changes,
+            CodeTab::Run,
+            CodeTab::Worktrees,
+        ] {
+            let active = self.code_ui.tab == tab;
+            let label = match tab {
+                CodeTab::Files => {
+                    if self.code_ui.files.is_empty() {
+                        "FILES".to_string()
+                    } else {
+                        format!("FILES {}", self.code_ui.files.len())
+                    }
+                }
+                CodeTab::Changes => {
+                    if self.code_ui.git.files.is_empty() {
+                        "CHANGES".to_string()
+                    } else {
+                        format!("CHANGES {}", self.code_ui.git.files.len())
+                    }
+                }
+                CodeTab::Run => "RUN".to_string(),
+                CodeTab::Worktrees => {
+                    if self.code_ui.worktrees.is_empty() {
+                        "WORKTREES".to_string()
+                    } else {
+                        format!("WORKTREES {}", self.code_ui.worktrees.len())
+                    }
+                }
+            };
+            tabs = tabs.child(
+                button_base(
+                    format!("code-tab-{}", tab.id()),
+                    label,
+                    if active { p.cyan } else { p.muted },
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.code_ui.tab = tab;
+                    this.code_ui.wt_remove_armed = None;
+                    cx.notify();
+                })),
+            );
+        }
+        if self.code_ui.git.is_git && !self.code_ui.git.branch.is_empty() {
+            tabs = tabs.child(div().flex_1().min_w(px(8.)).when(!narrow, |el| {
+                el.child(
+                    pill(
+                        format!("BRANCH {}", one_line(&self.code_ui.git.branch, 36)),
+                        p.violet,
+                        0.10,
+                        p.violet,
+                    )
+                    .into_any_element(),
+                )
+            }));
+        }
+
+        let body = match self.code_ui.tab {
+            CodeTab::Files => self.render_code_files(cx, narrow),
+            CodeTab::Changes => self.render_code_changes(cx, narrow),
+            CodeTab::Run => self.render_code_run(window, cx),
+            CodeTab::Worktrees => self.render_code_worktrees(window, cx),
+        };
+
+        div()
+            .id("code-screen")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px(px(PAGE_PAD_X))
+            .py(px(PAGE_PAD_Y))
+            .child(header)
+            .child(path_bar)
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn render_code_files(&self, cx: &mut Context<Self>, narrow: bool) -> AnyElement {
+        let p = pal();
+        let ui = &self.code_ui;
+        if ui.loaded_folder.is_empty() {
+            return no_folder(&p);
+        }
+
+        let mut list = div()
+            .id("code-file-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p(px(6.));
+        if !ui.files_error.is_empty() && ui.files.is_empty() {
+            list = list.child(empty_state("CANNOT READ FOLDER", &ui.files_error, p.rose));
+        } else if ui.files.is_empty() {
+            list = list.child(empty_state(
+                "EMPTY FOLDER",
+                "No files found. Build and cache folders are skipped.",
+                p.cyan,
+            ));
+        } else {
+            for (i, entry) in ui.files.iter().enumerate() {
+                let indent = f32::from(entry.depth) * 12.0;
+                if entry.is_dir {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .min_w_0()
+                            .pl(px(indent))
+                            .pr(px(6.))
+                            .py(px(3.))
+                            .child(icon(IconName::FolderOpen, p.amber, 12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(10.5))
+                                    .text_color(hx(p.text_soft))
+                                    .truncate()
+                                    .child(entry.name.clone()),
+                            ),
+                    );
+                } else {
+                    let selected = ui.selected_file.as_deref() == Some(entry.path.as_str());
+                    let path = entry.path.clone();
+                    let mut row = div()
+                        .id(format!("code-file-{}", i))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(indent))
+                        .pr(px(6.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(selected, |el| {
+                            el.bg(hxa(p.cyan, 0.14))
+                                .border_1()
+                                .border_color(hxa(p.cyan, 0.35))
+                        })
+                        .when(!selected, |el| el.hover(|s| s.bg(hxa(p.text, 0.06))))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.code_select_file(&path, cx)),
+                        )
+                        .child(icon(
+                            IconName::FileText,
+                            if selected { p.cyan } else { p.muted },
+                            12.,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(hx(if selected { p.text } else { p.text_soft }))
+                                .truncate()
+                                .child(entry.name.clone()),
+                        );
+                    if selected {
+                        row =
+                            row.child(div().w(px(2.)).h(px(10.)).rounded(px(999.)).bg(hx(p.cyan)));
+                    }
+                    list = list.child(row);
+                }
+            }
+        }
+
+        let list_header_right = Some(
+            pill(format!("{} ITEMS", ui.files.len()), p.muted, 0.08, p.muted).into_any_element(),
+        );
+        let list_pane = pane_shell(&p)
+            .child(pane_title("PROJECT FILES", p.cyan, list_header_right))
+            .child(list)
+            .when(narrow, |el| el.w_full().flex_none().h(px(185.)))
+            .when(!narrow, |el| el.w(px(300.)).flex_none().h_full());
+
+        let mut preview_header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(dot(p.cyan, false))
+            .child(section_label("FILE PREVIEW", p.text_soft));
+        if let Some(sel) = &ui.selected_file {
+            preview_header = preview_header
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.muted))
+                        .truncate()
+                        .child(sel.clone()),
+                )
+                .when_some(ui.preview.as_ref(), |el, pv| {
+                    let mut el = el;
+                    if pv.lines > 0 {
+                        el = el.child(pill(format!("{} LINES", pv.lines), p.muted, 0.08, p.muted));
+                    }
+                    if pv.truncated {
+                        el = el.child(pill("TRUNCATED", p.amber, 0.12, p.amber));
+                    }
+                    if pv.binary {
+                        el = el.child(pill("BINARY", p.amber, 0.12, p.amber));
+                    }
+                    el
+                });
+        }
+
+        let mut preview_body = div()
+            .id("code-preview-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(px(8.));
+        if let Some(pv) = &ui.preview {
+            if !pv.error.is_empty() && pv.text.is_empty() {
+                preview_body =
+                    preview_body.child(empty_state("CANNOT READ FILE", &pv.error, p.rose));
+            } else if pv.binary {
+                preview_body = preview_body.child(empty_state(
+                    "BINARY FILE",
+                    "This file is not text, so BuffDeck does not show a preview.",
+                    p.amber,
+                ));
+            } else {
+                let lines: Vec<&str> = pv.text.lines().collect();
+                if lines.is_empty() {
+                    preview_body = preview_body.child(hint_line("(empty file)"));
+                }
+                const MAX_PREVIEW_LINES: usize = 600;
+                for (idx, line) in lines.iter().take(MAX_PREVIEW_LINES).enumerate() {
+                    preview_body = preview_body.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .w(px(38.))
+                                    .flex_none()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.faint))
+                                    .child(format!("{}", idx + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .text_color(hx(p.text))
+                                    .whitespace_normal()
+                                    .child(wrap_leading(line)),
+                            ),
+                    );
+                }
+                if lines.len() > MAX_PREVIEW_LINES || pv.truncated {
+                    preview_body = preview_body.child(div().pt(px(6.)).child(hint_line(&format!(
+                        "Showing {} of {} lines. {}",
+                        lines.len().min(MAX_PREVIEW_LINES),
+                        pv.lines.max(lines.len()),
+                        if pv.truncated {
+                            "The file is larger than the 200 KB preview limit."
+                        } else {
+                            "Open the file in an editor for the full text."
+                        }
+                    ))));
+                }
+            }
+        } else if ui.selected_file.is_some() {
+            preview_body = preview_body.child(empty_state(
+                "LOADING PREVIEW…",
+                "Reading the selected file.",
+                p.cyan,
+            ));
+        } else {
+            preview_body = preview_body.child(empty_state(
+                "SELECT A FILE",
+                "Choose a file on the left to read it here. Previews are read-only.",
+                p.cyan,
+            ));
+        }
+
+        let preview_pane = pane_shell(&p)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_b_1()
+                    .border_color(hx(p.border))
+                    .child(preview_header),
+            )
+            .child(preview_body)
+            .when(narrow, |el| el.w_full().flex_1().min_h(px(140.)))
+            .when(!narrow, |el| el.flex_1().h_full());
+
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap_2()
+            .when(narrow, |el| el.flex_col())
+            .child(list_pane)
+            .child(preview_pane);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(body)
+            .child(hint_line(
+                "Project files are read-only here. Hidden build folders (.git, node_modules, target, dist) are skipped.",
+            ))
+            .into_any_element()
+    }
+
+    fn render_code_changes(&self, cx: &mut Context<Self>, narrow: bool) -> AnyElement {
+        let p = pal();
+        let ui = &self.code_ui;
+        if ui.loaded_folder.is_empty() {
+            return no_folder(&p);
+        }
+
+        let mut list = div()
+            .id("code-change-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(6.));
+        if !ui.git.is_git {
+            list = list.child(empty_state(
+                "NOT A GIT REPOSITORY",
+                if ui.git.error.is_empty() {
+                    "Open a folder inside a git repository to see changes and diffs."
+                } else {
+                    &ui.git.error
+                },
+                p.amber,
+            ));
+        } else if ui.git.files.is_empty() {
+            list = list.child(empty_state(
+                "WORKING TREE CLEAN",
+                "No uncommitted changes in this project.",
+                p.lime,
+            ));
+        } else {
+            for (i, gf) in ui.git.files.iter().enumerate() {
+                let selected = ui.selected_diff.as_deref() == Some(gf.path.as_str());
+                let path = gf.path.clone();
+                let row = div()
+                    .id(format!("code-change-{}", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(7.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(hxa(p.cyan, 0.14))
+                            .border_1()
+                            .border_color(hxa(p.cyan, 0.35))
+                    })
+                    .when(!selected, |el| el.hover(|s| s.bg(hxa(p.text, 0.06))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.code_select_diff(&path, cx)))
+                    .child(git_badge(gf, &p))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .text_color(hx(if selected { p.text } else { p.text_soft }))
+                            .truncate()
+                            .child(gf.path.clone()),
+                    );
+                list = list.child(row);
+            }
+        }
+
+        let list_header_right = if ui.git.is_git {
+            Some(
+                pill(
+                    format!(
+                        "{}{} CHANGED",
+                        ui.git.files.len(),
+                        if ui.git.truncated { "+" } else { "" }
+                    ),
+                    if ui.git.files.is_empty() {
+                        p.lime
+                    } else {
+                        p.amber
+                    },
+                    0.10,
+                    if ui.git.files.is_empty() {
+                        p.lime
+                    } else {
+                        p.amber
+                    },
+                )
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let list_pane = pane_shell(&p)
+            .child(pane_title("CHANGES", p.amber, list_header_right))
+            .child(list)
+            .when(narrow, |el| el.w_full().flex_none().h(px(165.)))
+            .when(!narrow, |el| el.w(px(300.)).flex_none().h_full());
+
+        let mut diff_header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .flex_wrap()
+            .child(dot(p.violet, false))
+            .child(section_label("DIFF", p.text_soft));
+        if let Some(d) = &ui.diff {
+            diff_header = diff_header.child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.muted))
+                    .truncate()
+                    .child(d.path.clone()),
+            );
+            if d.error.is_empty() {
+                diff_header = diff_header
+                    .child(pill(format!("+{}", d.added), p.lime, 0.12, p.lime))
+                    .child(pill(format!("-{}", d.removed), p.rose, 0.12, p.rose));
+            }
+            if d.truncated {
+                diff_header = diff_header.child(pill("TRUNCATED", p.amber, 0.12, p.amber));
+            }
+        } else if let Some(sel) = &ui.selected_diff {
+            diff_header = diff_header.child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.muted))
+                    .truncate()
+                    .child(sel.clone()),
+            );
+        }
+
+        let mut diff_body = div()
+            .id("code-diff-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(px(8.));
+        if !ui.git.is_git {
+            diff_body = diff_body.child(empty_state(
+                "NO DIFF",
+                "Changes and diffs appear for folders inside a git repository.",
+                p.amber,
+            ));
+        } else if let Some(d) = &ui.diff {
+            if !d.error.is_empty() {
+                diff_body = diff_body.child(empty_state("DIFF ERROR", &d.error, p.rose));
+            } else if d.text.trim().is_empty() {
+                diff_body = diff_body.child(empty_state(
+                    "NO DIFF",
+                    "This file has no working-tree diff to show.",
+                    p.muted,
+                ));
+            } else {
+                let lines: Vec<&str> = d.text.lines().collect();
+                const MAX_DIFF_LINES: usize = 800;
+                for line in lines.iter().take(MAX_DIFF_LINES) {
+                    let (color, bg) = if line.starts_with("+++")
+                        || line.starts_with("---")
+                        || line.starts_with("diff --git")
+                        || line.starts_with("index ")
+                        || line.starts_with("new file")
+                        || line.starts_with("deleted file")
+                    {
+                        (p.muted, None)
+                    } else if line.starts_with("@@") {
+                        (p.cyan, Some(hxa(p.cyan, 0.07)))
+                    } else if line.starts_with('+') {
+                        (p.lime, Some(hxa(p.lime, 0.08)))
+                    } else if line.starts_with('-') {
+                        (p.rose, Some(hxa(p.rose, 0.08)))
+                    } else {
+                        (p.text_soft, None)
+                    };
+                    let mut row = div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .text_color(hx(color))
+                        .whitespace_normal()
+                        .child(wrap_diff_line(line));
+                    if let Some(bg) = bg {
+                        row = row.bg(bg);
+                    }
+                    diff_body = diff_body.child(row);
+                }
+                if lines.len() > MAX_DIFF_LINES || d.truncated {
+                    diff_body = diff_body.child(div().pt(px(6.)).child(hint_line(&format!(
+                        "Showing {} of {} diff lines. {}",
+                        lines.len().min(MAX_DIFF_LINES),
+                        lines.len(),
+                        if d.truncated {
+                            "The diff is larger than the 120 KB preview limit."
+                        } else {
+                            "Use git diff in a terminal for the full patch."
+                        }
+                    ))));
+                }
+            }
+        } else if ui.selected_diff.is_some() {
+            diff_body = diff_body.child(empty_state(
+                "LOADING DIFF…",
+                "Reading the selected file diff.",
+                p.violet,
+            ));
+        } else {
+            diff_body = diff_body.child(empty_state(
+                "SELECT A CHANGED FILE",
+                "Choose a file on the left to see its diff. This view is read-only.",
+                p.violet,
+            ));
+        }
+
+        let diff_pane = pane_shell(&p)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_b_1()
+                    .border_color(hx(p.border))
+                    .child(diff_header),
+            )
+            .child(diff_body)
+            .when(narrow, |el| el.w_full().flex_1().min_h(px(140.)))
+            .when(!narrow, |el| el.flex_1().h_full());
+
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap_2()
+            .when(narrow, |el| el.flex_col())
+            .child(list_pane)
+            .child(diff_pane);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(body)
+            .child(hint_line(
+                "Read-only diff view. BuffDeck never commits, pushes, resets, or discards changes from CODE.",
+            ))
+            .into_any_element()
+    }
+
+    fn render_code_run(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let ui = &self.code_ui;
+        let has_folder = !ui.folder.trim().is_empty() && Path::new(ui.folder.trim()).is_dir();
+        let running = ui.cmd_running;
+
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .flex_none()
+            .child(div().flex_1().min_w(px(140.)).child(self.input_box(
+                "codecmd",
+                if has_folder {
+                    "Command to run in the project folder…"
+                } else {
+                    "Open a project folder first…"
+                },
+                window,
+                cx,
+            )))
+            .child(
+                button_base(
+                    "code-run",
+                    if running { "RUNNING…" } else { "RUN" },
+                    if running { p.muted } else { p.cyan },
+                    !running,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.code_run_start(cx))),
+            );
+
+        let mut result_pane = div()
+            .id("code-run-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .rounded(px(CARD_RADIUS))
+            .bg(hx(p.card))
+            .border_1()
+            .border_color(hx(p.border));
+        if running {
+            result_pane = result_pane
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(pill("RUNNING", p.amber, 0.12, p.amber))
+                        .child(mono("background thread · 60 s limit", 10., p.muted)),
+                )
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text))
+                        .whitespace_normal()
+                        .child(format!("$ {}", ui.cmd_active)),
+                )
+                .child(div().pt(px(8.)).child(hint_line(
+                    "The command runs in the project folder on a background thread with a 60 s timeout. Output is capped at 64 KB. The command and output are not logged.",
+                )));
+        } else if let Some(res) = &ui.cmd_result {
+            let ok = res.exit_code == Some(0) && !res.timed_out && res.error.is_empty();
+            let mut head = div().flex().items_center().gap_2().flex_wrap();
+            if res.timed_out {
+                head = head.child(pill("TIMED OUT", p.amber, 0.12, p.amber));
+            } else if let Some(code) = res.exit_code {
+                head = head.child(pill(
+                    format!("EXIT {}", code),
+                    if ok { p.lime } else { p.rose },
+                    0.12,
+                    if ok { p.lime } else { p.rose },
+                ));
+            } else {
+                head = head.child(pill("NO EXIT CODE", p.rose, 0.12, p.rose));
+            }
+            if res.truncated {
+                head = head.child(pill("TRUNCATED", p.amber, 0.12, p.amber));
+            }
+            head = head
+                .child(pill(
+                    format!("{:.2} s", res.duration_ms as f64 / 1000.0),
+                    p.cyan,
+                    0.10,
+                    p.cyan,
+                ))
+                .child(mono(format!("$ {}", res.command), 10.5, p.text));
+            result_pane = result_pane.child(head);
+            if !res.cwd.trim().is_empty() {
+                result_pane = result_pane.child(
+                    div()
+                        .pt(px(4.))
+                        .child(hint_line(&format!("in {}", res.cwd))),
+                );
+            }
+            if !res.error.is_empty() {
+                result_pane = result_pane.child(
+                    div()
+                        .pt(px(8.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.rose))
+                        .whitespace_normal()
+                        .child(res.error.clone()),
+                );
+            }
+            let mut output = div().pt(px(8.)).flex().flex_col().w_full().min_w_0();
+            if res.output.trim().is_empty() {
+                output = output.child(hint_line("(no output)"));
+            } else {
+                const MAX_OUT_LINES: usize = 500;
+                let lines: Vec<&str> = res.output.lines().collect();
+                for line in lines.iter().take(MAX_OUT_LINES) {
+                    output = output.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child(wrap_leading(line)),
+                    );
+                }
+                if lines.len() > MAX_OUT_LINES || res.truncated {
+                    output = output.child(div().pt(px(6.)).child(hint_line(&format!(
+                        "Showing {} of {} output lines.{}",
+                        lines.len().min(MAX_OUT_LINES),
+                        lines.len(),
+                        if res.truncated {
+                            " Output was capped at 64 KB."
+                        } else {
+                            ""
+                        }
+                    ))));
+                }
+            }
+            result_pane = result_pane.child(output);
+        } else {
+            result_pane = result_pane.child(empty_state(
+                "COMMAND OUTPUT",
+                "Type a command above and press RUN. It runs in the open project folder. Reads, tests, and builds stay local; BuffDeck never logs the command or output.",
+                p.cyan,
+            ));
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row)
+            .child(hint_line(if has_folder {
+                "Runs with your user permissions in the project folder. Use the normal chat tabs for the coding agent."
+            } else {
+                "Open a project folder on the FILES tab before running a command."
+            }))
+            .child(result_pane)
+            .into_any_element()
+    }
+
+    fn render_code_worktrees(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let ui = &self.code_ui;
+        if ui.loaded_folder.is_empty() {
+            return no_folder(&p);
+        }
+        let base = crate::config::buffdeck_home().join("worktrees");
+        let has_folder = !ui.folder.trim().is_empty() && Path::new(ui.folder.trim()).is_dir();
+        let create_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .flex_none()
+            .child(div().flex_1().min_w(px(130.)).child(self.input_box(
+                "codewt",
+                "new-worktree-name",
+                window,
+                cx,
+            )))
+            .child(
+                button_base("code-wt-new", "NEW WORKTREE", p.violet, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.code_wt_create(cx))),
+            );
+
+        let mut notes = div().flex().flex_col().gap_1().w_full().flex_none();
+        if !ui.wt_action_error.is_empty() {
+            notes = notes.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.rose))
+                    .whitespace_normal()
+                    .child(format!("WORKTREE ERROR: {}", ui.wt_action_error)),
+            );
+        }
+        if !ui.wt_note.is_empty() {
+            notes = notes.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.lime))
+                    .whitespace_normal()
+                    .child(ui.wt_note.clone()),
+            );
+        }
+
+        let mut list = div()
+            .id("code-worktree-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(8.));
+        if ui.worktrees.is_empty() {
+            list = list.child(empty_state(
+                "NO WORKTREES YET",
+                if ui.worktrees_error.is_empty() {
+                    "Create a worktree above to give another chat or agent its own folder and branch."
+                } else {
+                    &ui.worktrees_error
+                },
+                if ui.worktrees_error.is_empty() {
+                    p.violet
+                } else {
+                    p.amber
+                },
+            ));
+        } else {
+            for (i, wt) in ui.worktrees.iter().enumerate() {
+                let can_remove = !wt.main && !wt.current;
+                let armed = ui.wt_remove_armed.as_deref() == Some(wt.path.as_str());
+                let mut badges = div().flex().items_center().gap_1().flex_wrap();
+                if wt.main {
+                    badges = badges.child(pill("MAIN", p.violet, 0.12, p.violet));
+                }
+                if wt.current {
+                    badges = badges.child(pill("CURRENT", p.cyan, 0.12, p.cyan));
+                }
+                if wt.detached {
+                    badges = badges.child(pill("DETACHED", p.amber, 0.12, p.amber));
+                }
+                let mut actions = div().flex().items_center().gap_2().flex_wrap();
+                if !path_within(&ui.folder, &wt.path) {
+                    let path_use = wt.path.clone();
+                    actions = actions.child(
+                        button_base(format!("code-wt-use-{}", i), "USE", p.cyan, false).on_click(
+                            cx.listener(move |this, _, _, cx| this.code_wt_use(&path_use, cx)),
+                        ),
+                    );
+                }
+                if can_remove {
+                    let path_rm = wt.path.clone();
+                    actions = actions.child(
+                        button_base(
+                            format!("code-wt-rm-{}", i),
+                            if armed { "CONFIRM REMOVE" } else { "REMOVE" },
+                            p.rose,
+                            armed,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.code_wt_remove(&path_rm, cx)),
+                        ),
+                    );
+                }
+                let mut card = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.bg_deep, 0.55))
+                    .border_1()
+                    .border_color(if wt.current {
+                        hxa(p.cyan, 0.40)
+                    } else if armed {
+                        hxa(p.rose, 0.55)
+                    } else {
+                        hxa(p.border, 0.8)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(icon(
+                                IconName::FolderOpen,
+                                if wt.current { p.cyan } else { p.violet },
+                                13.,
+                            ))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(11.))
+                                    .text_color(hx(p.text))
+                                    .truncate()
+                                    .child(one_line(&wt.branch, 48)),
+                            )
+                            .child(badges),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child(wt.path.clone()),
+                    );
+                if wt.head.len() >= 7 && !wt.head.is_empty() {
+                    card = card.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .child(format!("HEAD {}", &wt.head[..wt.head.len().min(10)])),
+                    );
+                }
+                if armed {
+                    card = card.child(hint_line(
+                        "Press CONFIRM REMOVE to remove this worktree. Dirty worktrees are refused; nothing is forced.",
+                    ));
+                }
+                if wt.current && path_within(&ui.folder, &wt.path) {
+                    card = card.child(hint_line("This worktree is the folder open in CODE."));
+                }
+                list = list.child(card.child(actions));
+            }
+        }
+
+        let list_pane = pane_shell(&p)
+            .flex_1()
+            .w_full()
+            .child(pane_title(
+                "PARALLEL WORKTREES",
+                p.violet,
+                Some(
+                    pill(
+                        format!("{} WORKTREES", ui.worktrees.len()),
+                        p.violet,
+                        0.10,
+                        p.violet,
+                    )
+                    .into_any_element(),
+                ),
+            ))
+            .child(list);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(create_row)
+            .child(hint_line(&format!(
+                "New worktrees go under {} on a new buffdeck/<name> branch. Removes are never forced. {}",
+                base.display(),
+                if has_folder {
+                    "Use a worktree to run another chat or task in its own folder."
+                } else {
+                    "Open a project folder first."
+                }
+            )))
+            .child(notes)
+            .child(list_pane)
+            .into_any_element()
+    }
+}

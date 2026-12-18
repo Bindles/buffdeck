@@ -170,6 +170,10 @@ pub struct Settings {
     /// its own (default on).
     #[serde(default = "default_true")]
     pub auto_dispatch: bool,
+    /// Away/night mode: import open a2a asks/tasks into the task loop on its
+    /// own (default off; toggle in the AGENTS screen).
+    #[serde(default)]
+    pub a2a_auto_import: bool,
     /// Scheduled night mode: local `HH:MM` start and end (empty = off).
     #[serde(default)]
     pub night_schedule_start: String,
@@ -236,6 +240,7 @@ impl Default for Settings {
             brain_auto: false,
             brain_interval_secs: DEFAULT_BRAIN_INTERVAL_SECS,
             auto_dispatch: true,
+            a2a_auto_import: false,
             night_schedule_start: String::new(),
             night_schedule_end: String::new(),
             queue_enabled: false,
