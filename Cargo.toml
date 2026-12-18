@@ -4,6 +4,15 @@ version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "BuffDeck - a native dark-neon control deck for Freebuff CLI sessions"
+autobins = false
+
+[[bin]]
+name = "buffdeck"
+path = "src/main.rs"
+
+[[bin]]
+name = "fbacct"
+path = "src/bin/fbacct.rs"
 
 [dependencies]
 gpui-kit = { version = "=1.0.0" }
