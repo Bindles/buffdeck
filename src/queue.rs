@@ -723,4 +723,62 @@ mod tests {
         q.paused = true;
         assert!(q.blocks_brain());
     }
+
+    #[test]
+    fn assist_prompts_removed_together_restore_as_one_batch() {
+        // The brain's AI ASSIST adds its shaped prompts one by one through
+        // `add`; there is no special batch marker on the queue items. When
+        // the user clears or closes the tab, the removed prompts still share
+        // one recovery batch and keep their queue order.
+        let mut q = PromptQueue::default();
+        let draft = "plan the release";
+        q.add("Plan the release steps").unwrap();
+        q.add("List release risks").unwrap();
+        q.add("Write the release checklist").unwrap();
+        // Assist items have no undo snapshot of their own.
+        assert!(q.items.iter().all(|i| i.undo.is_none()));
+        let removed = q.clear();
+        assert!(q.items.is_empty());
+        let entries = recovery_entries(&removed, "a1", "cleared", 1_700_000_000_000, 42);
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|e| e.batch == 42));
+        assert!(entries.iter().all(|e| e.reason == "cleared"));
+        assert!(entries.iter().all(|e| e.tab == "a1"));
+        assert!(entries.iter().all(|e| e.undo.is_none()));
+        assert_eq!(entries[0].text, "Plan the release steps");
+        assert_eq!(entries[2].text, "Write the release checklist");
+        // A blank draft is refused before assist is requested.
+        assert!(q.add(draft.trim()).is_ok());
+        assert!(q.add("   ").is_err());
+    }
+
+    #[test]
+    fn assist_items_have_no_free_undo_until_a_spelling_fix() {
+        // UNDO is only a spelling-fix snapshot. Undo does nothing for plain
+        // assist prompts until a local fix stores the earlier text; after
+        // UNDO the fix snapshot is gone and a second UNDO does nothing.
+        let mut q = PromptQueue::default();
+        let a = q.add("fix teh queue").unwrap();
+        let b = q.add("plain assist prompt").unwrap();
+        assert!(!q.undo_item(a));
+        assert_eq!(q.undo_all(), 0);
+        assert!(q.fix_item(a).is_some());
+        assert_eq!(q.get(a).unwrap().text, "fix the queue");
+        assert_eq!(q.get(a).unwrap().undo.as_deref(), Some("fix teh queue"));
+        assert!(q.get(b).unwrap().undo.is_none());
+        // undo_all is a group undo for every item that has a fix snapshot.
+        assert_eq!(q.undo_all(), 1);
+        assert_eq!(q.get(a).unwrap().text, "fix teh queue");
+        assert_eq!(q.undo_all(), 0);
+        // A removed fix keeps its undo snapshot in the recovery row.
+        assert!(q.fix_item(a).is_some());
+        let removed = q.clear();
+        let entries = recovery_entries(&removed, "a1", "cleared", 1, 7);
+        assert_eq!(entries[0].undo.as_deref(), Some("fix teh queue"));
+        assert!(entries[1].undo.is_none());
+    }
+
+    // Note: queue.rs has no signed-in account state. The "can AI ASSIST run"
+    // check lives in the UI (views_deck.rs `can_assist`: no edit open and a
+    // non-empty draft) and in brain.rs (brain must be enabled and signed in).
 }
