@@ -10,9 +10,11 @@ AI brain account keep the command center working while the user is asleep.
   `buffdeck-msg night status`.
 - Schedule: `buffdeck-msg night schedule 23:00 07:00` starts night mode at
   23:00 local time and ends it at 07:00; `buffdeck-msg night schedule off`
-  clears it. A window that crosses midnight works. The brain dialog shows the
-  schedule. A scheduled start needs a signed-in brain account; if none is
-  signed in, BuffDeck tries again in a minute.
+  clears it. Both times must be valid `HH:MM` and different; an invalid pair
+  is refused with a message and nothing is saved. A window that crosses
+  midnight works. The brain dialog shows the schedule. A scheduled start needs
+  a signed-in brain account; if none is signed in, BuffDeck tries again in a
+  minute.
 - Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`
   or `{"action":"night-schedule","start":"23:00","end":"07:00"}`.
 
@@ -46,10 +48,16 @@ keep-awake is unavailable.
   is running, and what to check first. When night mode ends, BuffDeck says
   whether the morning report is ready and where it is.
 - If the brain chat ends on its own during the night, BuffDeck restarts it up
-  to 3 times (`NIGHT_MAX_RESTARTS`), so one crash does not stop the night.
+  to 3 times (`NIGHT_MAX_RESTARTS`), so one crash does not stop the night. The
+  restart budget resets after a working away tick.
 - If the brain runs `buffdeck-msg brain idle`, night mode wakes it again after
-  10 minutes to look for new work. A new pending task, unread mail for the
-  brain account, or a new bus message wakes it at once.
+  10 minutes to look for new work and queues a tick right away, so a dead or
+  slow brain tab cannot stall the night. A new pending task, unread mail for
+  the brain account, a new bus message, or a task change wakes it at once.
+- If the brain hits a quota or rate-limit error twice in a row, BuffDeck first
+  tries to switch the brain to another signed-in idle account (failover,
+  shown in NIGHT and `night status`) and keeps night mode on. Only when no
+  account is left does the quota guard end night mode.
 - Auto-dispatch: while night mode (or away mode) is on, BuffDeck sends the
   next pending task to the best idle signed-in account on its own, at most
   once every 15 seconds. Tasks that used all 3 tries are skipped. The prompt
@@ -58,10 +66,17 @@ keep-awake is unavailable.
   **AUTO-DISPATCH** button in the brain dialog.
 - Closing a task writes a `status` note to shared memory on its own.
 - If the brain did not write a fresh `MORNING.md`, BuffDeck writes a simple
-  report from the task list and recent memory when night mode ends.
-- Night mode ends by itself after 10 hours.
-- It also ends when the brain is disabled or the user turns night mode off.
-  Turning it off also turns away mode off; the brain chat stays open.
+  report from the task list and recent memory when night mode ends. The report
+  is only treated as ready when it is non-empty and was written at or after
+  the night started, and the fallback names why the night ended.
+- Night mode ends by itself after 10 hours, when the brain is disabled, when
+  the quota guard has no account left, when the brain chat ends, or when the
+  user turns it off. The reason is stored (`night_end_reason`), shown in
+  `buffdeck-msg night status` as `last ended: ...`, and the fallback report
+  includes it.
+- If night mode cannot queue its first instruction, it rolls back instead of
+  staying on with no lead instruction, and says so in a toast.
+- Turning night mode off also turns away mode off; the brain chat stays open.
 
 ## Safety limits
 

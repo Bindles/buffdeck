@@ -24,6 +24,9 @@ pub const MAX_RESULT_CHARS: usize = 2000;
 /// A task is dispatched at most this many times; after that it stays pending
 /// for a human to look at.
 pub const MAX_TASK_TRIES: u32 = 3;
+/// A claimed task whose worker has not finished it within this time (and is
+/// not working) is put back into the queue.
+pub const TASK_LEASE_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -35,6 +38,9 @@ pub struct Task {
     pub status: String,
     #[serde(default)]
     pub account: String,
+    /// Time the task was claimed for `account` (0 when not claimed).
+    #[serde(default)]
+    pub claimed_at: i64,
     #[serde(default)]
     pub result: String,
     #[serde(default)]
@@ -61,11 +67,16 @@ pub fn tasks_path() -> PathBuf {
     crate::config::buffdeck_home().join("tasks.json")
 }
 
+/// Parsed task cache, keyed by the file text so a change on disk is seen at
+/// once and repeated reads in the tick and screens do not re-parse the file.
+static TASKS_CACHE: crate::util::TextCache<TasksFile> = crate::util::TextCache::new();
+
 fn load_file() -> TasksFile {
-    let Ok(text) = fs::read_to_string(tasks_path()) else {
-        return TasksFile::default();
-    };
-    serde_json::from_str::<TasksFile>(&text).unwrap_or_default()
+    let path = tasks_path();
+    TASKS_CACHE.get(&path, |text| {
+        text.and_then(|t| serde_json::from_str::<TasksFile>(t).ok())
+            .unwrap_or_default()
+    })
 }
 
 fn save_file(f: &TasksFile) -> Result<(), String> {
@@ -145,6 +156,7 @@ pub fn add_with_priority(
         project,
         status: "pending".into(),
         account: String::new(),
+        claimed_at: 0,
         result: String::new(),
         from,
         priority: clean_priority(priority),
@@ -277,6 +289,7 @@ pub fn claim(id: &str, account: &str, now: i64) -> Result<Task, String> {
     }
     t.status = "claimed".into();
     t.account = account.trim().chars().take(64).collect();
+    t.claimed_at = now;
     t.updated_at = now;
     t.tries = t.tries.saturating_add(1);
     let out = t.clone();
@@ -296,6 +309,7 @@ pub fn finish(id: &str, result: &str, ok: bool, now: i64) -> Result<Task, String
     }
     t.result = one_line(result, MAX_RESULT_CHARS);
     t.status = if ok { "done".into() } else { "failed".into() };
+    t.claimed_at = 0;
     t.updated_at = now;
     let out = t.clone();
     save_file(&f)?;
@@ -323,11 +337,91 @@ pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
     };
     t.status = "pending".into();
     t.account.clear();
+    t.claimed_at = 0;
     t.result.clear();
     t.updated_at = now;
     let out = t.clone();
     save_file(&f)?;
     Ok(out)
+}
+
+/// Put a task back to pending after a send that never reached a worker: like
+/// [`reopen`], but does not consume one of the task's tries.
+pub fn reopen_after_failed_send(id: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    t.status = "pending".into();
+    t.account.clear();
+    t.claimed_at = 0;
+    t.result.clear();
+    t.tries = t.tries.saturating_sub(1);
+    t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
+/// Reclaim claimed tasks whose lease expired and whose owner is not working.
+/// A task with tries left goes back to pending; one that already used all its
+/// tries becomes failed. Returns the tasks that changed.
+pub fn reclaim_stale(now: i64, lease_ms: i64, owner_busy: &dyn Fn(&str) -> bool) -> Vec<Task> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let mut changed: Vec<Task> = Vec::new();
+    for t in f.tasks.iter_mut() {
+        if t.status != "claimed" || t.claimed_at <= 0 {
+            continue;
+        }
+        if now.saturating_sub(t.claimed_at) < lease_ms {
+            continue;
+        }
+        if owner_busy(&t.account) {
+            continue;
+        }
+        let owner = t.account.clone();
+        if t.tries >= MAX_TASK_TRIES {
+            t.status = "failed".into();
+            t.result = format!(
+                "lease expired after {} min (no result)",
+                (lease_ms / 60_000).max(1)
+            );
+            t.claimed_at = 0;
+        } else {
+            t.status = "pending".into();
+            t.account.clear();
+            t.result.clear();
+            t.claimed_at = 0;
+        }
+        t.updated_at = now;
+        changed.push(t.clone());
+        let from = if owner.is_empty() {
+            "buffdeck".to_string()
+        } else {
+            owner
+        };
+        let text = format!("task {} reclaimed ({}): {}", t.id, t.status, t.title);
+        let _ = crate::memory::add("status", &t.project, &from, &text, now);
+    }
+    if !changed.is_empty() {
+        let _ = save_file(&f);
+    }
+    changed
+}
+
+/// A number that changes when any task is added, claimed, finished, reopened
+/// or reclaimed. Used to wake the brain when the task list changes.
+pub fn revision() -> u64 {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tasks = load_file().tasks;
+    let count = tasks.len() as u64;
+    let sum: u64 = tasks
+        .iter()
+        .map(|t| t.updated_at.max(0) as u64)
+        .fold(0u64, |a, b| a.wrapping_add(b));
+    sum.rotate_left(17) ^ count
 }
 
 /// Delete a task.
@@ -584,6 +678,68 @@ mod tests {
             assert!(prompt.contains("detail here"));
             assert!(prompt.contains(&format!("buffdeck-msg task done {}", high.id)));
             assert!(prompt.contains(&format!("buffdeck-msg task fail {}", high.id)));
+        });
+    }
+
+    #[test]
+    fn stale_claims_are_reclaimed_unless_owner_is_busy() {
+        with_home("lease", || {
+            let now = 1_700_000_000_000i64;
+            let a = add("stuck task", "", "proj-x", "pc/a1", now).unwrap();
+            claim(&a.id, "a1", now + 10).unwrap();
+            // Active lease: nothing changes.
+            assert!(
+                reclaim_stale(now + 10 + TASK_LEASE_MS - 1, TASK_LEASE_MS, &|_| false).is_empty()
+            );
+            // Busy owner: nothing changes even after the lease.
+            assert!(
+                reclaim_stale(now + 10 + TASK_LEASE_MS, TASK_LEASE_MS, &|who| who == "a1")
+                    .is_empty()
+            );
+            // Expired and idle: back to pending, tries kept.
+            let changed = reclaim_stale(now + 10 + TASK_LEASE_MS, TASK_LEASE_MS, &|_| false);
+            assert_eq!(changed.len(), 1);
+            assert_eq!(changed[0].status, "pending");
+            assert_eq!(changed[0].tries, 1);
+            assert!(changed[0].account.is_empty());
+            let t = list(None, None).pop().unwrap();
+            assert_eq!(t.status, "pending");
+            assert_eq!(t.claimed_at, 0);
+            // Reclaiming writes a status note.
+            let notes = crate::memory::notes(Some("proj-x"), None, 5);
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.text.contains(&format!("task {} reclaimed", a.id)))
+            );
+            // One more try is left: claim, expire, then the third try fails it.
+            claim(&a.id, "a1", now + 20).unwrap();
+            let c = reclaim_stale(now + 20 + TASK_LEASE_MS, TASK_LEASE_MS, &|_| false);
+            assert_eq!(c[0].status, "pending"); // tries 2 < 3
+            claim(&a.id, "a1", now + 30).unwrap();
+            let c = reclaim_stale(now + 30 + TASK_LEASE_MS, TASK_LEASE_MS, &|_| false);
+            assert_eq!(c[0].status, "failed"); // tries 3 == MAX
+            assert!(c[0].result.contains("lease expired"));
+            assert!(reclaim_stale(now + 999_999_999, TASK_LEASE_MS, &|_| false).is_empty());
+        });
+    }
+
+    #[test]
+    fn failed_send_does_not_use_a_try_and_revision_changes() {
+        with_home("rollback", || {
+            let now = 1_700_000_000_000i64;
+            let a = add("send me", "", "", "pc/a1", now).unwrap();
+            let r0 = revision();
+            claim(&a.id, "a1", now + 1).unwrap();
+            assert_ne!(revision(), r0);
+            let t = reopen_after_failed_send(&a.id, now + 2).unwrap();
+            assert_eq!(t.status, "pending");
+            assert_eq!(t.tries, 0);
+            assert_eq!(t.claimed_at, 0);
+            assert!(t.account.is_empty());
+            let r1 = revision();
+            finish(&a.id, "done", true, now + 3).unwrap();
+            assert_ne!(revision(), r1);
         });
     }
 }

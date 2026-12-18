@@ -224,6 +224,7 @@ fn clip(s: &str, max: usize) -> String {
 
 /// Why a sleeping brain should wake, if anything new arrived since it went
 /// idle. `seen_*` are the counters saved when it went idle.
+#[allow(clippy::too_many_arguments)]
 pub fn wake_reason(
     tasks_pending: usize,
     mail_unread: usize,
@@ -231,6 +232,8 @@ pub fn wake_reason(
     seen_tasks: usize,
     seen_mail: usize,
     seen_bus: u64,
+    tasks_rev: u64,
+    seen_rev: u64,
 ) -> Option<&'static str> {
     if tasks_pending > seen_tasks {
         Some("new task")
@@ -238,6 +241,8 @@ pub fn wake_reason(
         Some("new mail")
     } else if bus_seq > seen_bus {
         Some("new bus message")
+    } else if tasks_rev != seen_rev && tasks_rev > 0 {
+        Some("task update")
     } else {
         None
     }
@@ -460,14 +465,20 @@ impl AppView {
         let tasks = crate::autopilot::list(None, None);
         let tasks_pending = tasks.iter().filter(|t| t.status == "pending").count();
         let tasks_claimed = tasks.iter().filter(|t| t.status == "claimed").count();
-        let next_task = crate::autopilot::next_pending().map(|t| t.title);
+        let next_pending = crate::autopilot::next_pending();
+        let next_project = next_pending
+            .as_ref()
+            .map(|t| t.project.clone())
+            .filter(|p| !p.trim().is_empty());
+        let next_task = next_pending.map(|t| t.title);
         let mail_unread = crate::mail::unread_counts()
             .get(account)
             .copied()
             .unwrap_or(0);
         let queue_waiting: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
         let idle_accounts = self.idle_account_labels();
-        let memory_recent: Vec<String> = crate::memory::notes(None, None, 2)
+        // Ranked memory: the next task's project decisions and handoffs first.
+        let memory_recent: Vec<String> = crate::memory::context_for(next_project.as_deref(), 2)
             .iter()
             .map(|n| format!("{}: {}", n.kind, n.text))
             .collect();
@@ -529,6 +540,8 @@ impl AppView {
             "auto_dispatch": self.settings.auto_dispatch,
             "night_schedule_start": self.settings.night_schedule_start,
             "night_schedule_end": self.settings.night_schedule_end,
+            "failover_count": self.brain_failover_count,
+            "night_end_reason": self.night_end_reason,
         })
     }
 
@@ -696,6 +709,7 @@ impl AppView {
         self.brain_pending.clear();
         self.brain_ticks = 0;
         self.brain_auto_started = false;
+        self.brain_failover_count = 0;
         self.brain_next_tick_ms = 0;
         self.brain_last_note = "Brain off".into();
         if was {
@@ -836,6 +850,7 @@ impl AppView {
             self.brain_away = false;
             self.brain_sleeping = false;
             self.brain_auto_started = false;
+            self.brain_failover_count = 0;
             self.brain_next_tick_ms = 0;
             self.brain_pending
                 .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
@@ -849,10 +864,15 @@ impl AppView {
         true
     }
 
-    /// Signed-in accounts with no working chat, as `aN` labels.
+    /// Signed-in accounts with no working chat, as `aN` labels. The enabled
+    /// brain account is not a worker and is skipped.
     fn idle_account_labels(&self) -> Vec<String> {
+        let brain = self.brain_account_index();
         let mut out = Vec::new();
         for a in 0..MAX_PROFILES {
+            if self.settings.brain_enabled && a == brain {
+                continue;
+            }
             if !self.settings.account_on(a)
                 || self.settings.account_locked(a)
                 || !self.profiles.get(a).is_some_and(|p| p.logged_in)
@@ -870,6 +890,48 @@ impl AppView {
             }
         }
         out
+    }
+
+    /// True when the local account named by a task owner label (`a1`..`a4`) has
+    /// a live working chat. Free-form owners count as not busy.
+    pub fn account_busy(&self, owner: &str) -> bool {
+        let Some(slot) = crate::mail::parse_slot(owner) else {
+            return false;
+        };
+        account_tabs(slot).any(|t| {
+            self.live
+                .get(t)
+                .and_then(|l| l.as_ref())
+                .is_some_and(|l| l.session.alive() && l.working)
+        })
+    }
+
+    /// Reclaim tasks whose claim lease expired and whose owner is not working.
+    /// Runs at most every 30 seconds. Returns true when a task changed state.
+    pub fn tick_task_lease(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        if self.task_lease_check_ms != 0 && now - self.task_lease_check_ms < 30_000 {
+            return false;
+        }
+        self.task_lease_check_ms = now;
+        let changed =
+            crate::autopilot::reclaim_stale(now, crate::autopilot::TASK_LEASE_MS, &|who| {
+                self.account_busy(who)
+            });
+        if changed.is_empty() {
+            return false;
+        }
+        let n = changed.len();
+        let last = changed
+            .last()
+            .map(|t| format!("{} ({})", t.id, t.status))
+            .unwrap_or_default();
+        let msg = format!("Reclaimed {} stale task(s): {}", n, last);
+        self.brain_last_note = msg.clone();
+        bd_log!(info, "brain", "{}", msg);
+        self.toast(msg, pal().amber);
+        self.publish_brain_status();
+        cx.notify();
+        true
     }
 
     /// Away/night auto-dispatch: BuffDeck sends the next pending task to an
@@ -897,11 +959,12 @@ impl AppView {
         ) {
             return false;
         }
-        self.auto_dispatch_next_ms = now + AUTO_DISPATCH_GAP_MS;
         let out = self.control.handle_task_dispatch(None);
         if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
             let task = &out["task"];
             if !task.is_null() {
+                // Wait the full gap only after a real dispatch.
+                self.auto_dispatch_next_ms = now + AUTO_DISPATCH_GAP_MS;
                 let id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
                 let acct = out.get("account").and_then(|x| x.as_str()).unwrap_or("?");
                 let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
@@ -925,7 +988,11 @@ impl AppView {
                 cx.notify();
                 return true;
             }
+            self.auto_dispatch_next_ms = now + AUTO_DISPATCH_GAP_MS;
         } else {
+            // Short backoff after a skip (busy tab, send error), so a transient
+            // failure recovers quickly without a tight loop.
+            self.auto_dispatch_next_ms = now + 2_000;
             let err = out
                 .get("error")
                 .and_then(|x| x.as_str())
@@ -958,8 +1025,9 @@ impl AppView {
     }
 
     /// Counters used to wake a sleeping brain when new work arrives:
-    /// (pending tasks, unread mail for the brain account, bus head seq).
-    fn brain_work_snapshot(&self) -> (usize, usize, u64) {
+    /// (pending tasks, unread mail for the brain account, bus head seq, task
+    /// revision).
+    fn brain_work_snapshot(&self) -> (usize, usize, u64, u64) {
         let account = self.brain_account_index();
         let tasks = crate::autopilot::list(Some("pending"), None).len();
         let mail = crate::mail::unread_counts()
@@ -967,7 +1035,8 @@ impl AppView {
             .copied()
             .unwrap_or(0);
         let bus = crate::bus::head_seq();
-        (tasks, mail, bus)
+        let rev = crate::autopilot::revision();
+        (tasks, mail, bus, rev)
     }
 
     /// Pause away ticks (also called by the brain itself).
@@ -975,9 +1044,10 @@ impl AppView {
         if !self.settings.brain_enabled {
             return;
         }
-        let (tasks, mail, bus) = self.brain_work_snapshot();
+        let (tasks, mail, bus, rev) = self.brain_work_snapshot();
         self.brain_seen_tasks = tasks;
         self.brain_seen_mail = mail;
+        self.brain_seen_rev = rev;
         self.brain_seen_bus = bus;
         self.brain_sleeping = true;
         self.brain_pending
@@ -1203,6 +1273,83 @@ impl AppView {
     }
 
     /// Run brain commands sent by `buffdeck-msg brain ...` from the app tick.
+    /// Switch the brain to another signed-in idle account after a quota or
+    /// login failure, keeping away/night mode going. Limited to
+    /// `BRAIN_MAX_FAILOVERS` per away session. Returns true on success.
+    fn brain_failover(&mut self, reason: &str, cx: &mut Context<Self>) -> bool {
+        if self.brain_failover_count >= BRAIN_MAX_FAILOVERS {
+            return false;
+        }
+        let failed = self.brain_account_index();
+        let today = crate::stats::today_tokens_by_slot(&self.chats);
+        let cands: Vec<(usize, bool, bool, u64)> = (0..MAX_PROFILES)
+            .map(|a| {
+                let logged = self.settings.account_on(a)
+                    && !self.settings.account_locked(a)
+                    && self.profiles.get(a).is_some_and(|p| p.logged_in);
+                let busy = account_tabs(a).any(|t| {
+                    self.live
+                        .get(t)
+                        .and_then(|l| l.as_ref())
+                        .is_some_and(|l| l.session.alive() && l.working)
+                });
+                (a, logged, busy, today.get(a).copied().unwrap_or(0))
+            })
+            .collect();
+        let Some(next) = pick_failover_account(failed, &cands) else {
+            return false;
+        };
+        let was_night = self.night_on;
+        let was_away = self.brain_away;
+        if !self.brain_enable_mode(next, true, cx) {
+            return false;
+        }
+        self.brain_failover_count += 1;
+        self.brain_away = was_away || was_night;
+        self.brain_sleeping = false;
+        self.brain_ticks = 0;
+        self.brain_quota_hits = 0;
+        self.brain_next_tick_ms = now_ms() + 500;
+        let msg = format!(
+            "Brain failover: a{} -> a{} ({}). {} is the brain now.",
+            failed + 1,
+            next + 1,
+            reason,
+            self.brain_profile_name(next)
+        );
+        self.brain_last_note = msg.clone();
+        bd_log!(
+            info,
+            "brain",
+            "failover a{} -> a{}: {}",
+            failed + 1,
+            next + 1,
+            reason
+        );
+        let _ = crate::memory::add(
+            "status",
+            "",
+            "buffdeck",
+            &format!(
+                "brain failover a{} -> a{}: {}",
+                failed + 1,
+                next + 1,
+                reason
+            ),
+            now_ms(),
+        );
+        self.toast(msg, pal().amber);
+        let cont = format!(
+            "[BuffDeck brain failover] The previous brain (a{}) stopped: {}. You are the brain now. Read MORNING.md and the task list, then continue the work. Keep this reply short.",
+            failed + 1,
+            reason
+        );
+        self.brain_ask(&cont, None, false, cx);
+        self.publish_brain_status();
+        cx.notify();
+        true
+    }
+
     pub fn handle_brain_commands(&mut self, cx: &mut Context<Self>) {
         for cmd in self.control.take_brain_commands() {
             let action = cmd
@@ -1248,7 +1395,7 @@ impl AppView {
                 "off" | "disable" => {
                     self.brain_disable(cx);
                     if self.night_on {
-                        self.night_set(false, cx);
+                        self.night_stop("brain off", cx);
                     }
                     self.toast("Brain off.", pal().muted);
                 }
@@ -1267,6 +1414,19 @@ impl AppView {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    let both = !start.is_empty() && !end.is_empty();
+                    if both && crate::night::parse_schedule(&start, &end).is_none() {
+                        let msg = format!(
+                            "Night schedule not saved: use two different HH:MM times (got '{}' '{}')",
+                            start, end
+                        );
+                        self.brain_last_note = msg.clone();
+                        bd_log!(info, "night", "{}", msg);
+                        self.toast(msg, pal().amber);
+                        self.publish_brain_status();
+                        cx.notify();
+                        continue;
+                    }
                     self.settings.night_schedule_start = start.clone();
                     self.settings.night_schedule_end = end.clone();
                     self.save_settings();
@@ -1376,22 +1536,28 @@ impl AppView {
             if let Some(reason) = quota {
                 self.brain_quota_hits += 1;
                 if self.brain_quota_hits >= 2 {
-                    self.brain_away = false;
-                    self.brain_sleeping = false;
-                    self.brain_auto_started = false;
-                    self.brain_next_tick_ms = 0;
-                    self.brain_pending
-                        .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
-                    self.brain_last_note = format!("Brain paused: {} (quota guard)", reason);
-                    bd_log!(info, "brain", "paused away/night ticks: {}", reason);
-                    self.toast(
-                        format!("Brain paused: {}. Away mode is off.", reason),
-                        pal().amber,
-                    );
-                    if self.night_on {
-                        self.night_set(false, cx);
+                    // First try another signed-in account; stop only when none
+                    // is left (or the failover budget is used).
+                    if self.brain_failover(reason, cx) {
+                        changed = true;
+                    } else {
+                        self.brain_away = false;
+                        self.brain_sleeping = false;
+                        self.brain_auto_started = false;
+                        self.brain_next_tick_ms = 0;
+                        self.brain_pending
+                            .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+                        self.brain_last_note = format!("Brain paused: {} (quota guard)", reason);
+                        bd_log!(info, "brain", "paused away/night ticks: {}", reason);
+                        self.toast(
+                            format!("Brain paused: {}. Away mode is off.", reason),
+                            pal().amber,
+                        );
+                        if self.night_on {
+                            self.night_stop("quota guard", cx);
+                        }
+                        changed = true;
                     }
-                    changed = true;
                 }
             } else {
                 self.brain_quota_hits = 0;
@@ -1401,7 +1567,7 @@ impl AppView {
         // Auto-wake: a sleeping brain wakes when new work arrives (a pending
         // task, unread mail for its account, or a new bus message).
         if self.brain_away && self.brain_sleeping {
-            let (tasks, mail, bus) = self.brain_work_snapshot();
+            let (tasks, mail, bus, rev) = self.brain_work_snapshot();
             if let Some(reason) = wake_reason(
                 tasks,
                 mail,
@@ -1409,6 +1575,8 @@ impl AppView {
                 self.brain_seen_tasks,
                 self.brain_seen_mail,
                 self.brain_seen_bus,
+                rev,
+                self.brain_seen_rev,
             ) {
                 self.brain_sleeping = false;
                 self.brain_next_tick_ms = now + 500;
@@ -1455,7 +1623,7 @@ impl AppView {
                 self.brain_last_note = "Brain chat ended; away mode off".into();
                 bd_log!(info, "brain", "away mode off: brain chat ended");
                 if self.night_on {
-                    self.night_set(false, cx);
+                    self.night_stop("brain chat ended", cx);
                 }
                 changed = true;
             }
@@ -1517,6 +1685,10 @@ impl AppView {
                     at_ms: now,
                 });
                 self.brain_next_tick_ms = now + interval;
+                // A working brain means the night-restart budget can reset.
+                if self.night_on {
+                    self.night_restarts = 0;
+                }
                 changed = true;
             }
         }
@@ -1649,10 +1821,30 @@ impl AppView {
     }
 }
 
+/// Most failovers per away session before the brain stops on quota errors.
+pub const BRAIN_MAX_FAILOVERS: u32 = 3;
+
+/// Pick the next brain account after `failed_slot`: signed in, not busy,
+/// lowest token use today; ties go to the lowest slot.
+pub fn pick_failover_account(
+    failed_slot: usize,
+    candidates: &[(usize, bool, bool, u64)],
+) -> Option<usize> {
+    candidates
+        .iter()
+        .filter(|(slot, logged_in, busy, _)| *slot != failed_slot && *logged_in && !*busy)
+        .min_by_key(|(slot, _, _, tokens)| (*tokens, *slot))
+        .map(|(slot, _, _, _)| *slot)
+}
+
 /// Return a short reason when the brain screen shows a quota or rate-limit
-/// error, so away and night ticks can stop instead of retrying in a loop.
+/// error, so away and night ticks can stop instead of retrying in a loop. Only
+/// the last 12 non-empty screen lines count, so prompt text (which sits above
+/// the reply) cannot trigger it.
 pub fn quota_error_in(text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
+    let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = tail.len().saturating_sub(12);
+    let lower = tail[start..].join("\n").to_ascii_lowercase();
     for (needle, reason) in [
         ("usage limit", "usage limit reached"),
         ("rate limit", "rate limit reached"),
@@ -1767,14 +1959,55 @@ mod tests {
 
     #[test]
     fn wake_reason_fires_only_on_new_work() {
-        assert_eq!(wake_reason(0, 0, 10, 0, 0, 10), None);
-        assert_eq!(wake_reason(1, 0, 10, 0, 0, 10), Some("new task"));
-        assert_eq!(wake_reason(0, 2, 10, 0, 1, 10), Some("new mail"));
-        assert_eq!(wake_reason(0, 0, 11, 0, 0, 10), Some("new bus message"));
+        assert_eq!(wake_reason(0, 0, 10, 0, 0, 10, 7, 7), None);
+        assert_eq!(wake_reason(1, 0, 10, 0, 0, 10, 7, 7), Some("new task"));
+        assert_eq!(wake_reason(0, 2, 10, 0, 1, 10, 7, 7), Some("new mail"));
+        assert_eq!(
+            wake_reason(0, 0, 11, 0, 0, 10, 7, 7),
+            Some("new bus message")
+        );
         // A task wins over mail and bus when several arrive together.
-        assert_eq!(wake_reason(2, 2, 12, 1, 1, 10), Some("new task"));
+        assert_eq!(wake_reason(2, 2, 12, 1, 1, 10, 7, 7), Some("new task"));
         // Counters that went down (task done, mail read) do not wake.
-        assert_eq!(wake_reason(0, 0, 5, 3, 4, 10), None);
+        assert_eq!(wake_reason(0, 0, 5, 3, 4, 10, 7, 7), None);
+        // A task close (same pending count, new revision) wakes the brain.
+        assert_eq!(wake_reason(0, 0, 10, 0, 0, 10, 8, 7), Some("task update"));
+    }
+
+    #[test]
+    fn failover_picks_lowest_usage_idle_account() {
+        use super::pick_failover_account;
+        let cands = [
+            (0, true, false, 100), // the failed brain itself
+            (1, true, false, 900),
+            (2, true, false, 200),
+            (3, false, false, 0), // not signed in
+        ];
+        assert_eq!(pick_failover_account(0, &cands), Some(2));
+        // A busy account is skipped.
+        let busy = [
+            (0, true, false, 0),
+            (1, true, true, 10),
+            (2, true, false, 50),
+        ];
+        assert_eq!(pick_failover_account(0, &busy), Some(2));
+        // No other account: None.
+        assert_eq!(pick_failover_account(0, &[(0, true, false, 0)]), None);
+        assert_eq!(pick_failover_account(0, &[(1, false, false, 0)]), None);
+    }
+
+    #[test]
+    fn quota_guard_reads_only_the_reply_tail() {
+        // Prompt text far above the reply cannot trigger the guard.
+        let prompt = "Task: fix the usage limit message";
+        let screen = format!(
+            "{}\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nDone: changed the text",
+            prompt
+        );
+        assert_eq!(super::quota_error_in(&screen), None);
+        // An error in the reply area still counts.
+        let screen2 = format!("{}\nerror: usage limit reached for today", screen);
+        assert_eq!(super::quota_error_in(&screen2), Some("usage limit reached"));
     }
 
     #[test]

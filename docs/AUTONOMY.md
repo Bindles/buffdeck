@@ -53,20 +53,25 @@ pending task, unread mail for its account, or a new bus message. When night
 mode ends without a fresh `MORNING.md`, BuffDeck writes a simple report from
 the task list and recent memory so there is always a summary to read.
 
-The brain dialog shows the same work state with **WAKE BRAIN**, **RUN NEXT
-TASK** and **AUTO-DISPATCH** buttons; `buffdeck-msg brain status` prints the
-work line too.
+The brain dialog shows the same work state with **WAKE BRAIN**, **PAUSE**,
+**RUN NEXT TASK** and **AUTO-DISPATCH** buttons; `buffdeck-msg brain status`
+prints the work line too.
 
 Auto-dispatch: while away mode or night mode is on, BuffDeck sends the next
-pending task to the best idle signed-in account on its own, at most once every
-15 seconds. It skips tasks that used all 3 tries (`MAX_TASK_TRIES`). The
-prompt names the task, up to 3 recent memory notes for its project, and the
-`task done` / `task fail` commands. Turn it off with `buffdeck-msg brain
-auto-dispatch off` or the **AUTO-DISPATCH** button in the brain dialog.
+pending task to the best idle signed-in worker account on its own, at most
+once every 15 seconds. The enabled brain account is never treated as a
+worker. It skips tasks that used all 3 tries (`MAX_TASK_TRIES`). The prompt
+names the task, up to 3 ranked memory notes for its project (decisions and
+handoffs first), and the `task done` / `task fail` commands. A skipped or
+failed dispatch backs off for 2 seconds instead of waiting the full gap. Turn
+it off with `buffdeck-msg brain auto-dispatch off` or the **AUTO-DISPATCH**
+button in the brain dialog.
 
-Closing a task (`task done` or `task fail`) writes a `status` note to shared
-memory on its own, so the brain and other accounts see the outcome without a
-separate `memory add`.
+Closing or reclaiming a task (`task done`, `task fail`, lease reclaim) writes
+a `status` note to shared memory on its own, so the brain and other accounts
+see the outcome without a separate `memory add`. The task list also has a
+revision counter: when it changes (for example a task closes), a sleeping
+brain wakes with the reason `task update`.
 
 ## 3. Tasks: one line from the human, closed by Buffy
 
@@ -97,8 +102,21 @@ buffdeck-msg task rm <id>
   back to `pending`. Tasks with 3 tries (`MAX_TASK_TRIES`) are skipped and
   stay pending for a human.
 - `task done` / `task fail` close a claimed or pending task with a short one
-  line result. `task reopen` puts it back to `pending` and clears account and
-  result.
+  line result. The helper sends the caller's slot (`BUFFDECK_SLOT`); only the
+  task's owner, the enabled brain account, or a slot-less caller may close it.
+  `task reopen` puts it back to `pending` and clears account and result.
+- `task claim <id> <aN>` checks that `aN` is signed in, idle and not the
+  enabled brain account.
+- Lease: a claimed task has a 60-minute lease (`TASK_LEASE_MS`). BuffDeck
+  checks every 30 seconds; when the lease ran out and the owner has no
+  working chat, the task goes back to `pending` (with its tries kept). If it
+  already used 3 tries it becomes `failed` with `lease expired`. Each reclaim
+  writes a `status` memory note.
+- If `task dispatch` cannot send the prompt, the task returns to `pending`
+  without using a try (`reopen_after_failed_send`).
+- Task and memory events are mirrored as short lines on the shared bus topics
+  `tasks` and `memory` (sender `<pc>/buffdeck`), so other accounts and paired
+  PCs see them. The mirror is best effort.
 - Limits: 500 tasks kept (oldest finished tasks drop first), title up to 200
   characters, detail and result up to 2000 characters, one line each.
 
@@ -112,10 +130,21 @@ invalid becomes `note`).
 buffdeck-msg memory add <kind> <text> [--project <name>]
 buffdeck-msg memory read [--project P] [--kind K] [--limit N]
 buffdeck-msg memory search <words> [--project P]
+buffdeck-msg memory rm <id>
+buffdeck-msg memory prune [--kind K] [--keep N]
 ```
 
-- `read` shows notes newest last; `--limit N` keeps the newest N. `search` is
-  a case-insensitive substring match on text, project, kind, or sender.
+- `read` shows notes newest last; `--limit N` keeps the newest N. `search`
+  needs every word to match (case-insensitive) in text, project, kind or
+  sender, and ranks decisions and handoffs first, then text hits, then
+  newest.
+- `memory rm <id>` deletes one note. `memory prune [--kind K] [--keep N]`
+  keeps the newest N notes (default 50, at least 1) of one kind, or of all
+  notes when `--kind` is empty, and deletes the rest.
+- The brain prompt and task prompts get ranked memory for the next task's
+  project: project decisions and handoffs first, then other project notes,
+  then global decisions and handoffs. In VISUAL OVERVIEW each remembered note
+  has a **FORGET** button.
 - Limits: one line, 2000 characters, 1000 notes kept (oldest dropped).
 - Memory is local to this PC. It is a file write: no chat start, no prompt,
   no LLM call, no tokens.
@@ -133,9 +162,21 @@ The human does not need to track which of the four accounts is free. Buffy
 asks BuffDeck to choose:
 
 - Candidates are `(slot, logged_in, busy, tokens_today)` for each CLI slot.
-- `pick_account` chooses a **signed-in, not-busy** slot with the **lowest
-  tokens used today**. Ties go to the lowest slot. `None` when every account
-  is offline or busy.
+  `tokens_today` is the real prompt-token use today from Stats
+  (`stats::today_tokens_by_slot`), filled into each route account on refresh.
+- `pick_account` chooses a **signed-in, not-busy** worker slot with the
+  **lowest tokens used today**. Ties go to the lowest slot. `None` when every
+  worker account is offline or busy. The enabled brain account is skipped.
+- `task next` and `task dispatch` return a `why` field (for example
+  `lowest usage today (1200 tokens)`).
+- Brain failover: when the quota guard sees a quota or rate-limit error on the
+  brain twice in a row, BuffDeck first switches the brain to another signed-in
+  idle account with the lowest usage today (`pick_failover_account`), keeps
+  away/night mode on, asks the new brain to continue, and records a `status`
+  memory note. Up to 3 failovers per away session (`BRAIN_MAX_FAILOVERS`);
+  when no account is left, the quota guard stops away/night ticks as before.
+  The quota guard reads only the last 12 non-empty screen lines, so prompt
+  text cannot trigger it.
 - Account states: signed in and idle (usable), signed in and busy (skip),
   logged out or held (skip; see [ACCOUNT-GUARDRAILS.md](ACCOUNT-GUARDRAILS.md)).
 - To give work to an account: `buffdeck-msg ask aN "<task>"` or

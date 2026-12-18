@@ -1341,6 +1341,12 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.brain_wake_now(cx))),
             );
         }
+        if self.brain_away && !self.brain_sleeping {
+            work_btns = work_btns.child(
+                button_base("brain-pause", "PAUSE", p.muted, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.brain_idle(cx))),
+            );
+        }
         work_btns = work_btns.child(
             button_base("brain-dispatch", "RUN NEXT TASK", accent, false)
                 .on_click(cx.listener(|this, _, _, cx| this.brain_dispatch_next(cx))),

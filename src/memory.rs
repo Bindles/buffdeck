@@ -39,11 +39,16 @@ pub fn memory_path() -> PathBuf {
     crate::config::buffdeck_home().join("memory.json")
 }
 
+/// Parsed memory cache, keyed by the file text so a change on disk is seen at
+/// once and repeated reads in the tick and screens do not re-parse the file.
+static MEMORY_CACHE: crate::util::TextCache<MemoryFile> = crate::util::TextCache::new();
+
 fn load_file() -> MemoryFile {
-    let Ok(text) = fs::read_to_string(memory_path()) else {
-        return MemoryFile::default();
-    };
-    serde_json::from_str::<MemoryFile>(&text).unwrap_or_default()
+    let path = memory_path();
+    MEMORY_CACHE.get(&path, |text| {
+        text.and_then(|t| serde_json::from_str::<MemoryFile>(t).ok())
+            .unwrap_or_default()
+    })
 }
 
 fn save_file(f: &MemoryFile) -> Result<(), String> {
@@ -146,29 +151,141 @@ pub fn notes(project: Option<&str>, kind: Option<&str>, limit: usize) -> Vec<Mem
     out
 }
 
-/// Search notes by a case-insensitive substring in text, project, kind or
-/// from. An empty query behaves like [`notes`] (project filter still applies).
+/// Search notes: every whitespace-separated word must match (case-insensitive)
+/// in text, project, kind or from. Results are ranked by kind (decisions and
+/// handoffs first), then by how many words hit the text, then newest. An empty
+/// query behaves like [`notes`] (project filter still applies).
 pub fn search(query: &str, project: Option<&str>, limit: usize) -> Vec<MemoryNote> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    if words.is_empty() {
         return notes(project, None, limit);
     }
     let _guard = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<MemoryNote> = load_file()
+    let mut scored: Vec<(i64, MemoryNote)> = load_file()
         .notes
         .into_iter()
         .filter(|n| matches_project(n, project))
-        .filter(|n| {
-            n.text.to_ascii_lowercase().contains(&q)
-                || n.project.to_ascii_lowercase().contains(&q)
-                || n.kind.to_ascii_lowercase().contains(&q)
-                || n.from.to_ascii_lowercase().contains(&q)
+        .filter_map(|n| {
+            let hay = format!(
+                "{} {} {} {}",
+                n.text.to_ascii_lowercase(),
+                n.project.to_ascii_lowercase(),
+                n.kind.to_ascii_lowercase(),
+                n.from.to_ascii_lowercase()
+            );
+            if !words.iter().all(|w| hay.contains(w)) {
+                return None;
+            }
+            let kind_rank = match n.kind.as_str() {
+                "decision" => 3,
+                "handoff" => 2,
+                "status" => 1,
+                _ => 0,
+            };
+            let text = n.text.to_ascii_lowercase();
+            let hits = words.iter().filter(|w| text.contains(w.as_str())).count() as i64;
+            Some((kind_rank * 100 + hits * 10 + n.at / 86_400_000, n))
         })
         .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.at.cmp(&a.1.at)));
+    let mut out: Vec<MemoryNote> = scored.into_iter().map(|(_, n)| n).collect();
     if limit > 0 && out.len() > limit {
-        out = out.split_off(out.len() - limit);
+        out.truncate(limit);
     }
     out
+}
+
+/// Ranked notes for a project's prompt context: decisions and handoffs for the
+/// project first (newest first), then other project notes, then global
+/// decisions/handoffs and recent global notes.
+pub fn context_for(project: Option<&str>, limit: usize) -> Vec<MemoryNote> {
+    let _guard = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let proj = project.map(|p| p.trim()).filter(|p| !p.is_empty());
+    let mut notes_list = load_file().notes;
+    // Newest first for every tier.
+    notes_list.sort_by_key(|n| std::cmp::Reverse(n.at));
+    let mut out: Vec<MemoryNote> = Vec::new();
+    let take = |pred: &dyn Fn(&MemoryNote) -> bool, out: &mut Vec<MemoryNote>| {
+        for n in &notes_list {
+            if out.len() >= limit {
+                break;
+            }
+            if !out.iter().any(|o| o.id == n.id) && pred(n) {
+                out.push(n.clone());
+            }
+        }
+    };
+    if let Some(p) = proj {
+        take(
+            &|n| {
+                n.project.eq_ignore_ascii_case(p)
+                    && matches!(n.kind.as_str(), "decision" | "handoff")
+            },
+            &mut out,
+        );
+        take(&|n| n.project.eq_ignore_ascii_case(p), &mut out);
+    }
+    take(
+        &|n| n.project.trim().is_empty() && matches!(n.kind.as_str(), "decision" | "handoff"),
+        &mut out,
+    );
+    take(&|_| true, &mut out);
+    out.truncate(limit);
+    out
+}
+
+/// Delete one note by id.
+pub fn remove(id: &str) -> Result<MemoryNote, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("missing note id".into());
+    }
+    let _guard = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(pos) = f.notes.iter().position(|n| n.id == id) else {
+        return Err("note not found".into());
+    };
+    let note = f.notes.remove(pos);
+    save_file(&f)?;
+    Ok(note)
+}
+
+/// Drop old notes: for one kind (or all notes when `kind` is empty), keep the
+/// newest `keep` notes (at least 1) and delete the rest. Returns how many were
+/// removed.
+pub fn prune(kind: Option<&str>, keep: usize) -> usize {
+    let keep = keep.max(1);
+    let _guard = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let mut matching: Vec<(usize, i64)> = f
+        .notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| matches_kind(n, kind))
+        .map(|(i, n)| (i, n.at))
+        .collect();
+    if matching.len() <= keep {
+        return 0;
+    }
+    // Newest first; keep the first `keep`, drop the rest.
+    matching.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let drop_idx: Vec<usize> = matching.into_iter().skip(keep).map(|(i, _)| i).collect();
+    let before = f.notes.len();
+    let drop_set: std::collections::HashSet<usize> = drop_idx.into_iter().collect();
+    let mut i = 0usize;
+    f.notes.retain(|_| {
+        let keep_it = !drop_set.contains(&i);
+        i += 1;
+        keep_it
+    });
+    let removed = before - f.notes.len();
+    if removed > 0 {
+        let _ = save_file(&f);
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -299,6 +416,51 @@ mod tests {
             }
             let list = notes(Some("concurrent"), None, 0);
             assert_eq!(list.len(), 40);
+        });
+    }
+
+    #[test]
+    fn remove_prune_and_ranked_context() {
+        with_home("hygiene", || {
+            let now = 1_700_000_000_000i64;
+            let d = add(
+                "decision",
+                "proj-a",
+                "pc/a1",
+                "use sqlite for the queue",
+                now,
+            )
+            .unwrap();
+            let s1 = add("status", "proj-a", "pc/a1", "build green", now + 1).unwrap();
+            let s2 = add("status", "proj-a", "pc/a1", "build red", now + 2).unwrap();
+            let g = add("decision", "", "pc/a2", "ship on friday", now + 3).unwrap();
+            // Multi-word search needs every word, in any order.
+            assert_eq!(search("queue sqlite", None, 0).len(), 1);
+            assert!(search("queue banana", None, 0).is_empty());
+            // Ranked context: project decision first, then project status, then global decision.
+            let ctx = context_for(Some("PROJ-A"), 3);
+            assert_eq!(ctx.len(), 3);
+            assert_eq!(ctx[0].id, d.id);
+            assert_eq!(ctx[1].id, s2.id);
+            assert_eq!(ctx[2].id, s1.id);
+            let ctx_global = context_for(None, 2);
+            assert_eq!(ctx_global[0].id, g.id);
+            // Remove one note.
+            let removed = remove(&s1.id).unwrap();
+            assert_eq!(removed.id, s1.id);
+            assert!(remove(&s1.id).is_err());
+            assert_eq!(notes(None, None, 0).len(), 3);
+            // Prune status notes to the newest 1.
+            let n = prune(Some("status"), 1);
+            assert_eq!(n, 0); // only s2 left after remove
+            let s3 = add("status", "proj-a", "pc/a1", "build blue", now + 4).unwrap();
+            assert_eq!(prune(Some("status"), 1), 1);
+            let left = notes(Some("proj-a"), Some("status"), 0);
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].id, s3.id);
+            // Prune all to the newest 2.
+            assert_eq!(prune(None, 2), 1);
+            assert_eq!(notes(None, None, 0).len(), 2);
         });
     }
 }

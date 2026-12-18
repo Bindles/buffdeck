@@ -183,6 +183,9 @@ fn print_help() {
     );
     println!("  buffdeck-msg memory search <words> [--project P]   search shared memory");
     println!(
+        "  buffdeck-msg memory rm <id> | prune [--kind K] [--keep N]   delete one note or drop old notes"
+    );
+    println!(
         "  buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low]   add an autopilot task"
     );
     println!("  buffdeck-msg task list [--status S] [--project P]   list autopilot tasks");
@@ -1846,6 +1849,20 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
                 format!("{} → {}", sched_start, sched_end)
             }
         ));
+        let ended = v
+            .get("night_end_reason")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if !night && !ended.trim().is_empty() {
+            lines.push(format!("  last ended: {}", ended.trim()));
+        }
+        let fails = v
+            .get("failover_count")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        if fails > 0 {
+            lines.push(format!("  failovers: {}", fails));
+        }
     }
     lines
 }
@@ -2490,10 +2507,81 @@ fn memory_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 }
             }
         }
+        "rm" | "remove" | "delete" | "forget" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg memory rm <id>");
+                return 1;
+            };
+            match ctl_request(
+                env,
+                "POST",
+                "/ctl/memory-rm",
+                Some(&json!({"id": id}).to_string()),
+                4000,
+            ) {
+                Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                    Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                        println!("memory removed {}", id);
+                        0
+                    }
+                    Ok(v) => {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("memory rm failed")
+                        );
+                        1
+                    }
+                    Err(_) => {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "prune" | "clean" => {
+            let (kind, words) = take_flag(&rest[1..], "--kind");
+            let (keep, _) = take_flag(&words, "--keep");
+            let keep: u64 = keep.and_then(|s| s.parse().ok()).unwrap_or(50).max(1);
+            let body = json!({"kind": kind, "keep": keep}).to_string();
+            match ctl_request(env, "POST", "/ctl/memory-prune", Some(&body), 4000) {
+                Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                    Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                        println!(
+                            "memory pruned: {} note(s) removed",
+                            v["removed"].as_u64().unwrap_or(0)
+                        );
+                        0
+                    }
+                    Ok(v) => {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("memory prune failed")
+                        );
+                        1
+                    }
+                    Err(_) => {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
         other => {
             eprintln!("buffdeck-msg: unknown memory command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg memory add <kind> <text> [--project P] | read [--project P] [--kind K] [--limit N] | search <words> [--project P]"
+                "usage: buffdeck-msg memory add <kind> <text> [--project P] | read [--project P] [--kind K] [--limit N] | search <words> [--project P] | rm <id> | prune [--kind K] [--keep N]"
             );
             1
         }
@@ -2680,7 +2768,7 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             } else {
                 "/ctl/task-fail"
             };
-            let body = json!({"id": id, "result": result});
+            let body = json!({"id": id, "result": result, "from_slot": from_slot});
             match call(path, &body) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                     println!("task {} {}", id, sub);

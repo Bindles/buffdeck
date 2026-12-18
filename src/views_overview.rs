@@ -503,7 +503,16 @@ impl AppView {
                                 .text_color(hx(p.muted))
                                 .flex_none()
                                 .child(fmt_ago(n.at)),
-                        ),
+                        )
+                        .child({
+                            let id = n.id.clone();
+                            button_base(format!("memory-forget-{}", n.id), "FORGET", p.rose, false)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.memory_forget_ui(&id, cx)
+                                    }),
+                                )
+                        }),
                 );
             }
         }

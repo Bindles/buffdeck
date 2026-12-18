@@ -431,6 +431,14 @@ pub struct AppView {
     pub brain_seen_tasks: usize,
     pub brain_seen_mail: usize,
     pub brain_seen_bus: u64,
+    /// Task-list revision the brain saw when it went idle; new work wakes it.
+    pub brain_seen_rev: u64,
+    /// Brain account switches after a quota/login failure this away session.
+    pub brain_failover_count: u32,
+    /// Why the last night mode ended (shown in NIGHT and `night status`).
+    pub night_end_reason: String,
+    /// Next time to scan for stale claimed tasks.
+    pub task_lease_check_ms: i64,
     pub brain_next_tick_ms: i64,
     pub brain_last_prompt_ms: i64,
     /// The brain chat was started for this away session (no restart loops).
@@ -873,6 +881,10 @@ impl AppView {
             brain_seen_tasks: 0,
             brain_seen_mail: 0,
             brain_seen_bus: 0,
+            brain_seen_rev: 0,
+            brain_failover_count: 0,
+            night_end_reason: String::new(),
+            task_lease_check_ms: 0,
             brain_next_tick_ms: 0,
             brain_last_prompt_ms: 0,
             brain_auto_started: false,
@@ -1516,7 +1528,7 @@ impl AppView {
             self.brain_disable(cx);
         }
         if was_brain && self.night_on {
-            self.night_set(false, cx);
+            self.night_stop("brain account held", cx);
         }
         self.save_settings();
         self.refresh_profiles(cx);
@@ -2289,6 +2301,18 @@ impl AppView {
         match crate::autopilot::reopen(id, now_ms()) {
             Ok(_) => self.toast("Task reopened.", pal().cyan),
             Err(e) => self.toast(format!("Could not reopen task: {}", e), pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Delete one memory note from the VISUAL OVERVIEW memory list.
+    pub fn memory_forget_ui(&mut self, id: &str, cx: &mut Context<Self>) {
+        match crate::memory::remove(id) {
+            Ok(_) => {
+                self.toast("Forgotten.", pal().cyan);
+                self.publish_brain_status();
+            }
+            Err(e) => self.toast(format!("Could not forget note: {}", e), pal().rose),
         }
         cx.notify();
     }
@@ -3958,6 +3982,7 @@ impl AppView {
         } else {
             self.settings.machine_name.clone()
         };
+        let today = crate::stats::today_tokens_by_slot(&self.chats);
         let accounts: Vec<RouteAccount> = self
             .profiles
             .iter()
@@ -3971,6 +3996,7 @@ impl AppView {
                     live: live.is_some(),
                     cwd: live.map(|l| l.session.cwd.clone()).unwrap_or_default(),
                     working: live.map(|l| l.working).unwrap_or(false),
+                    tokens_today: today.get(p.slot).copied().unwrap_or(0),
                 }
             })
             .collect();
@@ -4004,6 +4030,7 @@ impl AppView {
                             live: a.live,
                             cwd: a.cwd.clone().unwrap_or_default(),
                             working: a.status == "working",
+                            tokens_today: 0,
                         })
                         .collect()
                 })
@@ -6746,6 +6773,11 @@ impl AppView {
         if self.tick_auto_dispatch(now, cx) {
             dirty = true;
         }
+        // Task leases: put a claimed task back in the queue when its worker
+        // stopped working and the lease ran out.
+        if self.tick_task_lease(now, cx) {
+            dirty = true;
+        }
 
         // Keep the helper-facing queue snapshot fresh (active tab, working,
         // alive, and the in-flight flag change without a queue mutation).
@@ -8385,6 +8417,7 @@ mod tests {
             live,
             cwd: String::new(),
             working,
+            tokens_today: 0,
         }
     }
 

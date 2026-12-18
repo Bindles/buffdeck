@@ -5,6 +5,41 @@ All notable changes to BuffDeck are listed in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 release tags use semantic versioning (`vX.Y.Z`).
 
+## [Unreleased]
+
+### Added
+
+- Usage-aware task routing: `RouteAccount.tokens_today` is filled from today's
+  real token use, so `task next` and `task dispatch` pick the worker with the
+  lowest use instead of always the lowest slot. The enabled brain account is
+  never a worker; both return a `why` field.
+- Task leases: claimed tasks expire after 60 minutes (`TASK_LEASE_MS`) when
+  the owner has no working chat and go back to `pending` (or `failed` after 3
+  tries) with a `status` memory note. A failed send no longer uses a try, and
+  auto-dispatch backs off 2 seconds after a skip.
+- Task ownership: `task done` / `task fail` are checked against the caller's
+  slot (owner, brain, or slot-less caller only); `task claim` checks that the
+  slot is signed in, idle and not the brain.
+- Brain failover: on a repeated quota or rate-limit error, the brain switches
+  to another signed-in idle account (up to 3 per away session), keeps
+  away/night mode on, asks the new brain to continue, and records a memory
+  note. The quota guard reads only the last 12 screen lines.
+- Memory hygiene: `memory rm <id>`, `memory prune [--kind K] [--keep N]`, a
+  **FORGET** button per note in VISUAL OVERVIEW, multi-word ranked `memory
+  search`, and ranked memory context for the brain and task prompts.
+- Task and memory events are mirrored on the shared bus topics `tasks` and
+  `memory`. The task revision wakes a sleeping brain with `task update`.
+- Night mode: `night_end_reason` shown in `night status` and the fallback
+  report; invalid `night schedule` pairs are refused; night mode rolls back
+  if its first instruction cannot be queued; the recheck queues a tick; the
+  restart budget resets after a working tick; report freshness checks mtime.
+
+### Fixed
+
+- Task routing ignored token use because every candidate was passed 0.
+- A claimed task could stay stuck forever after a worker crash.
+- A task could be closed by an account that did not own it.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

@@ -41,6 +41,8 @@ pub struct RouteAccount {
     pub live: bool,
     pub cwd: String,
     pub working: bool,
+    /// Prompt tokens used today in this account's chats (0 when unknown).
+    pub tokens_today: u64,
 }
 
 /// One peer PC known to BuffDeck.
@@ -2801,6 +2803,55 @@ impl Control {
         json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
     }
 
+    /// Mirror a short task/memory state event on the shared bus, so other
+    /// accounts and paired PCs can see it without polling files. Best effort:
+    /// a failed mirror never fails the action, and nothing starts a chat.
+    fn mirror_bus(&self, topic: &str, text: &str) {
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return;
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
+        let from_label = format!("{}/buffdeck", local_name);
+        let at = now_ms();
+        let Ok(ev) = crate::bus::append("", topic, &from_label, text, at) else {
+            return;
+        };
+        let list = peers::load_peers();
+        for p in &routes.peers {
+            if peers::find_peer(&list, &p.name).is_none() {
+                continue;
+            }
+            let body = json!({
+                "id": ev.id,
+                "topic": ev.topic,
+                "from": "buffdeck",
+                "text": ev.text,
+                "at": ev.at,
+            })
+            .to_string();
+            let url = format!("http://{}/bus", p.addr);
+            let _ = signed_post_json(&url, &body, 2500, &p.name, &local_name);
+        }
+    }
+
+    /// One-line text for a task/memory bus mirror.
+    fn mirror_line(parts: &[&str]) -> String {
+        let joined = parts
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        truncate_chars(&collapse_text(&joined), 240)
+    }
+
     /// `POST /ctl/bus-read`: events after `since`, optionally filtered by topic.
     pub fn handle_bus_read(&self, topic: Option<&str>, since: u64, limit: usize) -> Value {
         let evs = crate::bus::read(topic, since, limit);
@@ -3071,9 +3122,54 @@ impl Control {
     ) -> Value {
         let label = self.local_actor_label(from_slot);
         match crate::memory::add(kind, project, &label, text, now_ms()) {
-            Ok(note) => json!({"ok": true, "note": note}),
+            Ok(note) => {
+                self.mirror_bus(
+                    "memory",
+                    &Self::mirror_line(&[
+                        &format!("memory {} {}", note.kind, note.id),
+                        &note.project,
+                        &note.text,
+                    ]),
+                );
+                json!({"ok": true, "note": note})
+            }
             Err(e) => err_json(&e),
         }
+    }
+
+    /// `POST /ctl/memory-rm`: delete one note by id.
+    pub fn handle_memory_remove(&self, id: &str) -> Value {
+        match crate::memory::remove(id) {
+            Ok(note) => {
+                self.mirror_bus(
+                    "memory",
+                    &Self::mirror_line(&[
+                        &format!("memory removed {}", note.id),
+                        &note.project,
+                        &note.text,
+                    ]),
+                );
+                json!({"ok": true, "id": note.id})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/memory-prune`: keep the newest `keep` notes of `kind` (or all
+    /// notes when `kind` is empty) and delete the rest.
+    pub fn handle_memory_prune(&self, kind: Option<&str>, keep: usize) -> Value {
+        let removed = crate::memory::prune(kind, keep);
+        if removed > 0 {
+            self.mirror_bus(
+                "memory",
+                &Self::mirror_line(&[
+                    &format!("memory pruned {} old note(s)", removed),
+                    kind.unwrap_or("all"),
+                    &format!("kept newest {}", keep.max(1)),
+                ]),
+            );
+        }
+        json!({"ok": true, "removed": removed})
     }
 
     /// `POST /ctl/memory-read`: notes newest last, optional project/kind filter.
@@ -3123,9 +3219,73 @@ impl Control {
             priority,
             now_ms(),
         ) {
-            Ok(task) => json!({"ok": true, "task": task}),
+            Ok(task) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} added", task.id),
+                        &task.priority,
+                        &task.title,
+                        &task.project,
+                    ]),
+                );
+                json!({"ok": true, "task": task})
+            }
             Err(e) => err_json(&e),
         }
+    }
+
+    /// Worker candidates for task routing: one row per account slot with
+    /// (slot, logged_in, busy, tokens_today). The enabled brain account is
+    /// skipped so the lead never takes a worker task, and the real token use
+    /// today decides ties (lowest first).
+    fn worker_candidates(&self, accounts: &[RouteAccount]) -> Vec<(usize, bool, bool, u64)> {
+        let bs = self.brain_status();
+        let brain_on = bs.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+        let brain_slot = bs
+            .get("account")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize);
+        let mut cands: Vec<(usize, bool, bool, u64)> = Vec::with_capacity(MAX_PROFILES);
+        for s in 0..MAX_PROFILES {
+            if brain_on && brain_slot == Some(s) {
+                continue;
+            }
+            let row = accounts.iter().find(|a| a.slot == s);
+            let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
+            let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(s);
+            let tokens = row.map(|a| a.tokens_today).unwrap_or(0);
+            cands.push((s, logged_in, busy, tokens));
+        }
+        cands
+    }
+
+    /// Refuse a task close from a different worker account than the owner.
+    /// The brain (when enabled) and callers without a slot may close any task.
+    fn task_owner_error(&self, id: &str, from_slot: Option<usize>) -> Option<String> {
+        let slot = from_slot?;
+        let task = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id)?;
+        let owner = crate::mail::parse_slot(&task.account)?;
+        if owner == slot {
+            return None;
+        }
+        let bs = self.brain_status();
+        let brain_on = bs.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+        let brain_slot = bs
+            .get("account")
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize);
+        if brain_on && brain_slot == Some(slot) {
+            return None;
+        }
+        Some(format!(
+            "task {} belongs to a{} (you are a{})",
+            id,
+            owner + 1,
+            slot + 1
+        ))
     }
 
     /// `POST /ctl/task-list`: tasks oldest first, optional status/project filter.
@@ -3136,7 +3296,8 @@ impl Control {
     }
 
     /// `POST /ctl/task-next`: claim the next pending task for the best idle
-    /// signed-in account (lowest token use today; ties go to the lowest slot).
+    /// signed-in worker account (lowest token use today; ties go to the lowest
+    /// slot). The enabled brain account is not a worker and is skipped.
     pub fn handle_task_next(&self) -> Value {
         let Some(task) = crate::autopilot::next_pending() else {
             return json!({"ok": true, "task": Value::Null});
@@ -3146,27 +3307,41 @@ impl Control {
             .lock()
             .map(|g| g.routes.accounts.clone())
             .unwrap_or_default();
-        let mut cands: Vec<(usize, bool, bool, u64)> = Vec::with_capacity(MAX_PROFILES);
-        for slot in 0..MAX_PROFILES {
-            let row = accounts.iter().find(|a| a.slot == slot);
-            let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
-            let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(slot);
-            cands.push((slot, logged_in, busy, 0));
-        }
+        let cands = self.worker_candidates(&accounts);
         let Some(slot) = crate::autopilot::pick_account(&cands) else {
-            return json!({"ok": false, "error": "no idle signed-in account", "task": task});
+            return json!({"ok": false, "error": "no idle signed-in worker account", "task": task});
         };
+        let tokens = cands
+            .iter()
+            .find(|(s, _, _, _)| *s == slot)
+            .map(|(_, _, _, t)| *t)
+            .unwrap_or(0);
         let tag = crate::mail::slot_tag(slot);
         match crate::autopilot::claim(&task.id, &tag, now_ms()) {
-            Ok(claimed) => json!({"ok": true, "task": claimed, "account": tag}),
+            Ok(claimed) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} claimed", claimed.id),
+                        &tag,
+                        &claimed.title,
+                    ]),
+                );
+                json!({
+                    "ok": true,
+                    "task": claimed,
+                    "account": tag,
+                    "why": format!("lowest usage today ({} tokens)", tokens)
+                })
+            }
             Err(e) => json!({"ok": false, "error": e, "task": task}),
         }
     }
 
     /// `POST /ctl/task-dispatch`: claim the next pending task for the best idle
-    /// signed-in account (or the account named in `to`), then send it the task
-    /// prompt. The account closes the task with `buffdeck-msg task done|fail`.
-    /// If the send fails, the task goes back to pending.
+    /// signed-in worker account (or the account named in `to`), then send it the
+    /// task prompt. The account closes the task with `buffdeck-msg task done|fail`.
+    /// If the send fails, the task goes back to pending without using a try.
     pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
         let Some(task) = crate::autopilot::next_dispatchable() else {
             return json!({"ok": true, "task": Value::Null});
@@ -3176,7 +3351,7 @@ impl Control {
             .lock()
             .map(|g| g.routes.accounts.clone())
             .unwrap_or_default();
-        let slot = if let Some(raw) = to.map(str::trim).filter(|s| !s.is_empty()) {
+        let (slot, why) = if let Some(raw) = to.map(str::trim).filter(|s| !s.is_empty()) {
             let Some(slot) = crate::mail::parse_slot(raw) else {
                 return json!({"ok": false, "error": "bad account (use a1..a4)", "task": task});
             };
@@ -3189,37 +3364,33 @@ impl Control {
             if busy {
                 return json!({"ok": false, "error": format!("a{} is busy", slot + 1), "task": task});
             }
-            slot
+            let tokens = row.map(|a| a.tokens_today).unwrap_or(0);
+            (slot, format!("chosen by you ({} tokens today)", tokens))
         } else {
-            let mut cands: Vec<(usize, bool, bool, u64)> = Vec::with_capacity(MAX_PROFILES);
-            for s in 0..MAX_PROFILES {
-                let row = accounts.iter().find(|a| a.slot == s);
-                let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
-                let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(s);
-                cands.push((s, logged_in, busy, 0));
-            }
+            let cands = self.worker_candidates(&accounts);
             let Some(slot) = crate::autopilot::pick_account(&cands) else {
-                return json!({"ok": false, "error": "no idle signed-in account", "task": task});
+                return json!({"ok": false, "error": "no idle signed-in worker account", "task": task});
             };
-            slot
+            let tokens = cands
+                .iter()
+                .find(|(s, _, _, _)| *s == slot)
+                .map(|(_, _, _, t)| *t)
+                .unwrap_or(0);
+            (slot, format!("lowest usage today ({} tokens)", tokens))
         };
         let tag = crate::mail::slot_tag(slot);
         let claimed = match crate::autopilot::claim(&task.id, &tag, now_ms()) {
             Ok(t) => t,
             Err(e) => return json!({"ok": false, "error": e, "task": task}),
         };
-        let memory: Vec<String> = if claimed.project.trim().is_empty() {
-            Vec::new()
-        } else {
-            crate::memory::notes(Some(&claimed.project), None, 3)
-                .iter()
-                .map(|n| format!("{}: {}", n.kind, n.text))
-                .collect()
-        };
+        let memory: Vec<String> = crate::memory::context_for(Some(&claimed.project), 3)
+            .iter()
+            .map(|n| format!("{}: {}", n.kind, n.text))
+            .collect();
         let prompt = crate::autopilot::task_prompt_with_memory(&claimed, &memory);
         let sent = self.handle_send(&tag, &prompt, None, false, 0);
         if sent.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-            let _ = crate::autopilot::reopen(&claimed.id, now_ms());
+            let _ = crate::autopilot::reopen_after_failed_send(&claimed.id, now_ms());
             let err = sent
                 .get("error")
                 .and_then(|x| x.as_str())
@@ -3227,33 +3398,104 @@ impl Control {
             return json!({"ok": false, "error": format!("could not send task: {}", err), "task": task});
         }
         let msg_id = sent.get("id").and_then(|x| x.as_str()).unwrap_or("");
-        json!({"ok": true, "task": claimed, "account": tag, "message": msg_id})
+        self.mirror_bus(
+            "tasks",
+            &Self::mirror_line(&[
+                &format!("task {} dispatched", claimed.id),
+                &tag,
+                &claimed.title,
+            ]),
+        );
+        json!({"ok": true, "task": claimed, "account": tag, "why": why, "message": msg_id})
     }
 
-    /// `POST /ctl/task-claim`: claim a pending task for a named account.
+    /// `POST /ctl/task-claim`: claim a pending task for a local account slot.
+    /// The slot must be signed in, idle and not the enabled brain account.
     pub fn handle_task_claim(&self, id: &str, account: &str) -> Value {
         let account = account.trim();
         if account.is_empty() {
             return err_json("missing account");
         }
-        match crate::autopilot::claim(id, account, now_ms()) {
-            Ok(task) => json!({"ok": true, "task": task, "account": task.account}),
+        let Some(slot) = crate::mail::parse_slot(account) else {
+            return err_json("bad account (use a1..a4)");
+        };
+        let accounts = self
+            .inner
+            .lock()
+            .map(|g| g.routes.accounts.clone())
+            .unwrap_or_default();
+        let row = accounts.iter().find(|a| a.slot == slot);
+        if !row.map(|a| a.logged_in).unwrap_or(false) {
+            return err_json(&format!("a{} is not logged in", slot + 1));
+        }
+        let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(slot);
+        if busy {
+            return err_json(&format!("a{} is busy", slot + 1));
+        }
+        let bs = self.brain_status();
+        if bs.get("enabled").and_then(|b| b.as_bool()) == Some(true)
+            && bs.get("account").and_then(|n| n.as_u64()) == Some(slot as u64)
+        {
+            return err_json("that account is the brain; pick a worker account");
+        }
+        let tag = crate::mail::slot_tag(slot);
+        match crate::autopilot::claim(id, &tag, now_ms()) {
+            Ok(task) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[&format!("task {} claimed", task.id), &tag, &task.title]),
+                );
+                json!({"ok": true, "task": task, "account": task.account})
+            }
             Err(e) => err_json(&e),
         }
     }
 
     /// `POST /ctl/task-done`: mark a task done with a short result.
+    #[cfg(test)]
     pub fn handle_task_done(&self, id: &str, result: &str) -> Value {
+        self.handle_task_done_from(id, result, None)
+    }
+
+    /// `POST /ctl/task-done` with the caller's slot (only the task's owner, the
+    /// brain, or a slot-less caller may close it).
+    pub fn handle_task_done_from(&self, id: &str, result: &str, from_slot: Option<usize>) -> Value {
+        if let Some(e) = self.task_owner_error(id, from_slot) {
+            return err_json(&e);
+        }
         match crate::autopilot::finish(id, result, true, now_ms()) {
-            Ok(task) => json!({"ok": true, "task": task}),
+            Ok(task) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} done", task.id),
+                        &task.title,
+                        &task.result,
+                    ]),
+                );
+                json!({"ok": true, "task": task})
+            }
             Err(e) => err_json(&e),
         }
     }
 
-    /// `POST /ctl/task-fail`: mark a task failed with a short result.
-    pub fn handle_task_fail(&self, id: &str, result: &str) -> Value {
+    /// `POST /ctl/task-fail` with the caller's slot (owner, brain or slot-less).
+    pub fn handle_task_fail_from(&self, id: &str, result: &str, from_slot: Option<usize>) -> Value {
+        if let Some(e) = self.task_owner_error(id, from_slot) {
+            return err_json(&e);
+        }
         match crate::autopilot::finish(id, result, false, now_ms()) {
-            Ok(task) => json!({"ok": true, "task": task}),
+            Ok(task) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} failed", task.id),
+                        &task.title,
+                        &task.result,
+                    ]),
+                );
+                json!({"ok": true, "task": task})
+            }
             Err(e) => err_json(&e),
         }
     }
@@ -3261,7 +3503,13 @@ impl Control {
     /// `POST /ctl/task-reopen`: put a task back to pending.
     pub fn handle_task_reopen(&self, id: &str) -> Value {
         match crate::autopilot::reopen(id, now_ms()) {
-            Ok(task) => json!({"ok": true, "task": task}),
+            Ok(task) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[&format!("task {} reopened", task.id), &task.title]),
+                );
+                json!({"ok": true, "task": task})
+            }
             Err(e) => err_json(&e),
         }
     }
@@ -3269,7 +3517,13 @@ impl Control {
     /// `POST /ctl/task-rm`: delete a task.
     pub fn handle_task_remove(&self, id: &str) -> Value {
         match crate::autopilot::remove(id) {
-            Ok(()) => json!({"ok": true, "id": id}),
+            Ok(()) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[&format!("task {} removed", id)]),
+                );
+                json!({"ok": true, "id": id})
+            }
             Err(e) => err_json(&e),
         }
     }
@@ -7348,6 +7602,40 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let out = ctl.handle_memory_search(query, project, limit);
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/memory-rm") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_memory_remove(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/memory-prune") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str());
+            let keep = v.get("keep").and_then(|x| x.as_u64()).unwrap_or(50) as usize;
+            let out = ctl.handle_memory_prune(kind, keep);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/task-add") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -7445,7 +7733,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let result = v.get("result").and_then(|x| x.as_str()).unwrap_or("");
-            let out = ctl.handle_task_done(id, result);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize);
+            let out = ctl.handle_task_done_from(id, result, from_slot);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -7465,7 +7757,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let result = v.get("result").and_then(|x| x.as_str()).unwrap_or("");
-            let out = ctl.handle_task_fail(id, result);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize);
+            let out = ctl.handle_task_fail_from(id, result, from_slot);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -7591,6 +7887,7 @@ mod tests {
             live,
             cwd: format!("/home/u/{}", name.to_lowercase()),
             working,
+            tokens_today: 0,
         }
     }
 
@@ -10815,6 +11112,103 @@ mod tests {
         // Empty title is refused with ok=false.
         let r = ctl.handle_task_add("   ", "", "", None);
         assert_eq!(r["ok"], false, "resp is {}", r);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn task_routing_uses_usage_skips_brain_and_checks_owner() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_routing_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        let mut routes = test_routes();
+        routes.accounts[0].tokens_today = 900;
+        routes.accounts[1].tokens_today = 100;
+        routes.accounts[2].logged_in = false;
+        ctl.set_routes(routes);
+        let r = ctl.handle_task_add("route me", "", "proj-r", None);
+        let id = r["task"]["id"].as_str().unwrap().to_string();
+        // Lowest token use today wins over the lowest slot.
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["account"], "a2");
+        assert!(r["why"].as_str().unwrap().contains("100 tokens"));
+        // A worker cannot close another worker's task; the owner can.
+        let r = ctl.handle_task_done_from(&id, "wrong worker", Some(0));
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("belongs to a2"));
+        let r = ctl.handle_task_done_from(&id, "done by owner", Some(1));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        // With the brain on a2, auto routing skips a2 and picks a1.
+        ctl.set_brain_status(json!({"ok": true, "enabled": true, "account": 1}));
+        let mut routes = test_routes();
+        routes.accounts[0].tokens_today = 900;
+        routes.accounts[1].tokens_today = 100;
+        routes.accounts[2].logged_in = false;
+        ctl.set_routes(routes);
+        let r = ctl.handle_task_add("route me again", "", "proj-r", None);
+        let id = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["account"], "a1");
+        // The brain may close any task; turn the brain off to test claim rules.
+        ctl.set_brain_status(json!({"ok": true, "enabled": false}));
+        let r = ctl.handle_task_done(&id, "ok");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_add("claim me", "", "", None);
+        let id2 = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_claim(&id2, "a3");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("not logged in"));
+        let r = ctl.handle_task_claim(&id2, "a9");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        let mut routes = test_routes();
+        routes.accounts[0].working = true;
+        ctl.set_routes(routes);
+        let r = ctl.handle_task_claim(&id2, "a1");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("busy"));
+        let r = ctl.handle_task_claim(&id2, "a2");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        // Task events are mirrored on the bus.
+        let evs = ctl.handle_bus_read(Some("tasks"), 0, 0);
+        let n = evs["events"].as_array().unwrap().len();
+        assert!(n >= 3, "expected task mirrors, got {} events", n);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn memory_rm_prune_and_bus_mirror() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_memhyg_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let a = ctl.handle_memory_add("status", "p", "first status", Some(0));
+        let _b = ctl.handle_memory_add("status", "p", "second status", Some(0));
+        let _c = ctl.handle_memory_add("decision", "p", "keep this decision", Some(0));
+        let aid = a["note"]["id"].as_str().unwrap().to_string();
+        // Prune status notes to the newest one.
+        let r = ctl.handle_memory_prune(Some("status"), 1);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["removed"], 1);
+        let r = ctl.handle_memory_read(Some("p"), Some("status"), 0);
+        assert_eq!(r["notes"].as_array().unwrap().len(), 1);
+        // Remove the remaining status note by id (the old id is gone).
+        let r = ctl.handle_memory_remove(&aid);
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        let left = ctl.handle_memory_read(Some("p"), Some("status"), 0);
+        let sid = left["notes"][0]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_memory_remove(&sid);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_memory_read(Some("p"), None, 0);
+        assert_eq!(r["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(r["notes"][0]["kind"], "decision");
+        // Memory events are mirrored on the bus.
+        let evs = ctl.handle_bus_read(Some("memory"), 0, 0);
+        assert!(!evs["events"].as_array().unwrap().is_empty());
         let _ = fs::remove_dir_all(&home);
     }
 

@@ -159,10 +159,9 @@ pub fn morning_report_path() -> std::path::PathBuf {
     crate::brain::office_dir().join("MORNING.md")
 }
 
-/// Write a simple MORNING.md from the task list and recent memory when the
-/// brain did not write a fresh one for this night (missing, empty, or older
-/// than `started_ms`). Returns true when a report was written.
-pub fn write_morning_fallback(started_ms: i64, ended_ms: i64) -> bool {
+/// True when MORNING.md exists, is not empty, and was written at or after
+/// `started_ms` (so a stale report from an earlier night does not count).
+pub fn report_is_fresh(started_ms: i64) -> bool {
     let path = morning_report_path();
     let fresh = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -170,19 +169,28 @@ pub fn write_morning_fallback(started_ms: i64, ended_ms: i64) -> bool {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64 >= started_ms)
         .unwrap_or(false);
-    if fresh
+    fresh
         && std::fs::read_to_string(&path)
             .map(|t| !t.trim().is_empty())
             .unwrap_or(false)
-    {
+}
+
+/// Write a simple MORNING.md from the task list and recent memory when the
+/// brain did not write a fresh one for this night (missing, empty, or older
+/// than `started_ms`). Returns true when a report was written. `reason` is the
+/// short end reason (for example "10h limit" or "you turned it off").
+pub fn write_morning_fallback(started_ms: i64, ended_ms: i64, reason: &str) -> bool {
+    let path = morning_report_path();
+    if report_is_fresh(started_ms) {
         return false;
     }
     let tasks = crate::autopilot::list(None, None);
     let mut s = String::new();
     s.push_str("# Morning report\n\n");
     s.push_str(&format!(
-        "_BuffDeck wrote this summary at {} because the brain did not write MORNING.md._\n\n",
-        crate::util::fmt_datetime(ended_ms)
+        "_BuffDeck wrote this summary at {} because the brain did not write MORNING.md. Night ended: {}._\n\n",
+        crate::util::fmt_datetime(ended_ms),
+        if reason.trim().is_empty() { "unknown" } else { reason.trim() }
     ));
     let section = |title: &str, status: &str, s: &mut String| {
         let rows: Vec<_> = tasks.iter().filter(|t| t.status == status).collect();
@@ -324,6 +332,15 @@ impl AppView {
     /// account (it enables the brain and away mode first). Turning it off also
     /// ends away mode and stops the keep-awake helper.
     pub fn night_set(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        self.night_set_with_reason(on, "", cx)
+    }
+
+    /// End night mode with a short reason (shown in NIGHT and `night status`).
+    pub fn night_stop(&mut self, reason: &str, cx: &mut Context<Self>) -> bool {
+        self.night_set_with_reason(false, reason, cx)
+    }
+
+    fn night_set_with_reason(&mut self, on: bool, reason: &str, cx: &mut Context<Self>) -> bool {
         if on == self.night_on {
             return true;
         }
@@ -363,17 +380,34 @@ impl AppView {
                 self.night_inhibit = spawn_inhibit();
             }
             let asked = self.brain_ask(&night_instruction(), None, false, cx);
+            if !asked {
+                // Do not leave night mode on without the lead instruction: roll
+                // back so the user sees the failure instead of a silent night.
+                let msg = "Night mode did not start: the brain instruction could not be queued. Check the brain chat.";
+                self.brain_last_note = msg.into();
+                self.night_end_reason = "brain instruction not queued".into();
+                bd_log!(
+                    info,
+                    "night",
+                    "night mode rolled back: first instruction not queued"
+                );
+                self.night_clear(cx);
+                self.toast(msg, pal().amber);
+                self.publish_brain_status();
+                cx.notify();
+                return false;
+            }
+            self.night_end_reason.clear();
             self.publish_brain_status();
             bd_log!(
                 info,
                 "night",
-                "night mode on (brain away, keep-awake {}, first instruction {})",
+                "night mode on (brain away, keep-awake {}, first instruction queued)",
                 if self.night_inhibit.is_some() {
                     "on"
                 } else {
                     "unavailable"
-                },
-                if asked { "queued" } else { "not queued" }
+                }
             );
             let brain_name = self
                 .profiles
@@ -381,27 +415,23 @@ impl AppView {
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| "the brain".into());
             self.toast(
-                if asked {
-                    format!(
-                        "NIGHT MODE ON · {} leads. This PC stays awake; click NIGHT MODE to end.",
-                        brain_name
-                    )
-                } else {
-                    format!(
-                        "NIGHT MODE ON · {} leads. Click NIGHT MODE to end.",
-                        brain_name
-                    )
-                },
+                format!(
+                    "NIGHT MODE ON · {} leads. This PC stays awake; click NIGHT MODE to end.",
+                    brain_name
+                ),
                 pal().lime,
             );
         } else {
+            self.night_end_reason = if reason.trim().is_empty() {
+                "turned off".into()
+            } else {
+                reason.trim().to_string()
+            };
             if self.night_started_ms > 0 {
-                write_morning_fallback(self.night_started_ms, now_ms());
+                write_morning_fallback(self.night_started_ms, now_ms(), &self.night_end_reason);
             }
             let report = morning_report_path();
-            let report_ready = std::fs::read_to_string(&report)
-                .map(|t| !t.trim().is_empty())
-                .unwrap_or(false);
+            let report_ready = report_is_fresh(self.night_started_ms);
             self.night_clear(cx);
             bd_log!(
                 info,
@@ -429,6 +459,7 @@ impl AppView {
         self.night_started_ms = 0;
         self.night_wake_at = 0;
         self.night_restarts = 0;
+        self.brain_failover_count = 0;
         self.night_stop_inhibit();
         if self.brain_away {
             self.brain_set_away(false, cx);
@@ -462,7 +493,7 @@ impl AppView {
                 }
                 ScheduledNight::Stop => {
                     self.night_sched_try_ms = now;
-                    self.night_set(false, cx);
+                    self.night_stop("schedule", cx);
                     bd_log!(info, "night", "scheduled night mode ended");
                     return true;
                 }
@@ -479,13 +510,12 @@ impl AppView {
         ) {
             NightAction::KeepGoing => false,
             NightAction::StopExpired => {
+                self.night_end_reason = "10h limit".into();
                 if self.night_started_ms > 0 {
-                    write_morning_fallback(self.night_started_ms, now);
+                    write_morning_fallback(self.night_started_ms, now, &self.night_end_reason);
                 }
                 let report = morning_report_path();
-                let report_ready = std::fs::read_to_string(&report)
-                    .map(|t| !t.trim().is_empty())
-                    .unwrap_or(false);
+                let report_ready = report_is_fresh(self.night_started_ms);
                 bd_log!(info, "night", "night mode ended after 10 hours");
                 self.night_clear(cx);
                 self.toast(
@@ -503,6 +533,7 @@ impl AppView {
                 true
             }
             NightAction::StopBrainOff => {
+                self.night_end_reason = "brain off".into();
                 self.night_clear(cx);
                 cx.notify();
                 true
@@ -511,6 +542,14 @@ impl AppView {
                 self.brain_sleeping = false;
                 self.night_wake_at = 0;
                 self.brain_next_tick_ms = now + 400;
+                // Queue a tick right away so a dead or slow brain tab cannot
+                // stall the night with no further recheck.
+                if self.brain_pending.is_empty() {
+                    self.brain_pending.push_back(crate::brain::BrainQueued {
+                        prompt: crate::brain::BrainPrompt::AwayTick,
+                        at_ms: now,
+                    });
+                }
                 self.brain_last_note = "Night mode recheck: waking the brain".into();
                 self.publish_brain_status();
                 bd_log!(info, "night", "recheck: waking the brain");
@@ -645,13 +684,14 @@ mod tests {
         unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
         let started = crate::util::now_ms() - 60_000;
         let ended = crate::util::now_ms();
-        let wrote = write_morning_fallback(started, ended);
+        let wrote = write_morning_fallback(started, ended, "10h limit");
         let path = morning_report_path();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         // A fresh report from the brain is kept.
-        let kept = write_morning_fallback(started, ended);
+        let kept = write_morning_fallback(started, ended, "10h limit");
+        assert!(report_is_fresh(started));
         // A report older than this night is replaced.
-        let replaced = write_morning_fallback(ended + 60_000, ended + 120_000);
+        let replaced = write_morning_fallback(ended + 60_000, ended + 120_000, "brain chat ended");
         match prev {
             Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
             None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
@@ -660,6 +700,7 @@ mod tests {
         assert!(wrote, "fallback must write a missing report");
         assert!(text.contains("# Morning report"));
         assert!(text.contains("## Pending"));
+        assert!(text.contains("Night ended: 10h limit"));
         assert!(!kept, "a fresh brain report must be kept");
         assert!(replaced, "a stale report must be replaced");
     }
