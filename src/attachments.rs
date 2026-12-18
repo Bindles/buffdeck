@@ -394,14 +394,20 @@ mod tests {
             },
         ];
         let suffix = prompt_suffix(&files, inbox);
+        let p1 = inbox.join("patch.diff");
+        let p2 = inbox.join("log.txt");
         assert_eq!(
             suffix,
-            "\n\nAttached files:\n- /home/u/.config/buffdeck/inbox/m1/patch.diff (1.2 KB)\n- /home/u/.config/buffdeck/inbox/m1/log.txt (512 B)"
+            format!(
+                "\n\nAttached files:\n- {} (1.2 KB)\n- {} (512 B)",
+                p1.display(),
+                p2.display()
+            )
         );
         assert_eq!(prompt_suffix(&[], inbox), "");
         assert_eq!(
             copy_path_text(&files, inbox),
-            "/home/u/.config/buffdeck/inbox/m1/patch.diff\n/home/u/.config/buffdeck/inbox/m1/log.txt"
+            format!("{}\n{}", p1.display(), p2.display())
         );
         assert_eq!(copy_path_text(&[], inbox), "");
     }

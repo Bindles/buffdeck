@@ -369,31 +369,44 @@ pub fn open_url_candidates(url: &str, custom_bin: Option<&str>) -> Vec<(String, 
         seen.push(bin.clone());
         out.push((bin, args));
     };
-    push("xdg-open".into(), vec![url.to_string()]);
-    push("gio".into(), vec!["open".into(), url.to_string()]);
-    if let Ok(browser) = std::env::var("BROWSER") {
-        for entry in browser.split(':') {
-            let mut parts = entry.split_whitespace();
-            if let Some(bin) = parts.next() {
-                let mut args: Vec<String> = parts.map(str::to_string).collect();
-                args.push(url.to_string());
-                push(bin.to_string(), args);
+    #[cfg(windows)]
+    {
+        // `start` returns at once and hands the URL to the default browser.
+        // The empty title argument is required so a quoted URL is not taken as a title.
+        push(
+            "cmd".into(),
+            vec!["/C".into(), "start".into(), "".into(), url.to_string()],
+        );
+        push("rundll32".into(), vec!["url.dll,FileProtocolHandler".into(), url.to_string()]);
+    }
+    #[cfg(not(windows))]
+    {
+        push("xdg-open".into(), vec![url.to_string()]);
+        push("gio".into(), vec!["open".into(), url.to_string()]);
+        if let Ok(browser) = std::env::var("BROWSER") {
+            for entry in browser.split(':') {
+                let mut parts = entry.split_whitespace();
+                if let Some(bin) = parts.next() {
+                    let mut args: Vec<String> = parts.map(str::to_string).collect();
+                    args.push(url.to_string());
+                    push(bin.to_string(), args);
+                }
             }
         }
-    }
-    for bin in [
-        "sensible-browser",
-        "x-www-browser",
-        "google-chrome",
-        "chromium",
-        "chromium-browser",
-        "firefox",
-        "brave-browser",
-        "microsoft-edge",
-        "vivaldi",
-        "opera",
-    ] {
-        push(bin.into(), vec![url.to_string()]);
+        for bin in [
+            "sensible-browser",
+            "x-www-browser",
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "firefox",
+            "brave-browser",
+            "microsoft-edge",
+            "vivaldi",
+            "opera",
+        ] {
+            push(bin.into(), vec![url.to_string()]);
+        }
     }
     out
 }
@@ -710,6 +723,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn open_url_candidates_chain_and_custom_override() {
         let (bin, args) = open_url_spec("https://x.test/a", Some("/tmp/fake-open"));
@@ -733,5 +747,25 @@ mod tests {
             vec!["open".to_string(), "https://x.test/a".to_string()]
         );
         assert!(!spawn_open_url("file:///etc/passwd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_url_candidates_windows_uses_cmd_start() {
+        let (bin, args) = open_url_spec("https://x.test/a", None);
+        assert_eq!(bin, "cmd");
+        assert_eq!(
+            args,
+            vec![
+                "/C".to_string(),
+                "start".to_string(),
+                "".to_string(),
+                "https://x.test/a".to_string()
+            ]
+        );
+        let custom = open_url_candidates("https://x.test/a", Some("C:/fake-open.exe"));
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].0, "C:/fake-open.exe");
+        assert!(!spawn_open_url("file:///C:/Windows/System32/drivers/etc/hosts"));
     }
 }

@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------------ SHA-256
@@ -441,15 +440,10 @@ pub fn save_peers_to(path: &Path, peers: &[Peer]) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     let write = || -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = crate::platform::create_private(&tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        crate::platform::set_private(&tmp);
         fs::rename(&tmp, path)?;
         Ok(())
     };
@@ -857,8 +851,12 @@ mod tests {
             },
         ];
         save_peers_to(&path, &peers).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "peers.json must be private");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "peers.json must be private");
+        }
         let loaded = load_peers_from(&path);
         assert_eq!(loaded, peers);
         // No temp files left behind.

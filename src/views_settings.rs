@@ -97,73 +97,124 @@ impl AppView {
                 },
             ));
         for pr in &self.profiles {
-            let accent = theme::accent_for_slot(pr.slot);
-            cli_body = cli_body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .p(px(10.))
-                    .rounded(px(9.))
-                    .bg(hx(p.bg_deep))
-                    .border_1()
-                    .border_color(hx(p.border))
-                    .child(dot(if pr.logged_in { accent } else { p.amber }, false))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_size(px(12.))
-                                            .text_color(hx(p.text))
-                                            .child({
-                                                let generic = format!("Account {}", pr.slot + 1);
-                                                if pr.name == generic {
-                                                    pr.name.clone()
-                                                } else {
-                                                    format!("Account {} · {}", pr.slot + 1, pr.name)
-                                                }
-                                            }),
-                                    )
-                                    .child(if pr.logged_in {
-                                        pill("LOGGED IN", p.lime, 0.1, p.lime)
-                                    } else if pr.held {
-                                        pill("HELD · SIGNED OUT", p.muted, 0.1, p.muted)
-                                    } else {
-                                        pill("NOT LOGGED IN", p.amber, 0.1, p.amber)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
-                                    .text_color(hx(p.muted))
-                                    .truncate()
-                                    .child(format!(
-                                        "{} · {}",
-                                        pr.config_dir.to_string_lossy(),
-                                        pr.email.clone().unwrap_or_else(|| {
-                                            if pr.held {
-                                                "login held by account limit".into()
+            let slot = pr.slot;
+            let accent = theme::accent_for_slot(slot);
+            let on = self.settings.account_on(slot);
+            let locked = self.settings.account_locked(slot);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(9.))
+                .bg(if on { hx(p.bg_deep) } else { hxa(p.bg, 0.55) })
+                .border_1()
+                .border_color(if locked {
+                    hxa(p.amber, 0.4)
+                } else if on {
+                    hx(p.border)
+                } else {
+                    hxa(p.border, 0.45)
+                })
+                .child(dot(
+                    if !on {
+                        p.faint
+                    } else if locked {
+                        p.amber
+                    } else if pr.logged_in {
+                        accent
+                    } else {
+                        p.amber
+                    },
+                    false,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(12.))
+                                        .text_color(hx(if on { p.text } else { p.faint }))
+                                        .child({
+                                            let generic = format!("Account {}", slot + 1);
+                                            if pr.name == generic {
+                                                pr.name.clone()
                                             } else {
-                                                "no login yet".into()
+                                                format!("Account {} · {}", slot + 1, pr.name)
                                             }
-                                        })
-                                    )),
-                            ),
-                    ),
-            );
+                                        }),
+                                )
+                                .when(!on, |el| {
+                                    el.child(pill("OFF · OPT-IN", p.muted, 0.08, p.border_hi))
+                                })
+                                .when(locked, |el| {
+                                    el.child(pill("LOCKED", p.amber, 0.1, p.amber))
+                                })
+                                .child(if pr.logged_in {
+                                    let c = if on { p.lime } else { p.muted };
+                                    pill("LOGGED IN", c, 0.1, c)
+                                } else if pr.held {
+                                    pill("HELD · SIGNED OUT", p.muted, 0.1, p.muted)
+                                } else {
+                                    let c = if on { p.amber } else { p.muted };
+                                    pill("NOT LOGGED IN", c, 0.1, c)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(if on { p.muted } else { p.faint }))
+                                .truncate()
+                                .child(format!(
+                                    "{} · {}",
+                                    pr.config_dir.to_string_lossy(),
+                                    pr.email.clone().unwrap_or_else(|| {
+                                        if pr.held {
+                                            "login held by account limit".into()
+                                        } else {
+                                            "no login yet".into()
+                                        }
+                                    })
+                                )),
+                        ),
+                );
+            if on {
+                row = row.child(
+                    button_base(
+                        format!("acct-lock-{}", slot),
+                        if locked { "UNLOCK" } else { "LOCK" },
+                        if locked { p.amber } else { p.muted },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_lock(slot, cx))),
+                );
+                row = row.child(
+                    button_base(format!("acct-off-{}", slot), "TURN OFF", p.muted, false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_account_on(slot, false, cx)
+                        })),
+                );
+            } else {
+                row = row.child(
+                    button_base(format!("acct-on-{}", slot), "TURN ON", p.cyan, true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_account_on(slot, true, cx)
+                        })),
+                );
+            }
+            cli_body = cli_body.child(row);
         }
         let limits = crate::account_limits::effective_limits(&self.settings);
         let paid = crate::account_limits::paid_plan_active();
@@ -309,7 +360,10 @@ impl AppView {
                 .text_size(px(9.5))
                 .text_color(hx(p.muted))
                 .whitespace_normal()
-                .child(format!("Each account slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR. Account 1 uses your existing profile. Accounts 2–{} use separate profiles and ask for login on first start.", MAX_PROFILES)),
+                .child(format!(
+                    "Accounts 1–2 are on by default. Accounts 3–{} are opt-in: TURN ON any account here; if {} are already on, the lowest on account with no live chat is turned off for you. LOCK keeps an account from starting or getting messages until you UNLOCK it. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR; account 1 uses your existing profile.",
+                    MAX_PROFILES, config::MAX_ENABLED_ACCOUNTS
+                )),
         );
         if let Some(msg) = install_msg {
             let color = if msg.starts_with("err:") {
@@ -1835,8 +1889,7 @@ fn do_cli_update(manifest: &crate::cli_release::CliRelease) -> String {
             let _ = std::fs::copy(&wasm, dir.join("tree-sitter.wasm"));
         }
         crate::cli_release::swap_with_prev(&new_bin, &cli_bin)?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&cli_bin, std::fs::Permissions::from_mode(0o755));
+        crate::platform::make_executable(&cli_bin);
         let _ = std::fs::remove_file(config::buffdeck_home().join("cli_version.json"));
         Ok(format!(
             "ok: Freebuff CLI v{} installed; the old binary is kept as freebuff.prev.",

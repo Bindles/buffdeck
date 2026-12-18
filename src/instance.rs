@@ -34,6 +34,7 @@ impl Drop for InstanceLock {
 }
 
 /// State (field 3) and start time (field 22) of `pid` from `/proc/<pid>/stat`.
+#[cfg(not(windows))]
 fn proc_stat(pid: u32) -> Option<(char, u64)> {
     let text = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
     // The command name can contain spaces and ')': split after the last ')'.
@@ -43,6 +44,35 @@ fn proc_stat(pid: u32) -> Option<(char, u64)> {
     // After the state (field 3) come fields 4..; starttime is field 22 = index 19.
     let ticks = it.nth(18)?.parse::<u64>().ok()?;
     Some((state, ticks))
+}
+
+/// Windows: true when `pid` exists and has not exited.
+#[cfg(windows)]
+fn win_pid_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code);
+        CloseHandle(h);
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+/// Windows stand-in for `proc_stat`: a live process looks like ('R', 0).
+#[cfg(windows)]
+fn proc_stat(pid: u32) -> Option<(char, u64)> {
+    if win_pid_running(pid) {
+        Some(('R', 0))
+    } else {
+        None
+    }
 }
 
 /// True when `pid` exists and is not a zombie or dead process.

@@ -332,7 +332,7 @@ impl PtySession {
             cmd.arg("--continue");
             cmd.arg(chat);
         }
-        cmd.cwd(cwd);
+        cmd.cwd(crate::platform::strip_win_prefix_str(cwd));
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "BuffDeck");
@@ -345,10 +345,11 @@ impl PtySession {
         cmd.env("BUFFDECK_HOME", bd_home.to_string_lossy().to_string());
         let helper_dir = bd_home.join("bin");
         let old_path = std::env::var("PATH").unwrap_or_default();
+        let sep = if cfg!(windows) { ';' } else { ':' };
         let new_path = if old_path.is_empty() {
             helper_dir.to_string_lossy().to_string()
         } else {
-            format!("{}:{}", helper_dir.to_string_lossy(), old_path)
+            format!("{}{}{}", helper_dir.to_string_lossy(), sep, old_path)
         };
         cmd.env("PATH", new_path);
         if let Some(parent) = config_dir.parent() {
@@ -411,10 +412,28 @@ impl PtySession {
         thread::spawn(move || {
             let mut reader = reader;
             let mut buf = [0u8; 16384];
+            // Windows ConPTY (portable-pty 0.9 sets PSEUDOCONSOLE_INHERIT_CURSOR) asks the
+            // terminal for the cursor position with ESC[6n at startup and sends no output
+            // until it gets a reply. Answer like a real terminal. Keep the last 3 bytes
+            // so a query split across reads is still seen.
+            let mut tail: Vec<u8> = Vec::new();
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
+                        #[cfg(windows)]
+                        {
+                            let mut scan = Vec::with_capacity(tail.len() + n);
+                            scan.extend_from_slice(&tail);
+                            scan.extend_from_slice(&buf[..n]);
+                            if scan.windows(4).any(|w| w == b"\x1b[6n") {
+                                if let Ok(mut w) = s_reader.writer.lock() {
+                                    let _ = w.write_all(b"\x1b[1;1R");
+                                    let _ = w.flush();
+                                }
+                            }
+                            tail = scan[scan.len().saturating_sub(3)..].to_vec();
+                        }
                         if let Ok(mut parser) = s_reader.parser.lock() {
                             parser.process(&buf[..n]);
                         }
@@ -527,15 +546,13 @@ impl PtySession {
             let _ = k.kill();
         }
         if let Some(pid) = self.pid {
-            unsafe {
-                libc::kill(pid as i32, libc::SIGTERM);
-            }
+            crate::platform::terminate_pid(pid);
         }
         self.alive.store(false, Ordering::Relaxed);
     }
 
-    /// Force-kill the child process (SIGKILL) when a normal `terminate` did not
-    /// stop it. Used by the shutdown path to leave no CLI process behind.
+    /// Force-kill the child process when a normal `terminate` did not stop it.
+    /// Used by the shutdown path to leave no CLI process behind.
     pub fn force_kill(&self) {
         if let Ok(mut killer) = self.killer.lock()
             && let Some(k) = killer.as_mut()
@@ -543,9 +560,7 @@ impl PtySession {
             let _ = k.kill();
         }
         if let Some(pid) = self.pid {
-            unsafe {
-                libc::kill(pid as i32, libc::SIGKILL);
-            }
+            crate::platform::kill_pid(pid);
         }
         self.alive.store(false, Ordering::Relaxed);
     }
@@ -793,7 +808,172 @@ pub fn encode_key(
     }
 }
 
-#[cfg(test)]
+// The tests spawn `/bin/sh` and drive it with POSIX shell commands.
+/// Live probe for the Windows login screen: `cargo test probe_login_screen_on_windows -- --ignored --nocapture`.
+/// Spawns the real CLI in a fresh profile, prints the screen and what the login matcher sees.
+#[cfg(all(test, windows))]
+mod win_probe {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn probe_login_screen_on_windows() {
+        let cli = crate::config::cli_bin();
+        let wasm = crate::config::home_dir().join(r".config\manicode\tree-sitter.wasm");
+        let dir = std::env::temp_dir().join("bd-login-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = PtySession::spawn(
+            &cli,
+            &dir,
+            &crate::config::default_cwd(),
+            None,
+            40,
+            120,
+            Some(&wasm),
+            4,
+            4,
+        )
+        .expect("spawn freebuff");
+        for step in 0..3 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let snap = s.snapshot(false);
+            let text = snap.text.clone();
+            let info = crate::login::login_info(&text);
+            eprintln!(
+                "=== step {step} bytes={} alive={} exit={:?} ===",
+                s.bytes_since(),
+                s.alive(),
+                s.exit_code()
+            );
+            eprintln!("{text}");
+            eprintln!(
+                "=== info on_login={} needs_enter={} waiting={} error={} url={:?} prompt={} ===",
+                info.on_login,
+                info.needs_enter,
+                info.waiting,
+                info.error,
+                info.url.as_deref().map(|u| &u[..u.len().min(70)]),
+                crate::login::login_prompt(&text)
+            );
+            if step == 1 {
+                eprintln!("--- sending Enter after step 1 ---");
+                s.write_bytes(b"\r");
+            }
+        }
+        s.terminate();
+    }
+
+    fn raw_probe(label: &str, program: &str, args: &[&str], envs: &[(&str, &str)], secs: u64) {
+        let pty = native_pty_system();
+        let pair = pty
+            .openpty(PtySize {
+                rows: 40,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new(program);
+        for a in args {
+            cmd.arg(a);
+        }
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = match pair.slave.spawn_command(cmd) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[{label}] spawn failed: {e}");
+                return;
+            }
+        };
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let label_owned = label.to_string();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => {
+                        eprintln!("[{label_owned}] reader EOF");
+                        break;
+                    }
+                    Ok(n) => {
+                        if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                            let _ = writer.write_all(b"\x1b[1;1R");
+                            let _ = writer.flush();
+                        }
+                        let _ = tx.send(buf[..n].to_vec());
+                    }
+                    Err(e) => {
+                        eprintln!("[{label_owned}] reader error: {e:?}");
+                        break;
+                    }
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        let mut all: Vec<u8> = Vec::new();
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(v) = rx.recv_timeout(Duration::from_millis(150)) {
+                all.extend_from_slice(&v);
+            }
+            if !exited && let Ok(Some(st)) = child.try_wait() {
+                eprintln!("[{label}] exited: {st:?}");
+                exited = true;
+            }
+        }
+        eprintln!(
+            "[{label}] raw bytes={} head={:?}",
+            all.len(),
+            String::from_utf8_lossy(&all[..all.len().min(400)])
+        );
+        let _ = child.kill();
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_raw_reads_on_windows() {
+        raw_probe(
+            "cmd-echo",
+            r"C:\Windows\System32\cmd.exe",
+            &["/C", "echo hello-from-conpty & ping -n 2 127.0.0.1 >nul"],
+            &[],
+            4,
+        );
+        let cli = crate::config::cli_bin();
+        let dir = std::env::temp_dir().join("bd-raw-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let dir_s = dir.to_string_lossy().to_string();
+        raw_probe(
+            "freebuff-plain",
+            &cli.to_string_lossy(),
+            &[],
+            &[
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("FREEBUFF_CONFIG_DIR", &dir_s),
+            ],
+            10,
+        );
+        raw_probe(
+            "freebuff-login",
+            &cli.to_string_lossy(),
+            &["login"],
+            &[
+                ("TERM", "xterm-256color"),
+                ("FREEBUFF_CONFIG_DIR", &dir_s),
+            ],
+            8,
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Instant;

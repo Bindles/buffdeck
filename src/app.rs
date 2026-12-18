@@ -1436,6 +1436,179 @@ impl AppView {
         cx.notify();
     }
 
+    /// Why an account slot cannot start right now (off / opt-in, or locked).
+    pub fn account_block_reason(&self, account: usize) -> Option<String> {
+        let name = self
+            .profiles
+            .get(account)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("Account {}", account + 1));
+        if !self.settings.account_on(account) {
+            return Some(format!(
+                "{} is off (opt-in). Turn it on in CONFIG → CLI ACCOUNTS.",
+                name
+            ));
+        }
+        if self.settings.account_locked(account) {
+            return Some(format!(
+                "{} is locked. Unlock it in CONFIG → CLI ACCOUNTS to use it.",
+                name
+            ));
+        }
+        None
+    }
+
+    /// Turn an account slot on or off. Accounts 1 and 2 are on by default;
+    /// accounts 3 and 4 are opt-in. At most `MAX_ENABLED_ACCOUNTS` are on.
+    pub fn set_account_on(&mut self, account: usize, on: bool, cx: &mut Context<Self>) {
+        let account = account.min(MAX_PROFILES - 1);
+        let name = self.profiles[account].name.clone();
+        if on {
+            if self.settings.account_on(account) {
+                return;
+            }
+            let on_now = (0..MAX_PROFILES)
+                .filter(|s| self.settings.account_on(*s))
+                .count();
+            if on_now >= config::MAX_ENABLED_ACCOUNTS {
+                // Make room: turn off the lowest-numbered on account that has
+                // no live chats. If both on accounts are busy, refuse.
+                let swap = (0..MAX_PROFILES).find(|s| {
+                    *s != account
+                        && self.settings.account_on(*s)
+                        && !account_tabs(*s)
+                            .any(|t| self.sessions[t].is_some() || self.live[t].is_some())
+                });
+                let Some(off_slot) = swap else {
+                    self.toast(
+                        format!(
+                            "Only {} accounts can be on at the same time, and the on accounts have live chats. Stop one of them first.",
+                            config::MAX_ENABLED_ACCOUNTS
+                        ),
+                        pal().amber,
+                    );
+                    cx.notify();
+                    return;
+                };
+                let off_name = self.profiles[off_slot].name.clone();
+                self.settings.enabled_accounts[off_slot] = false;
+                if self.settings.locked_account == Some(off_slot) {
+                    self.settings.locked_account = None;
+                }
+                if self.settings.brain_enabled && self.brain_account_index() == off_slot {
+                    self.settings.brain_enabled = false;
+                    self.brain_away = false;
+                    self.brain_sleeping = false;
+                }
+                self.settings.enabled_accounts[account] = true;
+                self.save_settings();
+                bd_log!(
+                    info,
+                    "accounts",
+                    "turned off {} and turned on {} (max {} on)",
+                    off_name,
+                    name,
+                    config::MAX_ENABLED_ACCOUNTS
+                );
+                self.toast(
+                    format!(
+                        "{} is on; {} is off (only {} accounts can be on at the same time).",
+                        name, off_name, config::MAX_ENABLED_ACCOUNTS
+                    ),
+                    pal().cyan,
+                );
+                self.update_routes();
+                cx.notify();
+                return;
+            }
+            self.settings.enabled_accounts[account] = true;
+            self.save_settings();
+            bd_log!(info, "accounts", "turned on {}", name);
+            self.toast(
+                format!(
+                    "{} is on. Only {} accounts can be on at the same time.",
+                    name,
+                    config::MAX_ENABLED_ACCOUNTS
+                ),
+                pal().cyan,
+            );
+        } else {
+            if !self.settings.account_on(account) {
+                return;
+            }
+            if account_tabs(account)
+                .any(|t| self.sessions[t].is_some() || self.live[t].is_some())
+            {
+                self.toast(
+                    format!("Stop {}'s chats before you turn it off.", name),
+                    pal().amber,
+                );
+                cx.notify();
+                return;
+            }
+            self.settings.enabled_accounts[account] = false;
+            if self.settings.locked_account == Some(account) {
+                self.settings.locked_account = None;
+            }
+            if self.settings.brain_enabled && self.brain_account_index() == account {
+                self.settings.brain_enabled = false;
+                self.brain_away = false;
+                self.brain_sleeping = false;
+            }
+            self.save_settings();
+            bd_log!(info, "accounts", "turned off {}", name);
+            self.toast(format!("{} is off and greyed out.", name), pal().cyan);
+        }
+        self.update_routes();
+        cx.notify();
+    }
+
+    /// Lock or unlock an account slot so it cannot start by accident.
+    pub fn toggle_account_lock(&mut self, account: usize, cx: &mut Context<Self>) {
+        let account = account.min(MAX_PROFILES - 1);
+        let name = self.profiles[account].name.clone();
+        if !self.settings.account_on(account) {
+            self.toast(
+                format!("{} is off. Turn it on before you lock it.", name),
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        if self.settings.locked_account == Some(account) {
+            self.settings.locked_account = None;
+            self.save_settings();
+            bd_log!(info, "accounts", "unlocked {}", name);
+            self.toast(
+                format!("{} is unlocked. It can start again.", name),
+                pal().cyan,
+            );
+        } else {
+            if account_tabs(account)
+                .any(|t| self.sessions[t].is_some() || self.live[t].is_some())
+            {
+                self.toast(
+                    format!("Stop {}'s chats before you lock it.", name),
+                    pal().amber,
+                );
+                cx.notify();
+                return;
+            }
+            self.settings.locked_account = Some(account);
+            self.save_settings();
+            bd_log!(info, "accounts", "locked {}", name);
+            self.toast(
+                format!(
+                    "{} is locked. It will not start or get messages until you unlock it.",
+                    name
+                ),
+                pal().cyan,
+            );
+        }
+        self.update_routes();
+        cx.notify();
+    }
+
     pub fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
         self.settings.theme = name.to_string();
         theme::set_theme(name);
@@ -2390,6 +2563,13 @@ impl AppView {
         }
         let account = tab_account(slot);
         let label = self.tab_name(slot);
+        if let Some(reason) = self.account_block_reason(account) {
+            if focus {
+                self.toast(reason, pal().amber);
+                cx.notify();
+            }
+            return false;
+        }
         if self.sessions[slot].is_some() {
             if focus {
                 self.active_tab = Some(slot);
@@ -2467,6 +2647,7 @@ impl AppView {
                 config::default_cwd()
             }
         };
+        let cwd = crate::platform::strip_win_prefix_str(&cwd);
         let _ = std::fs::create_dir_all(&profile.config_dir);
         // A quiet brain start must not overwrite the user's last folder.
         if focus || !self.is_brain_tab(slot) {
@@ -2568,6 +2749,13 @@ impl AppView {
             return false;
         }
         let account = tab_account(slot);
+        if let Some(reason) = self.account_block_reason(account) {
+            if window.is_some() {
+                self.toast(reason, pal().amber);
+                cx.notify();
+            }
+            return false;
+        }
         let profile = self.profiles[account].clone();
         if !profile.logged_in && crate::account_limits::cli_cap_reached(&self.settings) {
             let msg = self
@@ -3455,6 +3643,7 @@ impl AppView {
         let accounts: Vec<RouteAccount> = self
             .profiles
             .iter()
+            .filter(|p| self.settings.account_on(p.slot) && !self.settings.account_locked(p.slot))
             .map(|p| {
                 let live = self.live_for(p.slot);
                 RouteAccount {
@@ -5227,6 +5416,16 @@ impl AppView {
     /// Start the desk layout (desktop pane(s) + terminal in a 36% right column)
     /// on a background thread; `tick` shows the result toast.
     pub fn open_desk_action(&mut self, cx: &mut Context<Self>) {
+        self.open_desk_run(false, cx);
+    }
+
+    /// Opt-in: the desk layout plus a second Freebuff Desktop window with its
+    /// own profile folder (DESK 2 button / `desk-two-open`). Not the default.
+    pub fn open_desk_two_action(&mut self, cx: &mut Context<Self>) {
+        self.open_desk_run(true, cx);
+    }
+
+    fn open_desk_run(&mut self, second: bool, cx: &mut Context<Self>) {
         if self.desk_inflight {
             self.toast("Opening the desk layout…", pal().muted);
             cx.notify();
@@ -5242,7 +5441,11 @@ impl AppView {
             } else {
                 None
             };
-            let st = crate::desktop_pane::open_desk(cwd_opt);
+            let st = if second {
+                crate::desktop_pane::open_desk_second(cwd_opt)
+            } else {
+                crate::desktop_pane::open_desk(cwd_opt)
+            };
             if let Ok(mut g) = slot.lock() {
                 *g = Some(st);
             }
@@ -5629,6 +5832,7 @@ impl AppView {
                 None => self.toast("No chat selected.", pal().muted),
             },
             "desk-open" => self.open_desk_action(cx),
+            "desk-two-open" => self.open_desk_two_action(cx),
             "import-latest-chat" => {
                 self.import_latest_chat(window, cx);
             }
@@ -5698,7 +5902,12 @@ impl AppView {
             // accounts are live, use a free extra chat tab (active account first).
             let free: Vec<usize> = (0..MAX_CHAT_TABS)
                 .filter(|t| {
-                    !self.is_brain_tab(*t) && self.sessions[*t].is_none() && self.live[*t].is_none()
+                    let account = tab_account(*t);
+                    self.settings.account_on(account)
+                        && !self.settings.account_locked(account)
+                        && !self.is_brain_tab(*t)
+                        && self.sessions[*t].is_none()
+                        && self.live[*t].is_none()
                 })
                 .collect();
             let active_account = self.active_account();
@@ -5992,6 +6201,18 @@ impl AppView {
                     }
                     None => (crate::login::LoginInfo::default(), false),
                 };
+                let was_active = self.login_auto[slot].is_active();
+                if !was_active && info.on_login {
+                    bd_log!(
+                        info,
+                        "login",
+                        "login screen detected for {} (needs_enter={}, waiting={}, url={})",
+                        self.tab_name(slot),
+                        info.needs_enter,
+                        info.waiting,
+                        info.url.is_some()
+                    );
+                }
                 let events = self.login_auto[slot].tick(
                     now,
                     info.on_login,
@@ -6002,9 +6223,11 @@ impl AppView {
                 for event in events {
                     match event {
                         crate::login::LoginEvent::PressEnter => {
+                            bd_log!(info, "login", "pressing Enter for {}", self.tab_name(slot));
                             self.send_key_bytes(slot, b"\r", cx);
                         }
                         crate::login::LoginEvent::OpenUrl(url) => {
+                            bd_log!(info, "login", "opening login URL for {}", self.tab_name(slot));
                             let queued = crate::login::spawn_open_url(&url);
                             if queued {
                                 self.toast(
@@ -6020,6 +6243,7 @@ impl AppView {
                             dirty = true;
                         }
                         crate::login::LoginEvent::SignedIn => {
+                            bd_log!(info, "login", "signed in for {}", self.tab_name(slot));
                             let was_plain = self.live[slot].as_ref().is_some_and(|l| l.plain_login);
                             self.last_profiles_refresh_ms = 0;
                             self.refresh_profiles(cx);
@@ -6045,6 +6269,7 @@ impl AppView {
                             dirty = true;
                         }
                         crate::login::LoginEvent::Stuck => {
+                            bd_log!(info, "login", "login stuck for {}", self.tab_name(slot));
                             let was_plain = self.live[slot].as_ref().is_some_and(|l| l.plain_login);
                             let logged = self.profiles.get(account).is_some_and(|p| p.logged_in);
                             if !was_plain && !logged {

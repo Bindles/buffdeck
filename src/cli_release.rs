@@ -172,9 +172,7 @@ pub fn detect_version(cli_bin: &Path) -> Option<String> {
         Ok(out) => out,
         Err(_) => {
             if !handle.is_finished() {
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGKILL);
-                }
+                crate::platform::kill_pid(pid);
             }
             let _ = handle.join();
             return None;
@@ -330,12 +328,12 @@ pub fn rollback(cli_bin: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, body).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&p);
         p
     }
 
@@ -412,6 +410,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn detect_version_runs_the_binary() {
         let d = tmp("detect");
@@ -429,6 +428,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn cached_version_reuses_cache_and_refreshes() {
         let d = tmp("cache");
@@ -475,7 +475,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&cli);
         assert_eq!(
             cached_version(&cache, &cli, 10_000, 12_500),
             Some("v0.2.40".to_string())
@@ -510,13 +510,13 @@ mod tests {
         let cli = d.join("freebuff");
         let new_bin = d.join("freebuff.new");
         std::fs::write(&cli, b"old").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&cli);
         assert_eq!(prev_path(&cli), d.join("freebuff.prev"));
         // Missing new binary is refused and changes nothing.
         assert!(swap_with_prev(&new_bin, &cli).is_err());
         assert_eq!(std::fs::read(&cli).unwrap(), b"old");
         std::fs::write(&new_bin, b"new").unwrap();
-        std::fs::set_permissions(&new_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&new_bin);
         swap_with_prev(&new_bin, &cli).unwrap();
         assert_eq!(std::fs::read(&cli).unwrap(), b"new");
         assert_eq!(std::fs::read(prev_path(&cli)).unwrap(), b"old");

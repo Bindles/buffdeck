@@ -481,6 +481,7 @@ pub struct ShareInfo {
     pub port: u16,
 }
 
+#[cfg(unix)]
 fn bind_discovery_socket() -> Option<UdpSocket> {
     use std::os::fd::FromRawFd;
     if !crate::config::discovery_enabled() {
@@ -513,6 +514,26 @@ fn bind_discovery_socket() -> Option<UdpSocket> {
         }
         Some(UdpSocket::from_raw_fd(fd))
     }
+}
+
+/// Windows: bind the discovery port with SO_REUSEADDR so several instances on
+/// the same PC can listen (the same trick as SO_REUSEPORT on Linux).
+#[cfg(not(unix))]
+fn bind_discovery_socket() -> Option<UdpSocket> {
+    if !crate::config::discovery_enabled() {
+        return None;
+    }
+    let port = crate::config::discovery_port();
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .ok()?;
+    let _ = socket.set_reuse_address(true);
+    let addr = std::net::SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    socket.bind(&addr.into()).ok()?;
+    Some(socket.into())
 }
 
 fn subnet_broadcast(ip: Ipv4Addr) -> Ipv4Addr {
