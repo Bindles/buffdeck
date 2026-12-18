@@ -150,11 +150,41 @@ pub fn release(owner: &str, now: i64) -> bool {
 
 /// Merge a lease heard on the bus: keep whichever has the later `until_ms`
 /// for an active lease (or adopt a newer expiry). Returns true when saved.
+/// Longest a remote lease may run ahead of this PC's clock. A peer cannot
+/// pin the coordinator role forever with a huge `until_ms`.
+pub const REMOTE_LEASE_SKEW_MS: i64 = 5_000;
+
+/// Clamp a remote lease expiry to `now + LEASE_TTL_MS + REMOTE_LEASE_SKEW_MS`.
+pub fn clamp_lease_until(until_ms: i64, now: i64) -> i64 {
+    until_ms.clamp(0, now.saturating_add(LEASE_TTL_MS + REMOTE_LEASE_SKEW_MS))
+}
+
+/// True when `owner` belongs to `peer`: the owner label must start with the
+/// authenticated peer name and a `/` (for example `PC-B/a2`).
+pub fn lease_owner_matches_peer(peer: &str, owner: &str) -> bool {
+    let peer = peer.trim();
+    let owner = clean_owner(owner);
+    if peer.is_empty() {
+        return false;
+    }
+    let prefix = format!("{}/", peer.to_ascii_lowercase());
+    owner.to_ascii_lowercase().starts_with(&prefix)
+}
+
+/// Apply a coordinator lease from a paired peer. The owner must belong to
+/// that peer and the expiry is clamped near now.
+pub fn apply_remote_lease_from(peer: &str, incoming: &CoordinatorLease, now: i64) -> bool {
+    if !lease_owner_matches_peer(peer, &incoming.owner) {
+        return false;
+    }
+    apply_remote_lease(incoming, now)
+}
+
 pub fn apply_remote_lease(incoming: &CoordinatorLease, now: i64) -> bool {
     let _guard = XPC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let incoming = CoordinatorLease {
         owner: clean_owner(&incoming.owner),
-        until_ms: incoming.until_ms,
+        until_ms: clamp_lease_until(incoming.until_ms, now),
     };
     if incoming.owner.is_empty() || incoming.until_ms <= now {
         return false;
@@ -278,7 +308,7 @@ mod tests {
                 now,
             ));
             assert_eq!(load_lease().unwrap().owner, "linux/a1");
-            // A later remote lease wins.
+            // A later remote lease wins, but its expiry is clamped near now.
             assert!(apply_remote_lease(
                 &CoordinatorLease {
                     owner: "windows/a2".into(),
@@ -286,7 +316,44 @@ mod tests {
                 },
                 now,
             ));
-            assert_eq!(load_lease().unwrap().owner, "windows/a2");
+            let l = load_lease().unwrap();
+            assert_eq!(l.owner, "windows/a2");
+            assert_eq!(l.until_ms, now + LEASE_TTL_MS + REMOTE_LEASE_SKEW_MS);
+            // A huge expiry cannot pin the role forever.
+            let _ = release("windows/a2", now);
+            let _ = claim("linux/a1", now - 1_000, LEASE_TTL_MS);
+            let _ = release("linux/a1", now);
+            assert!(apply_remote_lease(
+                &CoordinatorLease {
+                    owner: "windows/a2".into(),
+                    until_ms: i64::MAX,
+                },
+                now,
+            ));
+            assert_eq!(
+                load_lease().unwrap().until_ms,
+                now + LEASE_TTL_MS + REMOTE_LEASE_SKEW_MS
+            );
+            // A lease from another peer may only name its own owner label.
+            let _ = release("windows/a2", now + 1);
+            assert!(!apply_remote_lease_from(
+                "PC-B",
+                &CoordinatorLease {
+                    owner: "linux/a1".into(),
+                    until_ms: now + 90_000,
+                },
+                now + 2,
+            ));
+            assert!(load_lease().is_none());
+            assert!(apply_remote_lease_from(
+                "PC-B",
+                &CoordinatorLease {
+                    owner: "pc-b/a2".into(),
+                    until_ms: now + 10_000,
+                },
+                now + 2,
+            ));
+            assert_eq!(load_lease().unwrap().owner, "pc-b/a2");
             // Expired or empty remote leases are ignored.
             assert!(!apply_remote_lease(
                 &CoordinatorLease {

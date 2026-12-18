@@ -50,6 +50,15 @@ online in Fleet but pairing stays "waiting", a firewall is the usual cause.
    other PC and click **PAIR**. From a shell: `buffdeck-msg pair-show` on one
    PC, then `buffdeck-msg pair <pc> <code>` on the other.
 5. **Never send a pairing code in a message, mail, bus event, note, or log.**
+6. Pairing and unpairing are for a person: the loopback control routes for
+   pair-show, pair-cancel, pair, and unpair refuse requests without
+   `"human": true` (HTTP 403). The app and the `buffdeck-msg pair-show` /
+   `pair` commands send that flag. Agents must not pair or unpair.
+7. Trust levels: **STATUS** (status only), **MESSAGES** (passive: mail and
+   bus only), **AGENT** (adds chat prompts, coordinator leases, and file
+   claims; default for new pairs and for old `messages` rows once on load),
+   **CONTROL** (adds approved remote actions). Remote chat prompts are
+   limited to 10 per peer per minute.
 
 Paired PCs sign every message, mail, bus event, remote control request, and
 reply. An unpaired PC gets HTTP 403 on signed routes. `/fleet` stays readable

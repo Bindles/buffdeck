@@ -41,6 +41,9 @@ pub struct Task {
     /// Time the task was claimed for `account` (0 when not claimed).
     #[serde(default)]
     pub claimed_at: i64,
+    /// Why this account was picked (for example "lowest usage today").
+    #[serde(default)]
+    pub why: String,
     #[serde(default)]
     pub result: String,
     #[serde(default)]
@@ -157,6 +160,7 @@ pub fn add_with_priority(
         status: "pending".into(),
         account: String::new(),
         claimed_at: 0,
+        why: String::new(),
         result: String::new(),
         from,
         priority: clean_priority(priority),
@@ -290,6 +294,7 @@ pub fn claim(id: &str, account: &str, now: i64) -> Result<Task, String> {
     t.status = "claimed".into();
     t.account = account.trim().chars().take(64).collect();
     t.claimed_at = now;
+    t.why.clear();
     t.updated_at = now;
     t.tries = t.tries.saturating_add(1);
     let out = t.clone();
@@ -338,8 +343,22 @@ pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
     t.status = "pending".into();
     t.account.clear();
     t.claimed_at = 0;
+    t.why.clear();
     t.result.clear();
     t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
+/// Record why a task went to its account (shown in task rows and `task list`).
+pub fn set_why(id: &str, why: &str) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    t.why = one_line(why, 160);
     let out = t.clone();
     save_file(&f)?;
     Ok(out)
@@ -356,6 +375,7 @@ pub fn reopen_after_failed_send(id: &str, now: i64) -> Result<Task, String> {
     t.status = "pending".into();
     t.account.clear();
     t.claimed_at = 0;
+    t.why.clear();
     t.result.clear();
     t.tries = t.tries.saturating_sub(1);
     t.updated_at = now;
@@ -392,6 +412,7 @@ pub fn reclaim_stale(now: i64, lease_ms: i64, owner_busy: &dyn Fn(&str) -> bool)
         } else {
             t.status = "pending".into();
             t.account.clear();
+            t.why.clear();
             t.result.clear();
             t.claimed_at = 0;
         }

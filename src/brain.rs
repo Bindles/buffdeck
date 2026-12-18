@@ -1534,6 +1534,10 @@ impl AppView {
                 .map(|l| l.snapshot.text.as_str())
                 .and_then(quota_error_in);
             if let Some(reason) = quota {
+                // Keep task dispatch off this account while the quota cools down.
+                let slot = self.brain_account_index();
+                self.control
+                    .set_quota_paused(slot, now_ms() + crate::control::QUOTA_PAUSE_MS);
                 self.brain_quota_hits += 1;
                 if self.brain_quota_hits >= 2 {
                     // First try another signed-in account; stop only when none

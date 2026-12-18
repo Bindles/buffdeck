@@ -89,8 +89,21 @@ fn clean_owner(raw: &str) -> String {
 
 /// Claim a path for `owner` until `now + ttl_ms`. Refused when another owner
 /// holds an active claim for the same clean path. The same owner renews.
+#[cfg(test)]
 pub fn claim(path: &str, owner: &str, note: &str, now: i64, ttl_ms: i64) -> Result<Claim, String> {
-    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    claim_checked(path, owner, note, now, ttl_ms, &[])
+}
+
+/// Like [`claim`], but also refused when `remote` holds an active claim on
+/// the same path for another owner (claims pulled from paired PCs).
+pub fn claim_checked(
+    path: &str,
+    owner: &str,
+    note: &str,
+    now: i64,
+    ttl_ms: i64,
+    remote: &[Claim],
+) -> Result<Claim, String> {
     let path = clean_path(path);
     if path.is_empty() {
         return Err("empty claim path".into());
@@ -99,6 +112,14 @@ pub fn claim(path: &str, owner: &str, note: &str, now: i64, ttl_ms: i64) -> Resu
     if owner.is_empty() {
         return Err("claim needs an owner".into());
     }
+    if let Some(rc) = remote.iter().find(|c| {
+        clean_path(&c.path) == path
+            && c.until_ms > now
+            && !clean_owner(&c.owner).eq_ignore_ascii_case(&owner)
+    }) {
+        return Err(format!("{} is claimed by {} on another PC", path, rc.owner));
+    }
+    let _guard = CLAIMS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ttl = ttl_ms.clamp(1_000, MAX_CLAIM_TTL_MS);
     let note: String = note.trim().chars().take(MAX_CLAIM_CHARS).collect();
     let mut f = load_file();
@@ -209,6 +230,35 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&home);
         out
+    }
+
+    #[test]
+    fn remote_claims_block_other_owners() {
+        with_home("remote", || {
+            let now = 1_700_000_000_000i64;
+            let remote = vec![Claim {
+                path: "src/lib.rs".into(),
+                owner: "windows/a2".into(),
+                note: String::new(),
+                since_ms: now,
+                until_ms: now + 60_000,
+            }];
+            let err =
+                claim_checked("src/lib.rs", "linux/a1", "", now, 60_000, &remote).unwrap_err();
+            assert!(err.contains("another PC"), "{}", err);
+            // The same owner label may renew; other paths are free.
+            assert!(claim_checked("src/lib.rs", "windows/a2", "", now, 60_000, &remote).is_ok());
+            assert!(claim_checked("src/main.rs", "linux/a1", "", now, 60_000, &remote).is_ok());
+            // An expired remote claim does not block.
+            let stale = vec![Claim {
+                path: "src/other.rs".into(),
+                owner: "windows/a2".into(),
+                note: String::new(),
+                since_ms: now - 120_000,
+                until_ms: now - 1,
+            }];
+            assert!(claim_checked("src/other.rs", "linux/a1", "", now, 60_000, &stale).is_ok());
+        });
     }
 
     #[test]

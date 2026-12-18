@@ -376,8 +376,12 @@ pub fn verify_request(
 pub enum TrustLevel {
     #[serde(rename = "status")]
     StatusOnly,
+    /// Passive only: mail and bus, never chat prompts.
     #[default]
     Messages,
+    /// May send `/msg` prompts, bus, mail and coordinator leases.
+    Agent,
+    /// May also send approved `/ctl-action` requests.
     Control,
 }
 
@@ -387,8 +391,16 @@ impl TrustLevel {
         match self {
             TrustLevel::StatusOnly => "status only",
             TrustLevel::Messages => "messages",
+            TrustLevel::Agent => "agent",
             TrustLevel::Control => "control",
         }
+    }
+
+    /// True when this peer may type prompts into local chats (`/msg` and
+    /// `/msg-file`) and publish coordinator leases. `messages` trust is
+    /// passive only (mail and bus).
+    pub fn allows_chat(self) -> bool {
+        matches!(self, TrustLevel::Agent | TrustLevel::Control)
     }
 }
 
@@ -409,10 +421,16 @@ pub struct Peer {
     pub beacon_id: String,
 }
 
+/// Trust schema version written to `peers.json`. Version 0 files predate the
+/// `agent` trust level, when `messages` still allowed chat prompts.
+pub const TRUST_SCHEMA: u8 = 1;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct PeersFile {
     #[serde(default)]
     peers: Vec<Peer>,
+    #[serde(default)]
+    trust_schema: u8,
 }
 
 pub fn peers_path() -> PathBuf {
@@ -428,7 +446,18 @@ static PEERS_CACHE: crate::util::TextCache<Vec<Peer>> = crate::util::TextCache::
 pub fn load_peers_from(path: &Path) -> Vec<Peer> {
     PEERS_CACHE.get(path, |text| {
         text.and_then(|t| serde_json::from_str::<PeersFile>(t).ok())
-            .map(|f| f.peers)
+            .map(|mut f| {
+                // Old files: `messages` also allowed chat prompts, so keep
+                // those peers able to prompt until saved with the new schema.
+                if f.trust_schema < TRUST_SCHEMA {
+                    for p in &mut f.peers {
+                        if p.trust == TrustLevel::Messages {
+                            p.trust = TrustLevel::Agent;
+                        }
+                    }
+                }
+                f.peers
+            })
             .unwrap_or_default()
     })
 }
@@ -440,6 +469,7 @@ pub fn save_peers_to(path: &Path, peers: &[Peer]) -> Result<(), String> {
     }
     let body = serde_json::to_string_pretty(&PeersFile {
         peers: peers.to_vec(),
+        trust_schema: TRUST_SCHEMA,
     })
     .map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
@@ -877,6 +907,28 @@ mod tests {
     }
 
     #[test]
+    fn agent_trust_allows_chat_and_messages_does_not() {
+        assert!(!TrustLevel::StatusOnly.allows_chat());
+        assert!(!TrustLevel::Messages.allows_chat());
+        assert!(TrustLevel::Agent.allows_chat());
+        assert!(TrustLevel::Control.allows_chat());
+        assert_eq!(TrustLevel::Agent.as_str(), "agent");
+        // Old and new trust strings round-trip through JSON.
+        assert_eq!(
+            serde_json::to_string(&TrustLevel::Agent).unwrap(),
+            "\"agent\""
+        );
+        assert_eq!(
+            serde_json::from_str::<TrustLevel>("\"messages\"").unwrap(),
+            TrustLevel::Messages
+        );
+        assert_eq!(
+            serde_json::from_str::<TrustLevel>("\"agent\"").unwrap(),
+            TrustLevel::Agent
+        );
+    }
+
+    #[test]
     fn peer_lookup_upsert_and_remove() {
         let mut peers = vec![Peer {
             name: "PC-B".into(),
@@ -938,5 +990,34 @@ mod tests {
         assert_eq!(old.trust, TrustLevel::Messages);
         assert!(!old.auto);
         assert!(old.beacon_id.is_empty());
+    }
+
+    #[test]
+    fn old_peers_file_upgrades_messages_to_agent_once() {
+        let dir = temp_dir("schema");
+        let path = dir.join("peers.json");
+        fs::create_dir_all(&dir).unwrap();
+        // Version 0 file: messages peers get chat prompts back (agent).
+        let old = r#"{"peers":[{"name":"PC-B","key_hex":"00","trust":"messages"},{"name":"PC-C","key_hex":"00","trust":"status"}]}"#;
+        fs::write(&path, old).unwrap();
+        let list = load_peers_from(&path);
+        assert_eq!(list[0].trust, TrustLevel::Agent);
+        assert_eq!(list[1].trust, TrustLevel::StatusOnly);
+        // Saved files carry the schema, so a chosen `messages` stays passive.
+        let saved = vec![Peer {
+            name: "PC-D".into(),
+            key_hex: "00".into(),
+            trust: TrustLevel::Messages,
+            ..Default::default()
+        }];
+        save_peers_to(&path, &saved).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(&format!("\"trust_schema\": {}", TRUST_SCHEMA)),
+            "{}",
+            text
+        );
+        assert_eq!(load_peers_from(&path)[0].trust, TrustLevel::Messages);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

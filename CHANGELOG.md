@@ -33,6 +33,18 @@ release tags use semantic versioning (`vX.Y.Z`).
   report; invalid `night schedule` pairs are refused; night mode rolls back
   if its first instruction cannot be queued; the recheck queues a tick; the
   restart budget resets after a working tick; report freshness checks mtime.
+- Cross-PC hardening and polish: peer trust adds **AGENT** (chat prompts,
+  coordinator leases, file claims; default for new pairs, and old `messages`
+  rows load once as AGENT) while **MESSAGES** is passive only (mail and bus);
+  remote `/msg` prompts are limited to 10 per peer per minute; remote claims
+  are mirrored on bus topic `claims` so another PC's active claim blocks the
+  same path; bus pull stops at the first event it cannot store and keeps the
+  cursor before it; pairing, unpairing and pairing codes over the loopback
+  port require `"human": true`; secrets (Bearer tokens, API keys, `token=...`,
+  pairing codes) are redacted from mail, bus, messages, tasks and memory;
+  brain quota errors pause task dispatch to that account for 15 minutes;
+  new installs hide prompts and titles on `/fleet` by default; task rows
+  record why an account was picked.
 
 ### Fixed
 

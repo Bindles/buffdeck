@@ -215,7 +215,7 @@ impl Default for Settings {
             enabled_accounts: default_enabled_accounts(),
             locked_account: None,
             msg_key: String::new(),
-            hide_fleet_prompts: false,
+            hide_fleet_prompts: true,
             layout: LayoutCfg::default(),
             last_cwd: String::new(),
             seen_welcome: false,

@@ -1094,6 +1094,7 @@ impl AppView {
             for (level, label, color) in [
                 (peers::TrustLevel::StatusOnly, "STATUS", p.muted),
                 (peers::TrustLevel::Messages, "MESSAGES", p.cyan),
+                (peers::TrustLevel::Agent, "AGENT", p.blue),
                 (peers::TrustLevel::Control, "CONTROL", p.amber),
             ] {
                 let pn = name.clone();

@@ -90,6 +90,10 @@ const MAX_LOG: usize = 100;
 const MAX_PENDING_PER_TARGET: usize = 8;
 /// Preview length (in characters) of a message row.
 const PREVIEW_CHARS: usize = 72;
+/// Most remote `/msg` prompts accepted from one peer per minute.
+pub const REMOTE_MSG_PER_MIN: usize = 10;
+/// How long task dispatch stays off an account after a quota error (15 min).
+pub const QUOTA_PAUSE_MS: i64 = 15 * 60 * 1000;
 
 // ------------------------------------------------------------------ prompt delivery
 
@@ -720,6 +724,12 @@ struct Inner {
     queue_status: Value,
     /// Last time expired inbox folders were cleaned (ms).
     last_inbox_clean: i64,
+    /// Per-slot worker quota pause end time (ms); 0 means not paused.
+    quota_paused_until: [i64; MAX_PROFILES],
+    /// Active claims pulled from paired PCs (bus topic `claims`).
+    remote_claims: Vec<crate::claims::Claim>,
+    /// Recent `/msg` arrival times per peer (10 per minute limit).
+    msg_rate: HashMap<String, Vec<i64>>,
 }
 
 impl SavedPending {
@@ -788,7 +798,7 @@ fn persist_locked(g: &Inner) {
     match serde_json::to_string_pretty(&saved) {
         Ok(text) => {
             let tmp = path.with_extension("json.tmp");
-            if let Err(e) = fs::write(&tmp, &text) {
+            if let Err(e) = write_private(&tmp, text.as_bytes()) {
                 bd_log!(error, "control", "could not write messages.json: {}", e);
             } else if let Err(e) = fs::rename(&tmp, &path) {
                 bd_log!(error, "control", "could not replace messages.json: {}", e);
@@ -1626,7 +1636,7 @@ impl Control {
 
     /// Reply from a local helper call (`buffdeck-msg reply`).
     pub fn handle_local_reply(&self, id: &str, text: &str, from_slot: Option<usize>) -> Value {
-        let text = truncate_chars(&collapse_text(text), MAX_REPLY_CHARS);
+        let text = redact_secrets(&truncate_chars(&collapse_text(text), MAX_REPLY_CHARS));
         if text.is_empty() {
             return err_json("reply text is empty");
         }
@@ -1842,7 +1852,7 @@ impl Control {
         hold_ms: i64,
         opts: &SendOptions,
     ) -> Value {
-        let text = truncate_chars(&collapse_text(text), MAX_MESSAGE_CHARS);
+        let text = redact_secrets(&truncate_chars(&collapse_text(text), MAX_MESSAGE_CHARS));
         if text.is_empty() {
             return err_json("message text is empty");
         }
@@ -2361,7 +2371,7 @@ impl Control {
             peers::Peer {
                 name: peer_name.clone(),
                 key_hex: peers::key_to_hex(&key),
-                trust: peers::TrustLevel::Messages,
+                trust: peers::TrustLevel::Agent,
                 paired_at: now,
                 ..Default::default()
             },
@@ -2474,7 +2484,7 @@ impl Control {
                         peers::Peer {
                             name: peer_name.clone(),
                             key_hex: key_hex.clone(),
-                            trust: peers::TrustLevel::Messages,
+                            trust: peers::TrustLevel::Agent,
                             paired_at: now_ms(),
                             auto: true,
                             beacon_id: beacon.to_string(),
@@ -2520,7 +2530,7 @@ impl Control {
                 peers::Peer {
                     name: peer_name.clone(),
                     key_hex: peers::key_to_hex(&key),
-                    trust: peers::TrustLevel::Messages,
+                    trust: peers::TrustLevel::Agent,
                     paired_at: now_ms(),
                     auto: true,
                     beacon_id: beacon.to_string(),
@@ -2587,7 +2597,7 @@ impl Control {
                     peers::Peer {
                         name: peer_name.clone(),
                         key_hex: peers::key_to_hex(&key),
-                        trust: peers::TrustLevel::Messages,
+                        trust: peers::TrustLevel::Agent,
                         paired_at: now_ms(),
                         ..Default::default()
                     },
@@ -2632,7 +2642,10 @@ impl Control {
     /// It never starts a chat or types a prompt; the target reads it with
     /// `buffdeck-msg mail read` during its own turn.
     pub fn handle_mail_send(&self, to_raw: &str, text: &str, from_slot: Option<usize>) -> Value {
-        let text = truncate_chars(&collapse_text(text), crate::mail::MAX_MAIL_CHARS);
+        let text = redact_secrets(&truncate_chars(
+            &collapse_text(text),
+            crate::mail::MAX_MAIL_CHARS,
+        ));
         if text.is_empty() {
             return err_json("missing mail text");
         }
@@ -2758,6 +2771,7 @@ impl Control {
     /// `POST /ctl/bus-post`: append one event to the shared bus and push it to
     /// paired PCs (best effort). No chat start, no prompt, no LLM call.
     pub fn handle_bus_post(&self, topic: &str, text: &str, from_slot: Option<usize>) -> Value {
+        let text = redact_secrets(text);
         let (local_name, routes) = {
             let Ok(g) = self.inner.lock() else {
                 return err_json("state error");
@@ -2774,7 +2788,7 @@ impl Control {
             .unwrap_or_else(|| "user".into());
         let from_label = format!("{}/{}", local_name, from_tail);
         let at = now_ms();
-        let ev = match crate::bus::append("", topic, &from_label, text, at) {
+        let ev = match crate::bus::append("", topic, &from_label, &text, at) {
             Ok(ev) => ev,
             Err(e) => return err_json(&e),
         };
@@ -2924,6 +2938,24 @@ impl Control {
     }
 
     /// Pull bus events from one paired PC since its cursor and merge them.
+    /// Side effects of one pulled bus event: coordinator lease and claims from
+    /// peers with agent trust.
+    fn on_pulled_event(&self, peer: &str, topic: &str, text: &str, now: i64) {
+        if topic != "coordinator" && topic != "claims" {
+            return;
+        }
+        if !self.peer_trust(peer).allows_chat() {
+            return;
+        }
+        if topic == "coordinator" {
+            if let Ok(lease) = serde_json::from_str::<crate::xpc::CoordinatorLease>(text) {
+                let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
+            }
+        } else {
+            self.record_remote_claim(text, now);
+        }
+    }
+
     fn pull_bus_from_peer(
         &self,
         peer: &str,
@@ -2938,6 +2970,8 @@ impl Control {
         let now = now_ms();
         let mut merged = 0usize;
         let mut count = 0usize;
+        let mut last_seq = since;
+        let mut stopped = false;
         if let Some(evs) = v.get("events").and_then(|e| e.as_array()) {
             for e in evs {
                 let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
@@ -2950,20 +2984,43 @@ impl Control {
                 } else {
                     now
                 };
-                count += 1;
-                if crate::bus::append(id, topic, from, text, at).is_ok() {
-                    merged += 1;
-                    if topic == "coordinator"
-                        && let Ok(lease) =
-                            serde_json::from_str::<crate::xpc::CoordinatorLease>(text)
-                    {
-                        let _ = crate::xpc::apply_remote_lease(&lease, now_ms());
+                let seq = e.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                match crate::bus::append(id, topic, from, text, at) {
+                    Ok(_) => {
+                        merged += 1;
+                        count += 1;
+                        last_seq = last_seq.max(seq);
+                        self.on_pulled_event(peer, topic, text, now);
+                    }
+                    Err(err) if err.contains("duplicate") => {
+                        count += 1;
+                        last_seq = last_seq.max(seq);
+                        self.on_pulled_event(peer, topic, text, now);
+                    }
+                    Err(err) => {
+                        // Stop before this event so the next pull retries it;
+                        // the cursor never moves past an event we did not store.
+                        bd_log!(
+                            error,
+                            "control",
+                            "bus pull from {} stopped at seq {}: {}",
+                            peer,
+                            seq,
+                            err
+                        );
+                        stopped = true;
+                        break;
                     }
                 }
             }
         }
         let head = v.get("head").and_then(|x| x.as_u64()).unwrap_or(0);
-        let cursor = crate::xpc::set_cursor(peer, head).unwrap_or(head);
+        let target = if stopped {
+            last_seq
+        } else {
+            head.max(last_seq)
+        };
+        let cursor = crate::xpc::set_cursor(peer, target).unwrap_or(target);
         Ok(json!({
             "ok": true,
             "peer": peer,
@@ -3056,8 +3113,26 @@ impl Control {
         }
     }
 
+    /// Pause task dispatch to `slot` until `until_ms` (0 clears the pause).
+    pub fn set_quota_paused(&self, slot: usize, until_ms: i64) {
+        if let Ok(mut g) = self.inner.lock()
+            && slot < MAX_PROFILES
+        {
+            g.quota_paused_until[slot] = until_ms;
+        }
+    }
+
+    /// True while `slot` is in a worker quota pause at `now`.
+    pub fn quota_paused(&self, slot: usize, now: i64) -> bool {
+        self.inner
+            .lock()
+            .map(|g| slot < MAX_PROFILES && g.quota_paused_until[slot] > now)
+            .unwrap_or(false)
+    }
+
     /// `POST /ctl/claim`: claim a file path with expiry so two agents do not
     /// edit the same file. `owner` defaults to this PC/account label.
+    #[cfg(test)]
     pub fn handle_claim(
         &self,
         path: &str,
@@ -3065,27 +3140,136 @@ impl Control {
         note: &str,
         ttl_ms: Option<u64>,
     ) -> Value {
-        let owner = owner
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.local_actor_label(None));
+        self.handle_claim_from(path, owner, note, ttl_ms, None)
+    }
+
+    /// Like [`Self::handle_claim`], with the caller's slot. When a slot is set,
+    /// the owner label is derived from it and a client-supplied owner is ignored.
+    /// Active claims from paired PCs block the same path for other owners.
+    pub fn handle_claim_from(
+        &self,
+        path: &str,
+        owner: Option<&str>,
+        note: &str,
+        ttl_ms: Option<u64>,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let now = now_ms();
+        let owner = if from_slot.is_some() {
+            self.local_actor_label(from_slot)
+        } else {
+            owner
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.local_actor_label(None))
+        };
         let ttl = ttl_ms
             .unwrap_or(crate::claims::DEFAULT_CLAIM_TTL_MS as u64)
             .clamp(1_000, crate::claims::MAX_CLAIM_TTL_MS as u64) as i64;
-        match crate::claims::claim(path, &owner, note, now_ms(), ttl) {
-            Ok(claim) => json!({"ok": true, "claim": claim}),
-            Err(e) => err_json(&e),
+        let remote: Vec<crate::claims::Claim> = self
+            .inner
+            .lock()
+            .map(|g| {
+                g.remote_claims
+                    .iter()
+                    .filter(|c| c.until_ms > now)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        match crate::claims::claim_checked(path, &owner, note, now, ttl, &remote) {
+            Ok(claim) => {
+                self.mirror_bus(
+                    "claims",
+                    &json!({
+                        "path": claim.path,
+                        "owner": claim.owner,
+                        "until_ms": claim.until_ms
+                    })
+                    .to_string(),
+                );
+                json!({"ok": true, "claim": claim})
+            }
+            Err(e) => {
+                let mut out = err_json(&e);
+                if e.contains("another PC") {
+                    out["conflict"] = json!("remote");
+                }
+                out
+            }
         }
     }
 
     /// `POST /ctl/claim-release`: release a claim held by `owner` (default label).
+    #[cfg(test)]
     pub fn handle_claim_release(&self, path: &str, owner: Option<&str>) -> Value {
-        let owner = owner
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.local_actor_label(None));
+        self.handle_claim_release_from(path, owner, None)
+    }
+
+    /// Like [`Self::handle_claim_release`], with the caller's slot (owner from
+    /// slot when set). Mirrors the release on the bus so other PCs can drop it.
+    pub fn handle_claim_release_from(
+        &self,
+        path: &str,
+        owner: Option<&str>,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let owner = if from_slot.is_some() {
+            self.local_actor_label(from_slot)
+        } else {
+            owner
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.local_actor_label(None))
+        };
         let released = crate::claims::release(path, &owner, now_ms());
+        if released {
+            self.mirror_bus(
+                "claims",
+                &json!({
+                    "path": crate::claims::clean_path(path),
+                    "owner": owner,
+                    "until_ms": 0
+                })
+                .to_string(),
+            );
+        }
         json!({"ok": true, "released": released, "owner": owner})
+    }
+
+    /// Remember (or drop) a claim mirror from a paired PC (bus topic `claims`).
+    fn record_remote_claim(&self, text: &str, now: i64) {
+        #[derive(Deserialize)]
+        struct ClaimIn {
+            #[serde(default)]
+            path: String,
+            #[serde(default)]
+            owner: String,
+            #[serde(default)]
+            until_ms: i64,
+        }
+        let Ok(c) = serde_json::from_str::<ClaimIn>(text) else {
+            return;
+        };
+        let path = crate::claims::clean_path(&c.path);
+        let owner: String = c.owner.trim().chars().take(80).collect();
+        if path.is_empty() || owner.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.remote_claims.retain(|x| {
+                x.until_ms > now && !(x.path == path && x.owner.eq_ignore_ascii_case(&owner))
+            });
+            if c.until_ms > now {
+                g.remote_claims.push(crate::claims::Claim {
+                    path,
+                    owner,
+                    note: String::new(),
+                    since_ms: now,
+                    until_ms: c.until_ms,
+                });
+            }
+        }
     }
 
     /// `POST /ctl/claims`: active file claims, sorted by path.
@@ -3121,7 +3305,8 @@ impl Control {
         from_slot: Option<usize>,
     ) -> Value {
         let label = self.local_actor_label(from_slot);
-        match crate::memory::add(kind, project, &label, text, now_ms()) {
+        let text = redact_secrets(text);
+        match crate::memory::add(kind, project, &label, &text, now_ms()) {
             Ok(note) => {
                 self.mirror_bus(
                     "memory",
@@ -3211,9 +3396,11 @@ impl Control {
         priority: &str,
     ) -> Value {
         let label = self.local_actor_label(from_slot);
+        let title = redact_secrets(title);
+        let detail = redact_secrets(detail);
         match crate::autopilot::add_with_priority(
-            title,
-            detail,
+            &title,
+            &detail,
             project,
             &label,
             priority,
@@ -3253,7 +3440,9 @@ impl Control {
             }
             let row = accounts.iter().find(|a| a.slot == s);
             let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
-            let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(s);
+            let busy = row.map(|a| a.working).unwrap_or(false)
+                || self.has_auto_pending(s)
+                || self.quota_paused(s, now_ms());
             let tokens = row.map(|a| a.tokens_today).unwrap_or(0);
             cands.push((s, logged_in, busy, tokens));
         }
@@ -3317,22 +3506,20 @@ impl Control {
             .map(|(_, _, _, t)| *t)
             .unwrap_or(0);
         let tag = crate::mail::slot_tag(slot);
+        let why = format!("lowest usage today ({} tokens)", tokens);
         match crate::autopilot::claim(&task.id, &tag, now_ms()) {
             Ok(claimed) => {
+                let claimed = crate::autopilot::set_why(&claimed.id, &why).unwrap_or(claimed);
                 self.mirror_bus(
                     "tasks",
                     &Self::mirror_line(&[
                         &format!("task {} claimed", claimed.id),
                         &tag,
                         &claimed.title,
+                        &why,
                     ]),
                 );
-                json!({
-                    "ok": true,
-                    "task": claimed,
-                    "account": tag,
-                    "why": format!("lowest usage today ({} tokens)", tokens)
-                })
+                json!({"ok": true, "task": claimed, "account": tag, "why": why})
             }
             Err(e) => json!({"ok": false, "error": e, "task": task}),
         }
@@ -3364,6 +3551,13 @@ impl Control {
             if busy {
                 return json!({"ok": false, "error": format!("a{} is busy", slot + 1), "task": task});
             }
+            if self.quota_paused(slot, now_ms()) {
+                return json!({
+                    "ok": false,
+                    "error": format!("a{} is paused after a quota or rate-limit error", slot + 1),
+                    "task": task
+                });
+            }
             let tokens = row.map(|a| a.tokens_today).unwrap_or(0);
             (slot, format!("chosen by you ({} tokens today)", tokens))
         } else {
@@ -3383,6 +3577,7 @@ impl Control {
             Ok(t) => t,
             Err(e) => return json!({"ok": false, "error": e, "task": task}),
         };
+        let claimed = crate::autopilot::set_why(&claimed.id, &why).unwrap_or(claimed);
         let memory: Vec<String> = crate::memory::context_for(Some(&claimed.project), 3)
             .iter()
             .map(|n| format!("{}: {}", n.kind, n.text))
@@ -3463,7 +3658,8 @@ impl Control {
         if let Some(e) = self.task_owner_error(id, from_slot) {
             return err_json(&e);
         }
-        match crate::autopilot::finish(id, result, true, now_ms()) {
+        let result = redact_secrets(result);
+        match crate::autopilot::finish(id, &result, true, now_ms()) {
             Ok(task) => {
                 self.mirror_bus(
                     "tasks",
@@ -3484,7 +3680,8 @@ impl Control {
         if let Some(e) = self.task_owner_error(id, from_slot) {
             return err_json(&e);
         }
-        match crate::autopilot::finish(id, result, false, now_ms()) {
+        let result = redact_secrets(result);
+        match crate::autopilot::finish(id, &result, false, now_ms()) {
             Ok(task) => {
                 self.mirror_bus(
                     "tasks",
@@ -3537,6 +3734,15 @@ impl Control {
         body: &str,
     ) -> Result<String, (u16, String)> {
         self.verify_peer_bytes(method, path, headers, body.as_bytes())
+    }
+
+    /// Trust level of a paired peer by name (`messages` when unknown).
+    fn peer_trust(&self, peer: &str) -> peers::TrustLevel {
+        peers::load_peers()
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(peer))
+            .map(|p| p.trust)
+            .unwrap_or(peers::TrustLevel::Messages)
     }
 
     /// Like [`Self::verify_peer_request`] for raw binary bodies (`/msg-file`).
@@ -3612,6 +3818,44 @@ impl Control {
             Ok(p) => p,
             Err((status, why)) => return (status, err_json(&why)),
         };
+        // Chat prompts need agent trust (or control). `messages` trust is passive
+        // only: mail and bus.
+        if path == "/msg" {
+            let trust = self.peer_trust(&peer);
+            if !trust.allows_chat() {
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "forbidden": true,
+                        "error": format!(
+                            "peer {} has trust {}: chat prompts need trust agent",
+                            peer,
+                            trust.as_str()
+                        )
+                    }),
+                );
+            }
+            let now = now_ms();
+            if let Ok(mut g) = self.inner.lock() {
+                let list = g.msg_rate.entry(peer.clone()).or_default();
+                list.retain(|t| now - *t < 60_000);
+                if list.len() >= REMOTE_MSG_PER_MIN {
+                    return (
+                        429,
+                        json!({
+                            "ok": false,
+                            "rate_limited": true,
+                            "error": format!(
+                                "rate limit: at most {} remote prompts per peer per minute",
+                                REMOTE_MSG_PER_MIN
+                            )
+                        }),
+                    );
+                }
+                list.push(now);
+            }
+        }
         let out = match path {
             "/msg" => self.handle_remote_msg(body),
             "/msg-reply" => self.handle_remote_reply(body),
@@ -3622,6 +3866,20 @@ impl Control {
             _ => return (404, err_json("not found")),
         };
         let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+        if path == "/msg" && ok {
+            // Audit row per accepted remote prompt: peer, slot, message id only.
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+            let slot = v.get("slot").and_then(|x| x.as_u64()).unwrap_or(0);
+            bd_log!(
+                info,
+                "control",
+                "remote msg accepted peer={} slot=a{} id={}",
+                peer,
+                slot + 1,
+                id
+            );
+        }
         let status = if ok {
             200
         } else if out.get("rate_limited").is_some() {
@@ -3641,8 +3899,24 @@ impl Control {
         headers: &HashMap<String, String>,
         bytes: &[u8],
     ) -> (u16, Value) {
-        if let Err((status, why)) = self.verify_peer_bytes("POST", "/msg-file", headers, bytes) {
-            return (status, err_json(&why));
+        let peer = match self.verify_peer_bytes("POST", "/msg-file", headers, bytes) {
+            Ok(p) => p,
+            Err((status, why)) => return (status, err_json(&why)),
+        };
+        let trust = self.peer_trust(&peer);
+        if !trust.allows_chat() {
+            return (
+                403,
+                json!({
+                    "ok": false,
+                    "forbidden": true,
+                    "error": format!(
+                        "peer {} has trust {}: chat prompts need trust agent",
+                        peer,
+                        trust.as_str()
+                    )
+                }),
+            );
         }
         let mut id = String::new();
         let mut name = String::new();
@@ -3751,7 +4025,7 @@ impl Control {
         {
             return err_json("bad message id");
         }
-        let text = truncate_chars(&collapse_text(&m.text), MAX_MESSAGE_CHARS);
+        let text = redact_secrets(&truncate_chars(&collapse_text(&m.text), MAX_MESSAGE_CHARS));
         if text.is_empty() {
             return err_json("empty message");
         }
@@ -3781,6 +4055,14 @@ impl Control {
             let Ok(g) = self.inner.lock() else {
                 return err_json("state error");
             };
+            let settings = config::load_settings();
+            if !settings.account_on(m.slot) || settings.account_locked(m.slot) {
+                return json!({
+                    "ok": false,
+                    "forbidden": true,
+                    "error": format!("a{} is off or locked on this PC", m.slot + 1)
+                });
+            }
             let Some(acc) = g.routes.accounts.iter().find(|a| a.slot == m.slot) else {
                 return err_json(&format!("this PC has no account a{}", m.slot + 1));
             };
@@ -3980,13 +4262,22 @@ impl Control {
         } else {
             now
         };
-        match crate::bus::append(&m.id, &m.topic, &from, &m.text, at) {
+        let text = redact_secrets(&m.text);
+        match crate::bus::append(&m.id, &m.topic, &from, &text, at) {
             Ok(ev) => {
-                if ev.topic == "coordinator"
-                    && let Ok(lease) =
-                        serde_json::from_str::<crate::xpc::CoordinatorLease>(&ev.text)
-                {
-                    let _ = crate::xpc::apply_remote_lease(&lease, now_ms());
+                if ev.topic == "coordinator" || ev.topic == "claims" {
+                    let trust = self.peer_trust(peer);
+                    if trust.allows_chat() {
+                        if ev.topic == "coordinator" {
+                            if let Ok(lease) =
+                                serde_json::from_str::<crate::xpc::CoordinatorLease>(&ev.text)
+                            {
+                                let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
+                            }
+                        } else {
+                            self.record_remote_claim(&ev.text, now);
+                        }
+                    }
                 }
                 json!({"ok": true, "seq": ev.seq, "id": ev.id})
             }
@@ -4037,7 +4328,7 @@ impl Control {
         if !r.dropped.trim().is_empty() {
             return self.handle_remote_drop(r.id.trim(), &r.dropped, &r.from);
         }
-        let text = truncate_chars(&collapse_text(&r.text), MAX_REPLY_CHARS);
+        let text = redact_secrets(&truncate_chars(&collapse_text(&r.text), MAX_REPLY_CHARS));
         if text.is_empty() {
             return err_json("empty reply");
         }
@@ -5386,6 +5677,19 @@ fn err_json(msg: &str) -> Value {
     json!({"ok": false, "error": msg})
 }
 
+/// Shown when pairing, unpairing or showing a code is asked for over the
+/// control port without the `human` flag (for example by an agent script).
+pub const PAIRING_HUMAN_ONLY: &str =
+    "pairing, unpairing and pairing codes are done by a person in the app or with buffdeck-msg";
+
+/// True when a loopback control request body carries `"human": true`.
+fn human_request(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("human").and_then(|x| x.as_bool()))
+        == Some(true)
+}
+
 /// Percent-encode one URL query value (unreserved characters stay as they are).
 fn url_encode(s: &str) -> String {
     let mut out = String::new();
@@ -5711,6 +6015,120 @@ pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     }
     let cut: String = s.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", cut.trim_end())
+}
+
+/// Sensitive key names whose value must never be stored or sent.
+fn sensitive_key(key: &str) -> bool {
+    let k = key
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | '[' | '{'))
+        .to_ascii_lowercase();
+    let k = k.trim_end_matches(':');
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "api-key",
+        "access_key",
+        "access-key",
+        "refresh_token",
+        "cookie",
+        "authorization",
+    ]
+    .iter()
+    .any(|s| k == *s || k.ends_with(s))
+}
+
+/// Redact one whitespace-separated word if it is a secret. Returns `None` when
+/// the word is normal text.
+fn redact_word(word: &str) -> Option<String> {
+    let raw = word
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '<' | '>'));
+    if raw.len() >= 16 {
+        let lower = raw.to_ascii_lowercase();
+        let prefixes = [
+            "sk-",
+            "pk-",
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "akia",
+            "aiza",
+            "glpat-",
+            "eyj",
+        ];
+        if prefixes.iter().any(|p| lower.starts_with(p)) {
+            let start = word.find(raw).unwrap_or(0);
+            let tail_start = start + raw.len();
+            return Some(format!(
+                "{}[redacted]{}",
+                &word[..start],
+                &word[tail_start..]
+            ));
+        }
+    }
+    for sep in ['=', ':'] {
+        if let Some((k, v)) = word.split_once(sep) {
+            let val = v.trim();
+            if sensitive_key(k)
+                && !val.is_empty()
+                && !val.starts_with("http")
+                && val != "{"
+                && !val.starts_with('[')
+            {
+                return Some(format!("{}{}[redacted]", k, sep));
+            }
+        }
+    }
+    None
+}
+
+/// Replace common secret shapes (Bearer tokens, API keys, `token=...` values,
+/// and 6-digit pairing codes after `code`/`pairing`) with `[redacted]`. Text
+/// that does not look like a secret is returned unchanged, so normal task and
+/// memory text is not altered.
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = String::new();
+    for chunk in text.split_inclusive(char::is_whitespace) {
+        let (word, tail) = match chunk.find(char::is_whitespace) {
+            Some(i) => (&chunk[..i], &chunk[i..]),
+            None => (chunk, ""),
+        };
+        let prev_trimmed = prev.trim_end_matches(':').to_ascii_lowercase();
+        let plain = word.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        });
+        let after_bearer = prev_trimmed == "bearer" && !word.is_empty();
+        let prev_key = prev.trim_end_matches([':', '=']);
+        let after_key = (prev.ends_with(':') || prev.ends_with('='))
+            && sensitive_key(prev_key)
+            && !word.is_empty();
+        let after_code = (prev_trimmed == "code" || prev_trimmed == "pairing")
+            && plain.len() == 6
+            && plain.chars().all(|c| c.is_ascii_digit());
+        if after_bearer || after_key || after_code {
+            out.push_str("[redacted]");
+            out.push_str(tail);
+        } else if let Some(redacted) = redact_word(word) {
+            out.push_str(&redacted);
+            out.push_str(tail);
+        } else {
+            out.push_str(chunk);
+        }
+        prev = word.to_string();
+    }
+    out
 }
 
 /// Short sender label without the PC name: "Name/aN" or "shell".
@@ -6631,7 +7049,7 @@ pub fn auto_pair_initiate(
         peers::Peer {
             name: name.clone(),
             key_hex,
-            trust: peers::TrustLevel::Messages,
+            trust: peers::TrustLevel::Agent,
             paired_at: now_ms(),
             auto: true,
             beacon_id: peer_beacon.to_string(),
@@ -6657,7 +7075,7 @@ pub fn migrate_legacy_msg_key(settings: &mut config::Settings) -> bool {
             peers::Peer {
                 name: "legacy".into(),
                 key_hex: peers::key_to_hex(&peers::legacy_key(&key)),
-                trust: peers::TrustLevel::Messages,
+                trust: peers::TrustLevel::Agent,
                 paired_at: now_ms(),
                 ..Default::default()
             },
@@ -7525,7 +7943,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let owner = v.get("owner").and_then(|x| x.as_str());
             let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
             let ttl_ms = v.get("ttl_ms").and_then(|x| x.as_u64());
-            let out = ctl.handle_claim(path, owner, note, ttl_ms);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize);
+            let out = ctl.handle_claim_from(path, owner, note, ttl_ms, from_slot);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -7537,7 +7959,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let v = serde_json::from_str::<Value>(&req.body).unwrap_or(Value::Null);
             let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
             let owner = v.get("owner").and_then(|x| x.as_str());
-            let out = ctl.handle_claim_release(path, owner);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize);
+            let out = ctl.handle_claim_release_from(path, owner, from_slot);
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
         ("POST", "/ctl/claims") => {
@@ -7808,10 +8234,28 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/pair-show") => {
+            if !human_request(&req.body) {
+                write_http(
+                    &mut stream,
+                    403,
+                    "application/json",
+                    &err_json(PAIRING_HUMAN_ONLY).to_string(),
+                );
+                return;
+            }
             let out = ctl.handle_pair_show();
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
         ("POST", "/ctl/pair-cancel") => {
+            if !human_request(&req.body) {
+                write_http(
+                    &mut stream,
+                    403,
+                    "application/json",
+                    &err_json(PAIRING_HUMAN_ONLY).to_string(),
+                );
+                return;
+            }
             ctl.cancel_pairing();
             write_http(
                 &mut stream,
@@ -7830,6 +8274,15 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 );
                 return;
             };
+            if v.get("human").and_then(|x| x.as_bool()) != Some(true) {
+                write_http(
+                    &mut stream,
+                    403,
+                    "application/json",
+                    &err_json(PAIRING_HUMAN_ONLY).to_string(),
+                );
+                return;
+            }
             let pc = v.get("pc").and_then(|x| x.as_str()).unwrap_or("");
             let code = v.get("code").and_then(|x| x.as_str()).unwrap_or("");
             let out = ctl.pair_with(pc, code);
@@ -7850,6 +8303,15 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 );
                 return;
             };
+            if v.get("human").and_then(|x| x.as_bool()) != Some(true) {
+                write_http(
+                    &mut stream,
+                    403,
+                    "application/json",
+                    &err_json(PAIRING_HUMAN_ONLY).to_string(),
+                );
+                return;
+            }
             let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let out = ctl.unpair_peer(name);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
@@ -7913,7 +8375,7 @@ mod tests {
             peers::Peer {
                 name: name.to_string(),
                 key_hex: peers::key_to_hex(key),
-                trust: peers::TrustLevel::Messages,
+                trust: peers::TrustLevel::Agent,
                 paired_at: 1,
                 ..Default::default()
             },
@@ -9699,7 +10161,7 @@ mod tests {
         let legacy = peers::find_peer(&list, "legacy").expect("legacy peer");
         let expected = peers::legacy_key("old-shared-secret");
         assert_eq!(legacy.key_hex, peers::key_to_hex(&expected));
-        assert_eq!(legacy.trust, peers::TrustLevel::Messages);
+        assert_eq!(legacy.trust, peers::TrustLevel::Agent);
         // peers.json is private.
         #[cfg(unix)]
         {
@@ -11321,5 +11783,42 @@ mod tests {
         assert_eq!(r["ok"], true, "resp is {}", r);
         assert_eq!(r["claim"]["owner"], "windows/a2");
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn redact_secrets_hides_common_secret_shapes() {
+        let text = "token=abc123 password: hunter2 Authorization: Bearer abc.def.ghi \
+                    key sk-abcdefghijklmnopqrstuvwx code 123456 mail a2 test";
+        let out = redact_secrets(text);
+        for leaked in [
+            "abc123",
+            "hunter2",
+            "abc.def.ghi",
+            "sk-abcdefghijklmnopqrstuvwx",
+            "123456",
+        ] {
+            assert!(!out.contains(leaked), "{} leaked in {}", leaked, out);
+        }
+        assert!(out.contains("[redacted]"), "{}", out);
+        assert!(out.contains("mail a2 test"), "normal text changed: {}", out);
+        // Normal text and short words stay untouched.
+        assert_eq!(
+            redact_secrets("task done, 390 tests pass"),
+            "task done, 390 tests pass"
+        );
+        assert_eq!(
+            redact_secrets("see https://example.com/a?b=c"),
+            "see https://example.com/a?b=c"
+        );
+        assert_eq!(redact_secrets("sk-short"), "sk-short");
+    }
+
+    #[test]
+    fn human_request_needs_explicit_true() {
+        assert!(human_request(r#"{"human":true}"#));
+        assert!(!human_request(r#"{"human":false}"#));
+        assert!(!human_request("{}"));
+        assert!(!human_request(""));
+        assert!(!human_request("not json"));
     }
 }

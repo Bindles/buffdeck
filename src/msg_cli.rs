@@ -1582,7 +1582,13 @@ pub fn cli(args: &[String]) -> i32 {
             print_send_outcome(&v, id)
         }
         "pair-show" | "pairshow" => {
-            match ctl_request(&env, "POST", "/ctl/pair-show", Some("{}"), 4000) {
+            match ctl_request(
+                &env,
+                "POST",
+                "/ctl/pair-show",
+                Some(r#"{"human":true}"#),
+                4000,
+            ) {
                 Ok(body) => {
                     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
@@ -1617,7 +1623,7 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("buffdeck-msg: missing pairing code. Try: buffdeck-msg pair <pc> <code>");
                 return 1;
             };
-            let body = json!({"pc": pc, "code": code}).to_string();
+            let body = json!({"pc": pc, "code": code, "human": true}).to_string();
             match ctl_request(&env, "POST", "/ctl/pair", Some(&body), 8000) {
                 Ok(resp) => {
                     let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
