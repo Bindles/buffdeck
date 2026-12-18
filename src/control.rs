@@ -9578,6 +9578,35 @@ mod tests {
     }
 
     #[test]
+    fn brain_night_action_validates_on_flag() {
+        let on = brain_command_from_json(r#"{"action":"night","on":true}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(on["action"], "night");
+        assert_eq!(on["on"], true);
+        let off = brain_command_from_json(r#"{"action":"night","on":false}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(off["action"], "night");
+        assert_eq!(off["on"], false);
+        // Case-insensitive action name works the same way.
+        let upper = brain_command_from_json(r#"{"action":"NIGHT","on":true}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(upper["on"], true);
+        // Missing or non-bool `on` is refused with a clear error.
+        for body in [
+            r#"{"action":"night"}"#,
+            r#"{"action":"night","on":"true"}"#,
+            r#"{"action":"night","on":1}"#,
+            r#"{"action":"night","on":null}"#,
+        ] {
+            let err = brain_command_from_json(body).unwrap_err();
+            assert!(err.contains("night needs on: true or on: false"), "{}", err);
+        }
+    }
+
+    #[test]
     fn brain_tab_sender_gets_reply_in_brain_tab() {
         let _guard = lock_env();
         let home = format!("/tmp/bd_ctl_brain_tab_{}", std::process::id());

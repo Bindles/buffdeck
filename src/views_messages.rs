@@ -735,7 +735,11 @@ impl AppView {
             .gap_1()
             .pr(px(4.));
         if t.entries.is_empty() {
-            timeline = timeline.child(empty_state("EMPTY THREAD", "No entries yet.", p.muted));
+            timeline = timeline.child(empty_state(
+                "EMPTY THREAD",
+                "No entries yet. Send a message or follow-up from the compose box on the left to add the first entry.",
+                p.muted,
+            ));
         }
         for e in &t.entries {
             let ec = entry_color(e.kind);
@@ -1013,6 +1017,13 @@ impl AppView {
             .gap_1()
             .pr(px(4.))
             .child(table_head);
+        if members.is_empty() {
+            list = list.child(empty_state(
+                "NO BROADCAST TARGETS",
+                "This broadcast has no thread rows. Send a new @team message to start another broadcast.",
+                p.muted,
+            ));
+        }
         for m in &members {
             let tid = m.id.clone();
             let target = if m.target.is_empty() {

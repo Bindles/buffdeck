@@ -282,7 +282,20 @@ impl AppView {
     fn fleet_prompt_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let targets = self.message_targets();
+        let given_target = self.msg_target.clone();
         let selected = self.selected_message_target(&targets).map(|t| t.target.clone());
+        let selected_label = self
+            .selected_message_target(&targets)
+            .map(|t| t.label.clone());
+        // If the chosen chat went offline or logged out, fall back to the first
+        // available target and show that chip as selected.
+        let fell_back = given_target
+            .as_deref()
+            .filter(|t| !targets.iter().any(|x| x.target == *t))
+            .is_some();
+        if selected.is_some() && given_target != selected {
+            self.msg_target = selected.clone();
+        }
         let mut card = div()
             .flex()
             .flex_col()
@@ -319,9 +332,26 @@ impl AppView {
                     .font_family(FONT_MONO)
                     .text_size(px(10.))
                     .text_color(hx(p.amber))
-                    .child("No logged-in account or online PC can receive a prompt yet."),
+                    .whitespace_normal()
+                    .child("No logged-in account or online PC can receive a prompt yet. Sign in to a CLI account in CONFIG, or turn on SHARE ON LAN on the other PC."),
             );
             return card.into_any_element();
+        }
+        if let Some(label) = &selected_label {
+            let mut line = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .text_color(hx(p.text_soft));
+            line = line.child(format!("SENDING TO: {}", label));
+            if fell_back {
+                line = line.child(pill("PREVIOUS CHAT OFFLINE · USING THIS ONE", p.amber, 0.1, p.amber));
+            }
+            card = card.child(line);
         }
         let mut chips = div().flex().flex_wrap().gap_1().w_full();
         for t in &targets {
@@ -373,12 +403,71 @@ impl AppView {
             );
         }
         card = card.child(chips);
+        if let Some(w) = &self.msg_wait {
+            let elapsed = ((now_ms() - w.started_ms).max(0) + 500) / 1000;
+            let hide = button_base("fleet-wait-hide", "HIDE", p.muted, false).on_click(
+                cx.listener(|this, _, _, cx| this.cancel_ui_message_wait(cx)),
+            );
+            let cancel = button_base("fleet-wait-cancel", "CANCEL", p.rose, false).on_click(
+                cx.listener(|this, _, _, cx| this.fleet_prompt_cancel(cx)),
+            );
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .p(px(9.))
+                    .rounded(px(9.))
+                    .bg(hxa(p.amber, 0.06))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.35))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(dot(p.amber, true))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(120.))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.amber))
+                                    .child(format!("WAITING FOR REPLY · {}s", elapsed)),
+                            )
+                            .child(cancel)
+                            .child(hide),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child(format!("to {} · \"{}\"", w.label, w.preview)),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.faint))
+                            .whitespace_normal()
+                            .child("CANCEL stops the pending message. HIDE closes this row only; a late reply still appears in MESSAGES."),
+                    ),
+            );
+        }
         let send = button_base("fleet-prompt-send", "SEND", p.violet, true).on_click(
             cx.listener(|this, _, window, cx| this.fleet_prompt_send(window, cx)),
         );
         card = card.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .w_full()
@@ -493,9 +582,34 @@ impl AppView {
                 ),
             );
         }
-        let join = button_base("fleet-pair-join", "PAIR", p.cyan, true).on_click(
-            cx.listener(|this, _, window, cx| this.input_submit("paircode", window, cx)),
-        );
+        let pc_val = self.input_text("pairpc").trim().to_string();
+        let code_val = self.input_text("paircode").trim().to_string();
+        let valid = crate::app::pair_code_valid(&pc_val, &code_val);
+        let join: AnyElement = if valid {
+            button_base("fleet-pair-join", "PAIR", p.cyan, true)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.input_submit("paircode", window, cx)
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .id("fleet-pair-join")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(28.))
+                .px(px(12.))
+                .rounded(px(7.))
+                .border_1()
+                .bg(hxa(p.muted, 0.06))
+                .border_color(hx(p.border))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.))
+                .text_color(hx(p.faint))
+                .child("PAIR")
+                .into_any_element()
+        };
         card = card.child(
             div()
                 .flex()
@@ -517,6 +631,23 @@ impl AppView {
                 )))
                 .child(join),
         );
+        if !valid {
+            let hint = if pc_val.is_empty() {
+                "Enter the other PC's name to enable PAIR."
+            } else if code_val.is_empty() {
+                "Enter the 6-digit code shown on the other PC to enable PAIR."
+            } else {
+                "The pairing code must be exactly 6 digits."
+            };
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.amber))
+                    .whitespace_normal()
+                    .child(hint),
+            );
+        }
         card.into_any_element()
     }
 
@@ -533,6 +664,7 @@ impl AppView {
         };
         let mut row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .w_full()
@@ -644,7 +776,62 @@ impl AppView {
                     ),
                 );
         }
-        row.into_any_element()
+        let status_line: Option<AnyElement> = if sharing && !failed {
+            let paired = peers::load_peers();
+            let unpaired_online = self
+                .peer_states
+                .iter()
+                .filter(|s| s.ok)
+                .filter_map(|s| s.snapshot.as_ref())
+                .map(|m| {
+                    if m.machine_name.trim().is_empty() {
+                        m.hostname.clone()
+                    } else {
+                        m.machine_name.clone()
+                    }
+                })
+                .filter(|n| peers::find_peer(&paired, n).is_none())
+                .count();
+            let auto_txt = if !self.settings.auto_pair {
+                "AUTO-PAIR is off: pair with a 6-digit code in PAIR A PC below.".to_string()
+            } else if let Some(last) = &self.auto_pair_last {
+                last.clone()
+            } else if unpaired_online > 0 {
+                format!(
+                    "Auto-pair: waiting for {} online PC{} to finish pairing (if it stays here, allow the LAN ports in both firewalls).",
+                    unpaired_online,
+                    if unpaired_online == 1 { "" } else { "s" }
+                )
+            } else {
+                "Auto-pair: no online unpaired PC yet.".to_string()
+            };
+            let ports = format!(
+                "LAN ports to allow: TCP {} (fleet) and UDP 8790 (discovery).",
+                self.settings.fleet_port
+            );
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .px(px(2.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .child(auto_txt)
+                    .child(ports)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let mut outer = div().flex().flex_col().gap_1().w_full().flex_none().child(row);
+        if let Some(line) = status_line {
+            outer = outer.child(line);
+        }
+        outer.into_any_element()
     }
 
     /// Approval strip for remote actions (item 27): each row waits for APPROVE
@@ -825,13 +1012,14 @@ impl AppView {
             let current = peer.trust;
             let mut row = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .w_full()
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(90.))
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(10.5))
@@ -1073,6 +1261,7 @@ impl AppView {
 
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .w_full()
@@ -1426,6 +1615,7 @@ impl AppView {
 
         let mut header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .w_full()
@@ -1657,7 +1847,13 @@ impl AppView {
                                             })),
                                     ),
                             )
-                            .child(pill(status_text, acc_color, 0.1, acc_color)),
+                            .child(pill(status_text, acc_color, 0.1, acc_color))
+                            .when(is_local, |el| {
+                                let n = self.mail_unread.get(slot).copied().unwrap_or(0);
+                                el.when(n > 0, |el| {
+                                    el.child(pill(format!("{} MAIL", n), p.amber, 0.1, p.amber))
+                                })
+                            }),
                     );
 
                     // project + model
@@ -1945,6 +2141,28 @@ impl AppView {
             })
             .child(header)
             .child(accounts_row)
+            .when(is_local, |el| {
+                let total: usize = self.mail_unread.iter().sum();
+                el.when(total > 0, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.amber))
+                            .child(format!("{} unread mail for local accounts", total))
+                            .child(
+                                div()
+                                    .text_color(hx(p.muted))
+                                    .child("read with: buffdeck-msg mail read [--all] [--peek]"),
+                            ),
+                    )
+                })
+            })
             .when_some(snap.desktop.as_ref(), |el, d| {
                 el.child(Self::desktop_strip(d, ok && !stale))
             })

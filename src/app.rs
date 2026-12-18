@@ -443,6 +443,12 @@ pub struct AppView {
     pub auto_pair_msg: Arc<Mutex<Option<String>>>,
     /// Last auto-pair try per peer address (10 s retry gap).
     pub auto_pair_try: HashMap<String, i64>,
+    /// Last auto-pair result, shown on the FLEET sharing strip.
+    pub auto_pair_last: Option<String>,
+    /// Unread mail counts per local account slot, refreshed by the tick.
+    pub mail_unread: Vec<usize>,
+    /// Last time the unread mail counts were read from disk.
+    pub last_mail_counts_ms: i64,
     pub toast: Option<(String, u32, i64)>,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,
@@ -572,6 +578,14 @@ fn msg_reply_from_response(resp: &serde_json::Value, label: &str) -> MsgReply {
         from: String::new(),
         auto: false,
     }
+}
+
+/// True when the pairing form can be sent: the other PC name is not empty and
+/// the code is exactly 6 digits.
+pub fn pair_code_valid(pc: &str, code: &str) -> bool {
+    !pc.trim().is_empty()
+        && code.trim().len() == 6
+        && code.trim().chars().all(|c| c.is_ascii_digit())
 }
 
 /// Pick the message box target: the chosen one if still offered, else a live local
@@ -857,6 +871,9 @@ impl AppView {
             last_auto_pair_ms: 0,
             auto_pair_msg: Arc::new(Mutex::new(None)),
             auto_pair_try: HashMap::new(),
+            auto_pair_last: None,
+            mail_unread: Vec::new(),
+            last_mail_counts_ms: 0,
             toast: None,
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),
@@ -1731,6 +1748,8 @@ impl AppView {
                         "Enter the 6-digit pairing code shown on the other PC.",
                         pal().amber,
                     );
+                } else if !pair_code_valid(&pc, &code) {
+                    self.toast("The pairing code must be 6 digits.", pal().amber);
                 } else {
                     self.pair_with_pc(&pc, &code, cx);
                 }
@@ -2277,6 +2296,46 @@ impl AppView {
     /// cancelled in FLEET → AGENT MESSAGES); a late reply for this ask still appears
     /// in the box.
     pub fn cancel_ui_message_wait(&mut self, cx: &mut Context<Self>) {
+        self.msg_wait = None;
+        cx.notify();
+    }
+
+    /// FLEET quick prompt CANCEL: cancel the pending message for the current
+    /// wait with the same router cancel path as FLEET → AGENT MESSAGES, then
+    /// clear the waiting row.
+    pub fn fleet_prompt_cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.msg_wait.clone() else {
+            return;
+        };
+        let pending_id = self
+            .control
+            .message_rows()
+            .0
+            .iter()
+            .rev()
+            .find(|r| {
+                self.msg_target
+                    .as_deref()
+                    .map(|t| t == r.target)
+                    .unwrap_or(false)
+                    || one_line(&r.preview, 56) == w.preview
+            })
+            .map(|r| r.id.clone());
+        if let Some(id) = pending_id {
+            let res = self.control.handle_cancel(&id);
+            if res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                self.toast(format!("Cancelled #{}", id), pal().amber);
+            } else {
+                let e = res
+                    .get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("could not cancel the message")
+                    .to_string();
+                self.toast(e, pal().rose);
+            }
+        } else {
+            self.toast("Nothing pending to cancel.", pal().amber);
+        }
         self.msg_wait = None;
         cx.notify();
     }
@@ -3017,6 +3076,9 @@ impl AppView {
         self.sync_fleet_server();
         self.last_snapshot_ms = 0;
         self.last_auto_pair_ms = 0;
+        if !on {
+            self.auto_pair_last = None;
+        }
         if on {
             if let Some(err) = &self.fleet_error {
                 let e = err.clone();
@@ -3104,6 +3166,7 @@ impl AppView {
             {
                 self.settings.removed_peers.push(beacon);
             }
+            self.auto_pair_last = None;
             self.save_settings();
             self.toast(
                 format!(
@@ -3121,6 +3184,7 @@ impl AppView {
         self.settings.auto_pair = on;
         self.save_settings();
         self.last_auto_pair_ms = 0;
+        self.auto_pair_last = None;
         self.toast(
             if on {
                 "Auto-pair is on: BuffDeck pairs with LAN PCs automatically."
@@ -6256,8 +6320,19 @@ impl AppView {
         self.sync_auto_pair(now);
         let ap_msg = self.auto_pair_msg.lock().ok().and_then(|mut g| g.take());
         if let Some(msg) = ap_msg {
+            self.auto_pair_last = Some(msg.clone());
             self.toast(msg, pal().lime);
             dirty = true;
+        }
+
+        // Unread mail counts for the local accounts (FLEET cards).
+        if now - self.last_mail_counts_ms > 2000 {
+            self.last_mail_counts_ms = now;
+            let counts = crate::mail::unread_counts();
+            if counts != self.mail_unread {
+                self.mail_unread = counts;
+                dirty = true;
+            }
         }
 
         // Publish our own snapshot periodically.
@@ -7530,7 +7605,8 @@ impl Render for AppView {
 mod tests {
     use super::{
         MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, log_settings_error,
-        message_targets_from_routes, msg_reply_from_response, pick_message_target,
+        message_targets_from_routes, msg_reply_from_response, pair_code_valid,
+        pick_message_target,
     };
 
     #[test]
@@ -7713,5 +7789,17 @@ mod tests {
         assert_eq!(names, vec!["a1", "PC-B/a1"]);
         assert!(targets[0].live && targets[0].working && !targets[0].remote);
         assert!(targets[1].remote && !targets[1].live);
+    }
+
+    #[test]
+    fn pair_form_needs_a_pc_name_and_a_six_digit_code() {
+        assert!(pair_code_valid("ASUS-TUF-Z790", "123456"));
+        assert!(pair_code_valid("  PC-B  ", " 000000 "));
+        assert!(!pair_code_valid("", "123456"));
+        assert!(!pair_code_valid("   ", "123456"));
+        assert!(!pair_code_valid("PC-B", ""));
+        assert!(!pair_code_valid("PC-B", "12345"));
+        assert!(!pair_code_valid("PC-B", "1234567"));
+        assert!(!pair_code_valid("PC-B", "12a456"));
     }
 }

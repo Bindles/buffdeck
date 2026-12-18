@@ -1675,31 +1675,12 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
             return 1;
         }
     };
+    let requested_on = matches!(sub.as_str(), "on" | "enable" | "start");
     match ctl_request(env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
         Ok(resp) => {
             let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
-            let on_off = |b: bool| if b { "on" } else { "off" };
-            let night = v
-                .get("night")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(matches!(sub.as_str(), "on" | "enable" | "start"));
-            if is_status {
-                println!("night: {}", on_off(night));
-                println!(
-                    "  brain: {}",
-                    on_off(v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false))
-                );
-                println!(
-                    "  away: {}  sleeping: {}",
-                    on_off(v.get("away").and_then(|x| x.as_bool()).unwrap_or(false)),
-                    if v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false) {
-                        "yes"
-                    } else {
-                        "no"
-                    }
-                );
-            } else {
-                println!("night: {}", on_off(night));
+            for line in night_status_lines(&v, is_status, requested_on) {
+                println!("{}", line);
             }
             0
         }
@@ -1708,6 +1689,32 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Output lines for `buffdeck-msg night status|on|off`.
+fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<String> {
+    let on_off = |b: bool| if b { "on" } else { "off" };
+    let night = v
+        .get("night")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(requested_on);
+    let mut lines = vec![format!("night: {}", on_off(night))];
+    if is_status {
+        lines.push(format!(
+            "  brain: {}",
+            on_off(v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false))
+        ));
+        lines.push(format!(
+            "  away: {}  sleeping: {}",
+            on_off(v.get("away").and_then(|x| x.as_bool()).unwrap_or(false)),
+            if v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "yes"
+            } else {
+                "no"
+            }
+        ));
+    }
+    lines
 }
 
 /// `buffdeck-msg bus ...`: shared agent bus (topics + blocking wait). No chat
@@ -2071,6 +2078,33 @@ mod queue_arg_tests {
         );
         assert!(queue_request("assist", &[]).is_err());
         assert!(queue_request("assist", &args(&["   "])).is_err());
+    }
+
+    #[test]
+    fn night_status_prints_on_and_off() {
+        let on = night_status_lines(
+            &json!({"night": true, "enabled": true, "away": true, "sleeping": false}),
+            true,
+            false,
+        );
+        assert_eq!(on[0], "night: on");
+        assert!(on.iter().any(|l| l == "  brain: on"));
+        assert_eq!(on[2], "  away: on  sleeping: no");
+        let off = night_status_lines(
+            &json!({"night": false, "enabled": false}),
+            false,
+            false,
+        );
+        assert_eq!(off, vec!["night: off".to_string()]);
+        // Missing field: the requested state on on/off, off for status.
+        assert_eq!(
+            night_status_lines(&json!({}), false, true)[0],
+            "night: on"
+        );
+        assert_eq!(
+            night_status_lines(&json!({}), true, false)[0],
+            "night: off"
+        );
     }
 
     #[test]

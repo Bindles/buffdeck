@@ -391,7 +391,7 @@ History is a searchable list of all CLI chats and Freebuff Desktop threads, newe
 
 - Search box matches case-insensitive substrings in chat titles, projects, project roots, first and last prompts, all prompts, tool names, and CLI answer text (the matching line is shown on the row).
 - Filter chips narrow the list by account or `Freebuff Desktop`, by date range (**ALL**, **TODAY**, **7 DAYS**, **30 DAYS**), and by **TOOLS**.
-- **FIND CURRENT CHAT** clears the filters, selects the open chat (the active tab's chat wins), and sorts open chats to the front of the list. **SHOW ALL** turns the open-chats-first sort off again. The separate **TAKE OVER CHAT** button still grabs the chat into BuffDeck.
+- **FIND CURRENT CHAT** clears the filters, selects the open chat (the active tab's chat wins), and sorts open chats to the front of the list. If the open chat is not indexed yet (a freshly started chat, or the scan has not finished), an amber hint above the list says so and the chat sorts to the top after the next scan or one prompt. **SHOW ALL** turns the open-chats-first sort off again. The separate **TAKE OVER CHAT** button still grabs the chat into BuffDeck.
 - Pinned chats sort first and show a pin marker. The **CHAT META** card in CLI chat detail has **PIN** / **UNPIN**, tag pills with a new-tag input, and a note field, all saved in `history_meta.json`. **EXPORT MD** writes a Markdown summary to the path in the export box (default `<buffdeck_home>/exports/`) and copies it to the clipboard.
 - For desktop threads, search also matches model, effort, location, outcome, and project.
 - The **TOOLS** toggle hides chats with zero recorded tool calls. It also hides desktop threads because they have no local tool-call counts.

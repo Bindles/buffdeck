@@ -12,6 +12,18 @@ use crate::util::*;
 use crate::views_common::{card, page_header};
 use crate::widgets::*;
 
+/// Label, enabled state, and short inline hint for the ALLOW MORE ACCOUNTS
+/// control. `paid` is the plan gate; `more_on` is the saved opt-in.
+fn more_accounts_control(paid: bool, more_on: bool) -> (&'static str, bool, &'static str) {
+    if !paid {
+        ("ALLOW MORE ACCOUNTS", false, "locked · needs a paid plan")
+    } else if more_on {
+        ("MORE ACCOUNTS · ON", true, "paid plan · on")
+    } else {
+        ("ALLOW MORE ACCOUNTS", true, "paid plan detected")
+    }
+}
+
 impl AppView {
     pub fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
@@ -160,23 +172,35 @@ impl AppView {
         let desktop_signed = crate::account_limits::desktop_signed_in();
         let cli_color = if cli_signed < limits.cli { p.lime } else { p.amber };
         let desk_color = if desktop_signed < limits.desktop { p.lime } else { p.amber };
+        let (more_label, _more_enabled, more_hint) = more_accounts_control(paid, more_on);
         let more_control: AnyElement = if paid {
-            button_base(
-                "more-accounts-toggle",
-                if more_on {
-                    "MORE ACCOUNTS · ON"
-                } else {
-                    "ALLOW MORE ACCOUNTS"
-                },
-                if more_on { p.lime } else { p.cyan },
-                more_on,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_more_accounts(cx)))
-            .into_any_element()
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    button_base(
+                        "more-accounts-toggle",
+                        more_label,
+                        if more_on { p.lime } else { p.cyan },
+                        more_on,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_more_accounts(cx))),
+                )
+                .child(pill("PAID PLAN", p.lime, 0.1, p.lime))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.faint))
+                        .child(more_hint),
+                )
+                .into_any_element()
         } else {
             div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap_1()
                 .h(px(28.))
                 .px(px(12.))
@@ -191,7 +215,7 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(11.))
                         .text_color(hx(p.muted))
-                        .child("ALLOW MORE ACCOUNTS"),
+                        .child(more_label),
                 )
                 .child(
                     div()
@@ -199,6 +223,13 @@ impl AppView {
                         .text_size(px(8.5))
                         .text_color(hx(p.faint))
                         .child("PAID PLAN"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.amber))
+                        .child(more_hint),
                 )
                 .into_any_element()
         };
@@ -3885,5 +3916,30 @@ impl AppView {
             body.into_any_element(),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::more_accounts_control;
+
+    #[test]
+    fn more_accounts_control_locks_free_and_shows_paid_state() {
+        let (label, enabled, hint) = more_accounts_control(false, false);
+        assert_eq!(label, "ALLOW MORE ACCOUNTS");
+        assert!(!enabled, "free plan control must be disabled");
+        assert!(hint.contains("paid plan"), "hint is {hint}");
+        // A saved opt-in cannot unlock a free plan.
+        let (_, enabled, _) = more_accounts_control(false, true);
+        assert!(!enabled);
+        // Paid plan: the control is enabled and names the paid state.
+        let (label, enabled, hint) = more_accounts_control(true, false);
+        assert_eq!(label, "ALLOW MORE ACCOUNTS");
+        assert!(enabled);
+        assert!(hint.contains("paid plan"), "hint is {hint}");
+        let (label, enabled, hint) = more_accounts_control(true, true);
+        assert_eq!(label, "MORE ACCOUNTS · ON");
+        assert!(enabled);
+        assert!(hint.contains("paid plan"), "hint is {hint}");
     }
 }

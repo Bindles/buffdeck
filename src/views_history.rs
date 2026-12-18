@@ -73,8 +73,16 @@ impl AppView {
         self.history_ui.account = None;
         self.history_ui.range = "all".into();
         self.history_ui.show_current = true;
+        let indexed = self.chats.iter().any(|c| c.key() == key);
         self.history_selected = Some(key);
-        self.toast("Found the open chat at the top of History.", pal().cyan);
+        if indexed {
+            self.toast("Found the open chat at the top of History.", pal().cyan);
+        } else {
+            self.toast(
+                "Open chat is not indexed yet. It shows here after the next scan or one prompt.",
+                pal().amber,
+            );
+        }
         cx.notify();
     }
 
@@ -106,6 +114,7 @@ impl AppView {
             cutoff,
             &meta,
         );
+        let mut current_hint: Option<&'static str> = None;
         if self.history_ui.show_current {
             let mut live_keys: Vec<String> = Vec::new();
             let active_tab = self.active_tab_idx();
@@ -126,6 +135,7 @@ impl AppView {
             }
             if !live_keys.is_empty() {
                 filtered = current_first(filtered, &live_keys);
+                current_hint = current_chat_hint(live_keys.first().map(|s| s.as_str()), &self.chats);
             }
         }
         let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
@@ -235,6 +245,23 @@ impl AppView {
             find_row = find_row.child(pill("OPEN CHATS FIRST", p.lime, 0.1, p.lime));
         }
         left = left.child(find_row);
+        if let Some(hint) = current_hint {
+            left = left.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(hxa(p.amber, 0.1))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.4))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.amber))
+                    .child(hint),
+            );
+        }
 
         // Account / kind chips (CLI accounts and the desktop app) and date range.
         let chip_btn = |id: String, label: String, active: bool, color: u32| -> Stateful<Div> {
@@ -2034,6 +2061,19 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
     open
 }
 
+/// Short hint for FIND CURRENT CHAT when the open chat is not in the indexed
+/// chat list yet (a freshly started chat, or the scan has not finished).
+pub fn current_chat_hint(active_key: Option<&str>, chats: &[ChatSummary]) -> Option<&'static str> {
+    let key = active_key?;
+    if chats.is_empty() {
+        return Some("SCANNING OR NO INDEXED CHATS YET. The open chat appears here after the scan finishes.");
+    }
+    if !chats.iter().any(|c| c.key() == key) {
+        return Some("OPEN CHAT IS NOT INDEXED YET. Send one prompt or wait for the next scan; it will sort to the top.");
+    }
+    None
+}
+
 /// History filters, notes, pins, and export state (item 14).
 #[derive(Default)]
 pub struct HistoryUi {
@@ -2049,7 +2089,10 @@ pub struct HistoryUi {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatSummary, filter_chats, history_meta, pinned_chats_with, start_of_today_ms};
+    use super::{
+        ChatSummary, current_chat_hint, current_first, filter_chats, history_meta, pinned_chats_with,
+        start_of_today_ms,
+    };
     use crate::util::now_ms;
     use std::path::PathBuf;
 
@@ -2165,6 +2208,39 @@ mod tests {
         assert_eq!(pinned.len(), 1);
         assert_eq!(pinned[0].chat_id, "old");
         assert_eq!(meta.note(&chats[2].key()), "remember this");
+    }
+
+    #[test]
+    fn current_first_moves_open_chats_to_front_and_keeps_order() {
+        let chats = vec![
+            chat("a", 0, 30_000, 0, vec!["q"], vec![]),
+            chat("b", 0, 20_000, 0, vec!["q"], vec![]),
+            chat("c", 0, 10_000, 0, vec!["q"], vec![]),
+        ];
+        let keys = vec![chats[2].key(), chats[0].key()];
+        let ordered = current_first(chats.clone(), &keys);
+        let ids: Vec<&str> = ordered.iter().map(|c| c.chat_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c", "b"]);
+        // No open keys: order is unchanged.
+        let same = current_first(chats, &[]);
+        let ids: Vec<&str> = same.iter().map(|c| c.chat_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn current_chat_hint_covers_missing_and_unindexed_chats() {
+        let chats = vec![chat("a", 0, 1, 0, vec!["q"], vec![])];
+        let key_a = chats[0].key();
+        // No open chat: no hint.
+        assert!(current_chat_hint(None, &chats).is_none());
+        // Open chat is indexed: no hint.
+        assert!(current_chat_hint(Some(&key_a), &chats).is_none());
+        // Open chat is not indexed yet: amber hint.
+        let hint = current_chat_hint(Some("/chats/new"), &chats).unwrap();
+        assert!(hint.contains("NOT INDEXED YET"), "{}", hint);
+        // No indexed chats at all: scanning hint.
+        let hint = current_chat_hint(Some("/chats/new"), &[]).unwrap();
+        assert!(hint.contains("SCANNING"), "{}", hint);
     }
 
     #[test]

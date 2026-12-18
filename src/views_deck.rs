@@ -3286,7 +3286,34 @@ impl AppView {
         };
         let fix_draft = queue_btn("queue-fix-draft".to_string(), "FIX SPELLING", p.cyan, true)
             .on_click(cx.listener(|this, _, _, cx| this.queue_fix_composer(cx)));
-        let can_assist = editing.is_none() && !self.input_text("queue").trim().is_empty();
+        let draft_ready = editing.is_none() && !self.input_text("queue").trim().is_empty();
+        // AI ASSIST sends the draft to the brain account; it only works when
+        // that CLI account is signed in. Say why when the button is off.
+        let brain_acct = self.brain_account_index();
+        let brain_profile = self.profiles.get(brain_acct);
+        let brain_signed = brain_profile.is_some_and(|pr| pr.logged_in);
+        let any_signed = self.profiles.iter().any(|pr| pr.logged_in);
+        let can_assist = draft_ready && brain_signed;
+        let assist_hint: Option<String> = if !brain_signed {
+            if !any_signed {
+                Some("AI ASSIST is off: no CLI account is signed in.".to_string())
+            } else {
+                let name = brain_profile
+                    .map(|pr| pr.name.clone())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| format!("Account {}", brain_acct + 1));
+                Some(format!(
+                    "AI ASSIST is off: {} is not signed in. Sign in to it or pick another brain account.",
+                    name
+                ))
+            }
+        } else if editing.is_some() {
+            Some("Save or cancel the edit before using AI ASSIST.".to_string())
+        } else if !draft_ready {
+            Some("Type a rough prompt, then click AI ASSIST.".to_string())
+        } else {
+            None
+        };
         let mut assist_draft = queue_btn(
             "queue-assist".to_string(),
             "AI ASSIST",
@@ -3309,6 +3336,17 @@ impl AppView {
             .child(fix_draft)
             .child(assist_draft)
             .child(undo_draft);
+        if let Some(hint) = assist_hint {
+            let hint_color = if !brain_signed { p.amber } else { p.muted };
+            tool_row = tool_row.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(hint_color))
+                    .whitespace_normal()
+                    .child(hint),
+            );
+        }
         if items.len() > 1 {
             let fix_all = queue_btn("queue-fix-all".to_string(), "FIX ALL", p.cyan, true)
                 .on_click(cx.listener(|this, _, _, cx| this.queue_fix_all(cx)));
