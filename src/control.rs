@@ -5,10 +5,16 @@
 //! the sender's shell tool call until the reply arrives, and a reply is taken from the
 //! receiving agent's last answer when its turn ends, so no extra turn is needed.
 
+use crate::attachments;
 use crate::config::{self, MAX_PROFILES};
+use crate::log::bd_log;
+use crate::mailbox::{self, Delivery, DeliveryState};
+use crate::peers;
+use crate::teams;
+use crate::threads;
 use crate::util::now_ms;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
@@ -57,8 +63,6 @@ pub struct Routes {
     pub sharing: bool,
     /// Why SHARE ON LAN could not start (for example a busy port); empty when off or working.
     pub share_error: String,
-    /// Shared LAN message key (empty = accept from any LAN host).
-    pub msg_key: String,
     pub accounts: Vec<RouteAccount>,
     pub peers: Vec<RoutePeer>,
 }
@@ -67,8 +71,13 @@ pub struct Routes {
 enum Origin {
     /// A helper call from this PC, optionally from an agent slot (0-based).
     Local(Option<usize>),
+    /// A helper call from an extra chat tab of this PC (0-based tab index).
+    LocalTab(usize),
     /// A message that came from another PC; the reply goes back to its `reply_url`.
     Remote { reply_url: String },
+    /// Sent from the BuffDeck UI (MESSAGES compose or reply box). The answer is
+    /// saved in the log and shown in the thread; no terminal shows it.
+    Ui,
 }
 
 /// Keep the last N dropped messages for the pending/dropped messages view.
@@ -79,6 +88,126 @@ const MAX_LOG: usize = 100;
 const MAX_PENDING_PER_TARGET: usize = 8;
 /// Preview length (in characters) of a message row.
 const PREVIEW_CHARS: usize = 72;
+
+// ------------------------------------------------------------------ prompt delivery
+
+/// How long a fresh CLI tab must settle before BuffDeck types a prompt into it.
+/// The CLI can drop input typed earlier (more so when it resumes a crashed session).
+const TAB_SETTLE_MS: i64 = 2600;
+/// Minimum time between two prompts typed into the same tab. The CLI loses input
+/// when two prompts arrive in the same instant.
+const INJECT_GAP_MS: i64 = 500;
+/// If the tab shows no prompt or model line, it counts ready after this long silence.
+const READY_SILENCE_AFTER_MS: i64 = 7000;
+const READY_SILENCE_MS: i64 = 900;
+/// A tab that never shows a prompt is dropped after this long.
+const READY_WAIT_MAX_MS: i64 = 120_000;
+/// A queued prompt waits this long for its tab to start at all.
+const TAB_START_GRACE_MS: i64 = 20_000;
+/// A dead tab gets this long to finish its start before its prompt is dropped.
+const DEAD_TAB_GRACE_MS: i64 = 5000;
+/// Drop reasons for a queued prompt that cannot be typed.
+const DROP_NO_TAB_STARTED: &str = "the tab did not start";
+const DROP_TAB_NOT_RUNNING: &str = "the tab is not running";
+const DROP_TAB_NOT_READY: &str = "the tab was not ready (login screen or no prompt)";
+
+/// Why a queued prompt cannot be typed into its tab yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InjectWait {
+    Ready,
+    NotYet,
+    GiveUp,
+}
+
+/// What the queue knows about the target tab when a prompt is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabPhase {
+    /// No session for the slot; `wait_ms` is how long the prompt has waited.
+    Missing { wait_ms: i64 },
+    /// A session exists but its CLI process is gone; `age_ms` is since it started.
+    Dead { age_ms: i64 },
+    /// A tab process is alive and the app has its live state.
+    Live {
+        age_ms: i64,
+        login_screen: bool,
+        has_ui: bool,
+        silent_for_ms: i64,
+        since_last_inject_ms: i64,
+    },
+    /// A tab process is alive but the app has no live state yet: wait.
+    Unknown,
+}
+
+/// What to do with one queued prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InjectAction {
+    Send,
+    Wait,
+    Drop(&'static str),
+}
+
+/// Readiness check: type now, wait, or give up (login screen, no prompt in time).
+fn inject_ready(
+    tab_age_ms: i64,
+    login_screen: bool,
+    has_ui: bool,
+    silent_for_ms: i64,
+) -> InjectWait {
+    if login_screen {
+        // Typing would go into the login screen.
+        return InjectWait::GiveUp;
+    }
+    if tab_age_ms < TAB_SETTLE_MS {
+        return InjectWait::NotYet;
+    }
+    let ready = has_ui || (tab_age_ms > READY_SILENCE_AFTER_MS && silent_for_ms > READY_SILENCE_MS);
+    if ready {
+        InjectWait::Ready
+    } else if tab_age_ms > READY_WAIT_MAX_MS {
+        InjectWait::GiveUp
+    } else {
+        InjectWait::NotYet
+    }
+}
+
+/// Full delivery decision for one queued prompt: type it now, keep it queued, or
+/// drop it with a reason. This is the only place that decides prompt timing.
+pub(crate) fn delivery_action(phase: TabPhase) -> InjectAction {
+    match phase {
+        TabPhase::Missing { wait_ms } => {
+            if wait_ms > TAB_START_GRACE_MS {
+                InjectAction::Drop(DROP_NO_TAB_STARTED)
+            } else {
+                InjectAction::Wait
+            }
+        }
+        TabPhase::Dead { age_ms } => {
+            if age_ms > DEAD_TAB_GRACE_MS {
+                InjectAction::Drop(DROP_TAB_NOT_RUNNING)
+            } else {
+                InjectAction::Wait
+            }
+        }
+        TabPhase::Live {
+            age_ms,
+            login_screen,
+            has_ui,
+            silent_for_ms,
+            since_last_inject_ms,
+        } => match inject_ready(age_ms, login_screen, has_ui, silent_for_ms) {
+            InjectWait::Ready => {
+                if since_last_inject_ms < INJECT_GAP_MS {
+                    InjectAction::Wait
+                } else {
+                    InjectAction::Send
+                }
+            }
+            InjectWait::NotYet => InjectAction::Wait,
+            InjectWait::GiveUp => InjectAction::Drop(DROP_TAB_NOT_READY),
+        },
+        TabPhase::Unknown => InjectAction::Wait,
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Pending {
@@ -105,6 +234,58 @@ struct Pending {
     target_raw: String,
     /// Sender slot on this PC (for retry), when the message came from a local slot.
     from_slot: Option<usize>,
+    /// Thread this message belongs to (empty in old saved rows).
+    thread_id: String,
+    /// Broadcast id when this message is one leg of a team broadcast.
+    broadcast_id: String,
+    /// Delivery state for outgoing messages to another PC (retry and hold).
+    delivery: Option<Delivery>,
+    /// True while a send attempt for this message is in flight (kept in memory).
+    sending: bool,
+    /// Files attached to this message: inbox copies for a local target, sender
+    /// paths for an outgoing remote message until they are uploaded.
+    files: Vec<FileMeta>,
+    /// True when all attached files reached the other PC (remote messages).
+    files_done: bool,
+    /// Earliest time to try the file upload again (ms, kept in memory).
+    files_next_at: i64,
+}
+
+/// One file attached to a message: plain name, size, and a local path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct FileMeta {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    path: String,
+}
+
+/// One file shown in a thread (name, size, path in the local inbox).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadFile {
+    pub name: String,
+    pub size: u64,
+    pub path: String,
+}
+
+/// A remote action request waiting for APPROVE or DENY on this PC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRequest {
+    pub id: String,
+    pub peer: String,
+    pub slot: usize,
+    pub action: String,
+    pub at_ms: i64,
+}
+
+/// A local action the app must run for an approved remote request (stop/restart).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppCommand {
+    pub slot: usize,
+    pub action: String,
+    pub request_id: String,
+    pub peer: String,
 }
 
 /// A message that was accepted but could not be delivered or answered.
@@ -116,10 +297,44 @@ struct Dropped {
     preview: String,
     reason: String,
     at: i64,
+    /// When the message was first sent (for thread timelines).
+    created_ms: i64,
+    thread_id: String,
+    broadcast_id: String,
     text: String,
     target_raw: String,
     from_slot: Option<usize>,
     local_origin: bool,
+    delivery: Option<Delivery>,
+}
+
+/// State of a resolved message in the saved log (`messages.json`). Saved as
+/// `"answered"`, `"dropped"`, or `"retried"`; old files load unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LogState {
+    Answered,
+    Dropped,
+    Retried,
+    /// A remote control action from another PC (start, restart, stop,
+    /// cancel-message) with its result (approved or denied).
+    Action,
+    /// A state string this version does not know (newer or hand-edited file).
+    /// Keeps the rest of the log loadable.
+    #[serde(other)]
+    Unknown,
+}
+
+impl LogState {
+    fn as_str(self) -> &'static str {
+        match self {
+            LogState::Answered => "answered",
+            LogState::Dropped => "dropped",
+            LogState::Retried => "retried",
+            LogState::Action => "action",
+            LogState::Unknown => "unknown",
+        }
+    }
 }
 
 /// One resolved message kept in the saved message log (`messages.json`).
@@ -129,8 +344,8 @@ struct LogEntry {
     from: String,
     target: String,
     preview: String,
-    /// "answered", "dropped", or "retried" (dropped, then sent again with a new id).
-    state: String,
+    /// Answered, dropped, or retried (dropped, then sent again with a new id).
+    state: LogState,
     /// Reply text (answered) or reason (dropped).
     note: String,
     at: i64,
@@ -144,6 +359,151 @@ struct LogEntry {
     from_slot: Option<usize>,
     #[serde(default)]
     local_origin: bool,
+    /// Delivery state for outgoing messages to another PC.
+    #[serde(default)]
+    delivery: Option<Delivery>,
+    #[serde(default)]
+    thread_id: String,
+    #[serde(default)]
+    broadcast_id: String,
+    #[serde(default)]
+    created_ms: i64,
+    /// New message id when this dropped entry was retried (`retried as #<id>`).
+    #[serde(default)]
+    retried_as: String,
+    /// Files attached to the message (inbox copies on this PC).
+    #[serde(default)]
+    files: Vec<FileMeta>,
+}
+
+impl Dropped {
+    /// The one place that fills every field of a dropped row.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        id: &str,
+        from: &str,
+        target: &str,
+        preview: &str,
+        reason: &str,
+        at: i64,
+        text: &str,
+        target_raw: &str,
+        from_slot: Option<usize>,
+        local_origin: bool,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            from: from.to_string(),
+            target: target.to_string(),
+            preview: preview.to_string(),
+            reason: reason.to_string(),
+            at,
+            created_ms: at,
+            thread_id: String::new(),
+            broadcast_id: String::new(),
+            text: text.to_string(),
+            target_raw: target_raw.to_string(),
+            from_slot,
+            local_origin,
+            delivery: None,
+        }
+    }
+
+    /// A pending message that will never be answered (expired, cancelled, tab
+    /// gone, or settled at shutdown).
+    fn from_pending(p: &Pending, reason: &str, at: i64) -> Self {
+        let mut d = Self::new(
+            &p.id,
+            &p.from,
+            &p.target,
+            &p.preview,
+            reason,
+            at,
+            &p.text,
+            &p.target_raw,
+            p.from_slot,
+            p.local_origin,
+        );
+        d.delivery = p.delivery.clone();
+        d.created_ms = p.delivered_ms;
+        d.thread_id = p.thread_id.clone();
+        d.broadcast_id = p.broadcast_id.clone();
+        d
+    }
+
+    /// A pending message as saved in `messages.json` by an unclean exit.
+    fn from_saved_pending(p: &SavedPending, reason: &str, at: i64) -> Self {
+        let mut d = Self::new(
+            &p.id,
+            &p.from,
+            &p.target,
+            &p.preview,
+            reason,
+            at,
+            &p.text,
+            &p.target_raw,
+            p.from_slot,
+            p.local_origin,
+        );
+        d.delivery = p.delivery.clone();
+        d.created_ms = p.delivered_ms;
+        d.thread_id = p.thread_id.clone();
+        d.broadcast_id = p.broadcast_id.clone();
+        d
+    }
+
+    /// Rebuild a dropped row from its saved log entry on load.
+    fn from_log(e: &LogEntry) -> Self {
+        let mut d = Self::new(
+            &e.id,
+            &e.from,
+            &e.target,
+            &e.preview,
+            &e.note,
+            e.at,
+            &e.text,
+            &e.target_raw,
+            e.from_slot,
+            e.local_origin,
+        );
+        d.delivery = e.delivery.clone();
+        d.created_ms = if e.created_ms > 0 { e.created_ms } else { e.at };
+        d.thread_id = e.thread_id.clone();
+        d.broadcast_id = e.broadcast_id.clone();
+        d
+    }
+
+    /// A message that was never a tracked pending row: a reply with no tab to
+    /// show it, a failed forward, or a queued prompt that never reached a tab.
+    fn bare(id: &str, from: &str, target: &str, preview: &str, reason: &str, at: i64) -> Self {
+        Self::new(id, from, target, preview, reason, at, "", "", None, false)
+    }
+}
+
+impl LogEntry {
+    /// The saved-log row for a dropped message.
+    fn from_dropped(d: &Dropped) -> Self {
+        Self {
+            id: d.id.clone(),
+            from: d.from.clone(),
+            target: d.target.clone(),
+            preview: d.preview.clone(),
+            state: LogState::Dropped,
+            note: d.reason.clone(),
+            at: d.at,
+            auto: false,
+            text: d.text.clone(),
+            target_raw: d.target_raw.clone(),
+            from_slot: d.from_slot,
+            local_origin: d.local_origin,
+            delivery: d.delivery.clone(),
+            thread_id: d.thread_id.clone(),
+            broadcast_id: d.broadcast_id.clone(),
+            created_ms: d.created_ms,
+            retried_as: String::new(),
+            files: Vec::new(),
+        }
+    }
 }
 
 /// Pending message saved so a restart can show it as dropped instead of losing it.
@@ -162,6 +522,21 @@ struct SavedPending {
     from_slot: Option<usize>,
     #[serde(default)]
     local_origin: bool,
+    /// Delivery state for queued outgoing messages (resumed after a clean restart).
+    #[serde(default)]
+    delivery: Option<Delivery>,
+    #[serde(default)]
+    slot: usize,
+    #[serde(default)]
+    local_delivery: bool,
+    #[serde(default)]
+    auto: bool,
+    #[serde(default)]
+    thread_id: String,
+    #[serde(default)]
+    broadcast_id: String,
+    #[serde(default)]
+    files: Vec<FileMeta>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -199,6 +574,60 @@ pub struct MsgRow {
     /// True when this message can be retried from this PC: dropped, started here,
     /// and it still has its saved text and target.
     pub retryable: bool,
+    /// True when an outgoing message to another PC is queued for a retry.
+    pub queued: bool,
+    /// Thread this row belongs to (empty in old rows; use the id then).
+    pub thread_id: String,
+    /// Broadcast id when this row is one leg of a team broadcast.
+    pub broadcast_id: String,
+    /// Number of files attached to the message.
+    pub files: usize,
+}
+
+/// One thread with its ordered timeline for the MESSAGES screen and CLI.
+#[derive(Clone, Debug)]
+pub struct ThreadRow {
+    pub id: String,
+    pub participants: Vec<String>,
+    pub state: threads::ThreadState,
+    pub broadcast_id: String,
+    /// Latest target label of the thread (for display).
+    pub target: String,
+    pub entries: Vec<threads::TimelineEntry>,
+    pub last_ms: i64,
+    pub message_count: usize,
+    /// Files attached to messages in this thread (local inbox paths).
+    pub files: Vec<ThreadFile>,
+}
+
+/// Context of the sending tab for `--with-context` handoff blocks.
+#[derive(Clone, Debug, Default)]
+pub struct SenderContext {
+    pub title: String,
+    pub last_prompt: String,
+    pub last_reply: String,
+    pub cwd: String,
+}
+
+/// Extra options for one outgoing message: thread, broadcast, and handoff context.
+#[derive(Clone, Debug, Default)]
+pub struct SendOptions {
+    /// Existing thread to continue (ignored when `new_thread` is true).
+    pub thread_id: Option<String>,
+    /// Broadcast id when this message is one leg of a team broadcast.
+    pub broadcast_id: String,
+    /// Start a new thread even when a thread id is supplied.
+    pub new_thread: bool,
+    /// Add the short handoff block to the prompt.
+    pub with_context: bool,
+    /// Sent from the BuffDeck UI: the answer stays in the log and thread (no
+    /// dropped row for a missing terminal), and a remote send is queued for the
+    /// retry thread instead of waiting on the first HTTP attempt in the UI.
+    pub ui_origin: bool,
+    /// Local files to attach (copied to the receiver's inbox).
+    pub files: Vec<std::path::PathBuf>,
+    /// Extra chat tab that sent the message (0-based tab index), when known.
+    pub from_tab: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +641,9 @@ pub struct ReplyMsg {
 #[derive(Clone, Debug)]
 pub struct Injection {
     pub slot: usize,
+    /// Exact chat tab to type into (extra chat replies); `None` means the
+    /// account's primary chat (or its live extra chat fallback).
+    pub tab: Option<usize>,
     pub text: String,
     /// When the prompt was queued (ms).
     pub created_at: i64,
@@ -228,7 +660,8 @@ pub struct Injection {
 struct Outbound {
     url: String,
     body: String,
-    key: String,
+    /// Recipient peer name, used to look up its paired key for signing.
+    peer: String,
     /// Set for forwarded replies: recorded as dropped when forwarding fails.
     reply: Option<OutboundReply>,
 }
@@ -239,6 +672,12 @@ struct OutboundReply {
     from: String,
     target: String,
     preview: String,
+}
+
+/// A reply or drop-notice forward that failed and waits for a retry.
+struct OutJob {
+    job: Outbound,
+    delivery: Delivery,
 }
 
 #[derive(Default)]
@@ -252,9 +691,61 @@ struct Inner {
     waiters: HashMap<String, mpsc::Sender<Result<ReplyMsg, String>>>,
     inject: VecDeque<Injection>,
     starts: Vec<usize>,
+    /// Folders requested through `/ctl/open-folder`, for the app tick to open.
+    open_folders: VecDeque<String>,
     seq: u64,
     /// Bumped on every pending/dropped/log change so the UI redraws.
     rev: u64,
+    /// Per-slot sender context for `--with-context` handoff blocks.
+    sender_ctx: Vec<SenderContext>,
+    /// Fallback sender context (the active tab) for helper calls without BUFFDECK_SLOT.
+    last_sender_ctx: SenderContext,
+    /// Remote action requests waiting for APPROVE or DENY (item 27).
+    remote_requests: VecDeque<RemoteRequest>,
+    /// True when a remote action needs APPROVE on this PC before it runs.
+    remote_approve: bool,
+    /// Last remote action time per peer name (5 s rate limit).
+    remote_rate: HashMap<String, i64>,
+    /// Local actions the app must run for approved remote requests.
+    app_commands: VecDeque<AppCommand>,
+    /// Brain commands requested through `/ctl/brain`, for the app tick.
+    brain_commands: VecDeque<Value>,
+    /// Last brain snapshot written by the app (`buffdeck-msg brain status`).
+    brain_status: Value,
+    /// Prompt queue commands requested through `/ctl/queue`, for the app tick.
+    queue_commands: VecDeque<Value>,
+    /// Last prompt queue snapshot written by the app (`buffdeck-msg queue list`).
+    queue_status: Value,
+    /// Last time expired inbox folders were cleaned (ms).
+    last_inbox_clean: i64,
+}
+
+impl SavedPending {
+    /// Rebuild a saved outgoing pending row for a clean restart.
+    fn into_pending(self) -> Pending {
+        Pending {
+            id: self.id,
+            origin: Origin::Local(self.from_slot),
+            slot: self.slot,
+            delivered_ms: self.delivered_ms,
+            auto: false,
+            local_delivery: self.local_delivery,
+            local_origin: true,
+            from: self.from,
+            target: self.target,
+            preview: self.preview,
+            text: self.text,
+            target_raw: self.target_raw,
+            from_slot: self.from_slot,
+            thread_id: self.thread_id,
+            broadcast_id: self.broadcast_id,
+            delivery: self.delivery,
+            sending: false,
+            files: self.files,
+            files_done: false,
+            files_next_at: 0,
+        }
+    }
 }
 
 fn messages_path() -> std::path::PathBuf {
@@ -278,6 +769,13 @@ fn persist_locked(g: &Inner) {
                 target_raw: p.target_raw.clone(),
                 from_slot: p.from_slot,
                 local_origin: p.local_origin,
+                delivery: p.delivery.clone(),
+                slot: p.slot,
+                local_delivery: p.local_delivery,
+                auto: p.auto,
+                thread_id: p.thread_id.clone(),
+                broadcast_id: p.broadcast_id.clone(),
+                files: p.files.clone(),
             })
             .collect(),
     };
@@ -285,23 +783,44 @@ fn persist_locked(g: &Inner) {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&saved) {
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, text).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+    match serde_json::to_string_pretty(&saved) {
+        Ok(text) => {
+            let tmp = path.with_extension("json.tmp");
+            if let Err(e) = fs::write(&tmp, &text) {
+                bd_log!(error, "control", "could not write messages.json: {}", e);
+            } else if let Err(e) = fs::rename(&tmp, &path) {
+                bd_log!(error, "control", "could not replace messages.json: {}", e);
+            }
         }
+        Err(e) => bd_log!(error, "control", "could not encode messages.json: {}", e),
     }
 }
 
 /// Load the saved message log. Pending messages from the last run cannot be answered
 /// (their tabs are gone), so they move to the dropped list with a clear reason.
 fn load_messages(g: &mut Inner) {
-    let Ok(text) = fs::read_to_string(messages_path()) else {
-        return;
+    let text = match fs::read_to_string(messages_path()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            bd_log!(error, "control", "could not read messages.json: {}", e);
+            return;
+        }
     };
-    let Ok(saved) = serde_json::from_str::<SavedMessages>(&text) else {
-        return;
+    let saved = match serde_json::from_str::<SavedMessages>(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            bd_log!(error, "control", "could not parse messages.json: {}", e);
+            return;
+        }
     };
+    bd_log!(
+        info,
+        "control",
+        "loaded message log: {} rows, {} pending",
+        saved.log.len(),
+        saved.pending.len()
+    );
     for e in saved.log {
         g.log.push_back(e);
     }
@@ -311,19 +830,8 @@ fn load_messages(g: &mut Inner) {
     // Rebuild the dropped list from the saved log, so old failures stay visible on
     // the Fleet card and can be retried after a restart.
     g.dropped.clear();
-    for e in g.log.iter().filter(|e| e.state == "dropped") {
-        g.dropped.push_back(Dropped {
-            id: e.id.clone(),
-            from: e.from.clone(),
-            target: e.target.clone(),
-            preview: e.preview.clone(),
-            reason: e.note.clone(),
-            at: e.at,
-            text: e.text.clone(),
-            target_raw: e.target_raw.clone(),
-            from_slot: e.from_slot,
-            local_origin: e.local_origin,
-        });
+    for e in g.log.iter().filter(|e| e.state == LogState::Dropped) {
+        g.dropped.push_back(Dropped::from_log(e));
     }
     while g.dropped.len() > MAX_DROPPED {
         g.dropped.pop_front();
@@ -332,33 +840,29 @@ fn load_messages(g: &mut Inner) {
     let mut lost = saved.pending;
     lost.sort_by_key(|p| p.delivered_ms);
     for p in lost {
+        // A queued outgoing message with hold time left resumes after a clean
+        // restart; one past its hold deadline expires with the deadline reason.
+        if let Some(d) = &p.delivery
+            && matches!(d.state, DeliveryState::Queued | DeliveryState::Sent)
+        {
+            if d.hold_until > now {
+                let id = p.id.clone();
+                g.pending.insert(id, p.into_pending());
+                continue;
+            }
+            let reason = Delivery::expire_reason(d.hold_ms);
+            let mut d2 = d.clone();
+            d2.expire(now);
+            let mut drop = Dropped::from_saved_pending(&p, &reason, now);
+            drop.delivery = Some(d2);
+            g.log.push_back(LogEntry::from_dropped(&drop));
+            g.dropped.push_back(drop);
+            continue;
+        }
         let reason = "BuffDeck restarted before a reply arrived";
-        g.log.push_back(LogEntry {
-            id: p.id.clone(),
-            from: p.from.clone(),
-            target: p.target.clone(),
-            preview: p.preview.clone(),
-            state: "dropped".into(),
-            note: reason.into(),
-            at: now,
-            auto: false,
-            text: p.text.clone(),
-            target_raw: p.target_raw.clone(),
-            from_slot: p.from_slot,
-            local_origin: p.local_origin,
-        });
-        g.dropped.push_back(Dropped {
-            id: p.id,
-            from: p.from,
-            target: p.target,
-            preview: p.preview,
-            reason: reason.into(),
-            at: now,
-            text: p.text,
-            target_raw: p.target_raw,
-            from_slot: p.from_slot,
-            local_origin: p.local_origin,
-        });
+        let d = Dropped::from_saved_pending(&p, reason, now);
+        g.log.push_back(LogEntry::from_dropped(&d));
+        g.dropped.push_back(d);
     }
     while g.log.len() > MAX_LOG {
         g.log.pop_front();
@@ -388,20 +892,7 @@ impl Inner {
     }
 
     fn push_dropped(&mut self, d: Dropped) {
-        self.log.push_back(LogEntry {
-            id: d.id.clone(),
-            from: d.from.clone(),
-            target: d.target.clone(),
-            preview: d.preview.clone(),
-            state: "dropped".into(),
-            note: d.reason.clone(),
-            at: d.at,
-            auto: false,
-            text: d.text.clone(),
-            target_raw: d.target_raw.clone(),
-            from_slot: d.from_slot,
-            local_origin: d.local_origin,
-        });
+        self.log.push_back(LogEntry::from_dropped(&d));
         while self.log.len() > MAX_LOG {
             self.log.pop_front();
         }
@@ -420,7 +911,7 @@ impl Inner {
             from: p.from.clone(),
             target: p.target.clone(),
             preview: p.preview.clone(),
-            state: "answered".into(),
+            state: LogState::Answered,
             note: truncate_chars(&collapse_text(text), 300),
             at,
             auto,
@@ -428,6 +919,12 @@ impl Inner {
             target_raw: p.target_raw.clone(),
             from_slot: p.from_slot,
             local_origin: p.local_origin,
+            delivery: p.delivery.clone(),
+            thread_id: p.thread_id.clone(),
+            broadcast_id: p.broadcast_id.clone(),
+            created_ms: p.delivered_ms,
+            retried_as: String::new(),
+            files: p.files.clone(),
         });
         while self.log.len() > MAX_LOG {
             self.log.pop_front();
@@ -437,11 +934,12 @@ impl Inner {
     }
 
     /// Remove pending messages older than 30 minutes and return them, oldest first.
+    /// Queued outgoing messages use their own hold deadline instead.
     fn prune(&mut self, now: i64) -> Vec<Pending> {
         let mut old: Vec<Pending> = self
             .pending
             .values()
-            .filter(|p| now - p.delivered_ms > 30 * 60_000)
+            .filter(|p| p.delivery.is_none() && now - p.delivered_ms > 30 * 60_000)
             .cloned()
             .collect();
         old.sort_by_key(|p| p.delivered_ms);
@@ -456,22 +954,35 @@ impl Inner {
         let mut rows: Vec<MsgRow> = self
             .pending
             .values()
-            .map(|p| MsgRow {
-                id: p.id.clone(),
-                from: p.from.clone(),
-                target: p.target.clone(),
-                preview: p.preview.clone(),
-                note: if p.auto {
-                    "auto-reply when the turn ends".to_string()
+            .map(|p| {
+                let (note, queued) = if let Some(d) = &p.delivery {
+                    (d.next_try_text(now), d.state == DeliveryState::Queued)
+                } else if p.auto {
+                    ("auto-reply when the turn ends".to_string(), false)
                 } else if p.local_delivery {
-                    "queued · auto-reply when the turn ends".to_string()
+                    ("queued · auto-reply when the turn ends".to_string(), false)
                 } else {
-                    "waiting for the other PC".to_string()
-                },
-                age_ms: (now - p.delivered_ms).max(0),
-                state: MsgState::Waiting,
-                auto: p.auto,
-                retryable: false,
+                    ("waiting for the other PC".to_string(), false)
+                };
+                MsgRow {
+                    id: p.id.clone(),
+                    from: p.from.clone(),
+                    target: p.target.clone(),
+                    preview: p.preview.clone(),
+                    note,
+                    age_ms: (now - p.delivered_ms).max(0),
+                    state: MsgState::Waiting,
+                    auto: p.auto,
+                    retryable: false,
+                    queued,
+                    thread_id: if p.thread_id.is_empty() {
+                        p.id.clone()
+                    } else {
+                        p.thread_id.clone()
+                    },
+                    broadcast_id: p.broadcast_id.clone(),
+                    files: p.files.len(),
+                }
             })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.age_ms));
@@ -495,6 +1006,14 @@ impl Inner {
                 retryable: d.local_origin
                     && !d.text.trim().is_empty()
                     && !d.target_raw.trim().is_empty(),
+                queued: false,
+                thread_id: if d.thread_id.is_empty() {
+                    d.id.clone()
+                } else {
+                    d.thread_id.clone()
+                },
+                broadcast_id: d.broadcast_id.clone(),
+                files: 0,
             })
             .collect()
     }
@@ -504,7 +1023,7 @@ impl Inner {
         self.log
             .iter()
             .rev()
-            .filter(|e| e.state == "answered")
+            .filter(|e| e.state == LogState::Answered)
             .map(|e| MsgRow {
                 id: e.id.clone(),
                 from: e.from.clone(),
@@ -515,20 +1034,40 @@ impl Inner {
                 state: MsgState::Answered,
                 auto: e.auto,
                 retryable: false,
+                queued: false,
+                thread_id: if e.thread_id.is_empty() {
+                    e.id.clone()
+                } else {
+                    e.thread_id.clone()
+                },
+                broadcast_id: e.broadcast_id.clone(),
+                files: e.files.len(),
             })
             .collect()
     }
 }
 
 enum Target {
-    Local { slot: usize },
-    Remote { addr: String, slot: usize, pc: String },
+    Local {
+        slot: usize,
+    },
+    Remote {
+        addr: String,
+        slot: usize,
+        pc: String,
+    },
 }
 
 pub struct Control {
     token: String,
     inner: Mutex<Inner>,
     out_tx: Mutex<mpsc::Sender<Outbound>>,
+    /// Reply and drop-notice forwards that failed and wait for a retry.
+    outbound_retry: Mutex<Vec<OutJob>>,
+    /// One active pairing offer on this PC (code, secret, expiry).
+    pairing: Mutex<Option<peers::Pairing>>,
+    /// Nonces seen in signed peer requests (2-minute replay window).
+    nonces: Mutex<peers::NonceCache>,
 }
 
 // ------------------------------------------------------------------ setup
@@ -536,10 +1075,10 @@ pub struct Control {
 fn random_token() -> String {
     let mut bytes = [0u8; 16];
     let mut ok = false;
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut bytes).is_ok() {
-            ok = true;
-        }
+    if let Ok(mut f) = fs::File::open("/dev/urandom")
+        && f.read_exact(&mut bytes).is_ok()
+    {
+        ok = true;
     }
     if !ok {
         let seed = format!(
@@ -569,15 +1108,16 @@ fn write_executable(path: &Path, text: &str) {
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
 }
 
-/// Install the `buffdeck-msg` wrapper for the agent shells. It execs this binary with `msg`.
+/// Install the `buffdeck-msg` wrapper for the agent shells. It finds `buffdeck` through
+/// `$BUFFDECK_BIN` or `PATH`, then falls back to this binary so uninstalled dev runs work.
 pub fn install_helper() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let exe_s = exe.to_string_lossy().replace('\'', "'\\''");
     let script = format!(
-        "#!/bin/sh\n# BuffDeck agent message helper (installed by BuffDeck).\nexec '{}' msg \"$@\"\n",
-        exe_s
+        "#!/bin/sh\n# BuffDeck agent message helper (installed by BuffDeck).\n# Keep in sync with the wrapper in scripts/install.sh.\n# Finds buffdeck in this order: BUFFDECK_BIN, PATH, next to this script, then the binary that installed it.\nif [ -n \"${{BUFFDECK_BIN:-}}\" ] && [ -x \"$BUFFDECK_BIN\" ]; then\n    exec \"$BUFFDECK_BIN\" msg \"$@\"\nfi\nif command -v buffdeck >/dev/null 2>&1; then\n    exec buffdeck msg \"$@\"\nfi\nself=$(command -v \"$0\" 2>/dev/null || true)\n[ -n \"$self\" ] || self=$0\nself_dir=$(CDPATH= cd -- \"$(dirname -- \"$self\")\" 2>/dev/null && pwd) || self_dir=\nif [ -n \"$self_dir\" ] && [ -x \"$self_dir/buffdeck\" ]; then\n    exec \"$self_dir/buffdeck\" msg \"$@\"\nfi\nif [ -x '{}' ]; then\n    exec '{}' msg \"$@\"\nfi\necho \"buffdeck-msg: buffdeck not found; set BUFFDECK_BIN or put buffdeck on PATH\" >&2\nexit 127\n",
+        exe_s, exe_s
     );
     let dir = helper_dir();
     let _ = fs::create_dir_all(&dir);
@@ -602,6 +1142,11 @@ pub(crate) fn ctl_env_path() -> std::path::PathBuf {
     config::buffdeck_home().join("ctl.env")
 }
 
+/// Remove `ctl.env` so `buffdeck-msg` does not point at a closed control port.
+pub fn remove_ctl_env() {
+    let _ = fs::remove_file(ctl_env_path());
+}
+
 impl Control {
     /// Start the loopback control server, the reply forwarder and the helper command.
     pub fn start() -> Arc<Control> {
@@ -624,39 +1169,72 @@ impl Control {
             }
         }
         let (out_tx, out_rx) = mpsc::channel::<Outbound>();
-        let mut inner = Inner::default();
+        let mut inner = Inner {
+            remote_approve: true,
+            ..Inner::default()
+        };
         load_messages(&mut inner);
         let ctl = Arc::new(Control {
             token,
             inner: Mutex::new(inner),
             out_tx: Mutex::new(out_tx),
+            outbound_retry: Mutex::new(Vec::new()),
+            pairing: Mutex::new(None),
+            nonces: Mutex::new(peers::NonceCache::new()),
         });
         {
             let ctl = ctl.clone();
             thread::spawn(move || {
                 while let Ok(job) = out_rx.recv() {
-                    if let Err(e) = http_post_json(&job.url, &job.body, 3000, &job.key) {
-                        eprintln!("buffdeck: could not forward a message reply to {}: {}", job.url, e);
-                        if job.reply.is_some() {
-                            ctl.record_forward_failure(&job, &e);
+                    let sender = ctl.local_pc_name();
+                    if let Err(e) = signed_post_json(&job.url, &job.body, 3000, &job.peer, &sender)
+                    {
+                        bd_log!(
+                            error,
+                            "control",
+                            "could not send to {}: {} (will retry)",
+                            job.url,
+                            e
+                        );
+                        let now = now_ms();
+                        let mut delivery = Delivery::queued(now, mailbox::DEFAULT_HOLD_MS);
+                        delivery.record_failure(now, &e);
+                        if let Ok(mut q) = ctl.outbound_retry.lock() {
+                            q.push(OutJob { job, delivery });
                         }
                     }
+                }
+            });
+        }
+        {
+            // Sender-side retry queue. A weak reference lets the thread exit when
+            // the Control is dropped (tests create several per process).
+            let weak = Arc::downgrade(&ctl);
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_millis(150));
+                    let Some(ctl) = weak.upgrade() else {
+                        break;
+                    };
+                    ctl.retry_tick();
                 }
             });
         }
         if let Some(listener) = listener {
             let _ = listener.set_nonblocking(true);
             let c = ctl.clone();
-            thread::spawn(move || loop {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let c2 = c.clone();
-                        thread::spawn(move || handle_ctl_conn(c2, stream));
+            thread::spawn(move || {
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let c2 = c.clone();
+                            thread::spawn(move || handle_ctl_conn(c2, stream));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(40))
+                        }
+                        Err(_) => thread::sleep(Duration::from_millis(100)),
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(40))
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(100)),
                 }
             });
         }
@@ -694,6 +1272,100 @@ impl Control {
             .unwrap_or_default()
     }
 
+    /// `POST /ctl/open-folder`: queue an existing folder for the app tick to
+    /// open in the next free account tab.
+    pub fn request_open_folder(&self, folder: &str) -> Value {
+        let Some(path) = open_folder_path(folder) else {
+            return err_json("folder not found");
+        };
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        if g.open_folders.len() >= 32 {
+            return err_json("too many folders queued");
+        }
+        g.open_folders.push_back(path.clone());
+        json!({"ok": true, "queued": true, "folder": path})
+    }
+
+    /// Folders queued by `buffdeck-msg open-folder`, for the app tick.
+    pub fn take_open_folders(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|mut g| g.open_folders.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Queue one validated brain command for the app tick.
+    pub fn request_brain_command(&self, cmd: Value) -> Value {
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        if g.brain_commands.len() >= 32 {
+            return err_json("too many brain commands queued");
+        }
+        g.brain_commands.push_back(cmd);
+        json!({"ok": true, "queued": true})
+    }
+
+    /// Brain commands queued by `buffdeck-msg brain ...`, for the app tick.
+    pub fn take_brain_commands(&self) -> Vec<Value> {
+        self.inner
+            .lock()
+            .map(|mut g| g.brain_commands.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Publish the app's brain state for `buffdeck-msg brain status`.
+    pub fn set_brain_status(&self, status: Value) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.brain_status = status;
+        }
+    }
+
+    /// Last brain state snapshot (null before the app's first tick).
+    pub fn brain_status(&self) -> Value {
+        self.inner
+            .lock()
+            .map(|g| g.brain_status.clone())
+            .unwrap_or(Value::Null)
+    }
+
+    /// Queue one validated prompt-queue command for the app tick.
+    pub fn request_queue_command(&self, cmd: Value) -> Value {
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        if g.queue_commands.len() >= 64 {
+            return err_json("too many queue commands queued");
+        }
+        g.queue_commands.push_back(cmd);
+        json!({"ok": true, "queued": true})
+    }
+
+    /// Prompt queue commands queued by `buffdeck-msg queue ...`.
+    pub fn take_queue_commands(&self) -> Vec<Value> {
+        self.inner
+            .lock()
+            .map(|mut g| g.queue_commands.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Publish the app's prompt queue state for `buffdeck-msg queue list`.
+    pub fn set_queue_status(&self, status: Value) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.queue_status = status;
+        }
+    }
+
+    /// Last prompt queue snapshot (null before the app's first publish).
+    pub fn queue_status(&self) -> Value {
+        self.inner
+            .lock()
+            .map(|g| g.queue_status.clone())
+            .unwrap_or(Value::Null)
+    }
+
     /// Changes whenever the pending/dropped message lists change.
     pub fn revision(&self) -> u64 {
         self.inner.lock().map(|g| g.rev).unwrap_or(0)
@@ -716,29 +1388,84 @@ impl Control {
         g.answered_rows(now_ms())
     }
 
+    /// Clean shutdown: move pending messages to the dropped list with `reason`,
+    /// wake waiters, and persist `messages.json`. Queued outgoing messages that
+    /// still have hold time left stay queued for the next start; those past their
+    /// hold deadline become dropped with the deadline reason. An unclean exit
+    /// keeps its pending rows, and `load_messages` resumes queued ones while their
+    /// hold time is left (the rest become dropped). Returns the number of dropped
+    /// messages that came from another PC, so the caller can wait briefly for the
+    /// drop notices to go out before exit.
+    pub fn settle_on_shutdown(&self, reason: &str) -> usize {
+        let Ok(mut g) = self.inner.lock() else {
+            return 0;
+        };
+        let now = now_ms();
+        let mut ids: Vec<String> = g.pending.keys().cloned().collect();
+        ids.sort();
+        let mut remote = 0usize;
+        for id in ids {
+            let keep = g.pending.get(&id).is_some_and(|p| {
+                p.delivery.as_ref().is_some_and(|d| {
+                    matches!(d.state, DeliveryState::Queued | DeliveryState::Sent)
+                        && !d.is_expired(now)
+                })
+            });
+            if keep {
+                // Resume after a clean restart; wake any in-process waiter.
+                if let Some(tx) = g.waiters.remove(&id) {
+                    let _ = tx.send(Err(reason.to_string()));
+                }
+                continue;
+            }
+            let expired = g
+                .pending
+                .get(&id)
+                .and_then(|p| p.delivery.as_ref())
+                .filter(|d| d.is_expired(now))
+                .map(|d| Delivery::expire_reason(d.hold_ms));
+            if g.pending
+                .get(&id)
+                .is_some_and(|p| matches!(&p.origin, Origin::Remote { .. }))
+            {
+                remote += 1;
+            }
+            if let Some(why) = expired {
+                if let Some(p) = g.pending.get_mut(&id)
+                    && let Some(d) = &mut p.delivery
+                {
+                    d.expire(now);
+                }
+                self.fail_pending(&mut g, &id, &why, now);
+            } else {
+                self.fail_pending(&mut g, &id, reason, now);
+            }
+        }
+        g.touch();
+        persist_locked(&g);
+        remote
+    }
+
     /// Remove pending message `id`: wake a waiting `ask` with the reason, tell the other
     /// PC when it came from there, and file it in the dropped list.
     fn fail_pending(&self, g: &mut Inner, id: &str, reason: &str, at: i64) {
         let Some(p) = g.pending.remove(id) else {
             return;
         };
+        bd_log!(
+            info,
+            "control",
+            "dropped message #{} to {}: {}",
+            p.id,
+            p.target,
+            reason
+        );
         g.touch();
         self.record_remote_drop(g, &p, reason);
         if let Some(tx) = g.waiters.remove(id) {
             let _ = tx.send(Err(reason.to_string()));
         }
-        g.push_dropped(Dropped {
-            id: p.id,
-            from: p.from,
-            target: p.target,
-            preview: p.preview,
-            reason: reason.to_string(),
-            at,
-            text: p.text,
-            target_raw: p.target_raw,
-            from_slot: p.from_slot,
-            local_origin: p.local_origin,
-        });
+        g.push_dropped(Dropped::from_pending(&p, reason, at));
     }
 
     /// Tell the other PC that a message it sent here was dropped, so it stops waiting.
@@ -753,12 +1480,12 @@ impl Control {
         })
         .to_string();
         let url = format!("{}/msg-reply", reply_url.trim_end_matches('/'));
-        let key = g.routes.msg_key.clone();
+        let peer = p.from.split('/').next().unwrap_or("").to_string();
         if let Ok(tx) = self.out_tx.lock() {
             let _ = tx.send(Outbound {
                 url,
                 body,
-                key,
+                peer,
                 reply: None,
             });
         }
@@ -774,18 +1501,7 @@ impl Control {
             if let Some(tx) = g.waiters.remove(&p.id) {
                 let _ = tx.send(Err(WHY.to_string()));
             }
-            g.push_dropped(Dropped {
-                id: p.id,
-                from: p.from,
-                target: p.target,
-                preview: p.preview,
-                reason: WHY.to_string(),
-                at: now,
-                text: p.text,
-                target_raw: p.target_raw,
-                from_slot: p.from_slot,
-                local_origin: p.local_origin,
-            });
+            g.push_dropped(Dropped::from_pending(&p, WHY, now));
         }
     }
 
@@ -797,25 +1513,29 @@ impl Control {
         };
         let now = now_ms();
         let mut failed_pending = false;
-        if let Some(pid) = &inj.pending_id {
-            if g.pending.contains_key(pid) {
-                self.fail_pending(&mut g, pid, reason, now);
-                failed_pending = true;
-            }
+        if let Some(pid) = &inj.pending_id
+            && g.pending.contains_key(pid)
+        {
+            self.fail_pending(&mut g, pid, reason, now);
+            failed_pending = true;
         }
         if !failed_pending {
-            g.push_dropped(Dropped {
-                id: inj.id.clone(),
-                from: inj.from.clone(),
-                target: inj.target.clone(),
-                preview: inj.preview.clone(),
-                reason: reason.to_string(),
-                at: now,
-                text: String::new(),
-                target_raw: String::new(),
-                from_slot: None,
-                local_origin: false,
-            });
+            bd_log!(
+                info,
+                "control",
+                "dropped message #{} to {}: {}",
+                inj.id,
+                inj.target,
+                reason
+            );
+            g.push_dropped(Dropped::bare(
+                &inj.id,
+                &inj.from,
+                &inj.target,
+                &inj.preview,
+                reason,
+                now,
+            ));
         }
     }
 
@@ -825,18 +1545,15 @@ impl Control {
             return;
         };
         if let Ok(mut g) = self.inner.lock() {
-            g.push_dropped(Dropped {
-                id: r.id.clone(),
-                from: r.from.clone(),
-                target: r.target.clone(),
-                preview: r.preview.clone(),
-                reason: format!("could not forward the reply: {}", err),
-                at: now_ms(),
-                text: String::new(),
-                target_raw: String::new(),
-                from_slot: None,
-                local_origin: false,
-            });
+            let reason = format!("could not forward the reply: {}", err);
+            g.push_dropped(Dropped::bare(
+                &r.id,
+                &r.from,
+                &r.target,
+                &r.preview,
+                &reason,
+                now_ms(),
+            ));
         }
     }
 
@@ -853,6 +1570,31 @@ impl Control {
             &g.dropped_rows(now),
             &g.answered_rows(now),
         ));
+        out.push_str(&Self::action_rows(&g, now));
+        out
+    }
+
+    /// Text lines for the remote action log entries (`buffdeck-msg list`).
+    fn action_rows(g: &Inner, now: i64) -> String {
+        let rows: Vec<&LogEntry> = g
+            .log
+            .iter()
+            .filter(|e| e.state == LogState::Action)
+            .collect();
+        if rows.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("Remote actions ({}):\n", rows.len());
+        for e in rows.iter().rev().take(10) {
+            out.push_str(&format!(
+                "  {} ago  {} -> {}  {}  ({})\n",
+                fmt_row_age((now - e.at).max(0)),
+                e.from,
+                e.target,
+                e.preview,
+                e.note
+            ));
+        }
         out
     }
 
@@ -865,10 +1607,10 @@ impl Control {
     }
 
     fn queue_start(&self, slot: usize) {
-        if let Ok(mut g) = self.inner.lock() {
-            if !g.starts.contains(&slot) {
-                g.starts.push(slot);
-            }
+        if let Ok(mut g) = self.inner.lock()
+            && !g.starts.contains(&slot)
+        {
+            g.starts.push(slot);
         }
     }
 
@@ -890,13 +1632,25 @@ impl Control {
     }
 
     /// Resolve a pending message with a reply. Returns how it was routed.
-    fn resolve_reply(&self, id: &str, text: &str, from: &str, auto: bool) -> Result<&'static str, String> {
+    fn resolve_reply(
+        &self,
+        id: &str,
+        text: &str,
+        from: &str,
+        auto: bool,
+    ) -> Result<&'static str, String> {
         let Ok(mut g) = self.inner.lock() else {
             return Err("state error".into());
         };
-        let Some(p) = g.pending.remove(id) else {
-            return Err(format!("unknown message #{} (it may already be answered)", id));
+        let Some(mut p) = g.pending.remove(id) else {
+            return Err(format!(
+                "unknown message #{} (it may already be answered)",
+                id
+            ));
         };
+        if let Some(d) = &mut p.delivery {
+            d.record_answered(now_ms());
+        }
         g.push_answered(&p, text, auto, now_ms());
         if let Some(tx) = g.waiters.remove(id) {
             let _ = tx.send(Ok(ReplyMsg {
@@ -910,6 +1664,7 @@ impl Control {
             Origin::Local(Some(slot)) if slot < MAX_PROFILES => {
                 g.inject.push_back(Injection {
                     slot,
+                    tab: None,
                     text: reply_prompt(id, from, text),
                     created_at: now_ms(),
                     pending_id: None,
@@ -921,31 +1676,48 @@ impl Control {
                 g.touch();
                 Ok("queued in sender terminal")
             }
-            Origin::Local(_) => {
-                // Nobody waits for this reply and no agent tab can show it.
-                g.push_dropped(Dropped {
+            Origin::LocalTab(tab) if tab < crate::config::MAX_CHAT_TABS => {
+                let account = crate::config::tab_account(tab);
+                let target = match crate::config::extra_chat_number(tab) {
+                    Some(n) => format!("a{} chat {}", account + 1, n),
+                    None => format!("a{}", account + 1),
+                };
+                g.inject.push_back(Injection {
+                    slot: account,
+                    tab: Some(tab),
+                    text: reply_prompt(id, from, text),
+                    created_at: now_ms(),
+                    pending_id: None,
                     id: id.to_string(),
                     from: from.to_string(),
-                    target: "no terminal".into(),
+                    target,
                     preview: msg_preview(text),
-                    reason: "the sender did not wait and has no agent tab to show the reply".into(),
-                    at: now_ms(),
-                    text: String::new(),
-                    target_raw: String::new(),
-                    from_slot: None,
-                    local_origin: false,
                 });
+                g.touch();
+                Ok("queued in sender terminal")
+            }
+            Origin::Local(_) | Origin::LocalTab(_) => {
+                // Nobody waits for this reply and no agent tab can show it.
+                g.push_dropped(Dropped::bare(
+                    id,
+                    from,
+                    "no terminal",
+                    &msg_preview(text),
+                    "the sender did not wait and has no agent tab to show the reply",
+                    now_ms(),
+                ));
                 Ok("no waiting caller")
             }
+            Origin::Ui => Ok("recorded"),
             Origin::Remote { reply_url } => {
                 let body = json!({"id": id, "text": text, "from": from, "auto": auto}).to_string();
                 let url = format!("{}/msg-reply", reply_url.trim_end_matches('/'));
-                let key = g.routes.msg_key.clone();
+                let peer = p.from.split('/').next().unwrap_or("").to_string();
                 if let Ok(tx) = self.out_tx.lock() {
                     let _ = tx.send(Outbound {
                         url,
                         body,
-                        key,
+                        peer,
                         reply: Some(OutboundReply {
                             id: id.to_string(),
                             from: from.to_string(),
@@ -1016,25 +1788,135 @@ impl Control {
         wait: bool,
         timeout_ms: u64,
     ) -> Value {
+        self.handle_send_hold(
+            to,
+            text,
+            from_slot,
+            wait,
+            timeout_ms,
+            mailbox::DEFAULT_HOLD_MS,
+        )
+    }
+
+    /// Like [`Control::handle_send`] with an explicit hold time (ms) for a remote
+    /// message that cannot reach its peer yet.
+    pub fn handle_send_hold(
+        &self,
+        to: &str,
+        text: &str,
+        from_slot: Option<usize>,
+        wait: bool,
+        timeout_ms: u64,
+        hold_ms: i64,
+    ) -> Value {
+        self.handle_send_ext(
+            to,
+            text,
+            from_slot,
+            wait,
+            timeout_ms,
+            hold_ms,
+            &SendOptions::default(),
+        )
+    }
+
+    /// Send a message with thread, broadcast, and handoff-context options.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_send_ext(
+        &self,
+        to: &str,
+        text: &str,
+        from_slot: Option<usize>,
+        wait: bool,
+        timeout_ms: u64,
+        hold_ms: i64,
+        opts: &SendOptions,
+    ) -> Value {
         let text = truncate_chars(&collapse_text(text), MAX_MESSAGE_CHARS);
         if text.is_empty() {
             return err_json("message text is empty");
         }
-        let to = to.trim().trim_start_matches('@');
-        if to.is_empty() {
+        let to_raw = to.trim();
+        if to_raw.is_empty() {
             return err_json("missing target (try: buffdeck-msg list)");
         }
+        // A team token expands to its targets. One target sends directly; several
+        // targets need one request per target (the helper CLI fans out a broadcast).
+        let to_owned: String = if teams::is_team_token(to_raw) {
+            match teams::expand_token(to_raw, &config::load_settings().teams) {
+                Ok(v) if v.len() == 1 => v[0].clone(),
+                Ok(v) if v.is_empty() => {
+                    return err_json(&format!("team {} has no targets", to_raw));
+                }
+                Ok(v) => {
+                    return err_json(&format!(
+                        "{} expands to {} targets; send to each target (buffdeck-msg ask/send expands teams)",
+                        to_raw,
+                        v.len()
+                    ));
+                }
+                Err(e) => return err_json(&e),
+            }
+        } else {
+            to_raw.to_string()
+        };
+        let to = to_owned.as_str();
+        let checked_files = if opts.files.is_empty() {
+            Vec::new()
+        } else {
+            match attachments::check_files(&opts.files) {
+                Ok(v) => v,
+                Err(e) => return err_json(&e),
+            }
+        };
         let timeout_ms = timeout_ms.clamp(500, MAX_TIMEOUT_SECS * 1000);
-        let (routes, id, from_label, from_tail) = {
+        let (routes, id, from_label, from_tail, thread_id, context) = {
             let Ok(mut g) = self.inner.lock() else {
                 return err_json("state error");
             };
+            let now = now_ms();
             g.seq += 1;
-            let id = format!("m{:x}-{:x}", (now_ms().max(0) as u64) & 0xff_ffff_ffff, g.seq);
+            let seq = g.seq;
+            let id = format!("m{:x}-{:x}", (now.max(0) as u64) & 0xff_ffff_ffff, seq);
+            let thread_id = if opts.new_thread {
+                threads::new_thread_id(now, seq as u32)
+            } else {
+                match opts
+                    .thread_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    Some(t) => t.to_string(),
+                    None => threads::new_thread_id(now, seq as u32),
+                }
+            };
             let from_label = local_label(&g.routes, from_slot);
             let from_tail = local_short_label(&g.routes, from_slot);
-            (g.routes.clone(), id, from_label, from_tail)
+            let context = if opts.with_context {
+                let mut ctx = from_slot
+                    .and_then(|s| g.sender_ctx.get(s).cloned())
+                    .unwrap_or_else(|| g.last_sender_ctx.clone());
+                if ctx.cwd.trim().is_empty()
+                    && let Some(acc) =
+                        from_slot.and_then(|s| g.routes.accounts.iter().find(|a| a.slot == s))
+                {
+                    ctx.cwd = acc.cwd.clone();
+                }
+                context_block(&ctx, &from_label)
+            } else {
+                String::new()
+            };
+            (
+                g.routes.clone(),
+                id,
+                from_label,
+                from_tail,
+                thread_id,
+                context,
+            )
         };
+        let prompt_text = format!("{}{}", text, context);
         let target = match resolve_target(&routes, to) {
             Ok(t) => t,
             Err(e) => return err_json(&e),
@@ -1056,9 +1938,45 @@ impl Control {
                     self.queue_start(slot);
                 }
                 let auto = !acc.working;
-                let prompt = incoming_prompt(&id, &from_label, &text);
                 let target_s = format!("a{}", slot + 1);
                 let preview = msg_preview(&text);
+                // Attachments: copy each file into this PC's inbox for the message
+                // and name the inbox copies in the prompt.
+                let home = config::buffdeck_home();
+                let mut files_meta: Vec<FileMeta> = Vec::new();
+                let mut file_refs: Vec<attachments::FileRef> = Vec::new();
+                if !checked_files.is_empty() {
+                    let Ok(inbox) = attachments::inbox_dir(&home, &id) else {
+                        return err_json("could not build the inbox path");
+                    };
+                    for f in &checked_files {
+                        let dest = inbox.join(&f.name);
+                        if let Err(e) = copy_private(&f.path, &dest) {
+                            return err_json(&format!(
+                                "could not copy {} into the inbox: {}",
+                                f.name, e
+                            ));
+                        }
+                        files_meta.push(FileMeta {
+                            name: f.name.clone(),
+                            size: f.size,
+                            path: dest.display().to_string(),
+                        });
+                        file_refs.push(attachments::FileRef {
+                            path: dest.clone(),
+                            name: f.name.clone(),
+                            size: f.size,
+                        });
+                    }
+                }
+                let inbox_dir = attachments::inbox_dir(&home, &id).unwrap_or_default();
+                // One line: prompts are typed into the tab line by line.
+                let suffix = attachments::prompt_suffix(&file_refs, &inbox_dir).replace('\n', " ");
+                let prompt = format!(
+                    "{}{}",
+                    incoming_prompt(&id, &from_label, &prompt_text),
+                    suffix
+                );
                 let (tx, rx) = mpsc::channel::<Result<ReplyMsg, String>>();
                 {
                     let Ok(mut g) = self.inner.lock() else {
@@ -1072,7 +1990,13 @@ impl Control {
                         id.clone(),
                         Pending {
                             id: id.clone(),
-                            origin: Origin::Local(from_slot),
+                            origin: if opts.ui_origin {
+                                Origin::Ui
+                            } else if let Some(tab) = opts.from_tab {
+                                Origin::LocalTab(tab)
+                            } else {
+                                Origin::Local(from_slot)
+                            },
                             slot,
                             delivered_ms: now,
                             auto,
@@ -1083,7 +2007,14 @@ impl Control {
                             preview: preview.clone(),
                             text: text.clone(),
                             target_raw: to.to_string(),
+                            thread_id: thread_id.clone(),
+                            broadcast_id: opts.broadcast_id.clone(),
                             from_slot,
+                            delivery: None,
+                            sending: false,
+                            files: files_meta,
+                            files_done: true,
+                            files_next_at: 0,
                         },
                     );
                     if wait {
@@ -1091,6 +2022,7 @@ impl Control {
                     }
                     g.inject.push_back(Injection {
                         slot,
+                        tab: None,
                         text: prompt,
                         created_at: now,
                         pending_id: Some(id.clone()),
@@ -1103,9 +2035,16 @@ impl Control {
                     persist_locked(&g);
                 }
                 if wait {
-                    wait_for_reply(self, rx, &id, &target_s, timeout_ms)
+                    add_msg_meta(
+                        wait_for_reply(self, rx, &id, &target_s, timeout_ms),
+                        &thread_id,
+                        &opts.broadcast_id,
+                    )
                 } else {
-                    json!({"ok": true, "id": id, "target": target_s})
+                    json!({
+                        "ok": true, "id": id, "target": target_s,
+                        "thread_id": thread_id, "broadcast_id": opts.broadcast_id
+                    })
                 }
             }
             Target::Remote { addr, slot, pc } => {
@@ -1120,19 +2059,38 @@ impl Control {
                         "SHARE ON LAN is off on this PC. Turn it on so messages and replies can reach other PCs.",
                     );
                 }
+                if peers::find_peer(&peers::load_peers(), &pc)
+                    .and_then(peers::peer_key)
+                    .is_none()
+                {
+                    return err_json(&format!(
+                        "{} is not paired. Pair it in CONFIG → FLEET (PAIR PC) or run: buffdeck-msg pair {} <code>",
+                        pc, pc
+                    ));
+                }
                 let reply_url = format!("http://{}:{}", routes.local_ip, routes.fleet_port);
                 let target_s = format!("{}/a{}", pc, slot + 1);
                 let preview = msg_preview(&text);
                 let body = json!({
                     "id": id,
                     "slot": slot,
-                    "text": text,
+                    "text": prompt_text,
                     "from_label": from_tail,
                     "from_pc": routes.pc_name,
                     "reply_url": reply_url,
+                    "thread_id": thread_id,
+                    "broadcast_id": opts.broadcast_id,
+                    "files": checked_files
+                        .iter()
+                        .map(|f| json!({"name": f.name, "size": f.size}))
+                        .collect::<Vec<_>>(),
                 })
                 .to_string();
                 let (tx, rx) = mpsc::channel::<Result<ReplyMsg, String>>();
+                // UI sends return at once; the retry thread (150 ms) does the
+                // first HTTP attempt, so the window never waits on a peer.
+                let defer = opts.ui_origin && !wait;
+                let note = Delivery::queued(now, hold_ms).next_try_text(now);
                 {
                     let Ok(mut g) = self.inner.lock() else {
                         return err_json("state error");
@@ -1145,7 +2103,13 @@ impl Control {
                         id.clone(),
                         Pending {
                             id: id.clone(),
-                            origin: Origin::Local(from_slot),
+                            origin: if opts.ui_origin {
+                                Origin::Ui
+                            } else if let Some(tab) = opts.from_tab {
+                                Origin::LocalTab(tab)
+                            } else {
+                                Origin::Local(from_slot)
+                            },
                             slot,
                             delivered_ms: now,
                             auto: false,
@@ -1156,7 +2120,23 @@ impl Control {
                             preview: preview.clone(),
                             text: text.clone(),
                             target_raw: to.to_string(),
+                            thread_id: thread_id.clone(),
+                            broadcast_id: opts.broadcast_id.clone(),
                             from_slot,
+                            delivery: Some(Delivery::queued(now, hold_ms)),
+                            // The first attempt runs right below; keep the retry
+                            // thread from sending a second copy while it is in flight.
+                            sending: !defer,
+                            files: checked_files
+                                .iter()
+                                .map(|f| FileMeta {
+                                    name: f.name.clone(),
+                                    size: f.size,
+                                    path: f.path.display().to_string(),
+                                })
+                                .collect(),
+                            files_done: checked_files.is_empty(),
+                            files_next_at: 0,
                         },
                     );
                     if wait {
@@ -1165,76 +2145,505 @@ impl Control {
                     g.touch();
                     persist_locked(&g);
                 }
-                let url = format!("http://{}/msg", addr);
-                let peer_err: Option<String> = match post_json_status(&url, &body, 3000, &routes.msg_key) {
-                    Ok((200, resp)) => match serde_json::from_str::<Value>(&resp) {
-                        Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => None,
-                        Ok(v) => Some(
-                            v.get("error")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("the other PC refused the message")
-                                .to_string(),
-                        ),
-                        Err(_) => Some("the other PC sent a bad reply".into()),
-                    },
-                    Ok((status, resp)) => {
-                        let msg = serde_json::from_str::<Value>(&resp)
-                            .ok()
-                            .and_then(|v| {
-                                v.get("error")
-                                    .and_then(|e| e.as_str())
-                                    .map(|s| s.to_string())
-                            });
-                        Some(match msg {
-                            Some(e) => format!("{} refused the message: {}", pc, e),
-                            None => format!("{} refused the message (HTTP {})", pc, status),
-                        })
-                    }
-                    Err(e) => Some(format!("cannot reach {} ({}): {}", pc, addr, e)),
-                };
-                if let Some(e) = peer_err {
-                    if let Ok(mut g) = self.inner.lock() {
-                        g.pending.remove(&id);
-                        g.waiters.remove(&id);
-                        g.push_dropped(Dropped {
-                            id: id.clone(),
-                            from: from_label.clone(),
-                            target: target_s.clone(),
-                            preview: preview.clone(),
-                            reason: e.clone(),
-                            at: now_ms(),
-                            text: text.clone(),
-                            target_raw: to.to_string(),
-                            from_slot,
-                            local_origin: true,
-                        });
-                    }
-                    return err_json(&e);
+                if defer {
+                    return json!({
+                        "ok": true, "id": id, "target": target_s,
+                        "queued": true, "note": note,
+                        "thread_id": thread_id, "broadcast_id": opts.broadcast_id
+                    });
                 }
-                if wait {
-                    wait_for_reply(self, rx, &id, &target_s, timeout_ms)
-                } else {
-                    json!({"ok": true, "id": id, "target": target_s})
+                let url = format!("http://{}/msg", addr);
+                let first = signed_post_status(&url, &body, 3000, &pc, &routes.pc_name);
+                match classify_send(first, &pc, &addr) {
+                    SendAttempt::Refused(e) => {
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.waiters.remove(&id);
+                            if let Some(mut p) = g.pending.remove(&id) {
+                                if let Some(d) = &mut p.delivery {
+                                    d.drop_with(&e);
+                                }
+                                g.push_dropped(Dropped::from_pending(&p, &e, now_ms()));
+                            }
+                        }
+                        err_json(&e)
+                    }
+                    SendAttempt::Retry(e) => {
+                        let (note, alive) = if let Ok(mut g) = self.inner.lock() {
+                            let mut note = String::new();
+                            let mut alive = false;
+                            if let Some(p) = g.pending.get_mut(&id) {
+                                alive = true;
+                                p.sending = false;
+                                if let Some(d) = &mut p.delivery {
+                                    let t = now_ms();
+                                    d.record_failure(t, &e);
+                                    note = d.next_try_text(t);
+                                }
+                                g.touch();
+                                persist_locked(&g);
+                            }
+                            (note, alive)
+                        } else {
+                            (String::new(), false)
+                        };
+                        if !alive {
+                            return err_json(&format!(
+                                "message #{} was cancelled or dropped before it could be queued",
+                                id
+                            ));
+                        }
+                        bd_log!(
+                            info,
+                            "control",
+                            "message #{} to {} is queued: {}",
+                            id,
+                            target_s,
+                            e
+                        );
+                        if wait {
+                            add_msg_meta(
+                                wait_for_reply(self, rx, &id, &target_s, timeout_ms),
+                                &thread_id,
+                                &opts.broadcast_id,
+                            )
+                        } else {
+                            json!({
+                                "ok": true, "id": id, "target": target_s,
+                                "queued": true, "note": note,
+                                "thread_id": thread_id, "broadcast_id": opts.broadcast_id
+                            })
+                        }
+                    }
+                    SendAttempt::Ok => {
+                        if let Ok(mut g) = self.inner.lock()
+                            && let Some(p) = g.pending.get_mut(&id)
+                        {
+                            p.sending = false;
+                            if let Some(d) = &mut p.delivery {
+                                d.record_sent(now_ms());
+                            }
+                            g.touch();
+                            persist_locked(&g);
+                        }
+                        self.send_pending_files(&id);
+                        if wait {
+                            add_msg_meta(
+                                wait_for_reply(self, rx, &id, &target_s, timeout_ms),
+                                &thread_id,
+                                &opts.broadcast_id,
+                            )
+                        } else {
+                            json!({
+                                "ok": true, "id": id, "target": target_s,
+                                "thread_id": thread_id, "broadcast_id": opts.broadcast_id
+                            })
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// True when a LAN request carries the message key this PC requires (if one is set).
-    fn remote_key_ok(&self, key: &str) -> bool {
-        let required: String = self
+    /// Start (or refresh) a pairing offer on this PC: a 6-digit code with a
+    /// 5-minute expiry. The other PC enters the code to pair.
+    pub fn start_pairing(&self) -> peers::Pairing {
+        let p = peers::new_pairing(now_ms());
+        if let Ok(mut g) = self.pairing.lock() {
+            *g = Some(p.clone());
+        }
+        p
+    }
+
+    /// The active pairing offer, or None when there is none or it expired.
+    pub fn current_pairing(&self) -> Option<peers::Pairing> {
+        let now = now_ms();
+        let mut g = self.pairing.lock().ok()?;
+        if g.as_ref().is_some_and(|p| now > p.expires_at) {
+            *g = None;
+        }
+        g.clone()
+    }
+
+    pub fn cancel_pairing(&self) {
+        if let Ok(mut g) = self.pairing.lock() {
+            *g = None;
+        }
+    }
+
+    /// `POST /ctl/pair-show`: start (or reuse) a pairing offer and describe it.
+    pub fn handle_pair_show(&self) -> Value {
+        let p = match self.current_pairing() {
+            Some(p) => p,
+            None => self.start_pairing(),
+        };
+        let expires_in_secs = ((p.expires_at - now_ms()) / 1000).max(0);
+        json!({
+            "ok": true,
+            "pc": self.local_pc_name(),
+            "code": p.code,
+            "expires_in_secs": expires_in_secs,
+        })
+    }
+
+    /// Local PC label used as the sender name in signed requests.
+    fn local_pc_name(&self) -> String {
+        let name = self
             .inner
             .lock()
-            .map(|g| g.routes.msg_key.clone())
+            .map(|g| g.routes.pc_name.clone())
             .unwrap_or_default();
-        required.is_empty() || key.trim() == required
+        if name.trim().is_empty() {
+            config::hostname()
+        } else {
+            name.trim().to_string()
+        }
+    }
+
+    /// `POST /pair/complete`: another PC enters this PC's pairing code. A wrong or
+    /// expired code gets 403 and does not consume the offer; a good code derives the
+    /// shared per-peer key, stores the joiner in `peers.json`, and returns the
+    /// secret so the joiner derives the same key.
+    pub fn handle_pair_complete(&self, body: &str) -> (u16, Value) {
+        #[derive(Deserialize)]
+        struct PairIn {
+            #[serde(default)]
+            code: String,
+            #[serde(default)]
+            name: String,
+        }
+        let Ok(i) = serde_json::from_str::<PairIn>(body) else {
+            return (400, err_json("bad pairing JSON"));
+        };
+        let now = now_ms();
+        let offer = {
+            let Ok(mut g) = self.pairing.lock() else {
+                return (500, err_json("state error"));
+            };
+            let Some(p) = g.as_ref() else {
+                return (
+                    403,
+                    err_json("no active pairing offer on this PC (start PAIR PC first)"),
+                );
+            };
+            if now > p.expires_at {
+                *g = None;
+                return (403, err_json("pairing code expired (start PAIR PC again)"));
+            }
+            if !peers::verify_code(p, &i.code, now) {
+                return (403, err_json("wrong pairing code"));
+            }
+            let p = p.clone();
+            *g = None;
+            p
+        };
+        let peer_name: String = {
+            let n = i.name.trim();
+            if n.is_empty() {
+                "peer".to_string()
+            } else {
+                n.chars().take(40).collect()
+            }
+        };
+        let key = peers::derive_key(&offer.secret, &offer.code);
+        let mut list = peers::load_peers();
+        peers::upsert_peer(
+            &mut list,
+            peers::Peer {
+                name: peer_name.clone(),
+                key_hex: peers::key_to_hex(&key),
+                trust: peers::TrustLevel::Messages,
+                paired_at: now,
+            },
+        );
+        if let Err(e) = peers::save_peers(&list) {
+            return (500, err_json(&format!("could not save peers.json: {}", e)));
+        }
+        bd_log!(info, "control", "paired with {}", peer_name);
+        (
+            200,
+            json!({
+                "ok": true,
+                "name": self.local_pc_name(),
+                "peer": peer_name,
+                "secret": peers::key_to_hex(&offer.secret),
+            }),
+        )
+    }
+
+    /// Pair with another PC by entering the code it shows (CONFIG → FLEET or
+    /// `buffdeck-msg pair <pc> <code>`).
+    pub fn pair_with(&self, pc: &str, code: &str) -> Value {
+        let pc = pc.trim();
+        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        if pc.is_empty() || code.len() != 6 {
+            return err_json("enter a PC name and its 6-digit pairing code");
+        }
+        let addr = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            let Some(peer) = g
+                .routes
+                .peers
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(pc))
+            else {
+                return err_json(&format!(
+                    "unknown PC {}: add it to PEERS or turn on SHARE ON LAN on both PCs first",
+                    pc
+                ));
+            };
+            peer.addr.clone()
+        };
+        let local = self.local_pc_name();
+        let body = json!({"code": code, "name": local}).to_string();
+        let url = format!("http://{}/pair/complete", addr);
+        match post_json_plain(&url, &body, 3000) {
+            Ok((200, resp)) => {
+                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                    return err_json("bad pairing response from the other PC");
+                };
+                let Some(secret) = v
+                    .get("secret")
+                    .and_then(|s| s.as_str())
+                    .and_then(peers::key_from_hex)
+                else {
+                    return err_json("bad pairing response: missing key secret");
+                };
+                let peer_name = v
+                    .get("name")
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| pc.to_string());
+                let key = peers::derive_key(&secret, &code);
+                let mut list = peers::load_peers();
+                peers::upsert_peer(
+                    &mut list,
+                    peers::Peer {
+                        name: peer_name.clone(),
+                        key_hex: peers::key_to_hex(&key),
+                        trust: peers::TrustLevel::Messages,
+                        paired_at: now_ms(),
+                    },
+                );
+                match peers::save_peers(&list) {
+                    Ok(()) => {
+                        bd_log!(info, "control", "paired with {} ({})", peer_name, pc);
+                        json!({
+                            "ok": true,
+                            "peer": peer_name,
+                            "message": format!("paired with {}", peer_name),
+                        })
+                    }
+                    Err(e) => err_json(&format!("could not save peers.json: {}", e)),
+                }
+            }
+            Ok((status, resp)) => {
+                let msg = serde_json::from_str::<Value>(&resp)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+                    .unwrap_or_else(|| format!("PC {} refused pairing (HTTP {})", pc, status));
+                err_json(&msg)
+            }
+            Err(e) => err_json(&format!("could not reach {} ({}): {}", pc, addr, e)),
+        }
+    }
+
+    /// Remove a paired peer from `peers.json`.
+    pub fn unpair_peer(&self, name: &str) -> Value {
+        let mut list = peers::load_peers();
+        let removed = peers::remove_peer(&mut list, name);
+        if removed && let Err(e) = peers::save_peers(&list) {
+            return err_json(&format!("could not save peers.json: {}", e));
+        }
+        if removed {
+            bd_log!(info, "control", "unpaired {}", name.trim());
+        }
+        json!({"ok": true, "removed": removed})
+    }
+
+    /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
+    fn verify_peer_request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &HashMap<String, String>,
+        body: &str,
+    ) -> Result<String, (u16, String)> {
+        self.verify_peer_bytes(method, path, headers, body.as_bytes())
+    }
+
+    /// Like [`Self::verify_peer_request`] for raw binary bodies (`/msg-file`).
+    fn verify_peer_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &HashMap<String, String>,
+        body: &[u8],
+    ) -> Result<String, (u16, String)> {
+        let h = |name: &str| headers.get(name).map(|s| s.trim()).unwrap_or("");
+        let peer_name = h("x-buffdeck-peer");
+        let ts = h("x-buffdeck-ts");
+        let nonce = h("x-buffdeck-nonce");
+        let sig = h("x-buffdeck-sig");
+        if peer_name.is_empty() || ts.is_empty() || nonce.is_empty() || sig.is_empty() {
+            return Err((
+                403,
+                "missing signature: paired peers must sign peer requests".into(),
+            ));
+        }
+        let list = peers::load_peers();
+        let Some(peer) = peers::find_peer(&list, peer_name) else {
+            return Err((
+                403,
+                format!("unpaired peer: {} is not paired with this PC", peer_name),
+            ));
+        };
+        let Some(key) = peers::peer_key(peer) else {
+            return Err((
+                403,
+                format!("unpaired peer: {} has no valid key", peer.name),
+            ));
+        };
+        if peer.trust == peers::TrustLevel::StatusOnly {
+            return Err((
+                403,
+                format!(
+                    "peer {} is status only: messages are not allowed",
+                    peer.name
+                ),
+            ));
+        }
+        let Ok(ts_ms) = ts.parse::<i64>() else {
+            return Err((403, peers::AuthError::BadSignature.as_str().into()));
+        };
+        let mut nonces = self.nonces.lock().unwrap_or_else(|e| e.into_inner());
+        match peers::verify_request(
+            &key,
+            method,
+            path,
+            ts_ms,
+            nonce,
+            body,
+            sig,
+            now_ms(),
+            &mut nonces,
+        ) {
+            Ok(()) => Ok(peer.name.clone()),
+            Err(e) => Err((403, e.as_str().to_string())),
+        }
+    }
+
+    /// Entry point for signed `POST /msg`, `/msg-reply`, and `/ctl-action` requests
+    /// on the fleet server: verify the peer signature and replay checks, then dispatch.
+    pub fn handle_fleet_post(
+        &self,
+        path: &str,
+        headers: &HashMap<String, String>,
+        body: &str,
+    ) -> (u16, Value) {
+        let peer = match self.verify_peer_request("POST", path, headers, body) {
+            Ok(p) => p,
+            Err((status, why)) => return (status, err_json(&why)),
+        };
+        let out = match path {
+            "/msg" => self.handle_remote_msg(body),
+            "/msg-reply" => self.handle_remote_reply(body),
+            "/ctl-action" => self.handle_remote_action(&peer, body),
+            _ => return (404, err_json("not found")),
+        };
+        let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+        let status = if ok {
+            200
+        } else if out.get("rate_limited").is_some() {
+            429
+        } else if out.get("forbidden").is_some() {
+            403
+        } else {
+            400
+        };
+        (status, out)
+    }
+
+    /// Entry point for signed `POST /msg-file?message=<id>&name=<name>` uploads.
+    pub fn handle_fleet_file(
+        &self,
+        query: &str,
+        headers: &HashMap<String, String>,
+        bytes: &[u8],
+    ) -> (u16, Value) {
+        if let Err((status, why)) = self.verify_peer_bytes("POST", "/msg-file", headers, bytes) {
+            return (status, err_json(&why));
+        }
+        let mut id = String::new();
+        let mut name = String::new();
+        for pair in query.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            match k {
+                "message" => id = url_decode(v),
+                "name" => name = url_decode(v),
+                _ => {}
+            }
+        }
+        let out = self.handle_msg_file(&id, &name, bytes);
+        let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+        (if ok { 200 } else { 400 }, out)
+    }
+
+    /// `POST /msg-file`: store one file of a message in this PC's inbox (mode 0600).
+    fn handle_msg_file(&self, id: &str, name: &str, bytes: &[u8]) -> Value {
+        if !attachments::valid_message_id(id) {
+            return err_json("bad message id");
+        }
+        if let Err(e) = attachments::check_name(name) {
+            return err_json(&e);
+        }
+        if bytes.len() as u64 > attachments::MAX_FILE_BYTES {
+            return err_json("file is larger than 25 MB");
+        }
+        let home = config::buffdeck_home();
+        let declared = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            g.pending.get(id).map(|p| p.files.clone()).or_else(|| {
+                g.log
+                    .iter()
+                    .rev()
+                    .find(|e| e.id == id)
+                    .map(|e| e.files.clone())
+            })
+        };
+        let Some(files) = declared else {
+            return err_json(&format!("unknown message #{}", id));
+        };
+        let Some(meta) = files.iter().find(|f| f.name == name) else {
+            return err_json(&format!("message #{} does not declare file {}", id, name));
+        };
+        if meta.size > 0 && meta.size != bytes.len() as u64 {
+            return err_json(&format!(
+                "file {} size does not match the message (want {} bytes, got {})",
+                name,
+                meta.size,
+                bytes.len()
+            ));
+        }
+        let path = match attachments::inbox_path(&home, id, name) {
+            Ok(p) => p,
+            Err(e) => return err_json(&e),
+        };
+        if let Err(e) = write_private(&path, bytes) {
+            return err_json(&format!("could not save {}: {}", name, e));
+        }
+        json!({"ok": true, "id": id, "name": name, "size": bytes.len()})
     }
 
     /// `POST /msg` on this PC's fleet server: a message from another PC for a local slot.
-    pub fn handle_remote_msg(&self, body: &str, key: &str) -> Value {
-        if !self.remote_key_ok(key) {
-            return err_json("message key mismatch: set the same MESSAGE KEY on both PCs (CONFIG → AGENT MESSAGES)");
-        }
+    /// Callers go through [`Control::handle_fleet_post`], which verifies the signature.
+    pub fn handle_remote_msg(&self, body: &str) -> Value {
         #[derive(Deserialize)]
         struct MsgIn {
             #[serde(default)]
@@ -1248,6 +2657,19 @@ impl Control {
             from_pc: String,
             #[serde(default)]
             reply_url: String,
+            #[serde(default)]
+            thread_id: String,
+            #[serde(default)]
+            broadcast_id: String,
+            #[serde(default)]
+            files: Vec<FileIn>,
+        }
+        #[derive(Deserialize)]
+        struct FileIn {
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            size: u64,
         }
         let Ok(m) = serde_json::from_str::<MsgIn>(body) else {
             return err_json("bad message JSON");
@@ -1255,7 +2677,9 @@ impl Control {
         let id = m.id.trim();
         if id.is_empty()
             || id.len() > 40
-            || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
             return err_json("bad message id");
         }
@@ -1305,7 +2729,46 @@ impl Control {
         if !live {
             self.queue_start(m.slot);
         }
-        let prompt = incoming_prompt(id, &from_label, &text);
+        // Files declared by the sender: check names, sizes, and count before the
+        // message is accepted. The bytes follow on signed /msg-file uploads.
+        if m.files.len() > attachments::MAX_FILES {
+            return err_json(&format!("at most {} files", attachments::MAX_FILES));
+        }
+        let home = config::buffdeck_home();
+        let dir = match attachments::inbox_dir(&home, id) {
+            Ok(d) => d,
+            Err(e) => return err_json(&e),
+        };
+        let mut files_meta: Vec<FileMeta> = Vec::new();
+        let mut file_refs: Vec<attachments::FileRef> = Vec::new();
+        for f in &m.files {
+            if let Err(e) = attachments::check_name(&f.name) {
+                return err_json(&e);
+            }
+            if f.size > attachments::MAX_FILE_BYTES {
+                return err_json(&format!("{} is larger than 25 MB", f.name));
+            }
+            if files_meta.iter().any(|x| x.name == f.name) {
+                return err_json(&format!("duplicate file name {}", f.name));
+            }
+            let path = match attachments::inbox_path(&home, id, &f.name) {
+                Ok(p) => p,
+                Err(e) => return err_json(&e),
+            };
+            files_meta.push(FileMeta {
+                name: f.name.clone(),
+                size: f.size,
+                path: path.display().to_string(),
+            });
+            file_refs.push(attachments::FileRef {
+                path,
+                name: f.name.clone(),
+                size: f.size,
+            });
+        }
+        // One line: prompts are typed into the tab line by line.
+        let suffix = attachments::prompt_suffix(&file_refs, &dir).replace('\n', " ");
+        let prompt = format!("{}{}", incoming_prompt(id, &from_label, &text), suffix);
         let Ok(mut g) = self.inner.lock() else {
             return err_json("state error");
         };
@@ -1319,6 +2782,9 @@ impl Control {
             return err_json(&e);
         }
         let preview = msg_preview(&text);
+        let thread_id = sanitize_tag(&m.thread_id, 40)
+            .unwrap_or_else(|| threads::new_thread_id(now, (m.slot as u32) + 1));
+        let broadcast_id = sanitize_tag(&m.broadcast_id, 40).unwrap_or_default();
 
         g.pending.insert(
             id.to_string(),
@@ -1336,10 +2802,18 @@ impl Control {
                 text: text.clone(),
                 target_raw: String::new(),
                 from_slot: None,
+                thread_id,
+                broadcast_id,
+                delivery: None,
+                sending: false,
+                files: files_meta,
+                files_done: true,
+                files_next_at: 0,
             },
         );
         g.inject.push_back(Injection {
             slot: m.slot,
+            tab: None,
             text: prompt,
             created_at: now,
             pending_id: Some(id.to_string()),
@@ -1354,10 +2828,8 @@ impl Control {
     }
 
     /// `POST /msg-reply` on this PC's fleet server: a reply from another PC.
-    pub fn handle_remote_reply(&self, body: &str, key: &str) -> Value {
-        if !self.remote_key_ok(key) {
-            return err_json("message key mismatch: set the same MESSAGE KEY on both PCs (CONFIG → AGENT MESSAGES)");
-        }
+    /// Callers go through [`Control::handle_fleet_post`], which verifies the signature.
+    pub fn handle_remote_reply(&self, body: &str) -> Value {
         #[derive(Deserialize)]
         struct ReplyIn {
             #[serde(default)]
@@ -1420,6 +2892,364 @@ impl Control {
         json!({"ok": true, "id": id, "dropped": true})
     }
 
+    /// Remote action requests waiting for APPROVE or DENY on this PC.
+    pub fn pending_remote_requests(&self) -> Vec<RemoteRequest> {
+        self.inner
+            .lock()
+            .map(|g| g.remote_requests.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// True when a remote action needs APPROVE on this PC before it runs.
+    pub fn remote_approval(&self) -> bool {
+        self.inner.lock().map(|g| g.remote_approve).unwrap_or(true)
+    }
+
+    /// Turn the approve-before-run rule for remote actions on or off.
+    pub fn set_remote_approval(&self, on: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.remote_approve = on;
+            g.touch();
+        }
+    }
+
+    /// Re-read `messages.json` into memory after a backup import (item 25):
+    /// replaces the saved log, pending rows, and dropped rows.
+    pub fn reload_saved_state(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.log.clear();
+            g.pending.clear();
+            g.dropped.clear();
+            load_messages(&mut g);
+            g.touch();
+        }
+    }
+
+    /// Clear the message log, pending rows, and dropped rows after a reset (item 25).
+    pub fn clear_saved_state(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.log.clear();
+            g.pending.clear();
+            g.dropped.clear();
+            g.app_commands.clear();
+            let path = messages_path();
+            let _ = fs::remove_file(&path);
+            g.touch();
+        }
+    }
+
+    /// Add an action row to the message log for a rule-run session start (item 26).
+    pub fn record_rule_action(&self, rule: &str, target: &str, action: &str) {
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        let now = now_ms();
+        let id = format!("rule-{:x}-{}", (now.max(0) as u64) & 0xff_ffff_ffff, g.seq);
+        g.log.push_back(LogEntry {
+            id,
+            from: format!("rule \"{}\"", rule),
+            target: target.to_string(),
+            preview: format!("rule {}", action),
+            state: LogState::Action,
+            note: "rule".to_string(),
+            at: now,
+            auto: true,
+            text: action.to_string(),
+            target_raw: String::new(),
+            from_slot: None,
+            local_origin: true,
+            delivery: None,
+            thread_id: String::new(),
+            broadcast_id: String::new(),
+            created_ms: now,
+            retried_as: String::new(),
+            files: Vec::new(),
+        });
+        while g.log.len() > MAX_LOG {
+            g.log.pop_front();
+        }
+        g.touch();
+        persist_locked(&g);
+    }
+
+    /// Local actions (stop/restart) the app tick must run for approved requests.
+    pub fn take_app_commands(&self) -> Vec<AppCommand> {
+        self.inner
+            .lock()
+            .map(|mut g| g.app_commands.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// `POST /ctl-action` from another PC: start, restart, stop, or cancel-message.
+    /// Needs TrustLevel::Control, a 5 s per-peer rate limit, and a logged-in slot.
+    fn handle_remote_action(&self, peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct ActIn {
+            #[serde(default)]
+            id: String,
+            slot: usize,
+            #[serde(default)]
+            action: String,
+        }
+        let Ok(a) = serde_json::from_str::<ActIn>(body) else {
+            return err_json("bad action JSON");
+        };
+        let Some(rid) = sanitize_tag(&a.id, 40) else {
+            return err_json("bad request id");
+        };
+        let action = a.action.trim().to_ascii_lowercase();
+        if !matches!(
+            action.as_str(),
+            "start" | "restart" | "stop" | "cancel-message"
+        ) {
+            return err_json(&format!(
+                "unknown action '{}' (use start, restart, stop, cancel-message)",
+                a.action.trim()
+            ));
+        }
+        if a.slot >= MAX_PROFILES {
+            return err_json("bad account slot");
+        }
+        let trust = peers::load_peers()
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(peer))
+            .map(|p| p.trust);
+        if trust != Some(peers::TrustLevel::Control) {
+            return json!({
+                "ok": false, "forbidden": true,
+                "error": format!(
+                    "peer {} has trust {}: control actions need trust control",
+                    peer,
+                    trust.unwrap_or(peers::TrustLevel::Messages).as_str()
+                )
+            });
+        }
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        let now = now_ms();
+        if let Some(last) = g.remote_rate.get(peer)
+            && now - *last < 5000
+        {
+            return json!({
+                "ok": false, "rate_limited": true,
+                "error": format!(
+                    "rate limit: one remote action per peer every 5 seconds (wait {} ms)",
+                    5000 - (now - *last)
+                )
+            });
+        }
+        let acc = g.routes.accounts.iter().find(|x| x.slot == a.slot);
+        let Some(acc) = acc else {
+            return err_json(&format!("this PC has no account a{}", a.slot + 1));
+        };
+        if !acc.logged_in {
+            return err_json(&format!(
+                "a{} ({}) is not logged in on this PC",
+                a.slot + 1,
+                acc.name
+            ));
+        }
+        if g.remote_requests.iter().any(|r| r.id == rid) {
+            return json!({"ok": true, "pending": true, "request": rid});
+        }
+        g.remote_rate.insert(peer.to_string(), now);
+        let req = RemoteRequest {
+            id: rid.clone(),
+            peer: peer.to_string(),
+            slot: a.slot,
+            action: action.clone(),
+            at_ms: now,
+        };
+        if g.remote_approve {
+            g.remote_requests.push_back(req);
+            g.touch();
+            persist_locked(&g);
+            return json!({"ok": true, "pending": true, "request": rid});
+        }
+        self.execute_remote_action(&mut g, &req, true)
+    }
+
+    /// APPROVE or DENY a pending remote action request on this PC.
+    pub fn resolve_remote_request(&self, id: &str, approve: bool) -> Value {
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        let Some(pos) = g.remote_requests.iter().position(|r| r.id == id.trim()) else {
+            return err_json(&format!("unknown remote request {}", id.trim()));
+        };
+        let Some(req) = g.remote_requests.remove(pos) else {
+            return err_json("unknown remote request");
+        };
+        if approve {
+            // Trust and login can change while a request waits for APPROVE.
+            let trust = peers::load_peers()
+                .into_iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&req.peer))
+                .map(|p| p.trust);
+            let denied = if trust != Some(peers::TrustLevel::Control) {
+                Some(format!(
+                    "peer {} no longer has trust control; the request was denied",
+                    req.peer
+                ))
+            } else {
+                let logged_in = g
+                    .routes
+                    .accounts
+                    .iter()
+                    .find(|x| x.slot == req.slot)
+                    .map(|a| a.logged_in)
+                    .unwrap_or(false);
+                if logged_in {
+                    None
+                } else {
+                    Some(format!(
+                        "a{} is no longer logged in on this PC; the request was denied",
+                        req.slot + 1
+                    ))
+                }
+            };
+            if let Some(error) = denied {
+                self.execute_remote_action(&mut g, &req, false);
+                return json!({"ok": false, "request": req.id, "error": error});
+            }
+        }
+        self.execute_remote_action(&mut g, &req, approve)
+    }
+
+    /// Run (or deny) a remote action and add its log entry (action, peer, slot,
+    /// approved or denied).
+    fn execute_remote_action(&self, g: &mut Inner, req: &RemoteRequest, approved: bool) -> Value {
+        let now = now_ms();
+        let target = format!("a{}", req.slot + 1);
+        let note = if approved { "approved" } else { "denied" };
+        g.log.push_back(LogEntry {
+            id: format!("act-{}", req.id),
+            from: req.peer.clone(),
+            target: target.clone(),
+            preview: format!("remote {}", req.action),
+            state: LogState::Action,
+            note: note.to_string(),
+            at: now,
+            auto: false,
+            text: req.action.clone(),
+            target_raw: String::new(),
+            from_slot: Some(req.slot),
+            local_origin: false,
+            delivery: None,
+            thread_id: String::new(),
+            broadcast_id: String::new(),
+            created_ms: req.at_ms,
+            retried_as: String::new(),
+            files: Vec::new(),
+        });
+        while g.log.len() > MAX_LOG {
+            g.log.pop_front();
+        }
+        if approved {
+            match req.action.as_str() {
+                "start" => {
+                    if !g.starts.contains(&req.slot) {
+                        g.starts.push(req.slot);
+                    }
+                }
+                "restart" | "stop" => {
+                    g.app_commands.push_back(AppCommand {
+                        slot: req.slot,
+                        action: req.action.clone(),
+                        request_id: req.id.clone(),
+                        peer: req.peer.clone(),
+                    });
+                }
+                "cancel-message" => {
+                    let ids: Vec<String> = g
+                        .pending
+                        .values()
+                        .filter(|p| p.target == target && p.local_delivery && p.delivery.is_none())
+                        .map(|p| p.id.clone())
+                        .collect();
+                    for id in ids {
+                        g.inject
+                            .retain(|inj| inj.pending_id.as_deref() != Some(id.as_str()));
+                        self.fail_pending(g, &id, "cancelled by remote action", now);
+                    }
+                }
+                _ => {}
+            }
+        }
+        bd_log!(
+            info,
+            "control",
+            "remote action {} from {} on {}: {}",
+            req.action,
+            req.peer,
+            target,
+            note
+        );
+        g.touch();
+        persist_locked(g);
+        json!({"ok": true, "request": req.id, "action": req.action, "approved": approved})
+    }
+
+    /// Send a signed remote action (start, restart, stop, cancel-message) to a peer.
+    pub fn send_remote_action(&self, peer: &str, slot: usize, action: &str) -> Value {
+        let action = action.trim().to_ascii_lowercase();
+        if !matches!(
+            action.as_str(),
+            "start" | "restart" | "stop" | "cancel-message"
+        ) {
+            return err_json(&format!(
+                "unknown remote action '{}' (use start, restart, stop, cancel-message)",
+                action
+            ));
+        }
+        if slot >= MAX_PROFILES {
+            return err_json("bad account slot");
+        }
+        let (routes, rid) = {
+            let Ok(mut g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            let now = now_ms();
+            g.seq += 1;
+            let rid = format!("ra{:x}-{:x}", (now.max(0) as u64) & 0xff_ffff_ffff, g.seq);
+            (g.routes.clone(), rid)
+        };
+        if !routes.sharing || routes.fleet_port == 0 || routes.local_ip.is_empty() {
+            return err_json(
+                "SHARE ON LAN is off on this PC. Turn it on so remote actions can reach other PCs.",
+            );
+        }
+        let Some(rp) = routes
+            .peers
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(peer.trim()))
+        else {
+            return err_json(&format!(
+                "{} is not reachable (no fleet address yet)",
+                peer.trim()
+            ));
+        };
+        let body = json!({"id": rid, "slot": slot, "action": action}).to_string();
+        let url = format!("http://{}/ctl-action", rp.addr);
+        match signed_post_status(&url, &body, 3000, &rp.name, &routes.pc_name) {
+            Ok((200, resp)) => serde_json::from_str::<Value>(&resp)
+                .unwrap_or_else(|_| err_json("bad reply from the other PC")),
+            Ok((status, resp)) => {
+                let msg = serde_json::from_str::<Value>(&resp)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("error")
+                            .and_then(|e| e.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| format!("{} returned HTTP {}", rp.name, status));
+                err_json(&msg)
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
     /// `POST /ctl/cancel`: stop waiting for a pending message and drop it.
     pub fn handle_cancel(&self, id: &str) -> Value {
         let id = id.trim();
@@ -1434,6 +3264,11 @@ impl Control {
         }
         // Remove a queued prompt that has not been typed into a terminal yet.
         g.inject.retain(|inj| inj.pending_id.as_deref() != Some(id));
+        if let Some(p) = g.pending.get_mut(id)
+            && let Some(d) = &mut p.delivery
+        {
+            d.drop_with("cancelled by sender");
+        }
         self.fail_pending(&mut g, id, "cancelled by sender", now_ms());
         json!({"ok": true, "id": id, "cancelled": true})
     }
@@ -1450,10 +3285,11 @@ impl Control {
         let Some(e) = entry else {
             return err_json(&format!("unknown message #{} (not in the message log)", id));
         };
-        if e.state != "dropped" {
+        if e.state != LogState::Dropped {
             return err_json(&format!(
                 "message #{} was {}, so it cannot be retried",
-                id, e.state
+                id,
+                e.state.as_str()
             ));
         }
         // A dropped reply has no text to retry; a message from another PC has text but
@@ -1468,7 +3304,33 @@ impl Control {
                 id
             ));
         }
-        let res = self.handle_send(&e.target_raw, &e.text, e.from_slot, false, 0);
+        let thread_id = if e.thread_id.trim().is_empty() {
+            e.id.clone()
+        } else {
+            e.thread_id.clone()
+        };
+        let res = self.handle_send_ext(
+            &e.target_raw,
+            &e.text,
+            e.from_slot,
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions {
+                thread_id: Some(thread_id),
+                broadcast_id: e.broadcast_id.clone(),
+                new_thread: false,
+                with_context: false,
+                ui_origin: false,
+                from_tab: None,
+                files: e
+                    .files
+                    .iter()
+                    .filter(|f| !f.path.is_empty())
+                    .map(|f| std::path::PathBuf::from(&f.path))
+                    .collect(),
+            },
+        );
         if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
             let new_id = res
                 .get("id")
@@ -1478,8 +3340,10 @@ impl Control {
             if let Ok(mut g) = self.inner.lock() {
                 // Mark the old entry so a second click cannot send the text again.
                 if let Some(le) = g.log.iter_mut().rev().find(|l| l.id == id) {
-                    le.state = "retried".into();
-                    le.note = format!("retried as #{}", new_id);
+                    // Keep `note` (the drop reason); the timeline shows the retry
+                    // note from `retried_as` next to the reason.
+                    le.state = LogState::Retried;
+                    le.retried_as = new_id.clone();
                 }
                 g.dropped.retain(|d| d.id != id);
                 g.touch();
@@ -1488,12 +3352,1101 @@ impl Control {
         }
         res
     }
+
+    /// `POST /ctl/send-now`: try a queued message again at once instead of waiting
+    /// for its backoff delay.
+    pub fn handle_send_now(&self, id: &str) -> Value {
+        let id = id.trim();
+        let Ok(mut g) = self.inner.lock() else {
+            return err_json("state error");
+        };
+        let Some(p) = g.pending.get_mut(id) else {
+            return err_json(&format!(
+                "unknown message #{} (it may already be answered or dropped)",
+                id
+            ));
+        };
+        let Some(d) = &mut p.delivery else {
+            return err_json(&format!(
+                "message #{} is waiting for a reply, not queued",
+                id
+            ));
+        };
+        if d.state != DeliveryState::Queued {
+            return err_json(&format!("message #{} is not queued", id));
+        }
+        d.next_attempt_at = now_ms();
+        g.touch();
+        persist_locked(&g);
+        json!({"ok": true, "id": id, "queued": true})
+    }
+
+    /// `POST /ctl/followup`: send another message in the same thread. When the
+    /// thread is waiting for a reply to a message from another PC or helper with
+    /// no terminal, this answers that message instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_followup(
+        &self,
+        id_or_thread: &str,
+        text: &str,
+        from_slot: Option<usize>,
+        wait: bool,
+        timeout_ms: u64,
+        hold_ms: i64,
+        with_context: bool,
+        ui_origin: bool,
+    ) -> Value {
+        let key = id_or_thread.trim();
+        if key.is_empty() {
+            return err_json("missing message id or thread id");
+        }
+        enum Found {
+            Reply {
+                id: String,
+                thread_id: String,
+            },
+            Send {
+                target_raw: String,
+                thread_id: String,
+            },
+        }
+        let tid_of = |tid: &str, id: &str| {
+            if tid.trim().is_empty() {
+                id.to_string()
+            } else {
+                tid.to_string()
+            }
+        };
+        let found = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            let mut pending_hits: Vec<&Pending> = g
+                .pending
+                .values()
+                .filter(|p| p.id == key || tid_of(&p.thread_id, &p.id) == key)
+                .collect();
+            pending_hits.sort_by_key(|p| p.delivered_ms);
+            if let Some(p) = pending_hits.last() {
+                if p.local_origin && !p.target_raw.trim().is_empty() {
+                    Found::Send {
+                        target_raw: p.target_raw.clone(),
+                        thread_id: tid_of(&p.thread_id, &p.id),
+                    }
+                } else {
+                    Found::Reply {
+                        id: p.id.clone(),
+                        thread_id: tid_of(&p.thread_id, &p.id),
+                    }
+                }
+            } else if let Some(e) = g
+                .log
+                .iter()
+                .rev()
+                .find(|e| e.id == key || tid_of(&e.thread_id, &e.id) == key)
+            {
+                if !e.target_raw.trim().is_empty() {
+                    Found::Send {
+                        target_raw: e.target_raw.clone(),
+                        thread_id: tid_of(&e.thread_id, &e.id),
+                    }
+                } else {
+                    return err_json(&format!(
+                        "message #{} came from another PC; reply to it with: buffdeck-msg reply {} \"text\"",
+                        e.id, e.id
+                    ));
+                }
+            } else if let Some(d) = g
+                .dropped
+                .iter()
+                .rev()
+                .find(|d| d.id == key || tid_of(&d.thread_id, &d.id) == key)
+            {
+                if !d.target_raw.trim().is_empty() {
+                    Found::Send {
+                        target_raw: d.target_raw.clone(),
+                        thread_id: tid_of(&d.thread_id, &d.id),
+                    }
+                } else {
+                    return err_json(&format!("message #{} has no saved target", d.id));
+                }
+            } else {
+                return err_json(&format!("unknown message or thread #{}", key));
+            }
+        };
+        match found {
+            Found::Reply { id, thread_id } => {
+                let label = self
+                    .inner
+                    .lock()
+                    .map(|g| local_label(&g.routes, from_slot))
+                    .unwrap_or_else(|_| "agent".into());
+                let text = truncate_chars(&collapse_text(text), MAX_REPLY_CHARS);
+                if text.is_empty() {
+                    return err_json("reply text is empty");
+                }
+                match self.resolve_reply(&id, &text, &label, false) {
+                    Ok(how) => json!({
+                        "ok": true, "id": id, "thread_id": thread_id, "result": how
+                    }),
+                    Err(e) => err_json(&e),
+                }
+            }
+            Found::Send {
+                target_raw,
+                thread_id,
+            } => self.handle_send_ext(
+                &target_raw,
+                text,
+                from_slot,
+                wait,
+                timeout_ms,
+                hold_ms,
+                &SendOptions {
+                    thread_id: Some(thread_id),
+                    broadcast_id: String::new(),
+                    new_thread: false,
+                    with_context,
+                    ui_origin,
+                    from_tab: None,
+                    files: Vec::new(),
+                },
+            ),
+        }
+    }
+
+    /// All message threads with ordered timelines, newest activity first.
+    pub fn threads(&self) -> Vec<ThreadRow> {
+        let Ok(g) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let tid_of = |tid: &str, id: &str| {
+            if tid.trim().is_empty() {
+                id.to_string()
+            } else {
+                tid.to_string()
+            }
+        };
+        let mut data: std::collections::BTreeMap<String, ThreadData> =
+            std::collections::BTreeMap::new();
+        for p in g.pending.values() {
+            let tid = tid_of(&p.thread_id, &p.id);
+            let text = if p.text.trim().is_empty() {
+                p.preview.clone()
+            } else {
+                p.text.clone()
+            };
+            thread_push(
+                &mut data,
+                &tid,
+                threads::TimelineEntry {
+                    at_ms: p.delivered_ms,
+                    kind: threads::EntryKind::Prompt,
+                    from: p.from.clone(),
+                    to: p.target.clone(),
+                    text,
+                },
+                &p.broadcast_id,
+                &p.target,
+            );
+            for f in &p.files {
+                thread_push_file(
+                    &mut data,
+                    &tid,
+                    ThreadFile {
+                        name: f.name.clone(),
+                        size: f.size,
+                        path: inbox_display_path(&p.id, f),
+                    },
+                );
+            }
+            if let Some(d) = &p.delivery
+                && d.attempts > 0
+            {
+                thread_push(
+                    &mut data,
+                    &tid,
+                    threads::TimelineEntry {
+                        at_ms: p.delivered_ms + 1,
+                        kind: threads::EntryKind::Attempt,
+                        from: "queue".into(),
+                        to: p.target.clone(),
+                        text: format!("try {} failed: {}", d.attempts, d.last_error),
+                    },
+                    &p.broadcast_id,
+                    &p.target,
+                );
+            }
+        }
+        for e in &g.log {
+            // Remote action entries belong to the action log, not a thread.
+            if e.state == LogState::Action {
+                continue;
+            }
+            let tid = tid_of(&e.thread_id, &e.id);
+            let created = if e.created_ms > 0 { e.created_ms } else { e.at };
+            let prompt_text = if e.text.trim().is_empty() {
+                e.preview.clone()
+            } else {
+                e.text.clone()
+            };
+            thread_push(
+                &mut data,
+                &tid,
+                threads::TimelineEntry {
+                    at_ms: created,
+                    kind: threads::EntryKind::Prompt,
+                    from: e.from.clone(),
+                    to: e.target.clone(),
+                    text: prompt_text,
+                },
+                &e.broadcast_id,
+                &e.target,
+            );
+            for f in &e.files {
+                thread_push_file(
+                    &mut data,
+                    &tid,
+                    ThreadFile {
+                        name: f.name.clone(),
+                        size: f.size,
+                        path: inbox_display_path(&e.id, f),
+                    },
+                );
+            }
+            let at = e.at.max(created);
+            match e.state {
+                LogState::Answered => {
+                    thread_push(
+                        &mut data,
+                        &tid,
+                        threads::TimelineEntry {
+                            at_ms: at,
+                            kind: threads::EntryKind::Answer,
+                            from: e.target.clone(),
+                            to: e.from.clone(),
+                            text: e.note.clone(),
+                        },
+                        &e.broadcast_id,
+                        &e.target,
+                    );
+                }
+                LogState::Dropped => {
+                    let kind = if e.note.trim() == "cancelled by sender" {
+                        threads::EntryKind::Cancelled
+                    } else {
+                        threads::EntryKind::Dropped
+                    };
+                    thread_push(
+                        &mut data,
+                        &tid,
+                        threads::TimelineEntry {
+                            at_ms: at,
+                            kind,
+                            from: e.target.clone(),
+                            to: e.from.clone(),
+                            text: e.note.clone(),
+                        },
+                        &e.broadcast_id,
+                        &e.target,
+                    );
+                }
+                LogState::Retried => {
+                    let retried_text = if e.retried_as.trim().is_empty() {
+                        e.note.clone()
+                    } else {
+                        format!("retried as #{}", e.retried_as)
+                    };
+                    thread_push(
+                        &mut data,
+                        &tid,
+                        threads::TimelineEntry {
+                            at_ms: at,
+                            kind: threads::EntryKind::Dropped,
+                            from: e.target.clone(),
+                            to: e.from.clone(),
+                            text: e.note.clone(),
+                        },
+                        &e.broadcast_id,
+                        &e.target,
+                    );
+                    thread_push(
+                        &mut data,
+                        &tid,
+                        threads::TimelineEntry {
+                            at_ms: at + 1,
+                            kind: threads::EntryKind::Retried,
+                            from: e.from.clone(),
+                            to: e.target.clone(),
+                            text: retried_text,
+                        },
+                        &e.broadcast_id,
+                        &e.target,
+                    );
+                }
+                LogState::Action | LogState::Unknown => {}
+            }
+        }
+        let mut out: Vec<ThreadRow> = data
+            .into_iter()
+            .map(|(id, d)| {
+                let mut entries = d.entries;
+                entries.sort_by_key(|e| e.at_ms);
+                // The first prompt starts the thread; later prompts are follow-ups.
+                let mut seen_prompt = false;
+                for e in entries.iter_mut() {
+                    if e.kind == threads::EntryKind::Prompt {
+                        if seen_prompt {
+                            e.kind = threads::EntryKind::FollowUp;
+                        } else {
+                            seen_prompt = true;
+                        }
+                    }
+                }
+                let state = threads::update_thread_state(&entries);
+                let participants = threads::participants(&entries);
+                let last_ms = entries.iter().map(|e| e.at_ms).max().unwrap_or(0);
+                let message_count = entries
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e.kind,
+                            threads::EntryKind::Prompt | threads::EntryKind::FollowUp
+                        )
+                    })
+                    .count();
+                ThreadRow {
+                    id,
+                    participants,
+                    state,
+                    broadcast_id: d.broadcast_id,
+                    target: d.target,
+                    entries,
+                    last_ms,
+                    message_count,
+                    files: d.files,
+                }
+            })
+            .collect();
+        out.sort_by_key(|t| std::cmp::Reverse(t.last_ms));
+        out
+    }
+
+    /// Plain-text timeline of one thread for `buffdeck-msg list --thread <tid>`.
+    pub fn thread_text(&self, tid: &str) -> Option<String> {
+        let t = self.threads().into_iter().find(|t| t.id == tid.trim())?;
+        let people = if t.participants.is_empty() {
+            "-".to_string()
+        } else {
+            t.participants.join(", ")
+        };
+        let mut out = format!("#{}  {}  [{}]\n", t.id, people, t.state.label());
+        if !t.broadcast_id.is_empty() {
+            out.push_str(&format!("broadcast: {}\n", t.broadcast_id));
+        }
+        for e in &t.entries {
+            use chrono::TimeZone as _;
+            let stamp = chrono::Local
+                .timestamp_millis_opt(e.at_ms)
+                .single()
+                .map(|d| d.format("%H:%M:%S").to_string())
+                .unwrap_or_else(|| "--:--:--".into());
+            out.push_str(&format!(
+                "  {}  {:<9} {} -> {}: {}\n",
+                stamp,
+                e.kind.label(),
+                e.from,
+                e.to,
+                e.text.replace('\n', " ")
+            ));
+        }
+        for f in &t.files {
+            out.push_str(&format!(
+                "  file      {} ({}) {}\n",
+                f.name,
+                attachments::human_size(f.size),
+                f.path
+            ));
+        }
+        Some(out)
+    }
+
+    /// Markdown export of one thread (MESSAGES → EXPORT THREAD).
+    pub fn thread_markdown(&self, tid: &str) -> Option<String> {
+        let t = self.threads().into_iter().find(|t| t.id == tid.trim())?;
+        Some(threads::thread_markdown(&threads::Thread {
+            id: t.id,
+            participants: t.participants,
+            entries: t.entries,
+        }))
+    }
+
+    /// Clear the resolved message log (answered, dropped, retried, actions);
+    /// pending messages stay. Inbox files of cleared messages are removed too.
+    /// Returns the number of removed log rows.
+    pub fn clear_resolved_log(&self) -> usize {
+        let Ok(mut g) = self.inner.lock() else {
+            return 0;
+        };
+        let n = g.log.len();
+        let inbox_root = config::buffdeck_home().join("inbox");
+        for e in &g.log {
+            if !e.files.is_empty() {
+                let _ = attachments::cleanup_message(&inbox_root, &e.id);
+            }
+        }
+        g.log.clear();
+        g.dropped.clear();
+        g.touch();
+        persist_locked(&g);
+        n
+    }
+
+    /// Remember the chat context of a tab for `--with-context` handoff blocks.
+    pub fn set_sender_context(
+        &self,
+        slot: usize,
+        title: &str,
+        last_prompt: &str,
+        last_reply: &str,
+        cwd: &str,
+    ) {
+        if slot >= MAX_PROFILES {
+            return;
+        }
+        let ctx = SenderContext {
+            title: title.chars().take(200).collect(),
+            last_prompt: last_prompt.chars().take(400).collect(),
+            last_reply: last_reply.chars().take(500).collect(),
+            cwd: cwd.chars().take(300).collect(),
+        };
+        if let Ok(mut g) = self.inner.lock() {
+            if g.sender_ctx.len() < MAX_PROFILES {
+                g.sender_ctx
+                    .resize_with(MAX_PROFILES, SenderContext::default);
+            }
+            g.sender_ctx[slot] = ctx;
+        }
+    }
+
+    /// Fallback context for helper calls that have no `BUFFDECK_SLOT` (active tab).
+    pub fn set_default_sender_context(
+        &self,
+        title: &str,
+        last_prompt: &str,
+        last_reply: &str,
+        cwd: &str,
+    ) {
+        let ctx = SenderContext {
+            title: title.chars().take(200).collect(),
+            last_prompt: last_prompt.chars().take(400).collect(),
+            last_reply: last_reply.chars().take(500).collect(),
+            cwd: cwd.chars().take(300).collect(),
+        };
+        if let Ok(mut g) = self.inner.lock() {
+            g.last_sender_ctx = ctx;
+        }
+    }
+
+    /// A peer came online: let queued messages to it go out at once instead of
+    /// waiting for their next backoff slot.
+    pub fn wake_queued_peer(&self, pc: &str) {
+        let prefix = format!("{}/", pc.trim());
+        if prefix == "/" {
+            return;
+        }
+        let Ok(mut g) = self.inner.lock() else {
+            return;
+        };
+        let now = now_ms();
+        let mut changed = false;
+        for p in g.pending.values_mut() {
+            if !p.target.starts_with(&prefix) {
+                continue;
+            }
+            if let Some(d) = &mut p.delivery
+                && d.state == DeliveryState::Queued
+                && d.next_attempt_at > now
+            {
+                d.next_attempt_at = now;
+                changed = true;
+            }
+        }
+        if changed {
+            g.touch();
+            persist_locked(&g);
+        }
+    }
+
+    /// One pass of the sender-side retry queue: expire messages past their hold
+    /// deadline, send queued messages that are due, and retry failed reply and
+    /// drop-notice forwards. Runs in the background every 150 ms.
+    pub fn retry_tick(&self) {
+        let now = now_ms();
+        let mut due: Vec<RetrySend> = Vec::new();
+        if let Ok(mut g) = self.inner.lock() {
+            let mut ids: Vec<String> = g.pending.keys().cloned().collect();
+            ids.sort();
+            let mut changed = false;
+            // Before the app gives the router its routes (or when this PC has no
+            // LAN address), skip due sends without counting a failed attempt.
+            let routes_ready = !g.routes.local_ip.is_empty() && !g.routes.pc_name.is_empty();
+            for id in &ids {
+                let info = g.pending.get(id).and_then(|p| {
+                    p.delivery
+                        .as_ref()
+                        .map(|d| (d.is_expired(now), d.is_due(now), d.hold_ms, p.sending))
+                });
+                let Some((expired, due_now, hold_ms, sending)) = info else {
+                    continue;
+                };
+                if expired {
+                    let reason = Delivery::expire_reason(hold_ms);
+                    if let Some(p) = g.pending.get_mut(id)
+                        && let Some(d) = &mut p.delivery
+                    {
+                        d.expire(now);
+                    }
+                    self.fail_pending(&mut g, id, &reason, now);
+                    changed = true;
+                } else if due_now && !sending && routes_ready {
+                    let req = g.pending.get(id).map(|p| retry_request(&g.routes, p));
+                    match req {
+                        Some(Ok(req)) => {
+                            if let Some(p) = g.pending.get_mut(id) {
+                                p.sending = true;
+                            }
+                            due.push(req);
+                        }
+                        Some(Err(e)) => {
+                            if let Some(p) = g.pending.get_mut(id)
+                                && let Some(d) = &mut p.delivery
+                            {
+                                d.record_failure(now, &e);
+                            }
+                            changed = true;
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if changed {
+                g.touch();
+                persist_locked(&g);
+            }
+        }
+        let sender = self.local_pc_name();
+        for req in due {
+            let res = signed_post_status(&req.url, &req.body, 3000, &req.peer, &sender);
+            let attempt = classify_send(res, &req.pc, &req.addr);
+            let now2 = now_ms();
+            let Ok(mut g) = self.inner.lock() else {
+                break;
+            };
+            if !g.pending.contains_key(&req.id) {
+                continue;
+            }
+            match attempt {
+                SendAttempt::Ok => {
+                    if let Some(p) = g.pending.get_mut(&req.id) {
+                        p.sending = false;
+                        if let Some(d) = &mut p.delivery {
+                            d.record_sent(now2);
+                        }
+                    }
+                    g.touch();
+                    persist_locked(&g);
+                    drop(g);
+                    self.send_pending_files(&req.id);
+                }
+                SendAttempt::Refused(e) => {
+                    if let Some(p) = g.pending.get_mut(&req.id) {
+                        p.sending = false;
+                        if let Some(d) = &mut p.delivery {
+                            d.drop_with(&e);
+                        }
+                    }
+                    self.fail_pending(&mut g, &req.id, &e, now2);
+                }
+                SendAttempt::Retry(e) => {
+                    if let Some(p) = g.pending.get_mut(&req.id) {
+                        p.sending = false;
+                        if let Some(d) = &mut p.delivery {
+                            d.record_failure(now2, &e);
+                        }
+                    }
+                    g.touch();
+                    persist_locked(&g);
+                }
+            }
+        }
+        self.retry_pending_files(now_ms());
+        self.cleanup_inbox_tick(now_ms());
+        self.retry_outbound(now_ms());
+    }
+
+    /// Retry failed reply and drop-notice forwards with the same backoff until
+    /// their hold deadline; a reply that never gets through becomes a dropped row.
+    fn retry_outbound(&self, now: i64) {
+        let mut due: Vec<OutJob> = Vec::new();
+        let mut expired: Vec<OutJob> = Vec::new();
+        if let Ok(mut q) = self.outbound_retry.lock() {
+            let mut keep: Vec<OutJob> = Vec::new();
+            for j in q.drain(..) {
+                if j.delivery.is_expired(now) {
+                    expired.push(j);
+                } else if j.delivery.is_due(now) {
+                    due.push(j);
+                } else {
+                    keep.push(j);
+                }
+            }
+            *q = keep;
+        }
+        for j in expired {
+            let reason = if j.delivery.last_error.is_empty() {
+                Delivery::expire_reason(j.delivery.hold_ms)
+            } else {
+                j.delivery.last_error.clone()
+            };
+            self.finish_outbound(j, &reason);
+        }
+        let mut again: Vec<OutJob> = Vec::new();
+        let sender = self.local_pc_name();
+        for mut j in due {
+            match signed_post_json(&j.job.url, &j.job.body, 3000, &j.job.peer, &sender) {
+                Ok(_) => {}
+                Err(e) => {
+                    j.delivery.record_failure(now, &e);
+                    if j.delivery.is_expired(now) {
+                        let reason = j.delivery.last_error.clone();
+                        self.finish_outbound(j, &reason);
+                    } else {
+                        again.push(j);
+                    }
+                }
+            }
+        }
+        if !again.is_empty()
+            && let Ok(mut q) = self.outbound_retry.lock()
+        {
+            q.extend(again);
+        }
+    }
+
+    /// Final failure of a reply or drop-notice forward after its hold deadline.
+    fn finish_outbound(&self, j: OutJob, reason: &str) {
+        if j.job.reply.is_some() {
+            self.record_forward_failure(&j.job, reason);
+        } else {
+            bd_log!(
+                error,
+                "control",
+                "could not send a drop notice to {}: {}",
+                j.job.url,
+                reason
+            );
+        }
+    }
+
+    /// Upload the attached files of a delivered outgoing message (signed
+    /// `/msg-file` posts). Called right after `/msg` is accepted and retried by
+    /// the tick while the message is pending.
+    fn send_pending_files(&self, id: &str) {
+        let info = {
+            let Ok(g) = self.inner.lock() else {
+                return;
+            };
+            let Some(p) = g.pending.get(id) else {
+                return;
+            };
+            if p.local_delivery || p.files.is_empty() || p.files_done {
+                return;
+            }
+            let Some(d) = &p.delivery else {
+                return;
+            };
+            if d.state != DeliveryState::Sent || p.files_next_at > now_ms() {
+                return;
+            }
+            let pc = p.target.split('/').next().unwrap_or("").to_string();
+            let sender = g.routes.pc_name.clone();
+            let Some(peer) = g.routes.peers.iter().find(|r| r.name == pc) else {
+                return;
+            };
+            (p.id.clone(), pc, peer.addr.clone(), sender, p.files.clone())
+        };
+        let (id, pc, addr, sender, files) = info;
+        let mut all_ok = true;
+        for f in &files {
+            let bytes = match fs::read(&f.path) {
+                Ok(b) => b,
+                Err(e) => {
+                    bd_log!(
+                        error,
+                        "control",
+                        "could not read attachment {} for #{}: {}",
+                        f.name,
+                        id,
+                        e
+                    );
+                    all_ok = false;
+                    break;
+                }
+            };
+            let url = format!(
+                "http://{}/msg-file?message={}&name={}",
+                addr,
+                id,
+                url_encode(&f.name)
+            );
+            match signed_post_bytes(&url, &bytes, 10_000, &pc, &sender) {
+                Ok((200, _)) => {}
+                Ok((status, resp)) => {
+                    bd_log!(
+                        error,
+                        "control",
+                        "could not send attachment {} to {}: HTTP {} {}",
+                        f.name,
+                        pc,
+                        status,
+                        resp
+                    );
+                    all_ok = false;
+                    break;
+                }
+                Err(e) => {
+                    bd_log!(
+                        error,
+                        "control",
+                        "could not send attachment {} to {}: {}",
+                        f.name,
+                        pc,
+                        e
+                    );
+                    all_ok = false;
+                    break;
+                }
+            }
+        }
+        if let Ok(mut g) = self.inner.lock()
+            && let Some(p) = g.pending.get_mut(&id)
+        {
+            if all_ok {
+                p.files_done = true;
+            } else {
+                p.files_next_at = now_ms() + 1500;
+            }
+            g.touch();
+            persist_locked(&g);
+        }
+    }
+
+    /// Find pending outgoing messages whose files still need uploading.
+    fn retry_pending_files(&self, _now: i64) {
+        let ids: Vec<String> = match self.inner.lock() {
+            Ok(g) => g
+                .pending
+                .values()
+                .filter(|p| {
+                    !p.local_delivery
+                        && !p.files.is_empty()
+                        && !p.files_done
+                        && p.delivery
+                            .as_ref()
+                            .is_some_and(|d| d.state == DeliveryState::Sent)
+                })
+                .map(|p| p.id.clone())
+                .collect(),
+            Err(_) => return,
+        };
+        for id in ids {
+            self.send_pending_files(&id);
+        }
+    }
+
+    /// Remove inbox folders older than the inbox lifetime (7 days).
+    fn cleanup_inbox_tick(&self, now: i64) {
+        let due = match self.inner.lock() {
+            Ok(mut g) => {
+                if now - g.last_inbox_clean < 60_000 {
+                    false
+                } else {
+                    g.last_inbox_clean = now;
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+        if due {
+            let root = config::buffdeck_home().join("inbox");
+            let removed = attachments::cleanup_expired(&root, now, 0);
+            if !removed.is_empty() {
+                bd_log!(
+                    info,
+                    "control",
+                    "removed {} expired inbox folder(s)",
+                    removed.len()
+                );
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ formatting
 
 fn err_json(msg: &str) -> Value {
     json!({"ok": false, "error": msg})
+}
+
+/// Percent-encode one URL query value (unreserved characters stay as they are).
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Decode a percent-encoded URL query value.
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Write bytes to `path` (creating folders) with mode 0600.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(bytes)?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+/// Copy one local file into an inbox path with mode 0600.
+fn copy_private(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let bytes = fs::read(src)?;
+    write_private(dest, &bytes)
+}
+
+/// Result of one attempt to hand a message to another PC.
+enum SendAttempt {
+    Ok,
+    /// The other PC refused the message (not logged in, loop guard, bad key, ...).
+    Refused(String),
+    /// The peer could not be reached or was temporarily busy: queue and retry.
+    Retry(String),
+}
+
+fn classify_send(res: Result<(u16, String), String>, pc: &str, addr: &str) -> SendAttempt {
+    match res {
+        Ok((200, resp)) => match serde_json::from_str::<Value>(&resp) {
+            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => SendAttempt::Ok,
+            Ok(v) => SendAttempt::Refused(
+                v.get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("the other PC refused the message")
+                    .to_string(),
+            ),
+            Err(_) => SendAttempt::Retry(format!("{} sent a bad reply", pc)),
+        },
+        Ok((status, _)) if status == 502 || status == 503 || status == 504 => {
+            SendAttempt::Retry(format!("{} is busy (HTTP {})", pc, status))
+        }
+        Ok((status, resp)) => {
+            let msg = serde_json::from_str::<Value>(&resp).ok().and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.to_string())
+            });
+            SendAttempt::Refused(match msg {
+                Some(e) => format!("{} refused the message: {}", pc, e),
+                None => format!("{} refused the message (HTTP {})", pc, status),
+            })
+        }
+        Err(e) => SendAttempt::Retry(format!("cannot reach {} ({}): {}", pc, addr, e)),
+    }
+}
+
+/// One queued outgoing message ready to be tried again.
+struct RetrySend {
+    id: String,
+    url: String,
+    body: String,
+    /// Recipient peer name, used to look up its paired key for signing.
+    peer: String,
+    pc: String,
+    addr: String,
+}
+
+/// Rebuild the `/msg` request for a queued outgoing message from the current routes.
+fn retry_request(routes: &Routes, p: &Pending) -> Result<RetrySend, String> {
+    if !routes.sharing || routes.fleet_port == 0 || routes.local_ip.is_empty() {
+        return Err("SHARE ON LAN is off on this PC".to_string());
+    }
+    let pc = p.target.split('/').next().unwrap_or("").to_string();
+    let Some(peer) = routes.peers.iter().find(|r| r.name == pc) else {
+        return Err(format!("unknown peer {}", pc));
+    };
+    let reply_url = format!("http://{}:{}", routes.local_ip, routes.fleet_port);
+    let from_tail = local_short_label(routes, p.from_slot);
+    // Keep the sender's thread and broadcast ids so the receiving PC groups the
+    // message with the same thread and broadcast as the sender.
+    let thread_id = sanitize_tag(&p.thread_id, 40).unwrap_or_default();
+    let broadcast_id = sanitize_tag(&p.broadcast_id, 40).unwrap_or_default();
+    let body = json!({
+        "id": p.id,
+        "slot": p.slot,
+        "text": p.text,
+        "from_label": from_tail,
+        "from_pc": routes.pc_name,
+        "reply_url": reply_url,
+        "thread_id": thread_id,
+        "broadcast_id": broadcast_id,
+    })
+    .to_string();
+    Ok(RetrySend {
+        id: p.id.clone(),
+        url: format!("http://{}/msg", peer.addr),
+        body,
+        peer: pc.clone(),
+        pc,
+        addr: peer.addr.clone(),
+    })
+}
+
+/// Safe short tag for wire thread and broadcast ids: letters, digits, `-`, `_`.
+fn sanitize_tag(s: &str, max: usize) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty()
+        || t.len() > max
+        || !t
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(t.to_string())
+}
+
+#[derive(Default)]
+struct ThreadData {
+    entries: Vec<threads::TimelineEntry>,
+    broadcast_id: String,
+    target: String,
+    files: Vec<ThreadFile>,
+}
+
+fn thread_push(
+    map: &mut std::collections::BTreeMap<String, ThreadData>,
+    tid: &str,
+    entry: threads::TimelineEntry,
+    broadcast_id: &str,
+    target: &str,
+) {
+    let d = map.entry(tid.to_string()).or_default();
+    if d.broadcast_id.is_empty() && !broadcast_id.trim().is_empty() {
+        d.broadcast_id = broadcast_id.to_string();
+    }
+    if !target.trim().is_empty() {
+        d.target = target.to_string();
+    }
+    d.entries.push(entry);
+}
+
+fn thread_push_file(
+    map: &mut std::collections::BTreeMap<String, ThreadData>,
+    tid: &str,
+    file: ThreadFile,
+) {
+    let d = map.entry(tid.to_string()).or_default();
+    if !d
+        .files
+        .iter()
+        .any(|f| f.name == file.name && f.path == file.path)
+    {
+        d.files.push(file);
+    }
+}
+
+/// Path shown for a file: its stored path, or the inbox path when empty.
+fn inbox_display_path(message_id: &str, f: &FileMeta) -> String {
+    if !f.path.is_empty() {
+        return f.path.clone();
+    }
+    config::buffdeck_home()
+        .join("inbox")
+        .join(message_id)
+        .join(&f.name)
+        .display()
+        .to_string()
+}
+
+/// Add the thread and broadcast ids to a `/ctl/send` response.
+fn add_msg_meta(mut out: Value, thread_id: &str, broadcast_id: &str) -> Value {
+    if let Some(o) = out.as_object_mut() {
+        o.insert("thread_id".into(), json!(thread_id));
+        o.insert("broadcast_id".into(), json!(broadcast_id));
+    }
+    out
+}
+
+fn ctx_one_line(s: &str, max: usize) -> String {
+    truncate_chars(&collapse_text(s), max)
+}
+
+/// Short single-line handoff block added to a prompt by `--with-context`.
+fn context_block(ctx: &SenderContext, from_label: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!("sender: {}", ctx_one_line(from_label, 80)));
+    if !ctx.cwd.trim().is_empty() {
+        parts.push(format!("folder: {}", ctx_one_line(&ctx.cwd, 100)));
+    }
+    if !ctx.title.trim().is_empty() {
+        parts.push(format!("title: {}", ctx_one_line(&ctx.title, 100)));
+    }
+    if !ctx.last_prompt.trim().is_empty() {
+        parts.push(format!(
+            "last prompt: {}",
+            ctx_one_line(&ctx.last_prompt, 150)
+        ));
+    }
+    if !ctx.last_reply.trim().is_empty() {
+        parts.push(format!(
+            "last reply: {}",
+            ctx_one_line(&ctx.last_reply, 200)
+        ));
+    }
+    let block = format!(" [BuffDeck context] {}", parts.join(" · "));
+    truncate_chars(&block, 600)
 }
 
 /// Wait for the reply to an `ask`: a reply, a drop reason, or a real timeout.
@@ -1660,7 +4613,8 @@ fn pick_slot(accounts: &[RouteAccount], q: Option<&str>, pc: &str) -> Result<usi
             }
             return Err(format!("{} has no account a{}", pc, n + 1));
         }
-        let matches: Vec<&RouteAccount> = accounts.iter().filter(|a| account_matches(a, q)).collect();
+        let matches: Vec<&RouteAccount> =
+            accounts.iter().filter(|a| account_matches(a, q)).collect();
         if matches.len() == 1 {
             return Ok(matches[0].slot);
         }
@@ -1676,7 +4630,10 @@ fn pick_slot(accounts: &[RouteAccount], q: Option<&str>, pc: &str) -> Result<usi
                     .join(", ")
             ));
         }
-        return Err(format!("unknown account '{}' on {}. Run: buffdeck-msg list", q, pc));
+        return Err(format!(
+            "unknown account '{}' on {}. Run: buffdeck-msg list",
+            q, pc
+        ));
     }
     let live: Vec<&RouteAccount> = accounts.iter().filter(|a| a.live).collect();
     if live.len() == 1 {
@@ -1809,10 +4766,21 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
             return Ok(Target::Local { slot });
         }
         let p = find_peer(r, pc_part)?;
-        if !p.ok {
-            return Err(offline_err(p));
-        }
-        let slot = pick_slot(&p.accounts, Some(slot_part), &p.name)?;
+        // An explicit `<pc>/aN` may target a known peer that is offline for now:
+        // the outgoing queue keeps the message until the peer is back or the hold
+        // time runs out.
+        let slot = match pick_slot(&p.accounts, Some(slot_part), &p.name) {
+            Ok(slot) => slot,
+            Err(e) => {
+                if !p.ok {
+                    return Err(format!(
+                        "{} ({}) is offline and its accounts are not known yet. Wait until it has been online once; the message will then be queued.",
+                        p.name, p.addr
+                    ));
+                }
+                return Err(e);
+            }
+        };
         return Ok(Target::Remote {
             addr: p.addr.clone(),
             slot,
@@ -1821,12 +4789,16 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
     }
 
     // Local slot ref: a1..a4, 1..4, "account 2", or account label.
-    if let Some(n) = slot_ref(to) {
-        if r.accounts.iter().any(|a| a.slot == n) {
-            return Ok(Target::Local { slot: n });
-        }
+    if let Some(n) = slot_ref(to)
+        && r.accounts.iter().any(|a| a.slot == n)
+    {
+        return Ok(Target::Local { slot: n });
     }
-    let local_hits: Vec<&RouteAccount> = r.accounts.iter().filter(|a| account_matches(a, to)).collect();
+    let local_hits: Vec<&RouteAccount> = r
+        .accounts
+        .iter()
+        .filter(|a| account_matches(a, to))
+        .collect();
     if local_hits.len() == 1 {
         return Ok(Target::Local {
             slot: local_hits[0].slot,
@@ -1871,7 +4843,12 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
     for a in &r.accounts {
         if a.live && cwd_matches(&a.cwd, to) {
             hits.push((
-                format!("{}/a{} ({})", r.pc_name, a.slot + 1, crate::stats::shorten_path(&a.cwd)),
+                format!(
+                    "{}/a{} ({})",
+                    r.pc_name,
+                    a.slot + 1,
+                    crate::stats::shorten_path(&a.cwd)
+                ),
                 Target::Local { slot: a.slot },
             ));
         }
@@ -1883,7 +4860,12 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
         for a in &p.accounts {
             if a.live && cwd_matches(&a.cwd, to) {
                 hits.push((
-                    format!("{}/a{} ({})", p.name, a.slot + 1, crate::stats::shorten_path(&a.cwd)),
+                    format!(
+                        "{}/a{} ({})",
+                        p.name,
+                        a.slot + 1,
+                        crate::stats::shorten_path(&a.cwd)
+                    ),
                     Target::Remote {
                         addr: p.addr.clone(),
                         slot: a.slot,
@@ -1900,7 +4882,10 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
         return Err(format!(
             "'{}' matches several live sessions: {}. Use <pc>/aN or a project path that is unique.",
             to,
-            hits.iter().map(|h| h.0.clone()).collect::<Vec<_>>().join(", ")
+            hits.iter()
+                .map(|h| h.0.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     Err(format!("unknown target '{}'. Run: buffdeck-msg list", to))
@@ -1908,7 +4893,7 @@ fn resolve_target(r: &Routes, to: &str) -> Result<Target, String> {
 
 fn targets_text(r: &Routes) -> String {
     let mut out = String::new();
-    out.push_str("Targets for buffdeck-msg (ask|send <target[,target...]> \"text\" [--timeout N]; reply|retry|cancel <id>; help)\n");
+    out.push_str("Targets for buffdeck-msg (ask|send <target[,target...]> \"text\" [--timeout N] [--hold N]; reply|retry|cancel|send-now <id>; help)\n");
     let share = if r.sharing {
         format!("sharing on, port {}", r.fleet_port)
     } else if !r.share_error.trim().is_empty() {
@@ -1918,11 +4903,23 @@ fn targets_text(r: &Routes) -> String {
     };
     out.push_str(&format!(
         "This PC: {} ({}, {})\n",
-        if r.pc_name.trim().is_empty() { "this-pc" } else { r.pc_name.trim() },
-        if r.local_ip.trim().is_empty() { "no LAN address" } else { r.local_ip.trim() },
+        if r.pc_name.trim().is_empty() {
+            "this-pc"
+        } else {
+            r.pc_name.trim()
+        },
+        if r.local_ip.trim().is_empty() {
+            "no LAN address"
+        } else {
+            r.local_ip.trim()
+        },
         share
     ));
-    let pc = if r.pc_name.trim().is_empty() { "this-pc" } else { r.pc_name.trim() };
+    let pc = if r.pc_name.trim().is_empty() {
+        "this-pc"
+    } else {
+        r.pc_name.trim()
+    };
     for a in &r.accounts {
         out.push_str(&account_line(pc, a));
     }
@@ -1943,7 +4940,9 @@ fn targets_text(r: &Routes) -> String {
         if !r.share_error.trim().is_empty() {
             out.push_str("Note: SHARE ON LAN could not start on this PC; pick another fleet port in CONFIG.\n");
         } else {
-            out.push_str("Note: SHARE ON LAN is off on this PC, so you can message local tabs only.\n");
+            out.push_str(
+                "Note: SHARE ON LAN is off on this PC, so you can message local tabs only.\n",
+            );
         }
     }
     out
@@ -1954,7 +4953,11 @@ fn account_line(prefix: &str, a: &RouteAccount) -> String {
     let state = if !a.logged_in {
         "not logged in".to_string()
     } else if a.live {
-        if a.working { "working".to_string() } else { "idle".to_string() }
+        if a.working {
+            "working".to_string()
+        } else {
+            "idle".to_string()
+        }
     } else {
         "no session".to_string()
     };
@@ -1963,7 +4966,14 @@ fn account_line(prefix: &str, a: &RouteAccount) -> String {
     } else {
         String::new()
     };
-    format!("  {}/a{}  {}  [{}]{}\n", prefix, a.slot + 1, a.name, state, cwd)
+    format!(
+        "  {}/a{}  {}  [{}]{}\n",
+        prefix,
+        a.slot + 1,
+        a.name,
+        state,
+        cwd
+    )
 }
 
 fn fmt_row_age(ms: i64) -> String {
@@ -1978,35 +4988,54 @@ fn fmt_row_age(ms: i64) -> String {
 }
 
 fn row_line(r: &MsgRow) -> String {
+    let thread = if r.thread_id.is_empty() {
+        String::new()
+    } else {
+        format!("  · thread {}", r.thread_id)
+    };
+    let broadcast = if r.broadcast_id.is_empty() {
+        String::new()
+    } else {
+        format!("  · broadcast {}", r.broadcast_id)
+    };
     match r.state {
         MsgState::Waiting => format!(
-            "  #{}  {} -> {}  waiting {} · {}  \"{}\"\n",
+            "  #{}  {} -> {}  waiting {} · {}  \"{}\"{}{}\n",
             r.id,
             r.from,
             r.target,
             fmt_row_age(r.age_ms),
             r.note,
-            r.preview
+            r.preview,
+            thread,
+            broadcast
         ),
         MsgState::Dropped => format!(
-            "  #{}  {} -> {}  dropped {} ago · {}  \"{}\"\n",
+            "  #{}  {} -> {}  dropped {} ago · {}  \"{}\"{}{}\n",
             r.id,
             r.from,
             r.target,
             fmt_row_age(r.age_ms),
             r.note,
-            r.preview
+            r.preview,
+            thread,
+            broadcast
         ),
-        MsgState::Answered => format!(
-            "  #{}  {} -> {}  answered {} ago  {}: \"{}\"  (was: \"{}\")\n",
-            r.id,
-            r.from,
-            r.target,
-            fmt_row_age(r.age_ms),
-            if r.auto { "auto-reply" } else { "reply" },
-            r.note,
-            r.preview
-        ),
+        MsgState::Answered => {
+            format!(
+                "  #{}  {} -> {}  answered {} ago  {}: \"{}\"  (was: \"{}\")\n",
+                r.id,
+                r.from,
+                r.target,
+                fmt_row_age(r.age_ms),
+                if r.auto { "auto-reply" } else { "reply" },
+                r.note,
+                r.preview
+            )
+            .trim_end_matches('\n')
+            .to_string()
+                + &format!("{}{}\n", thread, broadcast)
+        }
     }
 }
 
@@ -2059,9 +5088,14 @@ fn messages_text(pending: &[MsgRow], dropped: &[MsgRow], answered: &[MsgRow]) ->
 
 pub struct HttpRequest {
     pub method: String,
+    /// Path without the query string.
     pub path: String,
+    /// Raw query string (without `?`).
+    pub query: String,
     pub headers: HashMap<String, String>,
     pub body: String,
+    /// Raw body bytes (for binary endpoints such as `/msg-file`).
+    pub bytes: Vec<u8>,
 }
 
 fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -2070,8 +5104,17 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Read one HTTP request (headers + Content-Length body). Returns `None` on error/timeout.
 pub fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Option<HttpRequest> {
+    read_http_request_with(stream, &|_, _| max_body)
+}
+
+/// Like [`read_http_request`], with a body limit that can depend on the request
+/// path and headers (for example `/msg-file` allows one 25 MB file).
+pub fn read_http_request_with(
+    stream: &mut TcpStream,
+    max_body: &dyn Fn(&str, &HashMap<String, String>) -> usize,
+) -> Option<HttpRequest> {
     let mut raw: Vec<u8> = Vec::new();
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 8192];
     let head_end;
     loop {
         if let Some(pos) = find_bytes(&raw, b"\r\n\r\n") {
@@ -2092,7 +5135,12 @@ pub fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Option<Http
     let first = lines.next()?;
     let mut parts = first.split_whitespace();
     let method = parts.next()?.to_string();
-    let path = parts.next()?.split('?').next().unwrap_or("").to_string();
+    let target = parts.next()?;
+    let (path_raw, query) = match target.split_once('?') {
+        Some((p, q)) => (p, q.to_string()),
+        None => (target, String::new()),
+    };
+    let path = path_raw.to_string();
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
@@ -2103,7 +5151,7 @@ pub fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Option<Http
         .get("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if content_len > max_body {
+    if content_len > max_body(&path, &headers) {
         return None;
     }
     let body_start = head_end + 4;
@@ -2119,8 +5167,10 @@ pub fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Option<Http
     Some(HttpRequest {
         method,
         path,
+        query,
         headers,
         body: String::from_utf8_lossy(&body_bytes).to_string(),
+        bytes: body_bytes,
     })
 }
 
@@ -2130,6 +5180,7 @@ pub fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body:
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Error",
     };
@@ -2145,8 +5196,14 @@ pub fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body:
     let _ = stream.flush();
 }
 
-/// Plain HTTP POST with a JSON body; returns the status code and body of any HTTP reply.
-fn post_json_status(url: &str, body: &str, timeout_ms: u64, key: &str) -> Result<(u16, String), String> {
+/// Plain HTTP POST with a JSON body and optional extra headers; returns the status
+/// code and body of any HTTP reply.
+fn http_post_headers(
+    url: &str,
+    body: &str,
+    timeout_ms: u64,
+    headers: &[(&str, String)],
+) -> Result<(u16, String), String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "only http:// addresses are supported".to_string())?;
@@ -2164,26 +5221,35 @@ fn post_json_status(url: &str, body: &str, timeout_ms: u64, key: &str) -> Result
     let wait = Duration::from_millis(timeout_ms.clamp(500, 30_000));
     let _ = stream.set_read_timeout(Some(wait));
     let _ = stream.set_write_timeout(Some(wait));
-    let key: String = key.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
-    let key_line = if key.is_empty() {
-        String::new()
-    } else {
-        format!("X-BuffDeck-Key: {}\r\n", key)
-    };
+    let mut extra = String::new();
+    for (name, value) in headers {
+        let clean: String = value
+            .chars()
+            .filter(|c| c.is_ascii_graphic())
+            .take(256)
+            .collect();
+        extra.push_str(&format!("{}: {}\r\n", name, clean));
+    }
     let req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: BuffDeck/{}\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
         path,
         hostport,
         config::VERSION,
-        key_line,
+        extra,
         body.len(),
         body
     );
-    stream.write_all(req.as_bytes()).map_err(|e| format!("write: {}", e))?;
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("write: {}", e))?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| format!("read: {}", e))?;
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read: {}", e))?;
     let text = String::from_utf8_lossy(&raw).to_string();
-    let (head, b) = text.split_once("\r\n\r\n").ok_or_else(|| "bad response".to_string())?;
+    let (head, b) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "bad response".to_string())?;
     let status: u16 = head
         .split_whitespace()
         .nth(1)
@@ -2198,18 +5264,426 @@ fn post_json_status(url: &str, body: &str, timeout_ms: u64, key: &str) -> Result
     Ok((status, b.trim().to_string()))
 }
 
-/// Plain HTTP POST with a JSON body. Used by the helper server for LAN messages.
-pub fn http_post_json(url: &str, body: &str, timeout_ms: u64, key: &str) -> Result<String, String> {
-    let (status, b) = post_json_status(url, body, timeout_ms, key)?;
+/// Sign and POST raw bytes to a paired peer (used by `/msg-file` uploads).
+fn signed_post_bytes(
+    url: &str,
+    body: &[u8],
+    timeout_ms: u64,
+    peer: &str,
+    sender: &str,
+) -> Result<(u16, String), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// addresses are supported".to_string())?;
+    let (hostport, path_q) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{}", p)),
+        None => (rest, "/".to_string()),
+    };
+    let path = path_q.split('?').next().unwrap_or("/").to_string();
+    let addr = hostport
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve: {}", e))?
+        .next()
+        .ok_or_else(|| "cannot resolve".to_string())?;
+    let list = peers::load_peers();
+    let Some(record) = peers::find_peer(&list, peer) else {
+        return Err(format!("{} is not paired", peer.trim()));
+    };
+    let Some(key) = peers::peer_key(record) else {
+        return Err(format!("{} has no valid paired key", peer.trim()));
+    };
+    let ts = now_ms();
+    let nonce: String = peers::random_bytes(16)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    let sig = peers::sign(&key, "POST", &path, ts, &nonce, body);
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1500))
+        .map_err(|e| format!("connect: {}", e))?;
+    let wait = Duration::from_millis(timeout_ms.clamp(500, 30_000));
+    let _ = stream.set_read_timeout(Some(wait));
+    let _ = stream.set_write_timeout(Some(wait));
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: BuffDeck/{}\r\nContent-Type: application/octet-stream\r\nX-BuffDeck-Peer: {}\r\nX-BuffDeck-Ts: {}\r\nX-BuffDeck-Nonce: {}\r\nX-BuffDeck-Sig: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        path_q,
+        hostport,
+        config::VERSION,
+        sender,
+        ts,
+        nonce,
+        sig,
+        body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|e| format!("write: {}", e))?;
+    stream
+        .write_all(body)
+        .map_err(|e| format!("write: {}", e))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("read: {}", e))?;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, b) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "bad response".to_string())?;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if status == 0 {
+        return Err("peer returned an error".to_string());
+    }
+    Ok((status, b.trim().to_string()))
+}
+
+/// Unsigned JSON POST (used only for `/pair/complete`, which exchanges the pairing secret).
+fn post_json_plain(url: &str, body: &str, timeout_ms: u64) -> Result<(u16, String), String> {
+    http_post_headers(url, body, timeout_ms, &[])
+}
+
+/// Sign and POST a request to a paired peer: HMAC-SHA256 over method, path, timestamp,
+/// nonce, and body, sent with `X-BuffDeck-Peer`, `X-BuffDeck-Ts`, `X-BuffDeck-Nonce`,
+/// and `X-BuffDeck-Sig`. `peer` is the recipient's paired name on this PC.
+fn signed_post_status(
+    url: &str,
+    body: &str,
+    timeout_ms: u64,
+    peer: &str,
+    sender: &str,
+) -> Result<(u16, String), String> {
+    let list = peers::load_peers();
+    let Some(record) = peers::find_peer(&list, peer) else {
+        return Err(format!("{} is not paired", peer.trim()));
+    };
+    let Some(key) = peers::peer_key(record) else {
+        return Err(format!("{} has no valid paired key", peer.trim()));
+    };
+    let path = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, p)| format!("/{}", p.split('?').next().unwrap_or(p)))
+        .unwrap_or_else(|| "/".to_string());
+    let ts = now_ms();
+    let nonce = peers::random_bytes(16)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>();
+    let sig = peers::sign(&key, "POST", &path, ts, &nonce, body.as_bytes());
+    let headers = [
+        ("X-BuffDeck-Peer", sender.to_string()),
+        ("X-BuffDeck-Ts", ts.to_string()),
+        ("X-BuffDeck-Nonce", nonce),
+        ("X-BuffDeck-Sig", sig),
+    ];
+    http_post_headers(url, body, timeout_ms, &headers)
+}
+
+fn signed_post_json(
+    url: &str,
+    body: &str,
+    timeout_ms: u64,
+    peer: &str,
+    sender: &str,
+) -> Result<String, String> {
+    let (status, b) = signed_post_status(url, body, timeout_ms, peer, sender)?;
     if status != 200 {
-        if let Ok(v) = serde_json::from_str::<Value>(&b) {
-            if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
-                return Err(e.to_string());
-            }
+        if let Ok(v) = serde_json::from_str::<Value>(&b)
+            && let Some(e) = v.get("error").and_then(|e| e.as_str())
+        {
+            return Err(e.to_string());
         }
         return Err(format!("peer returned HTTP {}", status));
     }
     Ok(b)
+}
+
+/// Move an old shared `msg_key` from settings into `peers.json` as the paired peer
+/// `legacy` (one time), then clear it from settings. Returns true when settings
+/// changed and should be saved. No key material is logged.
+pub fn migrate_legacy_msg_key(settings: &mut config::Settings) -> bool {
+    let key = settings.msg_key.trim().to_string();
+    if key.is_empty() {
+        return false;
+    }
+    let mut list = peers::load_peers();
+    if peers::find_peer(&list, "legacy").is_none() {
+        peers::upsert_peer(
+            &mut list,
+            peers::Peer {
+                name: "legacy".into(),
+                key_hex: peers::key_to_hex(&peers::legacy_key(&key)),
+                trust: peers::TrustLevel::Messages,
+                paired_at: now_ms(),
+            },
+        );
+        if let Err(e) = peers::save_peers(&list) {
+            bd_log!(
+                error,
+                "control",
+                "could not save the migrated message key: {}",
+                e
+            );
+            return false;
+        }
+    }
+    settings.msg_key.clear();
+    bd_log!(
+        info,
+        "control",
+        "migrated the old message key to the paired peer legacy"
+    );
+    true
+}
+
+/// Resolve a `/ctl/open-folder` argument to an existing absolute folder.
+/// Expands a leading `~/` with `home`; returns `None` for empty, relative or
+/// missing paths.
+fn open_folder_path_in(raw: &str, home: Option<&std::path::Path>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = if raw == "~" {
+        std::path::PathBuf::from(home?)
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        std::path::PathBuf::from(home?).join(rest)
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    if !expanded.is_absolute() || !expanded.is_dir() {
+        return None;
+    }
+    Some(expanded.to_string_lossy().to_string())
+}
+
+fn open_folder_path(raw: &str) -> Option<String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    open_folder_path_in(raw, home.as_deref())
+}
+
+/// `POST /ctl/new-project`: run the preflight checks, create `root/name`
+/// (simple folder by default; full ProjMap structure when `full` is true) and
+/// queue it for the app tick to open in the next free account tab.
+fn new_project_response(
+    ctl: &Control,
+    root: &std::path::Path,
+    raw_name: &str,
+    idea: &str,
+    full: bool,
+) -> Value {
+    let checks = crate::project::preflight_json(root, raw_name, idea);
+    let created = if full {
+        crate::project::create_project(root, raw_name)
+    } else {
+        crate::project::create_project_simple(root, raw_name)
+    };
+    match created {
+        Ok(path) => {
+            let path_str = path.to_string_lossy().to_string();
+            let queued = ctl.request_open_folder(&path_str);
+            let queued_ok = queued.get("ok").and_then(|b| b.as_bool()) == Some(true);
+            json!({
+                "ok": true,
+                "path": path_str,
+                "queued": queued_ok,
+                "simple": !full,
+                "checks": checks
+            })
+        }
+        Err(e) => err_json(&e),
+    }
+}
+
+/// `POST /ctl/project-check`: run the preflight checks only.
+fn project_check_response(root: &std::path::Path, raw_name: &str, idea: &str) -> (u16, Value) {
+    if raw_name.trim().is_empty() {
+        return (400, err_json("name is required"));
+    }
+    (200, crate::project::preflight_json(root, raw_name, idea))
+}
+
+/// `POST /ctl/open-projmap`: open ProjMap or focus its window.
+fn open_projmap_response() -> (u16, Value) {
+    match crate::project::open_projmap() {
+        Ok(message) => (200, json!({"ok": true, "message": message})),
+        Err(e) => (400, err_json(&e)),
+    }
+}
+
+/// `POST /ctl/send-to-pc`: put a file or folder on the Lan Mouse shared clipboard.
+fn send_to_pc_response(raw_path: &str) -> (u16, Value) {
+    if raw_path.trim().is_empty() {
+        return (400, err_json("path is required"));
+    }
+    match crate::project::send_to_pc_raw(raw_path) {
+        Ok(message) => (200, json!({"ok": true, "message": message})),
+        Err(e) => (400, err_json(&e)),
+    }
+}
+
+/// Validate a `/ctl/queue` body. `Ok(None)` asks for the current status;
+/// `Ok(Some(cmd))` is queued for the app tick; `Err` is a user-facing error.
+pub(crate) fn queue_command_from_json(body: &str) -> Result<Option<Value>, String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return Err("bad JSON".into());
+    };
+    let action = v
+        .get("action")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let tab = match v.get("tab") {
+        None | Some(Value::Null) => None,
+        Some(x) => match x.as_u64() {
+            Some(n) if (n as usize) < crate::config::MAX_CHAT_TABS => Some(n),
+            _ => {
+                return Err(format!(
+                    "bad tab: use 0..{}",
+                    crate::config::MAX_CHAT_TABS - 1
+                ));
+            }
+        },
+    };
+    let id = |required: bool| -> Result<Option<u64>, String> {
+        match v.get("id") {
+            None | Some(Value::Null) if !required => Ok(None),
+            Some(x) => match x.as_u64() {
+                Some(n) if n > 0 => Ok(Some(n)),
+                _ => Err("bad prompt id".into()),
+            },
+            None => Err("missing prompt id".into()),
+        }
+    };
+    let text = || -> Result<String, String> {
+        let raw = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+        let t = raw.trim();
+        if t.is_empty() {
+            return Err("missing prompt text".into());
+        }
+        if t.chars().count() > crate::queue::MAX_PROMPT_CHARS {
+            return Err(format!(
+                "prompt is too long (limit {} chars)",
+                crate::queue::MAX_PROMPT_CHARS
+            ));
+        }
+        Ok(t.to_string())
+    };
+    let mut out = match action.as_str() {
+        "status" | "list" | "ls" => return Ok(None),
+        "on" | "enable" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+            json!({"action": "enable", "on": on})
+        }
+        "off" | "disable" => json!({"action": "enable", "on": false}),
+        "add" | "push" | "queue" => json!({"action": "add", "text": text()?}),
+        "edit" => json!({"action": "edit", "id": id(true)?, "text": text()?}),
+        "fix" | "spellfix" => json!({"action": "fix", "id": id(false)?}),
+        "undo" => json!({"action": "undo", "id": id(false)?}),
+        "delete" | "del" | "rm" | "remove" => {
+            json!({"action": "delete", "id": id(true)?})
+        }
+        "move" => {
+            let pid = id(true)?.unwrap();
+            if let Some(to) = v.get("to").and_then(|x| x.as_u64()) {
+                if to as usize >= crate::queue::MAX_QUEUE_ITEMS {
+                    return Err("move target is out of range".into());
+                }
+                json!({"action": "move", "id": pid, "to": to})
+            } else if let Some(by) = v.get("by").and_then(|x| x.as_i64()) {
+                if !(-(crate::queue::MAX_QUEUE_ITEMS as i64)..=crate::queue::MAX_QUEUE_ITEMS as i64)
+                    .contains(&by)
+                {
+                    return Err("move step is out of range".into());
+                }
+                json!({"action": "move", "id": pid, "by": by})
+            } else {
+                return Err("move needs to or by".into());
+            }
+        }
+        "clear" => json!({"action": "clear"}),
+        "pause" | "hold" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+            json!({"action": "pause", "on": on})
+        }
+        "resume" => json!({"action": "pause", "on": false}),
+        other => {
+            return Err(format!(
+                "unknown queue action '{}' (use list, on, off, add, edit, move, delete, clear, fix, undo, pause, resume)",
+                other
+            ));
+        }
+    };
+    if let Some(t) = tab
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("tab".into(), json!(t));
+    }
+    Ok(Some(out))
+}
+
+/// Validate a `/ctl/brain` body. `Ok(None)` asks for the current status;
+/// `Ok(Some(cmd))` is queued for the app tick; `Err` is a user-facing error.
+pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return Err("bad JSON".into());
+    };
+    let action = v
+        .get("action")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let cmd = match action.as_str() {
+        "status" => return Ok(None),
+        "on" | "enable" => {
+            if v.get("account")
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("auto"))
+            {
+                return Ok(Some(json!({"action": "on", "account": "auto"})));
+            }
+            let account = match v.get("account").and_then(|x| x.as_u64()) {
+                Some(n) if (n as usize) < MAX_PROFILES => n as usize,
+                Some(_) => return Err("bad account: use a1..a4, 1..4 or auto".into()),
+                None => 0,
+            };
+            json!({"action": "on", "account": account})
+        }
+        "off" | "disable" => json!({"action": "off"}),
+        "away" => {
+            let Some(on) = v.get("on").and_then(|x| x.as_bool()) else {
+                return Err("away needs on: true or on: false".into());
+            };
+            json!({"action": "away", "on": on})
+        }
+        "ask" | "tell" => {
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            let text = truncate_chars(&collapse_text(text), crate::brain::MAX_BRAIN_TEXT_CHARS);
+            // Brain instructions allow newlines; the app collapses them when
+            // it types the prompt. Keep the raw text trimmed.
+            let raw = text.trim().to_string();
+            let raw = if raw.is_empty() {
+                return Err("missing text for the brain".into());
+            } else {
+                raw
+            };
+            json!({"action": "ask", "text": raw})
+        }
+        "idle" | "sleep" => json!({"action": "idle"}),
+        "wake" => json!({"action": "wake"}),
+        "start" | "open" => json!({"action": "start"}),
+        _ => {
+            return Err(format!(
+                "unknown brain action '{}' (use status, on, off, away, ask, start, idle, wake)",
+                action
+            ));
+        }
+    };
+    Ok(Some(cmd))
 }
 
 fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
@@ -2221,7 +5695,12 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
     };
     let auth = req.headers.get("x-buffdeck-token").map(|t| t.as_str()) == Some(ctl.token.as_str());
     if !auth {
-        write_http(&mut stream, 403, "application/json", r#"{"ok":false,"error":"bad token"}"#);
+        write_http(
+            &mut stream,
+            403,
+            "application/json",
+            r#"{"ok":false,"error":"bad token"}"#,
+        );
         return;
     }
     match (req.method.as_str(), req.path.as_str()) {
@@ -2229,27 +5708,308 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let text = ctl.targets_with_messages();
             write_http(&mut stream, 200, "text/plain; charset=utf-8", &text);
         }
+        ("POST", "/ctl/open-folder") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let folder = v
+                .get("folder")
+                .or_else(|| v.get("path"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let out = ctl.request_open_folder(folder);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/new-project") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let idea = v.get("idea").and_then(|x| x.as_str()).unwrap_or("");
+            let full = v.get("full").and_then(|x| x.as_bool()).unwrap_or(false);
+            let root = crate::project::projects_root();
+            let out = new_project_response(&ctl, &root, name, idea, full);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/project-check") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let idea = v.get("idea").and_then(|x| x.as_str()).unwrap_or("");
+            let root = crate::project::projects_root();
+            let (status, out) = project_check_response(&root, name, idea);
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/open-projmap") => {
+            let (status, out) = open_projmap_response();
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/send-to-pc") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let path = v
+                .get("path")
+                .or_else(|| v.get("folder"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let (status, out) = send_to_pc_response(path);
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/brain") => match brain_command_from_json(&req.body) {
+            Ok(Some(cmd)) => {
+                let out = ctl.request_brain_command(cmd);
+                let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    200
+                } else {
+                    400
+                };
+                write_http(&mut stream, status, "application/json", &out.to_string());
+            }
+            Ok(None) => {
+                let mut status = ctl.brain_status();
+                match status.as_object_mut() {
+                    Some(obj) => {
+                        obj.insert("ok".into(), json!(true));
+                    }
+                    None => status = json!({"ok": true, "enabled": false}),
+                }
+                write_http(&mut stream, 200, "application/json", &status.to_string());
+            }
+            Err(e) => {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json(&e).to_string(),
+                );
+            }
+        },
+        ("POST", "/ctl/queue") => match queue_command_from_json(&req.body) {
+            Ok(Some(cmd)) => {
+                let out = ctl.request_queue_command(cmd);
+                let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    200
+                } else {
+                    400
+                };
+                write_http(&mut stream, status, "application/json", &out.to_string());
+            }
+            Ok(None) => {
+                let mut status = ctl.queue_status();
+                match status.as_object_mut() {
+                    Some(obj) => {
+                        obj.insert("ok".into(), json!(true));
+                    }
+                    None => status = json!({"ok": true, "enabled": false, "tabs": []}),
+                }
+                write_http(&mut stream, 200, "application/json", &status.to_string());
+            }
+            Err(e) => {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json(&e).to_string(),
+                );
+            }
+        },
         ("POST", "/ctl/send") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
-                write_http(&mut stream, 400, "application/json", &err_json("bad JSON").to_string());
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
                 return;
             };
             let to = v.get("to").and_then(|x| x.as_str()).unwrap_or("");
             let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
             let wait = v.get("wait").and_then(|x| x.as_bool()).unwrap_or(false);
-            let timeout_ms = v.get("timeout_ms").and_then(|x| x.as_u64()).unwrap_or(DEFAULT_TIMEOUT_SECS * 1000);
+            let timeout_ms = v
+                .get("timeout_ms")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(DEFAULT_TIMEOUT_SECS * 1000);
+            let hold_ms = v
+                .get("hold_ms")
+                .and_then(|x| x.as_i64())
+                .filter(|h| *h > 0)
+                .unwrap_or(mailbox::DEFAULT_HOLD_MS);
             let from_slot = v
                 .get("from_slot")
                 .and_then(|x| x.as_u64())
                 .map(|n| n as usize)
                 .filter(|n| *n < MAX_PROFILES);
-            let out = ctl.handle_send(to, text, from_slot, wait, timeout_ms);
-            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) { 200 } else { 400 };
+            // Extra chat tab identity (set by BuffDeck for CLI tabs).
+            let from_tab = v
+                .get("from_tab")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|t| *t < crate::config::MAX_CHAT_TABS)
+                .filter(|t| from_slot.is_some_and(|s| crate::config::tab_account(*t) == s))
+                .filter(|t| !crate::config::is_primary_tab(*t));
+            let with_context = v
+                .get("with_context")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let new_thread = v
+                .get("new_thread")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let thread_id = v
+                .get("thread_id")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            let broadcast_id = v
+                .get("broadcast_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let files: Vec<std::path::PathBuf> = v
+                .get("files")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|f| f.as_str())
+                        .map(std::path::PathBuf::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let opts = SendOptions {
+                thread_id,
+                broadcast_id,
+                new_thread,
+                with_context,
+                ui_origin: false,
+                files,
+                from_tab,
+            };
+            let out = ctl.handle_send_ext(to, text, from_slot, wait, timeout_ms, hold_ms, &opts);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
             write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/followup") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            let wait = v.get("wait").and_then(|x| x.as_bool()).unwrap_or(false);
+            let timeout_ms = v
+                .get("timeout_ms")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(DEFAULT_TIMEOUT_SECS * 1000);
+            let hold_ms = v
+                .get("hold_ms")
+                .and_then(|x| x.as_i64())
+                .filter(|h| *h > 0)
+                .unwrap_or(mailbox::DEFAULT_HOLD_MS);
+            let with_context = v
+                .get("with_context")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_followup(
+                id,
+                text,
+                from_slot,
+                wait,
+                timeout_ms,
+                hold_ms,
+                with_context,
+                false,
+            );
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/thread") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            match ctl.thread_text(id) {
+                Some(text) => {
+                    write_http(&mut stream, 200, "text/plain; charset=utf-8", &text);
+                }
+                None => {
+                    let out = err_json(&format!("unknown thread #{}", id.trim()));
+                    write_http(&mut stream, 404, "application/json", &out.to_string());
+                }
+            }
+        }
+        ("POST", "/ctl/clear-log") => {
+            let n = ctl.clear_resolved_log();
+            let out = json!({"ok": true, "cleared": n});
+            write_http(&mut stream, 200, "application/json", &out.to_string());
         }
         ("POST", "/ctl/reply") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
-                write_http(&mut stream, 400, "application/json", &err_json("bad JSON").to_string());
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
                 return;
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
@@ -2260,36 +6020,141 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 .map(|n| n as usize)
                 .filter(|n| *n < MAX_PROFILES);
             let out = ctl.handle_local_reply(id, text, from_slot);
-            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) { 200 } else { 400 };
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/cancel") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
-                write_http(&mut stream, 400, "application/json", &err_json("bad JSON").to_string());
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
                 return;
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let out = ctl.handle_cancel(id);
-            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) { 200 } else { 400 };
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/send-now") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_send_now(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/retry") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
-                write_http(&mut stream, 400, "application/json", &err_json("bad JSON").to_string());
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
                 return;
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let out = ctl.handle_retry(id);
-            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) { 200 } else { 400 };
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
-        _ => write_http(&mut stream, 404, "application/json", &err_json("not found").to_string()),
+        ("POST", "/ctl/pair-show") => {
+            let out = ctl.handle_pair_show();
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/pair-cancel") => {
+            ctl.cancel_pairing();
+            write_http(
+                &mut stream,
+                200,
+                "application/json",
+                &json!({"ok": true}).to_string(),
+            );
+        }
+        ("POST", "/ctl/pair") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let pc = v.get("pc").and_then(|x| x.as_str()).unwrap_or("");
+            let code = v.get("code").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.pair_with(pc, code);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/unpair") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.unpair_peer(name);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        _ => write_http(
+            &mut stream,
+            404,
+            "application/json",
+            &err_json("not found").to_string(),
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serializes tests that change `BUFFDECK_HOME`.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn acc(slot: usize, name: &str, live: bool, working: bool) -> RouteAccount {
         RouteAccount {
@@ -2315,6 +6180,79 @@ mod tests {
         }
     }
 
+    const TEST_PEER_KEY: [u8; 32] = [9u8; 32];
+
+    fn save_test_peer(name: &str, key: &[u8; 32]) {
+        let mut list = peers::load_peers();
+        peers::upsert_peer(
+            &mut list,
+            peers::Peer {
+                name: name.to_string(),
+                key_hex: peers::key_to_hex(key),
+                trust: peers::TrustLevel::Messages,
+                paired_at: 1,
+            },
+        );
+        peers::save_peers(&list).unwrap();
+    }
+
+    fn signed_headers(
+        peer: &str,
+        key: &[u8; 32],
+        method: &str,
+        path: &str,
+        ts: i64,
+        nonce: &str,
+        body: &str,
+    ) -> HashMap<String, String> {
+        let sig = peers::sign(key, method, path, ts, nonce, body.as_bytes());
+        let mut h = HashMap::new();
+        h.insert("x-buffdeck-peer".into(), peer.to_string());
+        h.insert("x-buffdeck-ts".into(), ts.to_string());
+        h.insert("x-buffdeck-nonce".into(), nonce.to_string());
+        h.insert("x-buffdeck-sig".into(), sig);
+        h
+    }
+
+    /// Check that a captured loopback POST carries a valid signature from `peer`
+    /// with `key`, and no old shared-key header.
+    fn captured_signed_ok(req: &HttpRequest, peer: &str, key: &[u8; 32]) -> bool {
+        if req.headers.contains_key("x-buffdeck-key") {
+            return false;
+        }
+        if req.headers.get("x-buffdeck-peer").map(|s| s.as_str()) != Some(peer) {
+            return false;
+        }
+        let ts = req
+            .headers
+            .get("x-buffdeck-ts")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let nonce = req
+            .headers
+            .get("x-buffdeck-nonce")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let sig = req
+            .headers
+            .get("x-buffdeck-sig")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let mut cache = peers::NonceCache::new();
+        peers::verify_request(
+            key,
+            &req.method,
+            &req.path,
+            ts,
+            nonce,
+            req.body.as_bytes(),
+            sig,
+            ts,
+            &mut cache,
+        )
+        .is_ok()
+    }
+
     fn wait_injection(ctl: &Control) -> Injection {
         for _ in 0..200 {
             if let Some(first) = ctl.take_injections().into_iter().next() {
@@ -2323,6 +6261,19 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("no injection arrived");
+    }
+
+    /// Collect at least `want` injections (waiting up to 2 s), keeping the order.
+    fn drain_injections(ctl: &Control, want: usize) -> Vec<Injection> {
+        let mut out: Vec<Injection> = Vec::new();
+        for _ in 0..200 {
+            out.extend(ctl.take_injections());
+            if out.len() >= want {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        out
     }
 
     fn id_from(text: &str) -> String {
@@ -2335,10 +6286,13 @@ mod tests {
 
     #[test]
     fn local_routing_and_auto_reply() {
+        let _guard = lock_env();
         let home = format!("/tmp/bd_ctl_test_{}", std::process::id());
         let _ = fs::remove_dir_all(&home);
         unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
         let ctl = Control::start();
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        save_test_peer("PC-Z", &TEST_PEER_KEY);
         ctl.set_routes(test_routes());
 
         // 1) ask from slot 0 to idle a2: auto-reply when slot 1 finishes its turn.
@@ -2371,7 +6325,10 @@ mod tests {
         assert_eq!(resp["reply"], "first answer");
         assert_eq!(resp["auto"], true);
         let (pending, _) = ctl.message_rows();
-        assert!(pending.is_empty(), "an answered message leaves the pending list");
+        assert!(
+            pending.is_empty(),
+            "an answered message leaves the pending list"
+        );
 
         // 2) ask to a busy a2 (working): the message waits in the queue. When the turn
         //    for the message ends, the last answer comes back automatically; a turn for
@@ -2385,7 +6342,10 @@ mod tests {
         let id = id_from(&inj.text);
         assert!(inj.text.contains("second task"));
         let (pending, _) = ctl.message_rows();
-        let row = pending.iter().find(|row| row.id == id).expect("pending row");
+        let row = pending
+            .iter()
+            .find(|row| row.id == id)
+            .expect("pending row");
         assert!(row.note.contains("queued"), "note is {}", row.note);
         assert!(!ctl.finish_turn(1, "old busy answer", "some earlier prompt"));
         assert!(ctl.finish_turn(1, "second answer", &inj.text));
@@ -2436,9 +6396,7 @@ mod tests {
         //    forwarded back to the sender's reply_url.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let mut routes = test_routes();
-        routes.msg_key = "sekret".into();
-        ctl.set_routes(routes);
+        ctl.set_routes(test_routes());
         let body = json!({
             "id": "r1",
             "slot": 1,
@@ -2448,10 +6406,14 @@ mod tests {
             "reply_url": format!("http://127.0.0.1:{}", port),
         })
         .to_string();
-        // A wrong message key is refused; the right key is accepted.
-        let r = ctl.handle_remote_msg(&body, "wrong");
+        // An unsigned request is refused; a signed request from a paired peer is accepted.
+        let (st, r) = ctl.handle_fleet_post("/msg", &HashMap::new(), &body);
+        assert_eq!(st, 403);
         assert_eq!(r["ok"], false);
-        let r = ctl.handle_remote_msg(&body, "sekret");
+        let ts = now_ms();
+        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/msg", ts, "n-r1", &body);
+        let (st, r) = ctl.handle_fleet_post("/msg", &headers, &body);
+        assert_eq!(st, 200, "resp is {}", r);
         assert_eq!(r["ok"], true);
         let inj = wait_injection(&ctl);
         assert_eq!(inj.slot, 1);
@@ -2463,11 +6425,18 @@ mod tests {
         assert!(ctl.has_auto_pending(1));
         let id = id_from(&inj.text);
         // A new id is required: "r1" is still pending and duplicate ids are refused.
-        let r = ctl.handle_remote_msg(&body, "sekret");
+        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/msg", ts, "n-r2", &body);
+        let (st, r) = ctl.handle_fleet_post("/msg", &headers, &body);
+        assert_eq!(st, 400);
         assert_eq!(r["ok"], false);
         // A bad reply address is refused.
-        let bad = body.replace(&format!("http://127.0.0.1:{}", port), "http://evil.example/x");
-        let r = ctl.handle_remote_msg(&bad, "sekret");
+        let bad = body.replace(
+            &format!("http://127.0.0.1:{}", port),
+            "http://evil.example/x",
+        );
+        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/msg", ts, "n-r3", &bad);
+        let (st, r) = ctl.handle_fleet_post("/msg", &headers, &bad);
+        assert_eq!(st, 400);
         assert_eq!(r["ok"], false);
         let h = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
@@ -2481,9 +6450,10 @@ mod tests {
         assert_eq!(r["result"], "forwarded");
         let req = h.join().unwrap();
         assert_eq!(req.path, "/msg-reply");
-        assert_eq!(
-            req.headers.get("x-buffdeck-key").map(|s| s.as_str()),
-            Some("sekret")
+        assert!(
+            captured_signed_ok(&req, "pc-a", &TEST_PEER_KEY),
+            "forwarded reply must be signed by pc-a: {:?}",
+            req.headers
         );
         let v: Value = serde_json::from_str(&req.body).unwrap();
         assert_eq!(v["text"], "remote answer");
@@ -2514,14 +6484,20 @@ mod tests {
         assert_eq!(inj.from, "pc-a/shell");
         assert_eq!(inj.target, "a2");
         let (pending, _) = ctl.message_rows();
-        let row = pending.iter().find(|row| row.id == id).expect("pending row");
+        let row = pending
+            .iter()
+            .find(|row| row.id == id)
+            .expect("pending row");
         assert_eq!(row.preview, "unanswered task");
         assert_eq!(row.state, MsgState::Waiting);
         assert!(row.note.contains("auto-reply"));
         ctl.drop_injection(&inj, "the tab is not running");
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != id));
-        let d = dropped.iter().find(|row| row.id == id).expect("dropped row");
+        let d = dropped
+            .iter()
+            .find(|row| row.id == id)
+            .expect("dropped row");
         assert_eq!(d.state, MsgState::Dropped);
         assert_eq!(d.note, "the tab is not running");
         assert_eq!(d.from, "pc-a/shell");
@@ -2546,18 +6522,34 @@ mod tests {
         assert!(d.note.contains("no agent tab"), "note is {}", d.note);
         assert_eq!(d.from, "pc-a/Beta/a2");
 
-        // 6c) A peer that cannot be reached drops the message with the reason.
+        // 6c) A peer that cannot be reached queues the message for a retry.
         let r = ctl.handle_send("PC-Z/a1", "lost task", Some(0), false, 0);
-        assert_eq!(r["ok"], false);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let qid = r["id"].as_str().unwrap().to_string();
         let (pending, dropped) = ctl.message_rows();
-        assert!(pending.iter().all(|row| row.preview != "lost task"));
+        let q = pending
+            .iter()
+            .find(|row| row.id == qid)
+            .expect("queued row");
+        assert!(q.queued, "queued flag");
+        assert!(
+            q.note.starts_with("QUEUED · try 2 · next in"),
+            "note is {}",
+            q.note
+        );
+        assert_eq!(q.from, "pc-a/Alpha/a1");
+        assert_eq!(q.target, "PC-Z/a1");
+        assert!(dropped.iter().all(|row| row.preview != "lost task"));
+        let r = ctl.handle_cancel(&qid);
+        assert_eq!(r["ok"], true, "cancel is {}", r);
+        let (pending, dropped) = ctl.message_rows();
+        assert!(pending.iter().all(|row| row.id != qid));
         let d = dropped
             .iter()
-            .find(|row| row.preview == "lost task")
-            .expect("dropped remote row");
-        assert!(d.note.contains("cannot reach PC-Z"), "note is {}", d.note);
-        assert_eq!(d.from, "pc-a/Alpha/a1");
-        assert_eq!(d.target, "PC-Z/a1");
+            .find(|row| row.id == qid)
+            .expect("cancelled queued row");
+        assert_eq!(d.note, "cancelled by sender");
         assert_eq!(d.state, MsgState::Dropped);
 
         // 6d) An unanswered message expires after 30 minutes and shows as dropped.
@@ -2576,7 +6568,10 @@ mod tests {
         ctl.set_routes(test_routes());
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != id));
-        let d = dropped.iter().find(|row| row.id == id).expect("expired row");
+        let d = dropped
+            .iter()
+            .find(|row| row.id == id)
+            .expect("expired row");
         assert!(d.note.contains("no reply after 30 minutes"));
         assert_eq!(d.target, "a3");
 
@@ -2585,9 +6580,13 @@ mod tests {
         let answered = ctl.log_rows();
         let text = messages_text(&pending, &dropped, &answered);
         assert!(text.contains("Pending messages: none"), "text is {}", text);
-        assert!(text.contains("Dropped messages (4) - not delivered:"), "text is {}", text);
+        assert!(
+            text.contains("Dropped messages (4) - not delivered:"),
+            "text is {}",
+            text
+        );
         assert!(text.contains("lost task"));
-        assert!(text.contains("cannot reach PC-Z"));
+        assert!(text.contains("cancelled by sender"));
         assert!(text.contains("Recent replies ("), "text is {}", text);
         assert!(text.contains("answered, newest first:"), "text is {}", text);
         assert!(text.contains("third answer"), "text is {}", text);
@@ -2601,6 +6600,10 @@ mod tests {
             state: MsgState::Waiting,
             auto: true,
             retryable: false,
+            queued: false,
+            thread_id: "t1-0".into(),
+            broadcast_id: String::new(),
+            files: 0,
         }];
         let text = messages_text(&sample, &[], &[]);
         assert!(
@@ -2625,16 +6628,16 @@ mod tests {
         assert!(err.contains("the tab is not running"), "error is {}", err);
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != ask_id));
-        assert!(dropped
-            .iter()
-            .any(|row| row.id == ask_id && row.note == "the tab is not running"));
+        assert!(
+            dropped
+                .iter()
+                .any(|row| row.id == ask_id && row.note == "the tab is not running")
+        );
 
         // 6f) This PC tells the sender PC when a message from another PC is dropped.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let mut routes = test_routes();
-        routes.msg_key = "sekret".into();
-        ctl.set_routes(routes);
+        ctl.set_routes(test_routes());
         let body = json!({
             "id": "rdrop1",
             "slot": 1,
@@ -2644,7 +6647,7 @@ mod tests {
             "reply_url": format!("http://127.0.0.1:{}", port),
         })
         .to_string();
-        let r = ctl.handle_remote_msg(&body, "sekret");
+        let r = ctl.handle_remote_msg(&body);
         assert_eq!(r["ok"], true, "resp is {}", r);
         let inj = wait_injection(&ctl);
         let h = thread::spawn(move || {
@@ -2657,9 +6660,10 @@ mod tests {
         ctl.drop_injection(&inj, "the tab is not running");
         let req = h.join().unwrap();
         assert_eq!(req.path, "/msg-reply");
-        assert_eq!(
-            req.headers.get("x-buffdeck-key").map(|s| s.as_str()),
-            Some("sekret")
+        assert!(
+            captured_signed_ok(&req, "pc-a", &TEST_PEER_KEY),
+            "drop notice must be signed by pc-a: {:?}",
+            req.headers
         );
         let v: Value = serde_json::from_str(&req.body).unwrap();
         assert_eq!(v["id"], "rdrop1");
@@ -2697,7 +6701,8 @@ mod tests {
         }];
         ctl.set_routes(routes);
         let c = ctl.clone();
-        let h = thread::spawn(move || c.handle_send("PC-B/a1", "remote lost ask", Some(0), true, 5000));
+        let h =
+            thread::spawn(move || c.handle_send("PC-B/a1", "remote lost ask", Some(0), true, 5000));
         let mut remote_id = String::new();
         for _ in 0..200 {
             let (pending, _) = ctl.message_rows();
@@ -2714,13 +6719,17 @@ mod tests {
             "from": "PC-B/Beta/a1",
         })
         .to_string();
-        let r = ctl.handle_remote_reply(&drop_body, "");
+        let r = ctl.handle_remote_reply(&drop_body);
         assert_eq!(r["ok"], true, "resp is {}", r);
         let resp = h.join().unwrap();
         assert_eq!(resp["ok"], false, "resp is {}", resp);
         let err = resp["error"].as_str().unwrap_or("");
         assert!(err.contains("was dropped"), "error is {}", err);
-        assert!(err.contains("PC-B: the tab is not running"), "error is {}", err);
+        assert!(
+            err.contains("PC-B: the tab is not running"),
+            "error is {}",
+            err
+        );
         peer.join().unwrap();
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != remote_id));
@@ -2793,14 +6802,21 @@ mod tests {
         let r = ctl.handle_send("a2", "flood overflow", Some(0), false, 0);
         assert_eq!(r["ok"], false);
         let err = r["error"].as_str().unwrap_or("");
-        assert!(err.contains("too many pending messages to a2"), "error is {}", err);
+        assert!(
+            err.contains("too many pending messages to a2"),
+            "error is {}",
+            err
+        );
         // 8b) Cancel stops waiting and drops the message; a slot is free again.
         let first = ids[0].clone();
         let r = ctl.handle_cancel(&first);
         assert_eq!(r["ok"], true, "cancel is {}", r);
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != first));
-        let d = dropped.iter().find(|row| row.id == first).expect("cancelled row");
+        let d = dropped
+            .iter()
+            .find(|row| row.id == first)
+            .expect("cancelled row");
         assert_eq!(d.note, "cancelled by sender");
         let r = ctl.handle_cancel(&first);
         assert_eq!(r["ok"], false);
@@ -2849,21 +6865,20 @@ mod tests {
             let Ok(mut g) = ctl.inner.lock() else {
                 panic!("state error");
             };
-            g.push_dropped(Dropped {
-                id: "replydrop-1".into(),
-                from: "pc-a/Alpha/a1".into(),
-                target: "a2".into(),
-                preview: "reply text".into(),
-                reason: "the sender did not wait and has no agent tab to show the reply".into(),
-                at: now_ms(),
-                text: String::new(),
-                target_raw: String::new(),
-                from_slot: None,
-                local_origin: false,
-            });
+            g.push_dropped(Dropped::bare(
+                "replydrop-1",
+                "pc-a/Alpha/a1",
+                "a2",
+                "reply text",
+                "the sender did not wait and has no agent tab to show the reply",
+                now_ms(),
+            ));
         }
         let (_, dropped) = ctl.message_rows();
-        let rd = dropped.iter().find(|row| row.id == "replydrop-1").expect("reply drop row");
+        let rd = dropped
+            .iter()
+            .find(|row| row.id == "replydrop-1")
+            .expect("reply drop row");
         assert!(!rd.retryable, "a reply drop has no text to retry");
         let r = ctl.handle_retry("replydrop-1");
         assert_eq!(r["ok"], false);
@@ -2874,18 +6889,18 @@ mod tests {
             let Ok(mut g) = ctl.inner.lock() else {
                 panic!("state error");
             };
-            g.push_dropped(Dropped {
-                id: "remotedrop-1".into(),
-                from: "PC-B/Beta/a1".into(),
-                target: "a2".into(),
-                preview: "remote task".into(),
-                reason: "the tab is not running".into(),
-                at: now_ms(),
-                text: "remote task".into(),
-                target_raw: String::new(),
-                from_slot: None,
-                local_origin: false,
-            });
+            g.push_dropped(Dropped::new(
+                "remotedrop-1",
+                "PC-B/Beta/a1",
+                "a2",
+                "remote task",
+                "the tab is not running",
+                now_ms(),
+                "remote task",
+                "",
+                None,
+                false,
+            ));
         }
         let (_, dropped) = ctl.message_rows();
         let rd = dropped
@@ -2917,13 +6932,20 @@ mod tests {
         );
         let dropped = restarted.dropped_rows(now);
         // Dropped entries saved before the restart come back (up to the last 20).
-        assert!(dropped.len() <= MAX_DROPPED, "dropped rows: {}", dropped.len());
+        assert!(
+            dropped.len() <= MAX_DROPPED,
+            "dropped rows: {}",
+            dropped.len()
+        );
         assert!(
             dropped
                 .iter()
                 .any(|row| row.preview == "reply text" && row.note.contains("did not wait")),
             "old dropped rows are {:?}",
-            dropped.iter().map(|r| (&r.preview, &r.note)).collect::<Vec<_>>()
+            dropped
+                .iter()
+                .map(|r| (&r.preview, &r.note))
+                .collect::<Vec<_>>()
         );
         let d = dropped
             .iter()
@@ -2935,6 +6957,2040 @@ mod tests {
             d.note
         );
 
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn open_folder_validates_and_queues() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_open_folder_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        let dir = format!("{}/proj one", home);
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", format!("{}/cfg", home)) };
+
+        let home_path = std::path::Path::new(&home);
+        assert_eq!(open_folder_path_in("", Some(home_path)), None);
+        assert_eq!(open_folder_path_in("relative/dir", Some(home_path)), None);
+        assert_eq!(
+            open_folder_path_in(&format!("{}/missing", home), Some(home_path)),
+            None
+        );
+        assert_eq!(
+            open_folder_path_in(&dir, Some(home_path)).as_deref(),
+            Some(dir.as_str())
+        );
+        assert_eq!(
+            open_folder_path_in("~/proj one", Some(home_path)).as_deref(),
+            Some(dir.as_str())
+        );
+
+        let ctl = Control::start();
+        let bad = ctl.request_open_folder("");
+        assert_eq!(bad["ok"], false);
+        assert!(ctl.take_open_folders().is_empty());
+
+        let ok = ctl.request_open_folder(&format!("  {}  ", dir));
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["folder"], dir.as_str());
+        assert_eq!(ctl.take_open_folders(), vec![dir.clone()]);
+        assert!(ctl.take_open_folders().is_empty(), "queue is drained once");
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn new_project_creates_structure_map_and_queues_open() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_new_project_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        let root = std::path::Path::new(&home).join("projects");
+        fs::create_dir_all(&root).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", format!("{}/cfg", home)) };
+        let ctl = Control::start();
+
+        let bad = new_project_response(&ctl, &root, ".hidden", "", false);
+        assert_eq!(bad["ok"], false);
+        assert!(
+            bad["error"].as_str().unwrap_or("").contains("dot"),
+            "{}",
+            bad
+        );
+        assert!(!root.join(".hidden").exists());
+        assert!(ctl.take_open_folders().is_empty());
+
+        // Default: simple project. The folder is the project (empty folder +
+        // one map entry), with the preflight checks in the response.
+        let ok = new_project_response(&ctl, &root, " demo ", "note taking app", false);
+        assert_eq!(ok["ok"], true, "{ok}");
+        let path = root.join("demo");
+        assert_eq!(ok["path"], path.to_string_lossy().as_ref());
+        assert_eq!(ok["queued"], true);
+        assert_eq!(ok["simple"], true);
+        assert_eq!(ok["checks"]["valid"], true);
+        assert!(ok["checks"]["machine"]["label"].is_string());
+        assert!(path.is_dir());
+        assert_eq!(
+            fs::read_dir(&path).unwrap().count(),
+            0,
+            "simple folder is empty"
+        );
+        let map = fs::read_to_string(root.join(".projmap.json")).unwrap();
+        assert!(map.contains("\"name\": \"demo\""), "{map}");
+        assert_eq!(
+            ctl.take_open_folders(),
+            vec![path.to_string_lossy().to_string()]
+        );
+        assert!(ctl.take_open_folders().is_empty(), "queue is drained once");
+
+        let dup = new_project_response(&ctl, &root, "demo", "", false);
+        assert_eq!(dup["ok"], false);
+        assert!(
+            dup["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("already exists"),
+            "{dup}"
+        );
+
+        // Full mode keeps the old ProjMap structure (README/AGENTS/TODO + git + id).
+        let full = new_project_response(&ctl, &root, "fullproj", "", true);
+        assert_eq!(full["ok"], true, "{full}");
+        assert_eq!(full["simple"], false);
+        let full_path = root.join("fullproj");
+        assert!(full_path.join("README.md").is_file());
+        assert!(full_path.join("AGENTS.md").is_file());
+        assert!(full_path.join("TODO.md").is_file());
+        assert!(full_path.join(".freebuff").join("project-id").is_file());
+        assert_eq!(
+            ctl.take_open_folders(),
+            vec![full_path.to_string_lossy().to_string()]
+        );
+
+        // Check-only route: 200 with valid:false for a bad name, nothing created.
+        let (status, check) = project_check_response(&root, ".bad", "idea");
+        assert_eq!(status, 200);
+        assert_eq!(check["ok"], true);
+        assert_eq!(check["valid"], false);
+        assert!(check["error"].as_str().unwrap_or("").contains("dot"));
+        let (status, missing) = project_check_response(&root, "  ", "idea");
+        assert_eq!(status, 400);
+        assert_eq!(missing["ok"], false);
+        let (status, ok_check) = project_check_response(&root, "fresh", "windows powershell tool");
+        assert_eq!(status, 200);
+        assert_eq!(ok_check["valid"], true);
+        assert_eq!(ok_check["machine"]["fit"], "windows");
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn clean_shutdown_settles_pending_messages() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_shutdown_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+
+        let r = ctl.handle_send("a2", "waiting at clean exit", Some(0), false, 0);
+        assert_eq!(r["ok"], true);
+        let inj = wait_injection(&ctl);
+        assert_eq!(inj.slot, 1);
+        let (pending, _) = ctl.message_rows();
+        assert_eq!(pending.len(), 1);
+
+        let reason = "BuffDeck closed before a reply arrived";
+        ctl.settle_on_shutdown(reason);
+        let (pending, dropped) = ctl.message_rows();
+        assert!(pending.is_empty(), "pending rows left: {}", pending.len());
+        let d = dropped
+            .iter()
+            .find(|row| row.preview == "waiting at clean exit")
+            .expect("settled message becomes dropped");
+        assert!(
+            d.note.contains("closed before a reply arrived"),
+            "note is {}",
+            d.note
+        );
+
+        // messages.json has no pending rows and keeps the dropped entry.
+        let saved = fs::read_to_string(messages_path()).expect("messages.json exists");
+        let v: Value = serde_json::from_str(&saved).expect("messages.json parses");
+        assert!(
+            v["pending"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true),
+            "pending saved: {}",
+            saved
+        );
+        assert!(saved.contains(reason), "saved log: {}", saved);
+
+        // The next start loads the dropped entry and adds no new dropped rows.
+        let mut restarted = Inner::default();
+        load_messages(&mut restarted);
+        assert!(restarted.pending.is_empty());
+        let now = now_ms();
+        let rows = restarted.dropped_rows(now);
+        assert!(
+            rows.iter().any(|row| row.preview == "waiting at clean exit"
+                && row.note.contains("closed before a reply arrived")),
+            "dropped rows after reload are {:?}",
+            rows.iter()
+                .map(|r| (&r.preview, &r.note))
+                .collect::<Vec<_>>()
+        );
+        let after = fs::read_to_string(messages_path()).unwrap();
+        assert_eq!(
+            saved.matches("waiting at clean exit").count(),
+            after.matches("waiting at clean exit").count(),
+            "reload must not duplicate the dropped entry"
+        );
+
+        // The dropped message added one line to the log file.
+        let log_text =
+            fs::read_to_string(format!("{}/logs/buffdeck.log", home)).unwrap_or_default();
+        assert!(
+            log_text.contains("dropped message #") && log_text.contains(reason),
+            "drop must be logged, got: {}",
+            log_text
+        );
+
+        // remove_ctl_env removes the helper file written by Control::start.
+        assert!(ctl_env_path().exists());
+        remove_ctl_env();
+        assert!(!ctl_env_path().exists());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn inject_ready_rules() {
+        // A fresh tab must settle, even when the model line is already drawn.
+        assert_eq!(inject_ready(1500, false, true, 100), InjectWait::NotYet);
+        assert_eq!(
+            inject_ready(TAB_SETTLE_MS - 1, false, true, 100),
+            InjectWait::NotYet
+        );
+        // A login screen always stops the prompt.
+        assert_eq!(
+            inject_ready(TAB_SETTLE_MS + 50, true, true, 100),
+            InjectWait::GiveUp
+        );
+        // After settling, real UI means ready; no UI means wait.
+        assert_eq!(
+            inject_ready(TAB_SETTLE_MS, false, true, 100),
+            InjectWait::Ready
+        );
+        assert_eq!(
+            inject_ready(TAB_SETTLE_MS, false, false, 100),
+            InjectWait::NotYet
+        );
+        // Without real UI, a long quiet tab still counts ready.
+        assert_eq!(
+            inject_ready(
+                READY_SILENCE_AFTER_MS + 1,
+                false,
+                false,
+                READY_SILENCE_MS + 1
+            ),
+            InjectWait::Ready
+        );
+        assert_eq!(
+            inject_ready(READY_SILENCE_AFTER_MS + 1, false, false, READY_SILENCE_MS),
+            InjectWait::NotYet
+        );
+        // A tab that never shows a prompt is dropped after the limit.
+        assert_eq!(
+            inject_ready(READY_WAIT_MAX_MS + 1, false, false, 10),
+            InjectWait::GiveUp
+        );
+        assert_eq!(
+            inject_ready(READY_WAIT_MAX_MS + 1, false, true, 10),
+            InjectWait::Ready
+        );
+    }
+
+    #[test]
+    fn delivery_decisions_cover_gap_and_grace() {
+        let ready = |since_last: i64| TabPhase::Live {
+            age_ms: TAB_SETTLE_MS,
+            login_screen: false,
+            has_ui: true,
+            silent_for_ms: 100,
+            since_last_inject_ms: since_last,
+        };
+        // Ready and past the per-tab gap: type now.
+        assert_eq!(delivery_action(ready(INJECT_GAP_MS)), InjectAction::Send);
+        assert_eq!(delivery_action(ready(60_000)), InjectAction::Send);
+        // Ready but inside the 0.5 s gap: wait.
+        assert_eq!(
+            delivery_action(ready(INJECT_GAP_MS - 1)),
+            InjectAction::Wait
+        );
+        // Login screen drops with the not-ready reason.
+        assert_eq!(
+            delivery_action(TabPhase::Live {
+                age_ms: TAB_SETTLE_MS + 10,
+                login_screen: true,
+                has_ui: true,
+                silent_for_ms: 10,
+                since_last_inject_ms: 60_000,
+            }),
+            InjectAction::Drop(DROP_TAB_NOT_READY)
+        );
+        // Not ready yet waits; never ready in time drops.
+        assert_eq!(
+            delivery_action(TabPhase::Live {
+                age_ms: TAB_SETTLE_MS,
+                login_screen: false,
+                has_ui: false,
+                silent_for_ms: 10,
+                since_last_inject_ms: 60_000,
+            }),
+            InjectAction::Wait
+        );
+        assert_eq!(
+            delivery_action(TabPhase::Live {
+                age_ms: READY_WAIT_MAX_MS + 1,
+                login_screen: false,
+                has_ui: false,
+                silent_for_ms: 10,
+                since_last_inject_ms: 60_000,
+            }),
+            InjectAction::Drop(DROP_TAB_NOT_READY)
+        );
+        // Missing tab: wait, then drop "the tab did not start".
+        assert_eq!(
+            delivery_action(TabPhase::Missing {
+                wait_ms: TAB_START_GRACE_MS
+            }),
+            InjectAction::Wait
+        );
+        assert_eq!(
+            delivery_action(TabPhase::Missing {
+                wait_ms: TAB_START_GRACE_MS + 1
+            }),
+            InjectAction::Drop(DROP_NO_TAB_STARTED)
+        );
+        // Dead tab: wait, then drop "the tab is not running".
+        assert_eq!(
+            delivery_action(TabPhase::Dead {
+                age_ms: DEAD_TAB_GRACE_MS
+            }),
+            InjectAction::Wait
+        );
+        assert_eq!(
+            delivery_action(TabPhase::Dead {
+                age_ms: DEAD_TAB_GRACE_MS + 1
+            }),
+            InjectAction::Drop(DROP_TAB_NOT_RUNNING)
+        );
+        // No live state yet: wait without dropping.
+        assert_eq!(delivery_action(TabPhase::Unknown), InjectAction::Wait);
+    }
+
+    #[test]
+    fn old_messages_json_loads_with_typed_log_states() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_legacy_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        fs::create_dir_all(&home).unwrap();
+        // Exact old-format file: string states, one pending row from a crashed run.
+        fs::write(
+            messages_path(),
+            r#"{
+  "log": [
+    {"id":"a1","from":"pc-a/Alpha/a1","target":"a2","preview":"done task","state":"answered","note":"the reply","at":1000,"auto":true,"text":"done task","target_raw":"a2","from_slot":0,"local_origin":true},
+    {"id":"d1","from":"pc-a/Alpha/a1","target":"a2","preview":"lost task","state":"dropped","note":"the tab is not running","at":2000,"auto":false,"text":"lost task","target_raw":"a2","from_slot":0,"local_origin":true},
+    {"id":"r1","from":"pc-a/Alpha/a1","target":"a2","preview":"again","state":"retried","note":"retried as #n1","at":3000,"auto":false,"text":"again","target_raw":"a2","from_slot":0,"local_origin":true},
+    {"id":"u1","from":"pc-a/Alpha/a1","target":"a2","preview":"odd state","state":"weird","note":"","at":3500,"auto":false,"text":"odd state","target_raw":"a2","from_slot":0,"local_origin":true}
+  ],
+  "pending": [
+    {"id":"p1","from":"pc-a/shell","target":"a2","preview":"left pending","delivered_ms":4000,"text":"left pending","target_raw":"a2","from_slot":null,"local_origin":false}
+  ]
+}"#,
+        )
+        .unwrap();
+        let mut g = Inner::default();
+        load_messages(&mut g);
+        let now = now_ms();
+        // Answered and dropped rows load unchanged; the retried row is in neither list.
+        let answered = g.answered_rows(now);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0].id, "a1");
+        assert!(answered[0].auto);
+        let dropped = g.dropped_rows(now);
+        let d = dropped
+            .iter()
+            .find(|r| r.id == "d1")
+            .expect("saved drop row");
+        assert_eq!(d.note, "the tab is not running");
+        assert!(d.retryable);
+        // The pending row of the crashed run became dropped with the restart reason.
+        let p = dropped
+            .iter()
+            .find(|r| r.id == "p1")
+            .expect("pending becomes dropped");
+        assert_eq!(p.note, "BuffDeck restarted before a reply arrived");
+        assert!(
+            !dropped.iter().any(|r| r.id == "r1"),
+            "a retried row is not dropped"
+        );
+        assert!(
+            g.log
+                .iter()
+                .any(|e| e.id == "u1" && e.state == LogState::Unknown),
+            "an unknown state string must not break loading the log"
+        );
+        assert!(
+            !answered.iter().any(|r| r.id == "u1") && !dropped.iter().any(|r| r.id == "u1"),
+            "an unknown state row is shown in no list"
+        );
+        assert!(answered.iter().all(|r| r.id != "r1"));
+        // Typed states are saved back with the same lowercase names.
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(messages_path()).unwrap()).unwrap();
+        let states: Vec<&str> = saved["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["state"].as_str().unwrap_or(""))
+            .collect();
+        assert!(states.contains(&"answered"), "states are {:?}", states);
+        assert!(states.contains(&"dropped"), "states are {:?}", states);
+        assert!(states.contains(&"retried"), "states are {:?}", states);
+        assert_eq!(
+            g.log
+                .iter()
+                .filter(|e| e.state == LogState::Dropped)
+                .count(),
+            2
+        );
+        assert_eq!(
+            g.log
+                .iter()
+                .filter(|e| e.state == LogState::Answered)
+                .count(),
+            1
+        );
+        assert_eq!(
+            g.log
+                .iter()
+                .filter(|e| e.state == LogState::Retried)
+                .count(),
+            1
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    fn queue_routes(port: u16) -> Routes {
+        let mut routes = test_routes();
+        routes.sharing = true;
+        routes.fleet_port = 8791;
+        routes.local_ip = "127.0.0.1".into();
+        routes.peers = vec![RoutePeer {
+            addr: format!("127.0.0.1:{}", port),
+            name: "PC-Q".into(),
+            hostname: "host-q".into(),
+            ok: false,
+            accounts: vec![acc(0, "Q", true, false)],
+        }];
+        routes
+    }
+
+    fn closed_port() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn queued_message_retries_until_peer_starts() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_queue_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-Q", &TEST_PEER_KEY);
+        let port = closed_port();
+        ctl.set_routes(queue_routes(port));
+        // An offline peer with a known account can be targeted: the message queues.
+        let r = ctl.handle_send("PC-Q/a1", "queued task", Some(0), false, 0);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let id = r["id"].as_str().unwrap().to_string();
+        let (pending, _) = ctl.message_rows();
+        let row = pending.iter().find(|row| row.id == id).expect("queued row");
+        assert!(row.queued, "queued flag");
+        assert!(row.note.starts_with("QUEUED"), "note is {}", row.note);
+        assert_eq!(row.state, MsgState::Waiting);
+        assert_eq!(ctl.handle_send_now("nope")["ok"], false);
+
+        // The peer starts; SEND NOW wakes the message without waiting for the backoff.
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let peer = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let req = read_http_request(&mut s, 64 * 1024).unwrap();
+            write_http(&mut s, 200, "application/json", r#"{"ok":true}"#);
+            req
+        });
+        let r = ctl.handle_send_now(&id);
+        assert_eq!(r["ok"], true, "send-now is {}", r);
+        let mut sent = false;
+        for _ in 0..300 {
+            let (pending, _) = ctl.message_rows();
+            if pending
+                .iter()
+                .any(|row| row.id == id && row.note.starts_with("SENT"))
+            {
+                sent = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(sent, "message did not become SENT after the peer started");
+        let req = peer.join().unwrap();
+        assert_eq!(req.path, "/msg");
+        assert!(req.body.contains("queued task"), "body is {}", req.body);
+        // The late answer resolves the queued message.
+        let reply = json!({"id": id, "text": "late answer", "from": "PC-Q/Q/a1"}).to_string();
+        let r = ctl.handle_remote_reply(&reply);
+        assert_eq!(r["ok"], true, "reply is {}", r);
+        let (pending, _) = ctl.message_rows();
+        assert!(pending.is_empty());
+        let answered = ctl.log_rows();
+        assert!(
+            answered
+                .iter()
+                .any(|row| row.id == id && row.note == "late answer"),
+            "answered rows are {:?}",
+            answered
+                .iter()
+                .map(|r| (&r.id, &r.note))
+                .collect::<Vec<_>>()
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ui_remote_send_defers_and_keeps_thread_and_broadcast() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_uiremote_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-Q", &TEST_PEER_KEY);
+        let port = closed_port();
+        ctl.set_routes(queue_routes(port));
+        // A UI send returns at once (queued) and does not run the first HTTP
+        // attempt inline, so the window never waits on a peer.
+        let opts = SendOptions {
+            broadcast_id: "bui-1".into(),
+            ui_origin: true,
+            ..Default::default()
+        };
+        let r = ctl.handle_send_ext(
+            "PC-Q/a1",
+            "ui remote task",
+            None,
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &opts,
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let id = r["id"].as_str().unwrap_or("").to_string();
+        let tid = r["thread_id"].as_str().unwrap_or("").to_string();
+        assert!(!tid.is_empty(), "resp is {}", r);
+        assert_eq!(r["broadcast_id"], "bui-1");
+        let (pending, _) = ctl.message_rows();
+        let row = pending.iter().find(|row| row.id == id).expect("queued row");
+        assert!(row.queued, "queued flag");
+        // The deferred first attempt waits for the retry thread, and the retry
+        // request carries the thread and broadcast ids so the receiving PC groups
+        // the message with the sender's thread.
+        let body: Value = {
+            let g = ctl.inner.lock().unwrap();
+            let p = g.pending.get(&id).expect("pending");
+            assert!(
+                !p.sending,
+                "deferred send must not run the first attempt inline"
+            );
+            let req = retry_request(&g.routes, p).expect("retry request");
+            assert_eq!(req.url, format!("http://127.0.0.1:{}/msg", port));
+            serde_json::from_str(&req.body).unwrap()
+        };
+        assert_eq!(body["id"], id.as_str());
+        assert_eq!(body["text"], "ui remote task");
+        assert_eq!(body["thread_id"], tid.as_str(), "body is {}", body);
+        assert_eq!(body["broadcast_id"], "bui-1", "body is {}", body);
+        // A late reply is saved as answered in the same thread, with no dropped
+        // "no terminal" row (the message came from the UI).
+        let reply = json!({"id": id, "text": "ui remote answer", "from": "PC-Q/Q/a1"}).to_string();
+        let r = ctl.handle_remote_reply(&reply);
+        assert_eq!(r["ok"], true, "reply is {}", r);
+        let (pending, dropped) = ctl.message_rows();
+        assert!(pending.is_empty(), "pending is {:?}", pending.len());
+        assert!(
+            !dropped.iter().any(|d| d.id == id),
+            "a ui remote answer made a dropped row"
+        );
+        let t = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == tid)
+            .expect("ui remote thread");
+        assert_eq!(t.state, threads::ThreadState::Answered);
+        assert_eq!(t.broadcast_id, "bui-1");
+        assert!(
+            t.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Answer && e.text == "ui remote answer")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn queued_message_expires_with_deadline_reason() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_expire_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-Q", &TEST_PEER_KEY);
+        let port = closed_port();
+        ctl.set_routes(queue_routes(port));
+        let r = ctl.handle_send_hold("PC-Q/a1", "will expire", Some(0), false, 0, 30 * 60_000);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let id = r["id"].as_str().unwrap().to_string();
+        // Move the hold deadline into the past; the next pass expires the message.
+        {
+            let mut g = ctl.inner.lock().unwrap();
+            let p = g.pending.get_mut(&id).expect("pending");
+            let d = p.delivery.as_mut().expect("delivery");
+            d.hold_until = now_ms() - 1;
+        }
+        ctl.retry_tick();
+        let (pending, dropped) = ctl.message_rows();
+        assert!(pending.iter().all(|row| row.id != id));
+        let d = dropped
+            .iter()
+            .find(|row| row.id == id)
+            .expect("expired row");
+        assert_eq!(d.note, "no answer within 30 minutes");
+        assert_eq!(d.state, MsgState::Dropped);
+        // The saved log keeps the deadline reason and the expired delivery state.
+        let saved = fs::read_to_string(messages_path()).unwrap();
+        let v: Value = serde_json::from_str(&saved).unwrap();
+        let entry = v["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .expect("log entry");
+        assert_eq!(entry["state"], "dropped");
+        assert_eq!(entry["note"], "no answer within 30 minutes");
+        assert_eq!(entry["delivery"]["state"], "expired");
+        let text = ctl.targets_with_messages();
+        assert!(
+            text.contains("no answer within 30 minutes"),
+            "list is {}",
+            text
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn queued_messages_resume_after_clean_restart() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_resume_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-Q", &TEST_PEER_KEY);
+        let port = closed_port();
+        ctl.set_routes(queue_routes(port));
+        let r = ctl.handle_send_hold("PC-Q/a1", "resume me", Some(0), false, 0, 60 * 60_000);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let keep_id = r["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_send_hold("PC-Q/a1", "expire at exit", Some(0), false, 0, 30 * 60_000);
+        assert_eq!(r["queued"], true, "resp is {}", r);
+        let exp_id = r["id"].as_str().unwrap().to_string();
+        {
+            let mut g = ctl.inner.lock().unwrap();
+            let d = g
+                .pending
+                .get_mut(&exp_id)
+                .unwrap()
+                .delivery
+                .as_mut()
+                .unwrap();
+            d.hold_until = now_ms() - 1;
+            d.next_attempt_at = now_ms() + 60_000;
+        }
+        let r = ctl.settle_on_shutdown("BuffDeck closed before a reply arrived");
+        assert_eq!(r, 0);
+        let (pending, dropped) = ctl.message_rows();
+        assert!(
+            pending.iter().any(|row| row.id == keep_id && row.queued),
+            "queued message with hold time left must stay queued: {:?}",
+            pending.iter().map(|r| (&r.id, &r.note)).collect::<Vec<_>>()
+        );
+        assert!(pending.iter().all(|row| row.id != exp_id));
+        let d = dropped
+            .iter()
+            .find(|row| row.id == exp_id)
+            .expect("expired row");
+        assert_eq!(d.note, "no answer within 30 minutes");
+        // The saved file keeps the queued message in pending for the next start.
+        let saved = fs::read_to_string(messages_path()).unwrap();
+        let v: Value = serde_json::from_str(&saved).unwrap();
+        let saved_pending = v["pending"].as_array().unwrap();
+        assert!(saved_pending.iter().any(|p| p["id"] == keep_id));
+        assert!(saved_pending.iter().all(|p| p["id"] != exp_id));
+        // A restart revives the queued message and retries it.
+        let mut restarted = Inner::default();
+        load_messages(&mut restarted);
+        assert!(
+            restarted.pending.contains_key(&keep_id),
+            "queued message must resume after a clean restart"
+        );
+        let rows = restarted.pending_rows(now_ms());
+        let row = rows.iter().find(|r| r.id == keep_id).expect("resumed row");
+        assert!(row.queued, "resumed row is queued: {}", row.note);
+        assert_eq!(row.target, "PC-Q/a1");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn outbound_reply_retries_until_peer_is_back() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_fwd_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let port = closed_port();
+        ctl.set_routes(test_routes());
+        // A message from another PC whose reply address is closed for now.
+        let body = json!({
+            "id": "fwd1",
+            "slot": 1,
+            "text": "remote task",
+            "from_label": "Beta/a2",
+            "from_pc": "PC-B",
+            "reply_url": format!("http://127.0.0.1:{}", port),
+        })
+        .to_string();
+        let r = ctl.handle_remote_msg(&body);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let _ = wait_injection(&ctl);
+        let r = ctl.handle_local_reply("fwd1", "remote answer", Some(1));
+        assert_eq!(r["result"], "forwarded");
+        // First delivery fails: the job waits in the retry queue and is not dropped yet.
+        let mut queued = false;
+        for _ in 0..200 {
+            if !ctl.outbound_retry.lock().unwrap().is_empty() {
+                queued = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(queued, "failed forward must wait for a retry");
+        let (_, dropped) = ctl.message_rows();
+        assert!(
+            dropped.iter().all(|row| row.id != "fwd1"),
+            "a forward waiting for a retry must not be dropped yet: {:?}",
+            dropped.iter().map(|r| (&r.id, &r.note)).collect::<Vec<_>>()
+        );
+        // The other PC is back: wake the job and see the reply arrive.
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let peer = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let req = read_http_request(&mut s, 64 * 1024).unwrap();
+            write_http(&mut s, 200, "application/json", r#"{"ok":true}"#);
+            req
+        });
+        for j in ctl.outbound_retry.lock().unwrap().iter_mut() {
+            j.delivery.next_attempt_at = now_ms();
+        }
+        let req = peer.join().unwrap();
+        assert_eq!(req.path, "/msg-reply");
+        assert!(req.body.contains("remote answer"), "body is {}", req.body);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn signed_requests_are_verified() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_sign_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        ctl.set_routes(test_routes());
+        let body = json!({
+            "id": "sig1",
+            "slot": 1,
+            "text": "signed task",
+            "from_label": "Beta/a1",
+            "from_pc": "PC-B",
+            "reply_url": "http://127.0.0.1:1",
+        })
+        .to_string();
+        let now = now_ms();
+        let path = "/msg";
+        // Valid signature passes.
+        let h = signed_headers("PC-B", &TEST_PEER_KEY, "POST", path, now, "nonce-ok", &body);
+        let (st, r) = ctl.handle_fleet_post(path, &h, &body);
+        assert_eq!(st, 200, "valid signature must pass: {}", r);
+        assert_eq!(r["ok"], true);
+        let _ = wait_injection(&ctl);
+        // Reused nonce: the same valid request again.
+        let (st, r) = ctl.handle_fleet_post(path, &h, &body);
+        assert_eq!(st, 403);
+        assert_eq!(r["error"], "reused nonce");
+        // Changed body with the old signature.
+        let other_body = body
+            .replace("signed task", "changed task")
+            .replace("sig1", "sig2");
+        let h2 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            path,
+            now,
+            "nonce-body",
+            &body,
+        );
+        let (st, r) = ctl.handle_fleet_post(path, &h2, &other_body);
+        assert_eq!(st, 403);
+        assert_eq!(r["error"], "bad signature");
+        // Wrong key.
+        let wrong_key = [4u8; 32];
+        let h3 = signed_headers("PC-B", &wrong_key, "POST", path, now, "nonce-key", &body);
+        let (st, r) = ctl.handle_fleet_post(path, &h3, &body);
+        assert_eq!(st, 403);
+        assert_eq!(r["error"], "bad signature");
+        // Stale timestamp (more than 60 s off).
+        let old_ts = now - 120_000;
+        let h4 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            path,
+            old_ts,
+            "nonce-old",
+            &body,
+        );
+        let (st, r) = ctl.handle_fleet_post(path, &h4, &body);
+        assert_eq!(st, 403);
+        assert_eq!(r["error"], "stale timestamp");
+        // Missing signature headers.
+        let (st, r) = ctl.handle_fleet_post(path, &HashMap::new(), &body);
+        assert_eq!(st, 403);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("missing signature")
+        );
+        // An unpaired host cannot post, even with well-formed headers.
+        let h5 = signed_headers("PC-X", &TEST_PEER_KEY, "POST", path, now, "nonce-x", &body);
+        let (st, r) = ctl.handle_fleet_post(path, &h5, &body);
+        assert_eq!(st, 403);
+        assert!(r["error"].as_str().unwrap_or("").contains("unpaired peer"));
+        // /msg-reply is signed with the same rules.
+        let reply = json!({"id": "sig1", "text": "answer", "from": "PC-B/Beta/a1"}).to_string();
+        let h6 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg-reply",
+            now,
+            "nonce-reply",
+            &reply,
+        );
+        let (st, r) = ctl.handle_fleet_post("/msg-reply", &h6, &reply);
+        assert_eq!(st, 200, "signed reply must pass: {}", r);
+        // A signature made for /msg cannot be replayed on /msg-reply.
+        let h7 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg",
+            now,
+            "nonce-path",
+            &reply,
+        );
+        let (st, r) = ctl.handle_fleet_post("/msg-reply", &h7, &reply);
+        assert_eq!(st, 403);
+        assert_eq!(r["error"], "bad signature");
+        // Status-only peers may not send messages.
+        let mut list = peers::load_peers();
+        list[0].trust = peers::TrustLevel::StatusOnly;
+        peers::save_peers(&list).unwrap();
+        let h8 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            path,
+            now,
+            "nonce-trust",
+            &body,
+        );
+        let (st, r) = ctl.handle_fleet_post(path, &h8, &body);
+        assert_eq!(st, 403);
+        assert!(r["error"].as_str().unwrap_or("").contains("status only"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pairing_flow_and_wrong_code() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_pair_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        // Start an offer on this PC (pc-a).
+        let offer = ctl.handle_pair_show();
+        assert_eq!(offer["ok"], true);
+        let code = offer["code"].as_str().unwrap().to_string();
+        assert_eq!(code.len(), 6);
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        // A wrong code gets 403 and does not consume the offer.
+        let bad = json!({"code": wrong, "name": "PC-B"}).to_string();
+        let (st, r) = ctl.handle_pair_complete(&bad);
+        assert_eq!(st, 403);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("wrong pairing code")
+        );
+        assert!(
+            ctl.current_pairing().is_some(),
+            "wrong code must keep the offer"
+        );
+        assert!(peers::load_peers().is_empty());
+        // The right code pairs once and stores PC-B with the derived key.
+        let good = json!({"code": code, "name": "PC-B"}).to_string();
+        let (st, r) = ctl.handle_pair_complete(&good);
+        assert_eq!(st, 200, "resp is {}", r);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["name"], "pc-a");
+        let secret = peers::key_from_hex(r["secret"].as_str().unwrap()).unwrap();
+        let expected = peers::derive_key(&secret, &code);
+        let list = peers::load_peers();
+        let pb = peers::find_peer(&list, "PC-B").expect("PC-B stored");
+        assert_eq!(pb.key_hex, peers::key_to_hex(&expected));
+        // The code is one-time: the offer is consumed.
+        assert!(ctl.current_pairing().is_none());
+        let (st, r) = ctl.handle_pair_complete(&good);
+        assert_eq!(st, 403);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("no active pairing offer")
+        );
+
+        // Joining another PC over HTTP: fake PC-B's fleet server on loopback.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let offer_b = peers::new_pairing(now_ms());
+        let code_b = offer_b.code.clone();
+        let secret_b = offer_b.secret;
+        let code_b2 = code_b.clone();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let req = read_http_request(&mut s, 64 * 1024).unwrap();
+            let sent: Value = serde_json::from_str(&req.body).unwrap();
+            let ok = sent["code"] == code_b2 && sent["name"] == "pc-a";
+            let resp = if ok {
+                json!({"ok": true, "name": "PC-B", "secret": peers::key_to_hex(&secret_b)})
+                    .to_string()
+            } else {
+                json!({"ok": false, "error": "wrong pairing code"}).to_string()
+            };
+            write_http(
+                &mut s,
+                if ok { 200 } else { 403 },
+                "application/json",
+                &resp,
+            );
+            req.path
+        });
+        let mut routes = test_routes();
+        routes.peers = vec![RoutePeer {
+            addr: format!("127.0.0.1:{}", port),
+            name: "PC-B".into(),
+            hostname: "host-b".into(),
+            ok: true,
+            accounts: vec![],
+        }];
+        ctl.set_routes(routes);
+        let r = ctl.pair_with("PC-B", &code_b);
+        assert_eq!(r["ok"], true, "pair_with failed: {}", r);
+        assert_eq!(r["message"], "paired with PC-B");
+        let path = server.join().unwrap();
+        assert_eq!(path, "/pair/complete");
+        let k2 = peers::derive_key(&secret_b, &code_b);
+        let list = peers::load_peers();
+        let pb = peers::find_peer(&list, "PC-B").expect("PC-B stored after join");
+        assert_eq!(pb.key_hex, peers::key_to_hex(&k2));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn legacy_msg_key_migrates_once_without_key_in_settings() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_migrate_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let mut settings = config::Settings {
+            msg_key: "old-shared-secret".into(),
+            ..Default::default()
+        };
+        assert!(migrate_legacy_msg_key(&mut settings));
+        assert!(settings.msg_key.is_empty());
+        // Saved settings.json has no msg_key key at all.
+        let json_text = serde_json::to_string(&settings).unwrap();
+        assert!(
+            !json_text.contains("msg_key"),
+            "settings must omit msg_key: {}",
+            json_text
+        );
+        let list = peers::load_peers();
+        let legacy = peers::find_peer(&list, "legacy").expect("legacy peer");
+        let expected = peers::legacy_key("old-shared-secret");
+        assert_eq!(legacy.key_hex, peers::key_to_hex(&expected));
+        assert_eq!(legacy.trust, peers::TrustLevel::Messages);
+        // peers.json is private.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(peers::peers_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        // A second run keeps one legacy peer.
+        settings.msg_key = "old-shared-secret".into();
+        assert!(migrate_legacy_msg_key(&mut settings));
+        let list = peers::load_peers();
+        assert_eq!(
+            list.iter()
+                .filter(|p| p.name.eq_ignore_ascii_case("legacy"))
+                .count(),
+            1
+        );
+        // Empty key: no migration.
+        let mut empty = config::Settings::default();
+        assert!(!migrate_legacy_msg_key(&mut empty));
+        // The log never contains the old key or the derived key.
+        if let Ok(text) = fs::read_to_string(crate::log::log_path()) {
+            assert!(
+                !text.contains("old-shared-secret"),
+                "old msg_key leaked to the log"
+            );
+            assert!(
+                !text.contains(&legacy.key_hex),
+                "peer key leaked to the log"
+            );
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn threads_followups_broadcasts_and_handoff_context() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_threads_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+
+        // 1) A new message starts a thread; a follow-up stays in that thread.
+        let r = ctl.handle_send_ext(
+            "a2",
+            "first prompt",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions::default(),
+        );
+        assert_eq!(r["ok"], true);
+        let tid = r["thread_id"].as_str().unwrap_or("").to_string();
+        assert!(!tid.is_empty());
+        let first_id = r["id"].as_str().unwrap_or("").to_string();
+        let batch = drain_injections(&ctl, 1);
+        let inj = batch.first().expect("first prompt injection");
+        assert!(inj.text.contains("first prompt"), "text is {}", inj.text);
+        assert!(ctl.finish_turn(1, "first answer", &inj.text));
+        // The reply has no waiting caller, so it is typed into the sender tab.
+        let batch = drain_injections(&ctl, 1);
+        let reply_prompt = batch.first().expect("reply prompt injection");
+        assert_eq!(reply_prompt.slot, 0);
+        assert!(reply_prompt.text.contains("BuffDeck reply #"));
+        assert!(reply_prompt.text.contains("first answer"));
+        let t = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == tid)
+            .expect("thread after first answer");
+        assert_eq!(t.state, threads::ThreadState::Answered);
+        assert_eq!(t.message_count, 1);
+        assert_eq!(
+            t.participants,
+            vec!["pc-a/Alpha/a1".to_string(), "a2".to_string()]
+        );
+        assert!(
+            t.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Answer && e.text == "first answer")
+        );
+
+        let c = ctl.clone();
+        let tid_f = tid.clone();
+        let h = thread::spawn(move || {
+            c.handle_followup(
+                &tid_f,
+                "second prompt",
+                Some(0),
+                true,
+                4000,
+                mailbox::DEFAULT_HOLD_MS,
+                false,
+                false,
+            )
+        });
+        let batch = drain_injections(&ctl, 1);
+        let inj2 = batch.first().expect("follow-up injection");
+        assert!(inj2.text.contains("second prompt"), "text is {}", inj2.text);
+        assert!(ctl.finish_turn(1, "second answer", &inj2.text));
+        let resp = h.join().unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["reply"], "second answer");
+        assert_eq!(resp["thread_id"], tid.as_str());
+
+        let t = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == tid)
+            .expect("thread after follow-up");
+        assert_eq!(t.message_count, 2);
+        assert_eq!(t.state, threads::ThreadState::Answered);
+        assert_eq!(
+            t.entries
+                .iter()
+                .filter(|e| matches!(
+                    e.kind,
+                    threads::EntryKind::Prompt | threads::EntryKind::FollowUp
+                ))
+                .count(),
+            2
+        );
+        assert!(
+            t.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::FollowUp
+                    && e.text.contains("second prompt")),
+            "second prompt is not marked as a follow-up"
+        );
+        let text = ctl.thread_text(&tid).expect("thread text");
+        assert!(text.contains(&format!("#{}", tid)));
+        assert!(text.contains("first prompt"));
+        assert!(text.contains("second prompt"));
+        assert!(text.contains("second answer"));
+        assert!(ctl.thread_text("no-such-thread").is_none());
+        let md = ctl.thread_markdown(&tid).expect("thread markdown");
+        assert!(md.starts_with(&format!("# Thread {}\n", tid)));
+        assert!(md.contains("first answer"));
+        assert!(md.contains("second answer"));
+
+        // 2) A follow-up by message id lands in the same thread too.
+        let c = ctl.clone();
+        let h = thread::spawn(move || {
+            c.handle_followup(
+                &first_id,
+                "third prompt",
+                Some(0),
+                true,
+                4000,
+                mailbox::DEFAULT_HOLD_MS,
+                false,
+                false,
+            )
+        });
+        let batch = drain_injections(&ctl, 1);
+        let inj3 = batch.first().expect("follow-up by id injection");
+        assert!(inj3.text.contains("third prompt"), "text is {}", inj3.text);
+        assert!(ctl.finish_turn(1, "third answer", &inj3.text));
+        let resp = h.join().unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["thread_id"], tid.as_str());
+        assert_eq!(
+            ctl.threads()
+                .into_iter()
+                .find(|t| t.id == tid)
+                .unwrap()
+                .message_count,
+            3
+        );
+
+        // 3) Broadcast legs share one broadcast id and keep one thread per target.
+        let opts = SendOptions {
+            broadcast_id: "btest-1".into(),
+            ..Default::default()
+        };
+        // a2 sends to a1 and a1 sends to a2, like two targets of one team.
+        let r1 = ctl.handle_send_ext(
+            "a1",
+            "broadcast ping",
+            Some(1),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &opts,
+        );
+        let r2 = ctl.handle_send_ext(
+            "a2",
+            "broadcast ping",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &opts,
+        );
+        assert_eq!(r1["ok"], true);
+        assert_eq!(r2["ok"], true);
+        assert_eq!(r1["broadcast_id"], "btest-1");
+        assert_eq!(r2["broadcast_id"], "btest-1");
+        let btid1 = r1["thread_id"].as_str().unwrap_or("").to_string();
+        let btid2 = r2["thread_id"].as_str().unwrap_or("").to_string();
+        assert!(!btid1.is_empty() && !btid2.is_empty());
+        assert_ne!(btid1, btid2);
+        let batch = drain_injections(&ctl, 2);
+        assert_eq!(batch.len(), 2, "want two broadcast prompts");
+        let i1 = &batch[0];
+        let i2 = &batch[1];
+        assert!(i1.text.contains("broadcast ping"));
+        assert!(i2.text.contains("broadcast ping"));
+        assert!(ctl.finish_turn(i1.slot, "target one answered", &i1.text));
+        assert!(ctl.finish_turn(i2.slot, "target two answered", &i2.text));
+        // Both replies are typed into their sender tabs (no caller waited).
+        let batch = drain_injections(&ctl, 2);
+        assert_eq!(batch.len(), 2, "want two reply prompts");
+        let threads_now = ctl.threads();
+        let b1 = threads_now
+            .iter()
+            .find(|t| t.id == btid1)
+            .expect("broadcast thread 1");
+        let b2 = threads_now
+            .iter()
+            .find(|t| t.id == btid2)
+            .expect("broadcast thread 2");
+        assert_eq!(b1.broadcast_id, "btest-1");
+        assert_eq!(b2.broadcast_id, "btest-1");
+        assert_eq!(b1.state, threads::ThreadState::Answered);
+        assert_eq!(b2.state, threads::ThreadState::Answered);
+        let btext = ctl.thread_text(&btid1).unwrap();
+        assert!(btext.contains("broadcast: btest-1"), "text is {}", btext);
+
+        // 4) --with-context adds a short handoff block from the sending tab.
+        ctl.set_sender_context(
+            0,
+            "Fix the build",
+            "run cargo test",
+            "All tests pass",
+            "/work/app",
+        );
+        let ctx_opts = SendOptions {
+            with_context: true,
+            ..Default::default()
+        };
+        let rc = ctl.handle_send_ext(
+            "a2",
+            "check this",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &ctx_opts,
+        );
+        assert_eq!(rc["ok"], true);
+        let batch = drain_injections(&ctl, 1);
+        let ic = batch.first().expect("context injection");
+        assert!(ic.text.contains("check this"), "text is {}", ic.text);
+        assert!(
+            ic.text.contains("[BuffDeck context] sender: pc-a/Alpha/a1"),
+            "text is {}",
+            ic.text
+        );
+        assert!(ic.text.contains("folder: /work/app"), "text is {}", ic.text);
+        assert!(
+            ic.text.contains("title: Fix the build"),
+            "text is {}",
+            ic.text
+        );
+        assert!(
+            ic.text.contains("last prompt: run cargo test"),
+            "text is {}",
+            ic.text
+        );
+        assert!(
+            ic.text.contains("last reply: All tests pass"),
+            "text is {}",
+            ic.text
+        );
+        assert!(ctl.finish_turn(1, "context answer", &ic.text));
+        let batch = drain_injections(&ctl, 1);
+        assert!(
+            batch.first().map(|i| i.text.contains("context answer")) == Some(true),
+            "want the reply prompt for the context answer"
+        );
+
+        // 5) A cancelled message shows as dropped in its thread; CLEAR OLD
+        //    removes resolved rows and keeps pending ones.
+        let rp = ctl.handle_send_ext(
+            "a2",
+            "still waiting",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions::default(),
+        );
+        assert_eq!(rp["ok"], true);
+        let _ = drain_injections(&ctl, 1);
+        let p_tid = rp["thread_id"].as_str().unwrap_or("").to_string();
+        let p_id = rp["id"].as_str().unwrap_or("").to_string();
+        assert_eq!(ctl.handle_cancel(&p_id)["ok"], true);
+        let p_thread = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == p_tid)
+            .expect("cancelled thread");
+        assert_eq!(p_thread.state, threads::ThreadState::Dropped);
+        assert!(
+            p_thread
+                .entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Cancelled)
+        );
+        let rw = ctl.handle_send_ext(
+            "a2",
+            "keep me pending",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions::default(),
+        );
+        assert_eq!(rw["ok"], true);
+        let _ = drain_injections(&ctl, 1);
+        let keep_tid = rw["thread_id"].as_str().unwrap_or("").to_string();
+        let cleared = ctl.clear_resolved_log();
+        assert!(cleared >= 1, "cleared {} rows", cleared);
+        let left = ctl.threads();
+        assert!(
+            left.iter().any(|t| t.id == keep_tid),
+            "pending thread was cleared"
+        );
+        assert!(
+            !left.iter().any(|t| t.id == tid),
+            "answered thread stayed after CLEAR OLD"
+        );
+        assert!(
+            !left.iter().any(|t| t.id == p_tid),
+            "dropped thread stayed after CLEAR OLD"
+        );
+        let (pending, _) = ctl.message_rows();
+        assert!(
+            pending
+                .iter()
+                .any(|row| row.id == rw["id"].as_str().unwrap_or("")),
+            "pending row was cleared"
+        );
+
+        // 6) A UI-origin send (no waiter, no agent tab) keeps its answer in the
+        //    log and thread with no bogus dropped row.
+        let ui_opts = SendOptions {
+            ui_origin: true,
+            ..Default::default()
+        };
+        let ru = ctl.handle_send_ext(
+            "a2",
+            "from the messages screen",
+            None,
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &ui_opts,
+        );
+        assert_eq!(ru["ok"], true);
+        let ui_tid = ru["thread_id"].as_str().unwrap_or("").to_string();
+        let ui_id = ru["id"].as_str().unwrap_or("").to_string();
+        let batch = drain_injections(&ctl, 1);
+        let iu = batch.first().expect("ui prompt injection");
+        assert!(ctl.finish_turn(1, "ui answer", &iu.text));
+        assert!(
+            ctl.take_injections().is_empty(),
+            "a ui reply must not be typed into a tab"
+        );
+        let (_, dropped_rows) = ctl.message_rows();
+        assert!(
+            !dropped_rows.iter().any(|d| d.id == ui_id),
+            "a ui answer made a dropped row: {:?}",
+            dropped_rows
+                .iter()
+                .map(|d| (d.id.clone(), d.target.clone(), d.note.clone()))
+                .collect::<Vec<_>>()
+        );
+        let ut = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == ui_tid)
+            .expect("ui thread");
+        assert_eq!(ut.state, threads::ThreadState::Answered);
+        assert!(
+            ut.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Answer && e.text == "ui answer")
+        );
+
+        // 7) Retry keeps the drop reason and stays in the same thread.
+        let rr = ctl.handle_send_ext(
+            "a2",
+            "retry me",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions::default(),
+        );
+        assert_eq!(rr["ok"], true);
+        let _ = drain_injections(&ctl, 1);
+        let r_tid = rr["thread_id"].as_str().unwrap_or("").to_string();
+        let r_id = rr["id"].as_str().unwrap_or("").to_string();
+        assert_eq!(ctl.handle_cancel(&r_id)["ok"], true);
+        let retried = ctl.handle_retry(&r_id);
+        assert_eq!(retried["ok"], true);
+        let r_new = retried["id"].as_str().unwrap_or("").to_string();
+        assert_ne!(r_new, r_id);
+        assert_eq!(retried["thread_id"], r_tid.as_str());
+        let batch = drain_injections(&ctl, 1);
+        let ir = batch.first().expect("retry injection");
+        assert!(ctl.finish_turn(1, "retry answer", &ir.text));
+        let _ = drain_injections(&ctl, 1);
+        let rt = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == r_tid)
+            .expect("retried thread");
+        assert_eq!(rt.state, threads::ThreadState::Answered);
+        assert!(
+            rt.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Dropped && e.text == "cancelled by sender"),
+            "drop reason lost: {:?}",
+            rt.entries
+        );
+        assert!(
+            rt.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Retried
+                    && e.text == format!("retried as #{}", r_new)),
+            "retry note missing: {:?}",
+            rt.entries
+        );
+        assert!(
+            rt.entries
+                .iter()
+                .any(|e| e.kind == threads::EntryKind::Answer && e.text == "retry answer")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn attachments_roundtrip_local_and_remote() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_files_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let home_dir = std::path::PathBuf::from(&home);
+        let _ = fs::create_dir_all(home_dir.join("sub"));
+        fs::write(home_dir.join("sub").join("note.txt"), b"hello file").unwrap();
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        // Local send with one file: copied to the inbox, named in the prompt.
+        let opts = SendOptions {
+            files: vec![home_dir.join("sub").join("note.txt")],
+            ..Default::default()
+        };
+        let r = ctl.handle_send_ext(
+            "a2",
+            "read this",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &opts,
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let id = r["id"].as_str().unwrap_or("").to_string();
+        let tid = r["thread_id"].as_str().unwrap_or("").to_string();
+        let (pending, _) = ctl.message_rows();
+        let row = pending.iter().find(|x| x.id == id).expect("pending row");
+        assert_eq!(row.files, 1);
+        let inj = wait_injection(&ctl);
+        assert!(inj.text.contains("Attached files:"), "text is {}", inj.text);
+        let dest = home_dir.join("inbox").join(&id).join("note.txt");
+        assert!(
+            inj.text.contains(&dest.display().to_string()),
+            "text is {}",
+            inj.text
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"hello file");
+        let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(ctl.finish_turn(1, "answer with file", &inj.text));
+        let _ = ctl.take_injections();
+        let t = ctl
+            .threads()
+            .into_iter()
+            .find(|t| t.id == tid)
+            .expect("thread");
+        assert_eq!(t.files.len(), 1);
+        assert_eq!(t.files[0].name, "note.txt");
+        assert_eq!(t.files[0].size, 10);
+        let text = ctl.thread_text(&tid).unwrap();
+        assert!(text.contains("file      note.txt"), "text is {}", text);
+        let answered = ctl.log_rows();
+        assert_eq!(
+            answered.iter().find(|x| x.id == id).map(|x| x.files),
+            Some(1)
+        );
+        // CLEAR OLD removes the inbox files of cleared messages.
+        ctl.clear_resolved_log();
+        assert!(!dest.exists(), "inbox file stayed after CLEAR OLD");
+
+        // Remote: /msg declares one file, /msg-file stores it here (mode 0600).
+        let now = now_ms();
+        let msg_body = json!({
+            "id": "mfile-1",
+            "slot": 1,
+            "text": "remote file task",
+            "from_label": "Beta/a1",
+            "from_pc": "PC-B",
+            "reply_url": "http://127.0.0.1:1",
+            "thread_id": "tfile-1",
+            "files": [{"name": "reported.log", "size": 5}],
+        })
+        .to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg",
+            now,
+            "nf-1",
+            &msg_body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/msg", &h, &msg_body);
+        assert_eq!(st, 200, "out is {}", out);
+        let real = home_dir.join("inbox").join("mfile-1").join("reported.log");
+        assert!(!real.exists());
+        // Wrong signature: 403 and no file written.
+        let mut wrong = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg-file",
+            now,
+            "nf-2",
+            "12345",
+        );
+        wrong.insert("x-buffdeck-sig".into(), "00".into());
+        let (st, _) = ctl.handle_fleet_file("message=mfile-1&name=reported.log", &wrong, b"12345");
+        assert_eq!(st, 403);
+        assert!(!real.exists());
+        // Right signature: written with mode 0600.
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg-file",
+            now,
+            "nf-3",
+            "12345",
+        );
+        let (st, out) = ctl.handle_fleet_file("message=mfile-1&name=reported.log", &h, b"12345");
+        assert_eq!(st, 200, "out is {}", out);
+        assert_eq!(fs::read(&real).unwrap(), b"12345");
+        let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // An undeclared file and a wrong size are refused.
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg-file",
+            now,
+            "nf-4",
+            "12345",
+        );
+        let (st, out) = ctl.handle_fleet_file("message=mfile-1&name=other.log", &h, b"12345");
+        assert_eq!(st, 400, "out is {}", out);
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg-file",
+            now,
+            "nf-5",
+            "123",
+        );
+        let (st, out) = ctl.handle_fleet_file("message=mfile-1&name=reported.log", &h, b"123");
+        assert_eq!(st, 400, "out is {}", out);
+        // A 6th declared file is refused before the message is accepted.
+        let many: Vec<Value> = (0..6)
+            .map(|i| json!({"name": format!("f{}.txt", i), "size": 1}))
+            .collect();
+        let bad_body = json!({
+            "id": "mfile-6", "slot": 1, "text": "too many",
+            "from_label": "Beta/a1", "from_pc": "PC-B",
+            "reply_url": "http://127.0.0.1:1", "files": many,
+        })
+        .to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/msg",
+            now,
+            "nf-6",
+            &bad_body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/msg", &h, &bad_body);
+        assert_eq!(st, 400, "out is {}", out);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("at most 5 files")
+        );
+        // The injected prompt names the inbox copy.
+        let inj = drain_injections(&ctl, 1);
+        let text = &inj[0].text;
+        assert!(text.contains("Attached files:"), "text is {}", text);
+        assert!(
+            text.contains(&real.display().to_string()),
+            "text is {}",
+            text
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn remote_actions_need_control_trust_approval_and_rate_limit() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_remote_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let now = now_ms();
+        let body = json!({"id": "ra-1", "slot": 0, "action": "start"}).to_string();
+
+        // 1) Trust "messages": 403 and nothing starts.
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-1",
+            &body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body);
+        assert_eq!(st, 403, "out is {}", out);
+        assert_eq!(out["forbidden"], true);
+        assert!(ctl.take_starts().is_empty());
+
+        // 2) Trust "control" + approval on: the action waits for APPROVE.
+        peers::set_trust("PC-B", peers::TrustLevel::Control).unwrap();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-2",
+            &body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body);
+        assert_eq!(st, 200, "out is {}", out);
+        assert_eq!(out["pending"], true, "out is {}", out);
+        let reqs = ctl.pending_remote_requests();
+        assert_eq!(reqs.len(), 1, "reqs {:?}", reqs);
+        assert_eq!(reqs[0].peer, "PC-B");
+        assert_eq!(reqs[0].action, "start");
+        assert!(ctl.take_starts().is_empty(), "start ran before APPROVE");
+
+        // Rate limit: a second action within 5 s gets 429.
+        let body2 = json!({"id": "ra-2", "slot": 1, "action": "stop"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-3",
+            &body2,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body2);
+        assert_eq!(st, 429, "out is {}", out);
+        assert_eq!(out["rate_limited"], true, "out is {}", out);
+
+        // DENY removes the request and logs a denied action entry.
+        let r = ctl.resolve_remote_request("ra-1", false);
+        assert_eq!(r["ok"], true, "r is {}", r);
+        assert!(ctl.pending_remote_requests().is_empty());
+        assert!(ctl.take_starts().is_empty(), "denied start ran");
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(messages_path()).unwrap()).unwrap();
+        let entry = saved["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["state"] == "action")
+            .expect("action log entry");
+        assert_eq!(entry["from"], "PC-B");
+        assert_eq!(entry["target"], "a1");
+        assert_eq!(entry["note"], "denied");
+        assert_eq!(entry["text"], "start");
+        let list_text = ctl.targets_with_messages();
+        assert!(
+            list_text.contains("Remote actions ("),
+            "text is {}",
+            list_text
+        );
+        assert!(ctl.threads().is_empty(), "actions became threads");
+
+        // 3) Approval on + APPROVE queues the start once.
+        {
+            ctl.inner.lock().unwrap().remote_rate.clear();
+        }
+        let body3 = json!({"id": "ra-3", "slot": 0, "action": "start"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-4",
+            &body3,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body3);
+        assert_eq!(st, 200, "out is {}", out);
+        let r = ctl.resolve_remote_request("ra-3", true);
+        assert_eq!(r["ok"], true, "r is {}", r);
+        assert_eq!(ctl.take_starts(), vec![0]);
+
+        // 3b) Trust dropped while waiting: APPROVE denies the request.
+        {
+            ctl.inner.lock().unwrap().remote_rate.clear();
+        }
+        let body_trust = json!({"id": "ra-3b", "slot": 0, "action": "start"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-7",
+            &body_trust,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body_trust);
+        assert_eq!(st, 200, "out is {}", out);
+        assert_eq!(out["pending"], true, "out is {}", out);
+        peers::set_trust("PC-B", peers::TrustLevel::Messages).unwrap();
+        let r = ctl.resolve_remote_request("ra-3b", true);
+        assert_eq!(r["ok"], false, "r is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("no longer has trust control"),
+            "r is {}",
+            r
+        );
+        assert!(
+            ctl.take_starts().is_empty(),
+            "start ran after trust dropped"
+        );
+        peers::set_trust("PC-B", peers::TrustLevel::Control).unwrap();
+
+        // 3c) Logged out while waiting: APPROVE denies the request.
+        {
+            ctl.inner.lock().unwrap().remote_rate.clear();
+        }
+        let body_login = json!({"id": "ra-3c", "slot": 1, "action": "stop"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-8",
+            &body_login,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body_login);
+        assert_eq!(st, 200, "out is {}", out);
+        assert_eq!(out["pending"], true, "out is {}", out);
+        let mut routes = test_routes();
+        routes.accounts[1].logged_in = false;
+        ctl.set_routes(routes);
+        let r = ctl.resolve_remote_request("ra-3c", true);
+        assert_eq!(r["ok"], false, "r is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("no longer logged in"),
+            "r is {}",
+            r
+        );
+        assert!(ctl.take_app_commands().is_empty(), "stop ran after logout");
+        ctl.set_routes(test_routes());
+
+        // 4) Not logged in: refused before any approval.
+        let mut routes = test_routes();
+        routes.accounts[0].logged_in = false;
+        ctl.set_routes(routes);
+        {
+            ctl.inner.lock().unwrap().remote_rate.clear();
+        }
+        let body4 = json!({"id": "ra-4", "slot": 0, "action": "start"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-5",
+            &body4,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body4);
+        assert_eq!(st, 400, "out is {}", out);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not logged in"),
+            "out is {}",
+            out
+        );
+
+        // 5) Approval off: stop runs at once and reaches the app queue.
+        ctl.set_remote_approval(false);
+        {
+            ctl.inner.lock().unwrap().remote_rate.clear();
+        }
+        let body5 = json!({"id": "ra-5", "slot": 1, "action": "stop"}).to_string();
+        let h = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/ctl-action",
+            now,
+            "na-6",
+            &body5,
+        );
+        let (st, out) = ctl.handle_fleet_post("/ctl-action", &h, &body5);
+        assert_eq!(st, 200, "out is {}", out);
+        assert_eq!(out["approved"], true, "out is {}", out);
+        let cmds = ctl.take_app_commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].action, "stop");
+        assert_eq!(cmds[0].slot, 1);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn queue_commands_validate_and_normalize() {
+        assert!(queue_command_from_json("{bad").is_err());
+        assert!(
+            queue_command_from_json(r#"{"action":"list"}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            queue_command_from_json(r#"{"action":"status"}"#).unwrap(),
+            None
+        );
+        let on = queue_command_from_json(r#"{"action":"on"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(on, json!({"action": "enable", "on": true}));
+        let off = queue_command_from_json(r#"{"action":"off"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(off, json!({"action": "enable", "on": false}));
+        let off2 = queue_command_from_json(r#"{"action":"enable","on":false}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(off2, json!({"action": "enable", "on": false}));
+        let add = queue_command_from_json(r#"{"action":"add","tab":3,"text":"  fix teh queue  "}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(add["action"], "add");
+        assert_eq!(add["tab"], 3);
+        assert_eq!(add["text"], "fix teh queue");
+        assert!(queue_command_from_json(r#"{"action":"add","text":"   "}"#).is_err());
+        assert!(queue_command_from_json(r#"{"action":"add","tab":12,"text":"x"}"#).is_err());
+        assert!(queue_command_from_json(r#"{"action":"add","text":"x","tab":"1"}"#).is_err());
+        let edit = queue_command_from_json(r#"{"action":"edit","id":2,"text":"new"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(edit, json!({"action": "edit", "id": 2, "text": "new"}));
+        assert!(queue_command_from_json(r#"{"action":"edit","id":0,"text":"new"}"#).is_err());
+        assert!(queue_command_from_json(r#"{"action":"edit","id":1,"text":" "}"#).is_err());
+        let fix = queue_command_from_json(r#"{"action":"fix","tab":1,"id":4}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fix, json!({"action": "fix", "id": 4, "tab": 1}));
+        let undo = queue_command_from_json(r#"{"action":"undo"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(undo, json!({"action": "undo", "id": null}));
+        let up = queue_command_from_json(r#"{"action":"move","id":1,"by":-1}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(up, json!({"action": "move", "id": 1, "by": -1}));
+        let to = queue_command_from_json(r#"{"action":"move","id":1,"to":2}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(to, json!({"action": "move", "id": 1, "to": 2}));
+        assert!(queue_command_from_json(r#"{"action":"move","id":1}"#).is_err());
+        assert!(queue_command_from_json(r#"{"action":"move","id":1,"to":99}"#).is_err());
+        assert!(queue_command_from_json(r#"{"action":"delete","id":5}"#).is_ok());
+        assert!(queue_command_from_json(r#"{"action":"delete"}"#).is_err());
+        let pause = queue_command_from_json(r#"{"action":"pause"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pause, json!({"action": "pause", "on": true}));
+        let resume = queue_command_from_json(r#"{"action":"resume","tab":2}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resume, json!({"action": "pause", "on": false, "tab": 2}));
+        let clear = queue_command_from_json(r#"{"action":"clear","tab":0}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(clear, json!({"action": "clear", "tab": 0}));
+        let err = queue_command_from_json(r#"{"action":"dance"}"#).unwrap_err();
+        assert!(err.contains("unknown queue action"));
+        let long = format!(
+            r#"{{"action":"add","text":"{}"}}"#,
+            "x".repeat(crate::queue::MAX_PROMPT_CHARS + 1)
+        );
+        assert!(queue_command_from_json(&long).is_err());
+    }
+
+    #[test]
+    fn brain_commands_validate_and_normalize() {
+        assert!(brain_command_from_json("{bad").is_err());
+        assert_eq!(
+            brain_command_from_json(r#"{"action":"status"}"#).unwrap(),
+            None
+        );
+        let on = brain_command_from_json(r#"{"action":"on","account":2}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(on["action"], "on");
+        assert_eq!(on["account"], 2);
+        assert!(brain_command_from_json(r#"{"action":"on","account":9}"#).is_err());
+        let on_auto = brain_command_from_json(r#"{"action":"on","account":"auto"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(on_auto["action"], "on");
+        assert_eq!(on_auto["account"], "auto");
+        let away = brain_command_from_json(r#"{"action":"away","on":true}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(away["action"], "away");
+        assert_eq!(away["on"], true);
+        assert!(brain_command_from_json(r#"{"action":"away"}"#).is_err());
+        let ask = brain_command_from_json(r#"{"action":"ask","text":"  plan   next  "}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ask["action"], "ask");
+        assert_eq!(ask["text"], "plan next");
+        assert!(brain_command_from_json(r#"{"action":"ask","text":"   "}"#).is_err());
+        let long = format!(r#"{{"action":"ask","text":"{}"}}"#, "word ".repeat(1200));
+        let long = brain_command_from_json(&long).unwrap().unwrap();
+        assert!(
+            long["text"].as_str().unwrap().chars().count() <= crate::brain::MAX_BRAIN_TEXT_CHARS
+        );
+        for a in ["off", "start", "idle", "wake"] {
+            let c = brain_command_from_json(&format!(r#"{{"action":"{a}"}}"#))
+                .unwrap()
+                .unwrap();
+            assert_eq!(c["action"], a);
+        }
+        let err = brain_command_from_json(r#"{"action":"dance"}"#).unwrap_err();
+        assert!(err.contains("unknown brain action"));
+    }
+
+    #[test]
+    fn brain_tab_sender_gets_reply_in_brain_tab() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_brain_tab_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let opts = SendOptions {
+            from_tab: Some(4),
+            ..Default::default()
+        };
+        let r = ctl.handle_send_ext(
+            "a2",
+            "brain task",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &opts,
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let batch = drain_injections(&ctl, 1);
+        let task = batch.first().expect("task injection");
+        assert_eq!(task.slot, 1);
+        assert_eq!(task.tab, None);
+        assert!(ctl.finish_turn(1, "brain answer", &task.text));
+        let batch = drain_injections(&ctl, 1);
+        let reply = batch.first().expect("reply injection");
+        assert_eq!(reply.slot, 0, "brain tab belongs to a1");
+        assert_eq!(reply.tab, Some(4), "reply goes to the brain chat tab");
+        assert!(
+            reply.text.contains("brain answer"),
+            "text is {}",
+            reply.text
+        );
         let _ = fs::remove_dir_all(&home);
     }
 }

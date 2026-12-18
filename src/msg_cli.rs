@@ -5,10 +5,13 @@
 
 use crate::config::MAX_PROFILES;
 use crate::control::{
-    collapse_text, ctl_env_path, truncate_chars, DEFAULT_TIMEOUT_SECS, MAX_MESSAGE_CHARS,
-    MAX_REPLY_CHARS, MAX_TIMEOUT_SECS,
+    DEFAULT_TIMEOUT_SECS, MAX_MESSAGE_CHARS, MAX_REPLY_CHARS, MAX_TIMEOUT_SECS, collapse_text,
+    ctl_env_path, truncate_chars,
 };
-use serde_json::{json, Value};
+use crate::mailbox;
+use crate::teams;
+use crate::util::now_ms;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -67,19 +70,26 @@ fn ctl_request(
         body.len(),
         body
     );
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&raw).to_string();
-    let (head, b) = text.split_once("\r\n\r\n").ok_or_else(|| "bad response from BuffDeck".to_string())?;
+    let (head, b) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "bad response from BuffDeck".to_string())?;
     if !(head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")) {
         // Error responses still carry a JSON body with a helpful message.
-        if let Ok(v) = serde_json::from_str::<Value>(b.trim()) {
-            if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
-                return Err(e.to_string());
-            }
+        if let Ok(v) = serde_json::from_str::<Value>(b.trim())
+            && let Some(e) = v.get("error").and_then(|e| e.as_str())
+        {
+            return Err(e.to_string());
         }
-        return Err(format!("BuffDeck returned {}", head.lines().next().unwrap_or("an error")));
+        return Err(format!(
+            "BuffDeck returned {}",
+            head.lines().next().unwrap_or("an error")
+        ));
     }
     Ok(b.trim().to_string())
 }
@@ -88,21 +98,597 @@ fn print_help() {
     println!("buffdeck-msg — send messages between agents on this PC and LAN PCs");
     println!();
     println!("usage:");
-    println!("  buffdeck-msg list                          show targets, pending, dropped and recent replies");
+    println!(
+        "  buffdeck-msg list                          show targets, pending, dropped and recent replies"
+    );
     println!("  buffdeck-msg help                          show this help");
-    println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N]");
-    println!("                                             send and wait for the reply (default {}s, max {})", DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
-    println!("  buffdeck-msg send <target[,target...]> <text>");
-    println!("                                             send without waiting; the reply arrives later in this terminal");
+    println!(
+        "  buffdeck-msg open-folder <folder>          open a folder in the next free BuffDeck account tab"
+    );
+    println!("  buffdeck-msg new-project <name> [--idea <text>] [--full] [--check]");
+    println!(
+        "                                             create a simple project folder (the folder is the project) and open it in BuffDeck; --full adds README/AGENTS/TODO + git; --check shows overlap + machine-fit checks only"
+    );
+    println!("  buffdeck-msg projmap                       open (or focus) the ProjMap app");
+    println!(
+        "  buffdeck-msg send-to-pc <path>             put a file or folder on the Lan Mouse shared clipboard for the other PC"
+    );
+    println!(
+        "  buffdeck-msg brain status                  show the brain account, away state and prompt queue"
+    );
+    println!(
+        "  buffdeck-msg brain on [auto|aN] | off      pick one signed-in account (auto = lowest usage today) as the brain (reserves its first extra chat)"
+    );
+    println!(
+        "  buffdeck-msg brain start                   start or show the brain chat in <buffdeck-home>/brain"
+    );
+    println!("  buffdeck-msg brain ask <text>              send an instruction to the brain chat");
+    println!(
+        "  buffdeck-msg brain away on | off           let the brain work by itself while you are away"
+    );
+    println!(
+        "  buffdeck-msg brain idle | wake             pause or resume away ticks (the brain can call idle itself)"
+    );
+    println!(
+        "  buffdeck-msg queue [list] [--tab N] [--json]   show the opt-in prompt queues (1-based tabs: a1=1, a2=2 …)"
+    );
+    println!("  buffdeck-msg queue on|off                  turn the opt-in prompt queue on or off");
+    println!(
+        "  buffdeck-msg queue add [--tab N] <text>     add a held prompt (--tab 1=a1, 2=a2, 5=a1 chat 2 …)"
+    );
+    println!(
+        "  buffdeck-msg queue edit|move|delete <id> ... | fix [id] | undo [id] | clear | pause | resume"
+    );
+    println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]");
+    println!(
+        "                                             send and wait for the reply (default {}s, max {})",
+        DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS
+    );
+    println!("  buffdeck-msg send <target[,target...]> <text> [--hold N]");
+    println!(
+        "                                             send without waiting; the reply arrives later in this terminal"
+    );
+    println!("  buffdeck-msg ask|send ... --template <name> key=value ...");
+    println!(
+        "                                             fill a saved prompt from CONFIG → TEMPLATES"
+    );
+    println!(
+        "  buffdeck-msg ask|send ... --file <path>    attach a file (up to 5, 25 MB each; repeat --file)"
+    );
     println!("  buffdeck-msg reply <id> <text>             answer a message you received");
-    println!("  buffdeck-msg retry <id>                    send a dropped message again with a new id");
-    println!("  buffdeck-msg cancel <id>                   stop waiting for a pending message and drop it");
+    println!("  buffdeck-msg followup <id> <text> [--timeout N] [--hold N] [--with-context]");
+    println!(
+        "                                             send another message in the same thread"
+    );
+    println!("  buffdeck-msg team list|add <name> <targets> | rm <name>");
+    println!(
+        "                                             list, add or remove a team (@name = a3,a4,PC-B/a2)"
+    );
+    println!(
+        "  buffdeck-msg list --thread <tid>           print the ordered timeline of one thread"
+    );
+    println!("  buffdeck-msg send-now <id>                 try a queued message again at once");
+    println!(
+        "  buffdeck-msg pair-show                     show a 6-digit code to pair another PC with this one"
+    );
+    println!(
+        "  buffdeck-msg pair <pc> <code>              pair with <pc> by entering the code it shows"
+    );
+    println!(
+        "  buffdeck-msg retry <id>                    send a dropped message again with a new id"
+    );
+    println!(
+        "  buffdeck-msg cancel <id>                   stop waiting for a pending message and drop it"
+    );
     println!();
     println!("targets: a1..a4 | <account label> | <pc>/aN | <pc> | <project folder name>");
     println!("         separate several targets with commas: a2,a3 or PC-B/a1,PC-C/a2");
-    println!("--timeout N can go before or after the target and text.");
-    println!("notes: text is sent as one line (max {} chars). Other PCs need SHARE ON LAN and the", MAX_MESSAGE_CHARS);
-    println!("       same MESSAGE KEY (CONFIG → AGENT MESSAGES). exit codes: 0 ok, 1 error, 2 no reply yet.");
+    println!("--timeout N and --hold N can go before or after the target and text.");
+    println!(
+        "--with-context adds a short handoff block (sender, folder, title, last prompt, last reply)."
+    );
+    println!("--new starts a new thread; replies and followup stay in the same thread.");
+    println!("@name expands to a team from: buffdeck-msg team list. ask @team waits, then prints");
+    println!("one summary (who answered, who is pending, who failed) and exits 0 or 2.");
+    println!(
+        "notes: text is sent as one line (max {} chars). A message to a peer that cannot be",
+        MAX_MESSAGE_CHARS
+    );
+    println!(
+        "       reached is queued and retried (5s, 15s, 45s, 2m, 5m) until the hold time ends"
+    );
+    println!(
+        "       (--hold N: 30s, 15m, 1h, or minutes; default 60m). Then it drops with the deadline"
+    );
+    println!(
+        "       reason. Other PCs need SHARE ON LAN and must be paired once (CONFIG → FLEET → PAIR PC,"
+    );
+    println!(
+        "       or: buffdeck-msg pair-show here, then buffdeck-msg pair <this-pc> <code> there)."
+    );
+    println!("       exit codes: 0 ok, 1 error, 2 no reply yet.");
+}
+
+/// Print project preflight checks in plain text (new-project output).
+fn print_preflight(v: &Value) {
+    let valid = v.get("valid").and_then(|b| b.as_bool()).unwrap_or(true);
+    if !valid {
+        let err = v
+            .get("error")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Invalid project name.");
+        println!("Name check: {}", err);
+    }
+    let similar = v
+        .get("similar")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if similar.is_empty() {
+        println!("Overlap check: no similar project found.");
+    } else {
+        println!("Overlap check: possible existing projects:");
+        for s in similar {
+            let name = s.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let path = s.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            let shared: Vec<&str> = s
+                .get("shared")
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            println!("  - {} ({}) shared: {}", name, path, shared.join(", "));
+        }
+    }
+    if let Some(m) = v.get("machine") {
+        let label = m.get("label").and_then(|x| x.as_str()).unwrap_or("");
+        println!("Machine fit: {}", label);
+        if let Some(reasons) = m.get("reasons").and_then(|x| x.as_array()) {
+            for r in reasons.iter().filter_map(|x| x.as_str()) {
+                println!("  - {}", r);
+            }
+        }
+    }
+    if let Some(notes) = v.get("notes").and_then(|x| x.as_array()) {
+        for n in notes.iter().filter_map(|x| x.as_str()) {
+            println!("Note: {}", n);
+        }
+    }
+    if valid && let Some(path) = v.get("path").and_then(|x| x.as_str()) {
+        println!("Folder: {}", path);
+    }
+}
+
+/// Print the result of one `/ctl/send` or `/ctl/followup` response and return the
+/// exit code: 0 ok, 1 error, 2 no reply yet.
+fn print_send_outcome(v: &Value, fallback_target: &str) -> i32 {
+    let ok = v.get("ok").and_then(|b| b.as_bool()) == Some(true);
+    if !ok {
+        let e = v
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("request failed");
+        eprintln!("buffdeck-msg: {}", e);
+        return 1;
+    }
+    let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
+    let tid = v.get("thread_id").and_then(|s| s.as_str()).unwrap_or("");
+    let target_s = v
+        .get("target")
+        .and_then(|s| s.as_str())
+        .unwrap_or(fallback_target);
+    if !id.is_empty() {
+        if tid.is_empty() {
+            println!("#{}", id);
+        } else {
+            println!("#{} thread {}", id, tid);
+        }
+    }
+    if let Some(reply) = v.get("reply").and_then(|r| r.as_str()) {
+        println!("{}", reply);
+        return 0;
+    }
+    if let Some(how) = v.get("result").and_then(|s| s.as_str()) {
+        println!("replied #{} ({})", id, how);
+        return 0;
+    }
+    if v.get("pending").and_then(|b| b.as_bool()) == Some(true) {
+        println!(
+            "no reply yet from {} (message #{}). A late answer will arrive in this terminal.",
+            target_s, id
+        );
+        return 2;
+    }
+    if v.get("queued").and_then(|b| b.as_bool()) == Some(true) {
+        let note = v.get("note").and_then(|s| s.as_str()).unwrap_or("");
+        let tail = if note.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", note)
+        };
+        println!("queued #{} to {}{}", id, target_s, tail);
+        return 0;
+    }
+    println!("sent #{} to {}", id, target_s);
+    0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct QueueCliArgs {
+    tab: Option<u64>,
+    json: bool,
+    sub: String,
+    rest: Vec<String>,
+}
+
+fn parse_queue_tab(v: &str) -> Result<u64, String> {
+    let Ok(n) = v.trim().parse::<usize>() else {
+        return Err(format!(
+            "bad --tab '{}': use 1..={}",
+            v,
+            crate::config::MAX_CHAT_TABS
+        ));
+    };
+    if n == 0 || n > crate::config::MAX_CHAT_TABS {
+        return Err(format!(
+            "--tab must be 1..={}",
+            crate::config::MAX_CHAT_TABS
+        ));
+    }
+    Ok((n - 1) as u64)
+}
+
+/// Parse queue helper arguments. `--tab`/`--json` are options only before the
+/// subcommand or right after it; once prompt/command payload text starts they
+/// belong to the text (for example `queue add explain the --tab flag`).
+fn parse_queue_args(raw: &[String]) -> Result<QueueCliArgs, String> {
+    let mut args: Vec<String> = raw.to_vec();
+    let mut tab = None;
+    let mut json = false;
+    while !args.is_empty() {
+        if args[0] == "--json" {
+            json = true;
+            args.remove(0);
+        } else if args[0] == "--tab" || args[0] == "-t" {
+            let Some(v) = args.get(1) else {
+                return Err(format!(
+                    "--tab needs a number (1..={})",
+                    crate::config::MAX_CHAT_TABS
+                ));
+            };
+            tab = Some(parse_queue_tab(v)?);
+            args.drain(0..=1);
+        } else {
+            break;
+        }
+    }
+    let sub = args
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "list".into());
+    let mut rest: Vec<String> = args.into_iter().skip(1).collect();
+    while !rest.is_empty() {
+        if rest[0] == "--json" {
+            json = true;
+            rest.remove(0);
+        } else if rest[0] == "--tab" || rest[0] == "-t" {
+            let Some(v) = rest.get(1) else {
+                return Err(format!(
+                    "--tab needs a number (1..={})",
+                    crate::config::MAX_CHAT_TABS
+                ));
+            };
+            tab = Some(parse_queue_tab(v)?);
+            rest.drain(0..=1);
+        } else {
+            break;
+        }
+    }
+    Ok(QueueCliArgs {
+        tab,
+        json,
+        sub,
+        rest,
+    })
+}
+
+fn parse_queue_id(s: &str) -> Option<u64> {
+    s.trim().parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// Build the `/ctl/queue` request body for a helper subcommand. Pure so ids,
+/// positions, and text limits can be unit-tested without a running app.
+fn queue_request(sub: &str, rest: &[String]) -> Result<Value, String> {
+    let usage_move = "usage: buffdeck-msg queue move <id> <position|up|down>";
+    match sub {
+        "list" | "ls" | "status" | "show" => Ok(json!({"action": "status"})),
+        "on" | "enable" => Ok(json!({"action": "enable", "on": true})),
+        "off" | "disable" => Ok(json!({"action": "enable", "on": false})),
+        "add" | "push" | "queue" => {
+            let text = rest.join(" ").trim().to_string();
+            if text.is_empty() {
+                return Err(
+                    "missing prompt text. Try: buffdeck-msg queue add \"check the build\"".into(),
+                );
+            }
+            if text.chars().count() > crate::queue::MAX_PROMPT_CHARS {
+                return Err(format!(
+                    "prompt is too long (limit {} chars)",
+                    crate::queue::MAX_PROMPT_CHARS
+                ));
+            }
+            Ok(json!({"action": "add", "text": text}))
+        }
+        "edit" => {
+            let Some(id) = rest.first().and_then(|s| parse_queue_id(s)) else {
+                return Err("usage: buffdeck-msg queue edit <id> <text>".into());
+            };
+            let text = rest.get(1..).unwrap_or(&[]).join(" ").trim().to_string();
+            if text.is_empty() {
+                return Err("missing new prompt text".into());
+            }
+            if text.chars().count() > crate::queue::MAX_PROMPT_CHARS {
+                return Err(format!(
+                    "prompt is too long (limit {} chars)",
+                    crate::queue::MAX_PROMPT_CHARS
+                ));
+            }
+            Ok(json!({"action": "edit", "id": id, "text": text}))
+        }
+        "fix" | "spellfix" => {
+            let mut v = json!({"action": "fix"});
+            if let Some(first) = rest.first() {
+                if rest.len() > 1 {
+                    return Err("usage: buffdeck-msg queue fix [id]".into());
+                }
+                let Some(id) = parse_queue_id(first) else {
+                    return Err(format!("bad prompt id '{}'", first.trim()));
+                };
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("id".into(), json!(id));
+                }
+            }
+            Ok(v)
+        }
+        "undo" => {
+            let mut v = json!({"action": "undo"});
+            if let Some(first) = rest.first() {
+                if rest.len() > 1 {
+                    return Err("usage: buffdeck-msg queue undo [id]".into());
+                }
+                let Some(id) = parse_queue_id(first) else {
+                    return Err(format!("bad prompt id '{}'", first.trim()));
+                };
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("id".into(), json!(id));
+                }
+            }
+            Ok(v)
+        }
+        "up" | "down" => {
+            let Some(id) = rest.first().and_then(|s| parse_queue_id(s)) else {
+                return Err("usage: buffdeck-msg queue up|down <id>".into());
+            };
+            if rest.len() > 1 {
+                return Err("usage: buffdeck-msg queue up|down <id>".into());
+            }
+            Ok(json!({"action": "move", "id": id, "by": if sub == "up" { -1 } else { 1 }}))
+        }
+        "move" => {
+            let Some(id) = rest.first().and_then(|s| parse_queue_id(s)) else {
+                return Err(usage_move.into());
+            };
+            let Some(pos) = rest.get(1).map(|s| s.trim().to_ascii_lowercase()) else {
+                return Err(usage_move.into());
+            };
+            if rest.len() > 2 {
+                return Err(usage_move.into());
+            }
+            if pos == "up" || pos == "down" {
+                Ok(json!({"action": "move", "id": id, "by": if pos == "up" { -1 } else { 1 }}))
+            } else {
+                let to = match pos.parse::<usize>() {
+                    Ok(n) if n > 0 => n,
+                    _ => return Err(format!("bad move position '{}'", pos)),
+                };
+                Ok(json!({"action": "move", "id": id, "to": to - 1}))
+            }
+        }
+        "delete" | "del" | "rm" | "remove" => {
+            let Some(id) = rest.first().and_then(|s| parse_queue_id(s)) else {
+                return Err("usage: buffdeck-msg queue delete <id>".into());
+            };
+            if rest.len() > 1 {
+                return Err("usage: buffdeck-msg queue delete <id>".into());
+            }
+            Ok(json!({"action": "delete", "id": id}))
+        }
+        "clear" => Ok(json!({"action": "clear"})),
+        "pause" | "hold" => Ok(json!({"action": "pause", "on": true})),
+        "resume" => Ok(json!({"action": "pause", "on": false})),
+        other => Err(format!(
+            "unknown queue command '{}' (use list|on|off|add|edit|up|down|move|fix|undo|delete|clear|pause|resume)",
+            other
+        )),
+    }
+}
+
+/// `buffdeck-msg queue ...`: drive the opt-in prompt queue through `/ctl/queue`.
+fn queue_cli(env: &CtlEnv, raw: &[String]) -> i32 {
+    let QueueCliArgs {
+        tab,
+        json: json_out,
+        sub,
+        rest,
+    } = match parse_queue_args(raw) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            return 1;
+        }
+    };
+    let rest: &[String] = &rest;
+    let mut req = match queue_request(&sub, rest) {
+        Ok(req) => req,
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            return 1;
+        }
+    };
+    if let Some(t) = tab
+        && let Some(o) = req.as_object_mut()
+    {
+        o.insert("tab".into(), json!(t));
+    }
+    let is_status = matches!(sub.as_str(), "list" | "ls" | "status" | "show");
+    match ctl_request(env, "POST", "/ctl/queue", Some(&req.to_string()), 5000) {
+        Ok(resp) => {
+            if json_out {
+                println!("{}", resp);
+                return 0;
+            }
+            if !is_status {
+                println!("queue: {}", sub);
+                return 0;
+            }
+            let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+            let on = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            let active = v.get("active_tab").and_then(|x| x.as_u64()).unwrap_or(0);
+            let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+            println!(
+                "queue: {} · {} queued · active tab {} (--tab {})",
+                if on { "on" } else { "off" },
+                total,
+                active,
+                active + 1
+            );
+            let tabs = v
+                .get("tabs")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for t in tabs {
+                let tnum = t.get("tab").and_then(|x| x.as_u64()).unwrap_or(0);
+                if tab.is_some_and(|want| want != tnum) {
+                    continue;
+                }
+                let items = t
+                    .get("items")
+                    .and_then(|x| x.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if items.is_empty() && tab.is_none() {
+                    continue;
+                }
+                let name = t.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let paused = t.get("paused").and_then(|x| x.as_bool()).unwrap_or(false);
+                let working = t.get("working").and_then(|x| x.as_bool()).unwrap_or(false);
+                let alive = t.get("alive").and_then(|x| x.as_bool()).unwrap_or(false);
+                println!(
+                    "  tab {} ({} · {}) · {} queued · {} · {} · {}",
+                    tnum + 1,
+                    name,
+                    if tnum == active { "active" } else { "other" },
+                    items.len(),
+                    if paused { "on hold" } else { "sending" },
+                    if !alive {
+                        "no session"
+                    } else if working {
+                        "working"
+                    } else {
+                        "idle"
+                    },
+                    if t.get("inflight").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        "turn running"
+                    } else {
+                        "no turn in flight"
+                    }
+                );
+                for (idx, item) in items.iter().enumerate() {
+                    let id = item.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let text = item.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                    let undo = item
+                        .get("can_undo")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false);
+                    println!(
+                        "    {}. #{} {}{}",
+                        idx + 1,
+                        id,
+                        text,
+                        if undo { "  [undo available]" } else { "" }
+                    );
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg team list|add|rm`: teams live in settings.json.
+fn team_cli(args: &[String]) -> i32 {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    let mut settings = crate::config::load_settings();
+    match sub {
+        "list" | "ls" => {
+            println!("{}", teams::team_list_text(&settings.teams));
+            0
+        }
+        "add" | "set" => {
+            let Some(name) = args.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg team add <name> <targets>");
+                return 1;
+            };
+            let targets = teams::parse_target_list(&args[2..].join(" "));
+            let team = match teams::validate_team(name, &targets) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            if let Err(e) = teams::add_team(&mut settings.teams, team) {
+                eprintln!("buffdeck-msg: {}", e);
+                return 1;
+            }
+            if let Err(e) = crate::config::save_settings(&settings) {
+                eprintln!("buffdeck-msg: could not save settings: {}", e);
+                return 1;
+            }
+            if let Some(t) = settings.teams.last() {
+                println!("@{} = {}", t.name, t.targets.join(","));
+            }
+            0
+        }
+        "rm" | "remove" | "del" => {
+            let Some(name) = args.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg team rm <name>");
+                return 1;
+            };
+            let normalized = teams::normalize_name(name);
+            if !teams::remove_team(&mut settings.teams, name) {
+                eprintln!("buffdeck-msg: unknown team @{}", normalized);
+                return 1;
+            }
+            if let Err(e) = crate::config::save_settings(&settings) {
+                eprintln!("buffdeck-msg: could not save settings: {}", e);
+                return 1;
+            }
+            println!("removed @{}", normalized);
+            0
+        }
+        other => {
+            eprintln!(
+                "buffdeck-msg: unknown team command '{}' (use list|add|rm)",
+                other
+            );
+            1
+        }
+    }
 }
 
 /// Entry point for `buffdeck msg ...` (called by the `buffdeck-msg` wrapper).
@@ -111,6 +697,12 @@ pub fn cli(args: &[String]) -> i32 {
     if matches!(cmd, "help" | "-h" | "--help" | "?") {
         print_help();
         return 0;
+    }
+    let rest = if args.len() > 1 { &args[1..] } else { &[][..] };
+    // Team management edits settings.json directly, so it works even when BuffDeck
+    // is closed. The app reloads teams from disk before it saves settings.
+    if cmd == "team" {
+        return team_cli(rest);
     }
     let env = match read_ctl_env() {
         Ok(e) => e,
@@ -124,23 +716,676 @@ pub fn cli(args: &[String]) -> i32 {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| (1..=MAX_PROFILES).contains(n))
         .map(|n| n - 1);
-    let rest = if args.len() > 1 { &args[1..] } else { &[][..] };
+    // Extra chat tab of the sending CLI (0-based), set by BuffDeck.
+    let from_tab = std::env::var("BUFFDECK_TAB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n < crate::config::MAX_CHAT_TABS)
+        .filter(|n| !crate::config::is_primary_tab(*n))
+        .filter(|n| from_slot.is_some_and(|s| crate::config::tab_account(*n) == s));
     match cmd {
-        "list" | "ls" | "targets" => match ctl_request(&env, "GET", "/ctl/targets", None, 4000) {
-            Ok(body) => {
-                println!("{}", body);
-                0
+        "brain" => {
+            let sub = rest
+                .first()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let sub = if sub.is_empty() {
+                "status".to_string()
+            } else {
+                sub
+            };
+            let req = match sub.as_str() {
+                "status" | "show" => json!({"action": "status"}),
+                "on" | "enable" => {
+                    let account = match rest.get(1) {
+                        Some(tok) if tok.trim().eq_ignore_ascii_case("auto") => {
+                            json!("auto")
+                        }
+                        Some(tok) => match crate::brain::parse_account_token(tok) {
+                            Some(a) => json!(a),
+                            None => {
+                                eprintln!(
+                                    "buffdeck-msg: bad brain account '{}' (use auto or a1..a4)",
+                                    tok
+                                );
+                                return 1;
+                            }
+                        },
+                        None => json!(crate::config::load_settings().brain_account),
+                    };
+                    json!({"action": "on", "account": account})
+                }
+                "off" | "disable" => json!({"action": "off"}),
+                "start" | "open" => json!({"action": "start"}),
+                "idle" | "sleep" => json!({"action": "idle"}),
+                "wake" => json!({"action": "wake"}),
+                "away" => {
+                    let on = match rest.get(1).map(|s| s.trim().to_ascii_lowercase()) {
+                        Some(ref v) if matches!(v.as_str(), "on" | "1" | "yes" | "true") => true,
+                        Some(ref v) if matches!(v.as_str(), "off" | "0" | "no" | "false") => false,
+                        _ => {
+                            eprintln!("buffdeck-msg: usage: buffdeck-msg brain away on|off");
+                            return 1;
+                        }
+                    };
+                    json!({"action": "away", "on": on})
+                }
+                "ask" | "tell" => {
+                    let text = rest.get(1..).unwrap_or(&[]).join(" ");
+                    let text =
+                        truncate_chars(&collapse_text(&text), crate::brain::MAX_BRAIN_TEXT_CHARS);
+                    if text.is_empty() {
+                        eprintln!(
+                            "buffdeck-msg: missing brain text. Try: buffdeck-msg brain ask \"plan the next step\""
+                        );
+                        return 1;
+                    }
+                    json!({"action": "ask", "text": text})
+                }
+                other => {
+                    eprintln!(
+                        "buffdeck-msg: unknown brain command '{}' (use status|on [auto|aN]|off|start|ask|away|idle|wake)",
+                        other
+                    );
+                    return 1;
+                }
+            };
+            match ctl_request(&env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    if matches!(sub.as_str(), "status" | "show") {
+                        let on_off = |b: bool| if b { "on" } else { "off" };
+                        let yes_no = |b: bool| if b { "yes" } else { "no" };
+                        let get_bool =
+                            |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+                        let get_str = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+                        println!("brain: {}", if get_bool("enabled") { "on" } else { "off" });
+                        println!(
+                            "  account: {} ({}){}",
+                            get_str("account_label"),
+                            get_str("account_name"),
+                            if get_bool("auto") {
+                                " [auto: lowest usage today]"
+                            } else {
+                                ""
+                            }
+                        );
+                        println!(
+                            "  tab: {} ({}, {})",
+                            get_str("tab"),
+                            if get_bool("alive") {
+                                "running"
+                            } else {
+                                "not running"
+                            },
+                            if get_bool("working") {
+                                "working"
+                            } else {
+                                "idle"
+                            }
+                        );
+                        println!(
+                            "  away: {}  sleeping: {}  pending: {}  ticks: {}",
+                            on_off(get_bool("away")),
+                            yes_no(get_bool("sleeping")),
+                            v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0),
+                            v.get("ticks").and_then(|x| x.as_u64()).unwrap_or(0)
+                        );
+                        let note = get_str("note");
+                        if !note.is_empty() {
+                            println!("  note: {}", note);
+                        }
+                    } else {
+                        println!(
+                            "Brain: {} requested.",
+                            match sub.as_str() {
+                                "on" | "enable" => "enable",
+                                "off" | "disable" => "turn off",
+                                "start" | "open" => "start",
+                                "ask" | "tell" => "instruction",
+                                "away" => {
+                                    if req.get("on").and_then(|x| x.as_bool()) == Some(true) {
+                                        "away mode on"
+                                    } else {
+                                        "away mode off"
+                                    }
+                                }
+                                "idle" | "sleep" => "pause away ticks",
+                                "wake" => "wake",
+                                _ => "command",
+                            }
+                        );
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
             }
-            Err(e) => {
-                eprintln!("buffdeck-msg: {}", e);
-                1
+        }
+        "queue" | "q" => queue_cli(&env, rest),
+        "open-folder" | "openfolder" => {
+            let folder = rest.join(" ");
+            let folder = folder.trim();
+            if folder.is_empty() {
+                eprintln!("buffdeck-msg: missing folder. Try: buffdeck-msg open-folder <folder>");
+                return 1;
             }
-        },
+            let body = json!({"folder": folder}).to_string();
+            match ctl_request(&env, "POST", "/ctl/open-folder", Some(&body), 4000) {
+                Ok(resp) => {
+                    let v = serde_json::from_str::<Value>(&resp).unwrap_or(Value::Null);
+                    let path = v.get("folder").and_then(|x| x.as_str()).unwrap_or(folder);
+                    println!("Asked BuffDeck to open {}", path);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "new-project" | "new_project" | "newproject" => {
+            let mut name_parts: Vec<String> = Vec::new();
+            let mut idea = String::new();
+            let mut full = false;
+            let mut check_only = false;
+            let mut i = 0;
+            while i < rest.len() {
+                let w = rest[i].as_str();
+                match w {
+                    "--idea" => {
+                        let Some(v) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty())
+                        else {
+                            eprintln!("buffdeck-msg: --idea needs some text");
+                            return 1;
+                        };
+                        idea = v.to_string();
+                        i += 2;
+                        continue;
+                    }
+                    "--full" | "--projmap" => full = true,
+                    "--simple" => full = false,
+                    "--check" | "--check-only" => check_only = true,
+                    other if other.starts_with("--idea=") => {
+                        let v = other[7..].trim();
+                        if v.is_empty() {
+                            eprintln!("buffdeck-msg: --idea needs some text");
+                            return 1;
+                        }
+                        idea = v.to_string();
+                    }
+                    other => name_parts.push(other.to_string()),
+                }
+                i += 1;
+            }
+            let name = name_parts.join(" ");
+            let name = name.trim();
+            if name.is_empty() {
+                eprintln!(
+                    "buffdeck-msg: missing project name. Try: buffdeck-msg new-project <name> [--idea <text>] [--full] [--check]"
+                );
+                return 1;
+            }
+            if check_only {
+                let body = json!({"name": name, "idea": idea}).to_string();
+                return match ctl_request(&env, "POST", "/ctl/project-check", Some(&body), 6000) {
+                    Ok(resp) => {
+                        let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                        let valid = v.get("valid").and_then(|b| b.as_bool()).unwrap_or(false);
+                        print_preflight(&v);
+                        if valid { 0 } else { 1 }
+                    }
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        1
+                    }
+                };
+            }
+            let body = json!({"name": name, "idea": idea, "full": full}).to_string();
+            match ctl_request(&env, "POST", "/ctl/new-project", Some(&body), 10_000) {
+                Ok(resp) => {
+                    let v = serde_json::from_str::<Value>(&resp).unwrap_or(Value::Null);
+                    if let Some(checks) = v.get("checks") {
+                        print_preflight(checks);
+                    }
+                    let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+                    println!(
+                        "Created {} and asked BuffDeck to open it in the next free account tab",
+                        path
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "projmap" | "open-projmap" | "openprojmap" => {
+            match ctl_request(&env, "POST", "/ctl/open-projmap", Some("{}"), 8000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    let msg = v
+                        .get("message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Opened ProjMap.");
+                    println!("{}", msg);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "send-to-pc" | "sendtopc" => {
+            let path = rest.join(" ");
+            let path = path.trim();
+            if path.is_empty() {
+                eprintln!("buffdeck-msg: missing path. Try: buffdeck-msg send-to-pc <path>");
+                return 1;
+            }
+            let body = json!({"path": path}).to_string();
+            match ctl_request(&env, "POST", "/ctl/send-to-pc", Some(&body), 15_000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    let msg = v
+                        .get("message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Put on the shared clipboard.");
+                    println!("{}", msg);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "list" | "ls" | "targets" => {
+            if rest.first().map(|s| s.as_str()) == Some("--thread") {
+                let Some(tid) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    eprintln!(
+                        "buffdeck-msg: missing thread id. Try: buffdeck-msg list --thread <tid>"
+                    );
+                    return 1;
+                };
+                let body = json!({"id": tid}).to_string();
+                return match ctl_request(&env, "POST", "/ctl/thread", Some(&body), 4000) {
+                    Ok(body) => {
+                        println!("{}", body);
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        1
+                    }
+                };
+            }
+            match ctl_request(&env, "GET", "/ctl/targets", None, 4000) {
+                Ok(body) => {
+                    println!("{}", body);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
         "send" | "ask" => {
             let wait = cmd == "ask";
             let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
-            // --timeout N / -t N can go anywhere: before the target, between target and
-            // text, or at the end (as the README shows).
+            let hold_ms = match mailbox::hold_from_words(rest) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let mut with_context = false;
+            let mut new_thread = false;
+            let mut files: Vec<String> = Vec::new();
+            let mut template_name: Option<String> = None;
+            // --timeout N / -t N, --hold N, --with-context, --new, --file and
+            // --template can go anywhere: before the target, between target and
+            // text, or at the end.
+            let mut words: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--file" => {
+                        let Some(p) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty())
+                        else {
+                            eprintln!("buffdeck-msg: --file needs a path");
+                            return 1;
+                        };
+                        files.push(p.to_string());
+                        i += 2;
+                        continue;
+                    }
+                    w if w.starts_with("--file=") => {
+                        let p = w[7..].trim();
+                        if p.is_empty() {
+                            eprintln!("buffdeck-msg: --file needs a path");
+                            return 1;
+                        }
+                        files.push(p.to_string());
+                        i += 1;
+                        continue;
+                    }
+                    "--template" => {
+                        let Some(t) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty())
+                        else {
+                            eprintln!("buffdeck-msg: --template needs a template name");
+                            return 1;
+                        };
+                        template_name = Some(t.to_string());
+                        i += 2;
+                        continue;
+                    }
+                    w if w.starts_with("--template=") => {
+                        let t = w[11..].trim();
+                        if t.is_empty() {
+                            eprintln!("buffdeck-msg: --template needs a template name");
+                            return 1;
+                        }
+                        template_name = Some(t.to_string());
+                        i += 1;
+                        continue;
+                    }
+                    "--timeout" | "-t" => {
+                        match rest.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+                            Some(v) => {
+                                timeout_secs = v.clamp(1, MAX_TIMEOUT_SECS);
+                                i += 2;
+                                continue;
+                            }
+                            None => {
+                                eprintln!(
+                                    "buffdeck-msg: --timeout needs a number of seconds (1-{})",
+                                    MAX_TIMEOUT_SECS
+                                );
+                                return 1;
+                            }
+                        }
+                    }
+                    "--hold" => {
+                        i += 2;
+                        continue;
+                    }
+                    w if w.starts_with("--hold=") => {
+                        i += 1;
+                        continue;
+                    }
+                    "--with-context" | "--context" => {
+                        with_context = true;
+                        i += 1;
+                        continue;
+                    }
+                    "--new" => {
+                        new_thread = true;
+                        i += 1;
+                        continue;
+                    }
+                    w => {
+                        words.push(w.to_string());
+                        i += 1;
+                    }
+                }
+            }
+            let Some(targets_raw) = words.first().map(|s| s.trim()).filter(|s| !s.is_empty())
+            else {
+                eprintln!("buffdeck-msg: missing target. Try: buffdeck-msg list");
+                return 1;
+            };
+            let raw_tokens: Vec<String> = targets_raw
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let settings = crate::config::load_settings();
+            let targets = match teams::expand_targets(&raw_tokens, &settings.teams) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            if targets.is_empty() {
+                eprintln!("buffdeck-msg: missing target. Try: buffdeck-msg list");
+                return 1;
+            }
+            if !files.is_empty() {
+                let paths: Vec<std::path::PathBuf> =
+                    files.iter().map(std::path::PathBuf::from).collect();
+                if let Err(e) = crate::attachments::check_files(&paths) {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            }
+            let text = if let Some(tname) = template_name {
+                let list = crate::templates::load();
+                let Some(tpl) = list
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(tname.trim()))
+                else {
+                    eprintln!(
+                        "buffdeck-msg: unknown template '{}' (add it in CONFIG → TEMPLATES)",
+                        tname.trim()
+                    );
+                    return 1;
+                };
+                let values = crate::templates::parse_values(&words[1..]);
+                match crate::templates::fill(&tpl.text, &values) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        return 1;
+                    }
+                }
+            } else {
+                words[1..].join(" ")
+            };
+            let text = truncate_chars(&collapse_text(&text), MAX_MESSAGE_CHARS);
+            if text.is_empty() {
+                eprintln!("buffdeck-msg: missing message text");
+                return 1;
+            }
+            let timeout_ms = timeout_secs * 1000;
+            let single = targets.len() == 1
+                && raw_tokens.len() == 1
+                && !teams::is_team_token(&raw_tokens[0]);
+            if single {
+                let body = json!({
+                    "to": targets[0],
+                    "text": text,
+                    "from_slot": from_slot,
+                    "from_tab": from_tab,
+                    "wait": wait,
+                    "timeout_ms": timeout_ms,
+                    "hold_ms": hold_ms,
+                    "with_context": with_context,
+                    "new_thread": new_thread,
+                    "files": files,
+                })
+                .to_string();
+                let resp = match ctl_request(
+                    &env,
+                    "POST",
+                    "/ctl/send",
+                    Some(&body),
+                    if wait { timeout_ms } else { 5000 },
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        return 1;
+                    }
+                };
+                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    return 1;
+                };
+                return print_send_outcome(&v, &targets[0]);
+            }
+            // Broadcast: one broadcast id, one thread per target.
+            if targets.len() > teams::MAX_TEAM_TARGETS {
+                eprintln!(
+                    "buffdeck-msg: a broadcast can have at most {} targets (got {})",
+                    teams::MAX_TEAM_TARGETS,
+                    targets.len()
+                );
+                return 1;
+            }
+            let broadcast_id = format!(
+                "b{:x}-{:x}",
+                (now_ms().max(0) as u64) & 0xffff_ffff,
+                std::process::id()
+            );
+            let mut results: Vec<(String, teams::BroadcastState)> = Vec::new();
+            if wait {
+                let mut handles = Vec::new();
+                for t in &targets {
+                    let t2 = t.clone();
+                    let env = CtlEnv {
+                        port: env.port,
+                        token: env.token.clone(),
+                    };
+                    let text2 = text.clone();
+                    let bid = broadcast_id.clone();
+                    let files2 = files.clone();
+                    handles.push(thread::spawn(move || {
+                        let body = json!({
+                            "to": t2,
+                            "text": text2,
+                            "from_slot": from_slot,
+                            "from_tab": from_tab,
+                            "wait": true,
+                            "timeout_ms": timeout_ms,
+                            "hold_ms": hold_ms,
+                            "with_context": with_context,
+                            "new_thread": false,
+                            "broadcast_id": bid,
+                            "files": files2,
+                        })
+                        .to_string();
+                        let out = ctl_request(&env, "POST", "/ctl/send", Some(&body), timeout_ms);
+                        (t2, out)
+                    }));
+                }
+                let mut collected: Vec<(String, Result<String, String>)> = Vec::new();
+                for h in handles {
+                    if let Ok(r) = h.join() {
+                        collected.push(r);
+                    }
+                }
+                for (t, out) in collected {
+                    match out {
+                        Ok(resp) => {
+                            let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                            let ok = v.get("ok").and_then(|b| b.as_bool()) == Some(true);
+                            if !ok {
+                                let e = v
+                                    .get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("request failed")
+                                    .to_string();
+                                results.push((t, teams::BroadcastState::Failed(e)));
+                            } else if let Some(reply) = v.get("reply").and_then(|r| r.as_str()) {
+                                results
+                                    .push((t, teams::BroadcastState::Answered(reply.to_string())));
+                            } else {
+                                let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
+                                let tid = v.get("thread_id").and_then(|s| s.as_str()).unwrap_or("");
+                                if !id.is_empty() && !tid.is_empty() {
+                                    println!("#{} thread {} ({})", id, tid, t);
+                                }
+                                results.push((t, teams::BroadcastState::Pending));
+                            }
+                        }
+                        Err(e) => results.push((
+                            t,
+                            teams::BroadcastState::Failed(format!("buffdeck-msg: {}", e)),
+                        )),
+                    }
+                }
+                let br: Vec<teams::BroadcastResult> = results
+                    .iter()
+                    .map(|(t, s)| teams::BroadcastResult {
+                        target: t.clone(),
+                        state: s.clone(),
+                    })
+                    .collect();
+                println!("{}", teams::broadcast_summary(&broadcast_id, &br));
+                return teams::broadcast_exit_code(&br);
+            }
+            let mut failed = false;
+            for t in &targets {
+                let body = json!({
+                    "to": t,
+                    "text": text,
+                    "from_slot": from_slot,
+                    "from_tab": from_tab,
+                    "wait": false,
+                    "timeout_ms": timeout_ms,
+                    "hold_ms": hold_ms,
+                    "with_context": with_context,
+                    "new_thread": new_thread,
+                    "broadcast_id": broadcast_id,
+                    "files": files,
+                })
+                .to_string();
+                match ctl_request(&env, "POST", "/ctl/send", Some(&body), 5000) {
+                    Ok(resp) => {
+                        let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                        let ok = v.get("ok").and_then(|b| b.as_bool()) == Some(true);
+                        if !ok {
+                            let e = v
+                                .get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("request failed");
+                            eprintln!("{}: buffdeck-msg: {}", t, e);
+                            failed = true;
+                            continue;
+                        }
+                        let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
+                        let tid = v.get("thread_id").and_then(|s| s.as_str()).unwrap_or("");
+                        if !id.is_empty() && !tid.is_empty() {
+                            println!("#{} thread {}", id, tid);
+                        }
+                        if v.get("queued").and_then(|b| b.as_bool()) == Some(true) {
+                            let note = v.get("note").and_then(|s| s.as_str()).unwrap_or("");
+                            let tail = if note.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({})", note)
+                            };
+                            println!("{}: queued #{} to {}{}", t, id, t, tail);
+                        } else {
+                            println!("{}: sent #{} to {}", t, id, t);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{}: buffdeck-msg: {}", t, e);
+                        failed = true;
+                    }
+                }
+            }
+            if failed { 1 } else { 0 }
+        }
+        "followup" | "follow" => {
+            let mut timeout_secs = DEFAULT_TIMEOUT_SECS;
+            let hold_ms = match mailbox::hold_from_words(rest) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let mut with_context = false;
             let mut words: Vec<String> = Vec::new();
             let mut i = 0;
             while i < rest.len() {
@@ -161,156 +1406,134 @@ pub fn cli(args: &[String]) -> i32 {
                             }
                         }
                     }
+                    "--hold" => {
+                        i += 2;
+                        continue;
+                    }
+                    w if w.starts_with("--hold=") => {
+                        i += 1;
+                        continue;
+                    }
+                    "--with-context" | "--context" => {
+                        with_context = true;
+                        i += 1;
+                        continue;
+                    }
+                    "--new" => {
+                        i += 1;
+                        continue;
+                    }
                     w => {
                         words.push(w.to_string());
                         i += 1;
                     }
                 }
             }
-            let Some(targets_raw) = words.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                eprintln!("buffdeck-msg: missing target. Try: buffdeck-msg list");
+            let Some(id) = words.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!(
+                    "buffdeck-msg: missing message id. Try: buffdeck-msg followup <id> \"text\""
+                );
                 return 1;
             };
-            let targets: Vec<String> = targets_raw
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if targets.is_empty() {
-                eprintln!("buffdeck-msg: missing target. Try: buffdeck-msg list");
-                return 1;
-            }
-            let text = words[1..].join(" ");
-            let text = truncate_chars(&collapse_text(&text), MAX_MESSAGE_CHARS);
+            let text = truncate_chars(&collapse_text(&words[1..].join(" ")), MAX_MESSAGE_CHARS);
             if text.is_empty() {
                 eprintln!("buffdeck-msg: missing message text");
                 return 1;
             }
             let timeout_ms = timeout_secs * 1000;
-            let one = |target: &str| -> (i32, String) {
-                let body = json!({
-                    "to": target,
-                    "text": text,
-                    "from_slot": from_slot,
-                    "wait": wait,
-                    "timeout_ms": timeout_ms,
-                })
-                .to_string();
-                let resp = match ctl_request(
-                    &env,
-                    "POST",
-                    "/ctl/send",
-                    Some(&body),
-                    if wait { timeout_ms } else { 5000 },
-                ) {
-                    Ok(r) => r,
-                    Err(e) => return (1, format!("buffdeck-msg: {}", e)),
-                };
-                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
-                    return (1, "buffdeck-msg: bad response from BuffDeck".to_string());
-                };
-                if let Some(reply) = v.get("reply").and_then(|r| r.as_str()) {
-                    return (0, reply.to_string());
+            let body = json!({
+                "id": id,
+                "text": text,
+                "from_slot": from_slot,
+                "from_tab": from_tab,
+                "wait": true,
+                "timeout_ms": timeout_ms,
+                "hold_ms": hold_ms,
+                "with_context": with_context,
+            })
+            .to_string();
+            let resp = match ctl_request(&env, "POST", "/ctl/followup", Some(&body), timeout_ms) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
                 }
-                let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
-                let target_s = v.get("target").and_then(|s| s.as_str()).unwrap_or(target);
-                if v.get("pending").and_then(|b| b.as_bool()) == Some(true) {
-                    return (
-                        2,
-                        format!(
-                            "no reply yet from {} (message #{}). A late answer will arrive in this terminal.",
-                            target_s, id
-                        ),
-                    );
-                }
-                (0, format!("sent #{} to {}", id, target_s))
             };
-            if targets.len() == 1 {
-                let (code, line) = one(&targets[0]);
-                if code == 1 {
-                    eprintln!("{}", line);
-                } else {
-                    println!("{}", line);
-                }
-                return code;
-            }
-            // Several targets: ask all at once (or send one by one) and print one line per target.
-            let mut results: Vec<(String, i32, String)> = Vec::new();
-            if wait {
-                let mut handles = Vec::new();
-                for t in &targets {
-                    let t2 = t.clone();
-                    let env_port = env.port;
-                    let env_token = env.token.clone();
-                    let text2 = text.clone();
-                    handles.push(thread::spawn(move || {
-                        let env = CtlEnv {
-                            port: env_port,
-                            token: env_token,
-                        };
-                        let body = json!({
-                            "to": t2,
-                            "text": text2,
-                            "from_slot": from_slot,
-                            "wait": true,
-                            "timeout_ms": timeout_ms,
-                        })
-                        .to_string();
-                        let out = match ctl_request(&env, "POST", "/ctl/send", Some(&body), timeout_ms) {
-                            Ok(r) => r,
-                            Err(e) => return (t2, 1, format!("buffdeck-msg: {}", e)),
-                        };
-                        let Ok(v) = serde_json::from_str::<Value>(&out) else {
-                            return (t2, 1, "buffdeck-msg: bad response from BuffDeck".to_string());
-                        };
-                        if let Some(reply) = v.get("reply").and_then(|r| r.as_str()) {
-                            return (t2, 0, reply.to_string());
-                        }
-                        let id = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
-                        let target_s = v
-                            .get("target")
-                            .and_then(|s| s.as_str())
-                            .unwrap_or(&t2)
-                            .to_string();
-                        if v.get("pending").and_then(|b| b.as_bool()) == Some(true) {
-                            return (
-                                t2,
-                                2,
-                                format!(
-                                    "no reply yet from {} (message #{}). A late answer will arrive in this terminal.",
-                                    target_s, id
-                                ),
-                            );
-                        }
-                        (t2, 0, format!("sent #{} to {}", id, target_s))
-                    }));
-                }
-                for h in handles {
-                    if let Ok(r) = h.join() {
-                        results.push(r);
+            let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                eprintln!("buffdeck-msg: bad response from BuffDeck");
+                return 1;
+            };
+            print_send_outcome(&v, id)
+        }
+        "pair-show" | "pairshow" => {
+            match ctl_request(&env, "POST", "/ctl/pair-show", Some("{}"), 4000) {
+                Ok(body) => {
+                    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+                    let pc = v.get("pc").and_then(|c| c.as_str()).unwrap_or("");
+                    let secs = v
+                        .get("expires_in_secs")
+                        .and_then(|c| c.as_u64())
+                        .unwrap_or(0);
+                    if code.is_empty() {
+                        eprintln!("buffdeck-msg: could not start pairing on this PC");
+                        1
+                    } else {
+                        println!("pairing code: {}", code);
+                        println!("expires in: {}s", secs);
+                        println!("pc: {}", pc);
+                        println!("On the other PC run: buffdeck-msg pair {} {}", pc, code);
+                        0
                     }
                 }
-            } else {
-                for t in &targets {
-                    let (code, line) = one(t);
-                    results.push((t.clone(), code, line));
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
                 }
             }
-            let mut worst = 0;
-            for (t, code, line) in &results {
-                if *code == 1 {
-                    eprintln!("{}: {}", t, line);
-                    worst = 1;
-                } else if *code == 2 {
-                    println!("{}: {}", t, line);
-                    if worst == 0 {
-                        worst = 2;
-                    }
-                } else {
-                    println!("{}: {}", t, line);
+        }
+        "pair" => {
+            let Some(pc) = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: missing PC name. Try: buffdeck-msg pair <pc> <code>");
+                return 1;
+            };
+            let Some(code) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: missing pairing code. Try: buffdeck-msg pair <pc> <code>");
+                return 1;
+            };
+            let body = json!({"pc": pc, "code": code}).to_string();
+            match ctl_request(&env, "POST", "/ctl/pair", Some(&body), 8000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    let msg = v
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("paired");
+                    println!("{}", msg);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
                 }
             }
-            worst
+        }
+        "send-now" | "sendnow" => {
+            let Some(id) = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: missing message id");
+                return 1;
+            };
+            let body = json!({"id": id}).to_string();
+            match ctl_request(&env, "POST", "/ctl/send-now", Some(&body), 5000) {
+                Ok(_) => {
+                    println!("sending #{} now", id);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
         }
         "retry" => {
             let Some(id) = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
@@ -376,5 +1599,69 @@ pub fn cli(args: &[String]) -> i32 {
             print_help();
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_arg_tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn queue_prompt_keeps_flag_like_words() {
+        let a = parse_queue_args(&args(&[
+            "add", "explain", "the", "--tab", "flag", "and", "--json",
+        ]))
+        .unwrap();
+        assert_eq!(a.tab, None);
+        assert!(!a.json);
+        assert_eq!(a.sub, "add");
+        assert_eq!(
+            a.rest,
+            args(&["explain", "the", "--tab", "flag", "and", "--json"])
+        );
+    }
+
+    #[test]
+    fn queue_options_parse_before_payload() {
+        let a = parse_queue_args(&args(&["--tab", "2", "add", "--json", "x"])).unwrap();
+        assert_eq!(a.tab, Some(1));
+        assert!(a.json);
+        assert_eq!(a.sub, "add");
+        assert_eq!(a.rest, args(&["x"]));
+        let b = parse_queue_args(&args(&["fix", "--tab", "12", "7"])).unwrap();
+        assert_eq!(b.tab, Some(11));
+        assert_eq!(b.rest, args(&["7"]));
+        let c = parse_queue_args(&args(&["add", "print", "--json", "out"])).unwrap();
+        assert!(!c.json);
+        assert_eq!(c.rest, args(&["print", "--json", "out"]));
+    }
+
+    #[test]
+    fn queue_bad_tab_is_refused() {
+        assert!(parse_queue_args(&args(&["add", "--tab", "0", "x"])).is_err());
+        assert!(parse_queue_args(&args(&["add", "-t", "13", "x"])).is_err());
+        assert!(parse_queue_args(&args(&["list", "--tab"])).is_err());
+    }
+
+    #[test]
+    fn queue_helper_rejects_bad_ids_and_positions() {
+        assert!(queue_request("fix", &args(&["abc"])).is_err());
+        assert!(queue_request("fix", &args(&["0"])).is_err());
+        assert!(queue_request("fix", &args(&["2", "extra"])).is_err());
+        assert!(queue_request("undo", &args(&["-3"])).is_err());
+        assert_eq!(queue_request("fix", &[]).unwrap(), json!({"action": "fix"}));
+        assert_eq!(queue_request("fix", &args(&["3"])).unwrap()["id"], 3);
+        assert_eq!(queue_request("undo", &args(&["4"])).unwrap()["id"], 4);
+        assert!(queue_request("move", &args(&["2", "0"])).is_err());
+        assert!(queue_request("move", &args(&["2", "x"])).is_err());
+        assert_eq!(queue_request("move", &args(&["2", "3"])).unwrap()["to"], 2);
+        assert_eq!(queue_request("up", &args(&["2"])).unwrap()["by"], -1);
+        assert!(queue_request("delete", &args(&["0"])).is_err());
+        assert!(queue_request("add", &[]).is_err());
+        assert!(queue_request("add", &["x".repeat(crate::queue::MAX_PROMPT_CHARS + 1)]).is_err());
     }
 }

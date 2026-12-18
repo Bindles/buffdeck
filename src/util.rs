@@ -81,7 +81,10 @@ pub fn one_line(s: &str, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         collapsed
     } else {
-        let cut: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        let cut: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect();
         format!("{}…", cut.trim_end())
     }
 }
@@ -200,4 +203,3 @@ pub fn hour_of(ts_ms: i64) -> u32 {
 pub fn local_today_key() -> String {
     day_key(now_ms())
 }
-

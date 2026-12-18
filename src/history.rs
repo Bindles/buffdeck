@@ -1,9 +1,12 @@
 use crate::config::Profile;
 use crate::util::{one_line, parse_chat_id_ms, parse_duration_str};
 use chrono::DateTime;
+use serde::Deserialize;
+use serde::de::Deserializer;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -144,11 +147,300 @@ fn template_from_msg(msg: &str, prefix: &str) -> String {
         .to_string()
 }
 
-fn parse_iso_ms(v: &Value) -> Option<i64> {
-    let s = v.as_str()?;
+fn parse_iso_str(s: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|dt| dt.timestamp_millis())
+}
+
+fn parse_iso_ms(v: &Value) -> Option<i64> {
+    parse_iso_str(v.as_str()?)
+}
+
+// ---------- typed file readers (fast path; value fallback keeps odd shapes working) ----------
+
+fn opt_string_lenient<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|x| x.as_str().map(str::to_string)))
+}
+
+fn opt_f64_lenient<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|x| x.as_f64()))
+}
+
+fn opt_bool_lenient<'de, D>(d: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v = Option::<Value>::deserialize(d)?;
+    Ok(v.and_then(|x| x.as_bool()))
+}
+
+/// `run-state.json` can be hundreds of KB; read only the project folder fields
+/// and let serde skip every other key without building a full value tree.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunStateFile {
+    #[serde(rename = "sessionState")]
+    session_state: RunStateSession,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunStateSession {
+    #[serde(rename = "fileContext")]
+    file_context: RunStateFileContext,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunStateFileContext {
+    #[serde(deserialize_with = "opt_string_lenient")]
+    cwd: Option<String>,
+    #[serde(rename = "projectRoot", deserialize_with = "opt_string_lenient")]
+    project_root: Option<String>,
+}
+
+fn read_project_root(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let parsed: RunStateFile = serde_json::from_reader(BufReader::new(file)).ok()?;
+    let fc = parsed.session_state.file_context;
+    let cwd = fc.cwd.as_deref().or(fc.project_root.as_deref())?;
+    let t = cwd.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct MsgEntry {
+    #[serde(deserialize_with = "opt_string_lenient")]
+    variant: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    content: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    timestamp: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    id: Option<String>,
+    #[serde(deserialize_with = "opt_f64_lenient")]
+    credits: Option<f64>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    completion_time: Option<String>,
+    #[serde(deserialize_with = "opt_bool_lenient")]
+    is_complete: Option<bool>,
+    blocks: Option<Vec<MsgBlock>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct MsgBlock {
+    #[serde(rename = "type", deserialize_with = "opt_string_lenient")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    text_type: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    content: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    tool_name: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    agent_id: Option<String>,
+}
+
+struct RawMsg {
+    variant: String,
+    content: String,
+    timestamp: String,
+    id: Option<String>,
+    credits: Option<f64>,
+    completion_time: Option<String>,
+    complete: bool,
+    blocks: Vec<RawBlock>,
+}
+
+struct RawBlock {
+    kind: String,
+    text_type: Option<String>,
+    content: String,
+    tool_name: Option<String>,
+    agent_id: Option<String>,
+}
+
+fn parse_messages(text: &str) -> Vec<RawMsg> {
+    if let Ok(entries) = serde_json::from_str::<Vec<MsgEntry>>(text) {
+        return entries
+            .into_iter()
+            .map(|e| RawMsg {
+                variant: e.variant.unwrap_or_default(),
+                content: e.content.unwrap_or_default(),
+                timestamp: e.timestamp.unwrap_or_default(),
+                id: e.id,
+                credits: e.credits,
+                completion_time: e.completion_time,
+                complete: e.is_complete.unwrap_or(false),
+                blocks: e
+                    .blocks
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|b| RawBlock {
+                        kind: b.kind.unwrap_or_default(),
+                        text_type: b.text_type,
+                        content: b.content.unwrap_or_default(),
+                        tool_name: b.tool_name,
+                        agent_id: b.agent_id,
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+    let Ok(msgs) = serde_json::from_str::<Vec<Value>>(text) else {
+        return Vec::new();
+    };
+    msgs.into_iter()
+        .map(|m| {
+            let blocks = m["blocks"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|b| RawBlock {
+                            kind: b["type"].as_str().unwrap_or("").to_string(),
+                            text_type: b["textType"].as_str().map(str::to_string),
+                            content: b["content"].as_str().unwrap_or("").to_string(),
+                            tool_name: b["toolName"].as_str().map(str::to_string),
+                            agent_id: b["agentId"].as_str().map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            RawMsg {
+                variant: m["variant"].as_str().unwrap_or("").to_string(),
+                content: m["content"].as_str().unwrap_or("").to_string(),
+                timestamp: m["timestamp"].as_str().unwrap_or("").to_string(),
+                id: m["id"].as_str().map(str::to_string),
+                credits: m["credits"].as_f64(),
+                completion_time: m["completionTime"].as_str().map(str::to_string),
+                complete: m["isComplete"].as_bool().unwrap_or(false),
+                blocks,
+            }
+        })
+        .collect()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LogEntry {
+    #[serde(deserialize_with = "opt_string_lenient")]
+    msg: Option<String>,
+    data: Option<LogData>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    timestamp: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LogData {
+    iteration: Option<Value>,
+    context_token_count: Option<Value>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    prompt: Option<String>,
+    #[serde(deserialize_with = "opt_string_lenient")]
+    agent_id: Option<String>,
+    duration: Option<Value>,
+    step_credits_used: Option<Value>,
+    tool_calls: Option<Vec<LogToolCall>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LogToolCall {
+    #[serde(deserialize_with = "opt_string_lenient")]
+    tool_name: Option<String>,
+}
+
+struct LogRec {
+    msg: String,
+    ts: Option<i64>,
+    iteration: u32,
+    context_tokens: u64,
+    prompt: Option<String>,
+    agent_id: Option<String>,
+    duration: u64,
+    credits: f64,
+    tool_names: Vec<String>,
+}
+
+fn log_rec_typed(e: LogEntry) -> LogRec {
+    let d = e.data.unwrap_or_default();
+    LogRec {
+        msg: e.msg.unwrap_or_default(),
+        ts: e.timestamp.as_deref().and_then(parse_iso_str),
+        iteration: d.iteration.as_ref().and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        context_tokens: d
+            .context_token_count
+            .as_ref()
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        prompt: d.prompt,
+        agent_id: d.agent_id,
+        duration: d.duration.as_ref().and_then(|v| v.as_u64()).unwrap_or(0),
+        credits: d
+            .step_credits_used
+            .as_ref()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        tool_names: d
+            .tool_calls
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| t.tool_name)
+            .filter(|s| !s.is_empty())
+            .collect(),
+    }
+}
+
+fn log_rec_value(line: &str) -> Option<LogRec> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let data = &v["data"];
+    let tool_names = data["toolCalls"]
+        .as_array()
+        .map(|tcs| {
+            tcs.iter()
+                .filter_map(|tc| tc["toolName"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LogRec {
+        msg: v["msg"].as_str().unwrap_or("").to_string(),
+        ts: parse_iso_ms(&v["timestamp"]),
+        iteration: data["iteration"].as_u64().unwrap_or(0) as u32,
+        context_tokens: data["contextTokenCount"].as_u64().unwrap_or(0),
+        prompt: data["prompt"].as_str().map(str::to_string),
+        agent_id: data["agentId"].as_str().map(str::to_string),
+        duration: data["duration"].as_u64().unwrap_or(0),
+        credits: data["stepCreditsUsed"].as_f64().unwrap_or(0.0),
+        tool_names,
+    })
+}
+
+fn parse_log_line(line: &str) -> Option<LogRec> {
+    if !line.trim_start().starts_with('{') {
+        return None;
+    }
+    match serde_json::from_str::<LogEntry>(line) {
+        Ok(e) => Some(log_rec_typed(e)),
+        Err(_) => log_rec_value(line),
+    }
 }
 
 pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSummary> {
@@ -174,16 +466,8 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
     }
 
     // Project root from run-state if present.
-    if let Ok(text) = fs::read_to_string(&run_state_path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            let fc = &v["sessionState"]["fileContext"];
-            let cwd = fc["cwd"].as_str().or_else(|| fc["projectRoot"].as_str());
-            if let Some(c) = cwd {
-                if !c.trim().is_empty() {
-                    chat.project_root = c.trim().to_string();
-                }
-            }
-        }
+    if let Some(root) = read_project_root(&run_state_path) {
+        chat.project_root = root;
     }
 
     let title_from_file = fs::read_to_string(&title_path)
@@ -208,113 +492,99 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
     let mut user_turns: Vec<(usize, i64, String)> = Vec::new();
     let mut ai_turns: Vec<(usize, i64, bool, Vec<String>)> = Vec::new();
     if let Ok(text) = fs::read_to_string(&messages_path) {
-        if let Ok(msgs) = serde_json::from_str::<Vec<Value>>(&text) {
-            for (mi, m) in msgs.iter().enumerate() {
-                let variant = m["variant"].as_str().unwrap_or("");
-                if variant == "user" {
-                    let content = m["content"].as_str().unwrap_or("").trim();
-                    if !content.is_empty() {
-                        chat.prompts.push(content.to_string());
-                        chat.prompt_times.push(
-                            m["timestamp"].as_str().unwrap_or("").to_string(),
-                        );
-                        if chat.first_prompt.is_empty() {
-                            chat.first_prompt = content.to_string();
-                        }
-                        chat.last_prompt = content.to_string();
-                        let ts = m["id"]
-                            .as_str()
+        for (mi, m) in parse_messages(&text).into_iter().enumerate() {
+            if m.variant == "user" {
+                let content = m.content.trim();
+                if !content.is_empty() {
+                    chat.prompts.push(content.to_string());
+                    chat.prompt_times.push(m.timestamp);
+                    if chat.first_prompt.is_empty() {
+                        chat.first_prompt = content.to_string();
+                    }
+                    chat.last_prompt = content.to_string();
+                    let ts =
+                        m.id.as_deref()
                             .and_then(|id| id_ms(id, "user-"))
                             .unwrap_or(0);
-                        user_turns.push((mi, ts, content.to_string()));
-                    }
-                    continue;
+                    user_turns.push((mi, ts, content.to_string()));
                 }
-                if variant != "ai" {
-                    continue;
-                }
-                chat.ai_messages += 1;
-                if let Some(c) = m["credits"].as_f64() {
-                    chat.credits += c;
-                }
-                if let Some(ct) = m["completionTime"].as_str() {
-                    if let Some(ms) = parse_duration_str(ct) {
-                        completion_ms_total += ms;
-                    }
-                }
-                // Answer segments: a new segment starts after each reasoning block, so a
-                // turn that answered two steered prompts has one segment per answer.
-                let mut saw_final_text = false;
-                let mut segments: Vec<String> = Vec::new();
-                let mut cur = String::new();
-                if let Some(blocks) = m["blocks"].as_array() {
-                    for b in blocks {
-                        let btype = b["type"].as_str().unwrap_or("");
-                        if btype == "tool" {
-                            let tool = b["toolName"].as_str().unwrap_or("tool");
-                            let agent = b["agentId"].as_str().unwrap_or("main-agent");
-                            chat.tool_calls += 1;
-                            if let Some(e) = chat.tools.iter_mut().find(|(n, _)| n == tool) {
-                                e.1 += 1;
-                            } else {
-                                chat.tools.push((tool.to_string(), 1));
-                            }
-                            chat.active_tool = Some(tool.to_string());
-                            *agent_tools
-                                .entry(agent.to_string())
-                                .or_default()
-                                .entry(tool.to_string())
-                                .or_insert(0) += 1;
-                        } else if btype == "text" {
-                            let tt = b["textType"].as_str().unwrap_or("text");
-                            let c = b["content"].as_str().unwrap_or("").trim();
-                            if tt == "reasoning" {
-                                if !cur.trim().is_empty() {
-                                    segments.push(std::mem::take(&mut cur));
-                                }
-                            } else if !c.is_empty() {
-                                if !cur.is_empty() {
-                                    cur.push_str("\n\n");
-                                }
-                                cur.push_str(c);
-                                saw_final_text = true;
-                            }
-                        }
-                    }
-                }
-                if !cur.trim().is_empty() {
-                    segments.push(cur);
-                }
-                if !saw_final_text {
-                    let c = m["content"].as_str().unwrap_or("").trim();
-                    if !c.is_empty() {
-                        chat.last_ai = c.to_string();
-                        if segments.is_empty() {
-                            segments.push(c.to_string());
-                        } else if let Some(last) = segments.last_mut() {
-                            *last = c.to_string();
-                        }
-                    }
-                } else if let Some(last) = segments.last() {
-                    chat.last_ai = last.clone();
-                }
-                let start_ts = m["id"]
-                    .as_str()
-                    .and_then(|id| id_ms(id, "ai-"))
-                    .unwrap_or(0);
-                // The CLI flushes a running chat every few seconds with no
-                // `isComplete` field, and writes `isComplete: true` when the
-                // message is finished. Missing means not finished yet.
-                let complete = m
-                    .get("isComplete")
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false);
-                ai_turns.push((mi, start_ts, complete, segments));
+                continue;
             }
-            chat.last_ai_done = ai_turns.last().map(|a| a.2).unwrap_or(false);
-            chat.messages = (chat.prompts.len() + chat.ai_messages as usize) as u32;
-            chat.user_messages = chat.prompts.len() as u32;
+            if m.variant != "ai" {
+                continue;
+            }
+            chat.ai_messages += 1;
+            if let Some(c) = m.credits {
+                chat.credits += c;
+            }
+            if let Some(ct) = m.completion_time.as_deref()
+                && let Some(ms) = parse_duration_str(ct)
+            {
+                completion_ms_total += ms;
+            }
+            // Answer segments: a new segment starts after each reasoning block, so a
+            // turn that answered two steered prompts has one segment per answer.
+            let mut saw_final_text = false;
+            let mut segments: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            for b in &m.blocks {
+                if b.kind == "tool" {
+                    let tool = b.tool_name.as_deref().unwrap_or("tool");
+                    let agent = b.agent_id.as_deref().unwrap_or("main-agent");
+                    chat.tool_calls += 1;
+                    if let Some(e) = chat.tools.iter_mut().find(|(n, _)| n == tool) {
+                        e.1 += 1;
+                    } else {
+                        chat.tools.push((tool.to_string(), 1));
+                    }
+                    chat.active_tool = Some(tool.to_string());
+                    *agent_tools
+                        .entry(agent.to_string())
+                        .or_default()
+                        .entry(tool.to_string())
+                        .or_insert(0) += 1;
+                } else if b.kind == "text" {
+                    let tt = b.text_type.as_deref().unwrap_or("text");
+                    let c = b.content.trim();
+                    if tt == "reasoning" {
+                        if !cur.trim().is_empty() {
+                            segments.push(std::mem::take(&mut cur));
+                        }
+                    } else if !c.is_empty() {
+                        if !cur.is_empty() {
+                            cur.push_str("\n\n");
+                        }
+                        cur.push_str(c);
+                        saw_final_text = true;
+                    }
+                }
+            }
+            if !cur.trim().is_empty() {
+                segments.push(cur);
+            }
+            if !saw_final_text {
+                let c = m.content.trim();
+                if !c.is_empty() {
+                    chat.last_ai = c.to_string();
+                    if segments.is_empty() {
+                        segments.push(c.to_string());
+                    } else if let Some(last) = segments.last_mut() {
+                        *last = c.to_string();
+                    }
+                }
+            } else if let Some(last) = segments.last() {
+                chat.last_ai = last.clone();
+            }
+            let start_ts = m.id.as_deref().and_then(|id| id_ms(id, "ai-")).unwrap_or(0);
+            // The CLI flushes a running chat every few seconds with no
+            // `isComplete` field, and writes `isComplete: true` when the
+            // message is finished. Missing means not finished yet.
+            let complete = m.complete;
+            ai_turns.push((mi, start_ts, complete, segments));
         }
+        chat.last_ai_done = ai_turns.last().map(|a| a.2).unwrap_or(false);
+        chat.messages = (chat.prompts.len() + chat.ai_messages as usize) as u32;
+        chat.user_messages = chat.prompts.len() as u32;
     }
 
     // Pair each prompt with the answer of the turn that handled it. The CLI writes an
@@ -344,7 +614,7 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             per_ai[ai].push(ui);
         }
         for (ai, (_, _, complete, segments)) in ai_turns.iter().enumerate() {
-            if !*complete || segments.is_empty() {
+            if !*complete {
                 continue;
             }
             let mut ups = per_ai[ai].clone();
@@ -354,15 +624,19 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             if k == 0 {
                 continue;
             }
-            if k == 1 {
+            if s == 0 {
+                // A finished turn with no text (only tool or reasoning blocks):
+                // keep an empty answer so a pending message still gets the
+                // "no text reply" placeholder from finish_turn.
+                for &ui in &ups {
+                    turn_answers.push((user_turns[ui].2.clone(), String::new()));
+                }
+            } else if k == 1 {
                 turn_answers.push((user_turns[ups[0]].2.clone(), segments[s - 1].clone()));
             } else if s >= k {
                 // One answer per prompt: use the last k segments (a final answer per turn).
                 for (j, &ui) in ups.iter().enumerate() {
-                    turn_answers.push((
-                        user_turns[ui].2.clone(),
-                        segments[s - k + j].clone(),
-                    ));
+                    turn_answers.push((user_turns[ui].2.clone(), segments[s - k + j].clone()));
                 }
             } else {
                 // Fewer text segments than prompts: the model answered in one block.
@@ -390,15 +664,14 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             if line.trim().is_empty() {
                 continue;
             }
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
+            let Some(rec) = parse_log_line(line) else {
                 continue;
             };
-            let msg = v["msg"].as_str().unwrap_or("");
-            let data = &v["data"];
-            let ts = parse_iso_ms(&v["timestamp"]);
+            let msg = rec.msg.as_str();
+            let ts = rec.ts;
             if msg.starts_with("Start agent ") {
                 let template = template_from_msg(msg, "Start agent ");
-                let iteration = data["iteration"].as_u64().unwrap_or(0) as u32;
+                let iteration = rec.iteration;
                 let run_short = parse_run_short(msg);
                 let key = if run_short.is_empty() {
                     format!("run-{}-{}", template, iteration)
@@ -418,16 +691,16 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                 if node.template.is_empty() || node.template == "agent" {
                     node.template = template.clone();
                 }
-                let ctx_tokens = data["contextTokenCount"].as_u64().unwrap_or(0);
+                let ctx_tokens = rec.context_tokens;
                 if ctx_tokens > 0 {
                     node.context_tokens = ctx_tokens;
                     context_series.push(ctx_tokens);
                 }
-                if node.prompt.is_empty() {
-                    if let Some(p) = data["prompt"].as_str() {
-                        node.prompt = p.to_string();
-                        node.task = one_line(p, 84);
-                    }
+                if node.prompt.is_empty()
+                    && let Some(p) = rec.prompt.as_deref()
+                {
+                    node.prompt = p.to_string();
+                    node.task = one_line(p, 84);
                 }
                 if node.started_at.is_none() {
                     node.started_at = ts;
@@ -445,7 +718,7 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             } else if msg.starts_with("End agent ") {
                 let template = template_from_msg(msg, "End agent ");
                 let run_short = parse_run_short(msg);
-                let iteration = data["iteration"].as_u64().unwrap_or(0) as u32;
+                let iteration = rec.iteration;
                 let key = if run_short.is_empty() {
                     format!("run-{}-{}", template, iteration)
                 } else {
@@ -463,24 +736,22 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                 if node.template.is_empty() {
                     node.template = template.clone();
                 }
-                let agent_id = data["agentId"].as_str().unwrap_or("main-agent").to_string();
-                let duration = data["duration"].as_u64().unwrap_or(0);
-                let cr = data["stepCreditsUsed"].as_f64().unwrap_or(0.0);
+                let agent_id = rec
+                    .agent_id
+                    .clone()
+                    .unwrap_or_else(|| "main-agent".to_string());
+                let duration = rec.duration;
+                let cr = rec.credits;
                 let mut tool_names: Vec<String> = Vec::new();
-                if let Some(tcs) = data["toolCalls"].as_array() {
-                    for tc in tcs {
-                        let tn = tc["toolName"].as_str().unwrap_or("");
-                        if !tn.is_empty() {
-                            node.bump_tool(tn);
-                            tool_names.push(tn.to_string());
-                        }
-                    }
+                for tn in &rec.tool_names {
+                    node.bump_tool(tn);
+                    tool_names.push(tn.clone());
                 }
-                if node.prompt.is_empty() {
-                    if let Some(p) = data["prompt"].as_str() {
-                        node.prompt = p.to_string();
-                        node.task = one_line(p, 84);
-                    }
+                if node.prompt.is_empty()
+                    && let Some(p) = rec.prompt.as_deref()
+                {
+                    node.prompt = p.to_string();
+                    node.task = one_line(p, 84);
                 }
                 node.agent_id = Some(agent_id.clone());
                 if agent_id == "main-agent" && main_key.is_none() {
@@ -544,24 +815,24 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
         });
         main_key = Some(key);
     }
-    if let Some(mk) = &main_key {
-        if let Some(node) = agents.get_mut(mk) {
-            node.is_sub = false;
-            node.parent_key = None;
-            node.agent_id = Some("main-agent".into());
-            node.name = "Main agent".into();
-        }
+    if let Some(mk) = &main_key
+        && let Some(node) = agents.get_mut(mk)
+    {
+        node.is_sub = false;
+        node.parent_key = None;
+        node.agent_id = Some("main-agent".into());
+        node.name = "Main agent".into();
     }
 
     // Attach tool counts seen in message blocks to nodes.
     for (aid, counts) in &agent_tools {
         if aid == "main-agent" {
-            if let Some(mk) = &main_key {
-                if let Some(node) = agents.get_mut(mk) {
-                    for (t, c) in counts {
-                        for _ in 0..*c {
-                            node.bump_tool(t);
-                        }
+            if let Some(mk) = &main_key
+                && let Some(node) = agents.get_mut(mk)
+            {
+                for (t, c) in counts {
+                    for _ in 0..*c {
+                        node.bump_tool(t);
                     }
                 }
             }
@@ -589,11 +860,11 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
 
     // Finalize agent list: main first, then subagents in start order.
     let mut ordered: Vec<AgentNode> = Vec::new();
-    if let Some(mk) = &main_key {
-        if let Some(mut n) = agents.remove(mk) {
-            n.is_sub = false;
-            ordered.push(n);
-        }
+    if let Some(mk) = &main_key
+        && let Some(mut n) = agents.remove(mk)
+    {
+        n.is_sub = false;
+        ordered.push(n);
     }
     for key in &order {
         if let Some(n) = agents.remove(key) {
@@ -617,12 +888,12 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
             n.template = "subagent".into();
         }
     }
-    if ordered.len() > 1 {
-        if let Some(main) = ordered.first_mut() {
-            // Main is always first; keep its template readable.
-            if main.template.is_empty() {
-                main.template = "freebuff".into();
-            }
+    if ordered.len() > 1
+        && let Some(main) = ordered.first_mut()
+    {
+        // Main is always first; keep its template readable.
+        if main.template.is_empty() {
+            main.template = "freebuff".into();
         }
     }
 
@@ -650,18 +921,17 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
     if chat.title.is_empty() {
         if !chat.first_prompt.is_empty() {
             chat.title = one_line(&chat.first_prompt, 60);
-        } else if let Some(main) = chat.agents.first() {
-            if !main.task.is_empty() {
-                chat.title = main.task.clone();
-            }
+        } else if let Some(main) = chat.agents.first()
+            && !main.task.is_empty()
+        {
+            chat.title = main.task.clone();
         }
     }
-    if chat.last_prompt.is_empty() {
-        if let Some(main) = chat.agents.first() {
-            if !main.prompt.is_empty() {
-                chat.last_prompt = main.prompt.clone();
-            }
-        }
+    if chat.last_prompt.is_empty()
+        && let Some(main) = chat.agents.first()
+        && !main.prompt.is_empty()
+    {
+        chat.last_prompt = main.prompt.clone();
     }
     if chat.title.is_empty() && chat.messages == 0 && chat.steps.is_empty() {
         return None;
@@ -697,23 +967,157 @@ pub fn scan_history(profiles: &[Profile]) -> Vec<ChatSummary> {
             }
         }
     }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.created_at.cmp(&a.created_at)));
+    out.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then(b.created_at.cmp(&a.created_at))
+    });
     out
+}
+
+/// Most recently updated CLI chat (not a desktop thread) that is not the live
+/// chat of any open BuffDeck tab and not owned by another running CLI process.
+/// Used by the one-click "Import latest CLI chat".
+pub fn pick_import_chat<'a>(
+    chats: &'a [ChatSummary],
+    live_dirs: &[String],
+    own_pids: &[u32],
+) -> Option<&'a ChatSummary> {
+    chats
+        .iter()
+        .filter(|c| !c.is_desktop())
+        .filter(|c| {
+            let dir = c.dir.to_string_lossy();
+            !live_dirs.iter().any(|d| d.as_str() == dir.as_ref())
+        })
+        .filter(|c| !chat_externally_live(c, own_pids))
+        .max_by_key(|c| c.updated_at)
+}
+
+/// Latest CLI process id written in the chat log (tail for continued chats).
+fn log_owner_pid(path: &Path) -> Option<u32> {
+    use std::io::{Read, Seek, SeekFrom};
+    #[derive(Deserialize, Default)]
+    struct LogPidLine {
+        pid: Option<u32>,
+    }
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(65536);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; (len - start) as usize];
+    f.read_exact(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .find_map(|l| {
+            serde_json::from_str::<LogPidLine>(l)
+                .ok()
+                .and_then(|x| x.pid)
+        })
+}
+
+fn arg_is_cli_name(arg: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(arg).to_ascii_lowercase();
+    let base = s.rsplit('/').next().unwrap_or(&s);
+    base.contains("freebuff") || base.contains("codebuff")
+}
+
+/// True when `/proc/<pid>/cmdline` looks like a Freebuff/Codebuff CLI: the
+/// program name (argv[0]) or, for an interpreter launch like
+/// `node /path/freebuff`, the script argument (argv[1]). Arguments after that
+/// (prompts, file names) never count, so a reused pid cannot be mistaken for
+/// the CLI just because it mentions "freebuff".
+fn pid_is_freebuff_cli(pid: u32) -> bool {
+    let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let parts: Vec<&[u8]> = cmd.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
+    let Some(first) = parts.first() else {
+        return false;
+    };
+    arg_is_cli_name(first) || parts.get(1).is_some_and(|arg| arg_is_cli_name(arg))
+}
+
+/// Process id of another running Freebuff CLI that still owns this chat's log
+/// (for example a chat started in a separate terminal), or `None`. `own_pids`
+/// are the CLI processes BuffDeck started itself.
+pub fn chat_external_pid(chat: &ChatSummary, own_pids: &[u32]) -> Option<u32> {
+    if chat.is_desktop() {
+        return None;
+    }
+    let pid = log_owner_pid(&chat.dir.join("log.jsonl"))?;
+    if pid <= 1 || pid == std::process::id() || own_pids.contains(&pid) {
+        return None;
+    }
+    pid_is_freebuff_cli(pid).then_some(pid)
+}
+
+/// True when another running Freebuff CLI process still owns this chat's log.
+/// Import can take over such a chat by stopping that process first.
+pub fn chat_externally_live(chat: &ChatSummary, own_pids: &[u32]) -> bool {
+    chat_external_pid(chat, own_pids).is_some()
+}
+
+fn wait_pid_gone(pid: u32, timeout_ms: u64) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if !pid_is_freebuff_cli(pid) {
+            return true;
+        }
+        if start.elapsed() >= std::time::Duration::from_millis(timeout_ms) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+}
+
+/// Stop another Freebuff CLI process that owns a chat so BuffDeck can resume
+/// that chat with `--continue`. Sends SIGTERM, waits up to 1.2 s, then SIGKILL,
+/// waits up to 0.8 s. Only signals while `/proc/<pid>` still looks like a
+/// Freebuff CLI (guards against pid reuse). Returns true when it is gone.
+pub fn stop_external_cli(pid: u32) -> bool {
+    if pid <= 1 || pid == std::process::id() || !pid_is_freebuff_cli(pid) {
+        return false;
+    }
+    // SAFETY: plain libc signal call; pid was checked as a Freebuff CLI above.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+    if wait_pid_gone(pid, 1_200) {
+        return true;
+    }
+    if pid_is_freebuff_cli(pid) {
+        // SAFETY: plain libc signal call; pid is still a Freebuff CLI.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+    wait_pid_gone(pid, 800)
 }
 
 /// True when the chat log belongs to process `pid`. The CLI writes its pid in every
 /// log line: a new chat has it in the first line, a continued chat has it in the last
 /// lines (older lines keep the previous process id).
-fn log_has_pid(path: &Path, pid: u32) -> bool {
+pub(crate) fn log_has_pid(path: &Path, pid: u32) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    #[derive(Deserialize, Default)]
+    struct LogPidLine {
+        pid: Option<u32>,
+    }
     let Ok(mut f) = fs::File::open(path) else {
         return false;
     };
     let line_pid = |line: &str| -> Option<u32> {
-        serde_json::from_str::<Value>(line)
+        serde_json::from_str::<LogPidLine>(line)
             .ok()
-            .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
-            .map(|p| p as u32)
+            .and_then(|l| l.pid)
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut head = vec![0u8; len.min(8192) as usize];
@@ -728,7 +1132,12 @@ fn log_has_pid(path: &Path, pid: u32) -> bool {
         return true;
     }
     if len <= 8192 {
-        return false;
+        // Small log: check every line. A continued chat keeps the old run's
+        // lines (old pid) and only appends new lines with the new pid.
+        return head_text
+            .split('\n')
+            .filter(|l| !l.trim().is_empty())
+            .any(|l| line_pid(l) == Some(pid));
     }
     let tail_len = len.min(65536);
     if f.seek(SeekFrom::Start(len - tail_len)).is_err() {
@@ -753,51 +1162,250 @@ fn log_has_pid(path: &Path, pid: u32) -> bool {
 }
 
 /// Most recently updated chat of a profile updated at or after `since_ms`.
-/// With `pid`, only chats whose log belongs to that CLI process are considered.
-fn newest_chat_since(profile: &Profile, since_ms: i64, pid: Option<u32>) -> Option<ChatSummary> {
-    let projects = profile.config_dir.join("projects");
-    let rd = fs::read_dir(&projects).ok()?;
-    let mut best: Option<ChatSummary> = None;
-    for proj in rd.flatten() {
-        let chats_dir = proj.path().join("chats");
-        let Ok(rd2) = fs::read_dir(&chats_dir) else {
-            continue;
-        };
-        let project = proj.file_name().to_string_lossy().to_string();
-        for cd in rd2.flatten() {
-            let dir = cd.path();
-            let mt = file_mtime_ms(&dir)
-                .max(file_mtime_ms(&dir.join("chat-messages.json")))
-                .max(file_mtime_ms(&dir.join("log.jsonl")))
-                .max(file_mtime_ms(&dir.join("meta.json")));
-            if mt < since_ms {
-                continue;
-            }
-            if let Some(pid) = pid {
-                if !log_has_pid(&dir.join("log.jsonl"), pid) {
-                    continue;
-                }
-            }
-            if let Some(c) = parse_chat_dir(profile.slot, &project, &dir) {
-                if best.as_ref().map(|b| c.updated_at > b.updated_at).unwrap_or(true) {
-                    best = Some(c);
-                }
-            }
-        }
-    }
-    best
-}
-
-/// Most recently updated chat of a profile updated at or after `since_ms`.
+/// Kept as a simple one-shot API for tests and tools; the app uses the cached
+/// `scan::ChatCache::live_chat` through the background scan worker.
+#[allow(dead_code)]
 pub fn latest_chat_since(profile: &Profile, since_ms: i64) -> Option<ChatSummary> {
-    newest_chat_since(profile, since_ms, None)
+    crate::scan::ChatCache::new().live_chat(profile, None, since_ms)
 }
 
 /// Chat of a profile that belongs to the live CLI process `pid`.
 /// The CLI writes its pid in every log line, so a session that shares a config dir
 /// with other CLI windows (slot 0 uses ~/.config/manicode) still finds its own chat.
+#[allow(dead_code)]
 pub fn chat_for_pid(profile: &Profile, pid: u32, since_ms: i64) -> Option<ChatSummary> {
-    newest_chat_since(profile, since_ms, Some(pid))
+    crate::scan::ChatCache::new().live_chat(profile, Some(pid), since_ms)
+}
+
+/// First line of an AI answer that contains `query` (case-insensitive), trimmed
+/// and capped for a History list row. Searches every paired turn answer and the
+/// last AI reply; titles and prompts are not searched here.
+pub fn answer_match(chat: &ChatSummary, query: &str) -> Option<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut texts: Vec<&str> = chat
+        .turn_answers
+        .iter()
+        .map(|(_, answer)| answer.as_str())
+        .collect();
+    if !chat.last_ai.trim().is_empty() {
+        texts.push(&chat.last_ai);
+    }
+    for text in texts {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.to_lowercase().contains(&needle) {
+                return Some(answer_snippet(trimmed, &needle));
+            }
+        }
+    }
+    None
+}
+
+/// Cap a matching answer line to about 140 characters, keeping the match in view.
+fn answer_snippet(line: &str, needle: &str) -> String {
+    const MAX: usize = 140;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= MAX {
+        return line.to_string();
+    }
+    let lower: Vec<char> = line.to_lowercase().chars().collect();
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let pos = lower
+        .windows(needle_chars.len())
+        .position(|w| w == needle_chars.as_slice())
+        .unwrap_or(0);
+    let mut start = pos.saturating_sub(MAX / 3);
+    start = start.min(chars.len() - MAX);
+    let mut out: String = chars[start..start + MAX].iter().collect();
+    if start > 0 {
+        out.insert(0, '…');
+    }
+    if start + MAX < chars.len() {
+        out.push('…');
+    }
+    out.trim().to_string()
+}
+
+fn md_one_line(text: &str, max: usize) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= max {
+        joined
+    } else {
+        let mut out: String = joined.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn md_time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| ms.to_string())
+}
+
+fn md_duration(ms: u64) -> String {
+    if ms >= 60_000 {
+        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+/// Readable Markdown export of one chat (prompts, answers, agents, tools,
+/// steps, and tokens) for the History EXPORT action.
+pub fn chat_to_markdown(chat: &ChatSummary) -> String {
+    let mut out = String::new();
+    let title = if chat.title.trim().is_empty() {
+        chat.first_prompt
+            .lines()
+            .next()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .unwrap_or("Chat")
+    } else {
+        chat.title.trim()
+    };
+    out.push_str(&format!("# {}\n\n", md_one_line(title, 120)));
+    let project = if chat.project.trim().is_empty() {
+        "—"
+    } else {
+        chat.project.trim()
+    };
+    out.push_str(&format!("- Project: {}\n", project));
+    if !chat.project_root.trim().is_empty() {
+        out.push_str(&format!("- Folder: `{}`\n", chat.project_root.trim()));
+    }
+    out.push_str(&format!("- Account slot: {}\n", chat.slot + 1));
+    out.push_str(&format!("- Chat ID: `{}`\n", chat.chat_id));
+    if chat.created_at > 0 {
+        out.push_str(&format!("- Created: {}\n", md_time(chat.created_at)));
+    }
+    if chat.updated_at > 0 {
+        out.push_str(&format!("- Updated: {}\n", md_time(chat.updated_at)));
+    }
+    out.push_str(&format!(
+        "- Messages: {} ({} prompts, {} replies)\n",
+        chat.messages, chat.user_messages, chat.ai_messages
+    ));
+    out.push_str(&format!("- Tool calls: {}\n", chat.tool_calls));
+    out.push_str(&format!(
+        "- Tokens: {} prompt, {} context total\n",
+        chat.prompt_tokens, chat.context_tokens
+    ));
+    if chat.credits > 0.0 {
+        out.push_str(&format!("- Credits (estimate): {:.2}\n", chat.credits));
+    }
+    if chat.duration_ms > 0 {
+        out.push_str(&format!("- Duration: {}\n", md_duration(chat.duration_ms)));
+    }
+    if !chat.tools.is_empty() {
+        out.push_str("\n## Tools\n\n");
+        for (name, count) in &chat.tools {
+            out.push_str(&format!("- {} × {}\n", name, count));
+        }
+    }
+    if !chat.agents.is_empty() {
+        out.push_str("\n## Agents\n\n");
+        for a in &chat.agents {
+            let name = if a.name.trim().is_empty() {
+                a.key.as_str()
+            } else {
+                a.name.trim()
+            };
+            let mut line = format!("- {}", name);
+            if !a.template.trim().is_empty() {
+                line.push_str(&format!(" ({})", a.template.trim()));
+            }
+            line.push_str(&format!(": {} steps done", a.steps_done));
+            if a.steps_started > a.steps_done {
+                line.push_str(&format!(", {} started", a.steps_started));
+            }
+            if !a.tools.is_empty() {
+                let tools: Vec<String> = a
+                    .tools
+                    .iter()
+                    .map(|(t, n)| format!("{} × {}", t, n))
+                    .collect();
+                line.push_str(&format!("; tools: {}", tools.join(", ")));
+            }
+            if a.duration_ms > 0 {
+                line.push_str(&format!("; {}", md_duration(a.duration_ms)));
+            }
+            if a.running {
+                line.push_str("; running");
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out.push_str("\n## Conversation\n");
+    if chat.turn_answers.is_empty() {
+        let prompt = if !chat.prompts.is_empty() {
+            chat.prompts.last().map(|s| s.as_str()).unwrap_or("")
+        } else {
+            chat.last_prompt.as_str()
+        };
+        if !prompt.trim().is_empty() {
+            out.push_str(&format!("\n### Prompt\n\n{}\n", prompt.trim()));
+        }
+        if !chat.last_ai.trim().is_empty() {
+            out.push_str(&format!("\n### Answer\n\n{}\n", chat.last_ai.trim()));
+        }
+    } else {
+        for (i, (prompt, answer)) in chat.turn_answers.iter().enumerate() {
+            let answer = if answer.trim().is_empty() {
+                "(no text reply)"
+            } else {
+                answer.trim()
+            };
+            out.push_str(&format!(
+                "\n### Prompt {}\n\n{}\n\n### Answer {}\n\n{}\n",
+                i + 1,
+                prompt.trim(),
+                i + 1,
+                answer
+            ));
+        }
+    }
+    if !chat.steps.is_empty() {
+        out.push_str("\n## Steps\n\n");
+        for (i, s) in chat.steps.iter().enumerate() {
+            let mut line = format!("{}. ", i + 1);
+            if !s.template.trim().is_empty() {
+                line.push_str(s.template.trim());
+            } else {
+                line.push_str("step");
+            }
+            if !s.agent_id.trim().is_empty() {
+                line.push_str(&format!(" [{}]", s.agent_id.trim()));
+            }
+            if !s.tools.is_empty() {
+                line.push_str(&format!(" — {}", s.tools.join(", ")));
+            }
+            if s.context_tokens > 0 {
+                line.push_str(&format!(" — {} ctx tokens", s.context_tokens));
+            }
+            if s.duration_ms > 0 {
+                line.push_str(&format!(" — {}", md_duration(s.duration_ms)));
+            }
+            if s.running {
+                line.push_str(" — running");
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -822,7 +1430,10 @@ mod tests {
             dir
         };
         let line = |pid: u32, msg: &str| {
-            format!("{{\"level\":\"INFO\",\"pid\":{},\"msg\":\"{}\"}}\n", pid, msg)
+            format!(
+                "{{\"level\":\"INFO\",\"pid\":{},\"msg\":\"{}\"}}\n",
+                pid, msg
+            )
         };
         mk("2026-12-17T06-03-09.262Z", line(111, "hello"), "mine");
         // Another chat whose prompt text contains `"pid":111` must not match pid 111.
@@ -868,6 +1479,14 @@ mod tests {
             r#"[{"variant":"user","id":"user-1005","content":"steer a"},{"variant":"ai","id":"ai-1000-x","isComplete":true,"blocks":[{"type":"text","textType":"reasoning","content":"think a"},{"type":"text","textType":"text","content":"answer a"},{"type":"text","textType":"reasoning","content":"think b"},{"type":"text","textType":"text","content":"answer b"}]},{"variant":"user","id":"user-2003","content":"steer b"}]"#,
         )
         .unwrap();
+        // A finished turn with no text at all (only reasoning): the prompt still
+        // gets an empty answer so a pending message is answered with the placeholder.
+        let empty_dir = mk("2026-12-17T06-08-00.000Z", line(999, "empty"), "empty a");
+        fs::write(
+            empty_dir.join("chat-messages.json"),
+            r#"[{"variant":"user","id":"user-1005","content":"empty a"},{"variant":"ai","id":"ai-1000-x","isComplete":true,"blocks":[{"type":"text","textType":"reasoning","content":"think only"}]}]"#,
+        )
+        .unwrap();
         let profile = Profile {
             slot: 0,
             name: "Test".into(),
@@ -899,8 +1518,13 @@ mod tests {
                 ("steer b".to_string(), "answer b".to_string())
             ]
         );
+        let c = chat_for_pid(&profile, 999, 0).expect("chat for pid 999");
+        assert_eq!(c.turn_answers, vec![("empty a".to_string(), String::new())]);
         let c = chat_for_pid(&profile, 777, 0).expect("chat for pid 777");
-        assert!(c.turn_answers.is_empty(), "running chat must not answer yet");
+        assert!(
+            c.turn_answers.is_empty(),
+            "running chat must not answer yet"
+        );
         assert!(!c.last_ai_done);
         let c = chat_for_pid(&profile, 888, 0).expect("chat for pid 888");
         assert_eq!(
@@ -918,5 +1542,293 @@ mod tests {
         // The since_ms floor skips older chats.
         assert!(chat_for_pid(&profile, 111, i64::MAX).is_none());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn log_has_pid_checks_every_line_of_small_logs() {
+        let base = std::env::temp_dir().join(format!("bd_hist_pid_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("log.jsonl");
+        // A resumed chat keeps the old run's first lines and appends the new pid.
+        fs::write(
+            &path,
+            "{\"level\":\"INFO\",\"pid\":1000,\"msg\":\"old\"}\n{\"level\":\"INFO\",\"pid\":2000,\"msg\":\"new\"}\n",
+        )
+        .unwrap();
+        assert!(log_has_pid(&path, 1000));
+        assert!(log_has_pid(&path, 2000));
+        assert!(!log_has_pid(&path, 3000));
+        assert!(!log_has_pid(&path, 100));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn answer_match_searches_only_answers() {
+        let chat = ChatSummary {
+            title: "needle in title".into(),
+            project: "needle project".into(),
+            project_root: "/tmp/needle".into(),
+            last_prompt: "needle prompt".into(),
+            prompts: vec!["needle prompt".into()],
+            turn_answers: vec![
+                ("first q".into(), "plain answer".into()),
+                (
+                    "second q".into(),
+                    "first line\nThe NEEDLE sits in this answer line.\nlast line".into(),
+                ),
+            ],
+            last_ai: "plain last".into(),
+            ..ChatSummary::default()
+        };
+        assert_eq!(
+            answer_match(&chat, "needle").as_deref(),
+            Some("The NEEDLE sits in this answer line.")
+        );
+        // A word that appears only in the title, project, or prompt does not match.
+        let prompt_only = ChatSummary {
+            title: "needle title".into(),
+            last_prompt: "needle only in the prompt".into(),
+            prompts: vec!["needle only in the prompt".into()],
+            last_ai: "nothing here".into(),
+            ..ChatSummary::default()
+        };
+        assert!(answer_match(&prompt_only, "needle").is_none());
+        // The last AI reply is searched too when there are no paired turns.
+        let last_only = ChatSummary {
+            last_ai: "alpha line\ncontains NEEDLE later".into(),
+            ..ChatSummary::default()
+        };
+        assert_eq!(
+            answer_match(&last_only, "needle").as_deref(),
+            Some("contains NEEDLE later")
+        );
+        assert!(answer_match(&chat, "   ").is_none());
+        assert!(answer_match(&chat, "zzz").is_none());
+    }
+
+    #[test]
+    fn answer_match_caps_long_lines_around_the_match() {
+        let long = format!("{}NEEDLE{}", "a ".repeat(120), " b".repeat(120));
+        let chat = ChatSummary {
+            turn_answers: vec![("q".into(), long)],
+            ..ChatSummary::default()
+        };
+        let hit = answer_match(&chat, "needle").expect("match in long answer");
+        assert!(
+            hit.contains("NEEDLE"),
+            "match stays in the snippet: {}",
+            hit
+        );
+        assert!(
+            hit.chars().count() <= 142,
+            "snippet is capped, got {} chars",
+            hit.chars().count()
+        );
+        assert!(hit.starts_with('…') && hit.ends_with('…'));
+    }
+
+    #[test]
+    fn chat_to_markdown_includes_prompts_answers_and_tools() {
+        let chat = ChatSummary {
+            slot: 1,
+            project: "Work".into(),
+            project_root: "/tmp/work".into(),
+            chat_id: "chat-1".into(),
+            title: "Fix login".into(),
+            first_prompt: "do the thing".into(),
+            last_prompt: "do the thing".into(),
+            prompts: vec!["do the thing".into()],
+            turn_answers: vec![("do the thing".into(), "done the thing".into())],
+            last_ai: "done the thing".into(),
+            messages: 2,
+            user_messages: 1,
+            ai_messages: 1,
+            tool_calls: 3,
+            tools: vec![("bash".into(), 2), ("read_file".into(), 1)],
+            prompt_tokens: 1200,
+            context_tokens: 3400,
+            credits: 0.25,
+            duration_ms: 4200,
+            agents: vec![AgentNode {
+                key: "main".into(),
+                name: "main".into(),
+                template: "default".into(),
+                steps_done: 2,
+                tools: vec![("bash".into(), 2)],
+                duration_ms: 4200,
+                ..AgentNode::default()
+            }],
+            steps: vec![StepInfo {
+                duration_ms: 1500,
+                context_tokens: 900,
+                tools: vec!["bash".into(), "read_file".into()],
+                template: "default".into(),
+                ..StepInfo::default()
+            }],
+            ..ChatSummary::default()
+        };
+        let md = chat_to_markdown(&chat);
+        assert!(md.starts_with("# Fix login\n"), "title heading: {}", md);
+        assert!(md.contains("- Project: Work"));
+        assert!(md.contains("`/tmp/work`"));
+        assert!(md.contains("`chat-1`"));
+        assert!(md.contains("- Account slot: 2"));
+        assert!(md.contains("### Prompt 1\n\ndo the thing"));
+        assert!(md.contains("### Answer 1\n\ndone the thing"));
+        assert!(md.contains("- bash × 2"));
+        assert!(md.contains("- main (default): 2 steps done; tools: bash × 2; 4.2s"));
+        assert!(md.contains("1. default — bash, read_file — 900 ctx tokens — 1.5s"));
+        assert!(md.contains("1200 prompt, 3400 context total"));
+        assert_eq!(md, chat_to_markdown(&chat), "export is deterministic");
+        // Without paired turns the last prompt and last reply are used.
+        let plain = ChatSummary {
+            title: "Plain".into(),
+            last_prompt: "only prompt".into(),
+            last_ai: "only answer".into(),
+            ..ChatSummary::default()
+        };
+        let md2 = chat_to_markdown(&plain);
+        assert!(md2.contains("only prompt") && md2.contains("only answer"));
+        assert!(md2.contains("### Prompt") && md2.contains("### Answer"));
+    }
+
+    #[test]
+    fn pick_import_chat_skips_desktop_and_live_tabs() {
+        let cli = |id: &str, ts: i64| ChatSummary {
+            chat_id: id.into(),
+            dir: PathBuf::from(format!("/tmp/{id}")),
+            updated_at: ts,
+            ..ChatSummary::default()
+        };
+        let desk = ChatSummary {
+            chat_id: "thread-1".into(),
+            dir: PathBuf::from("/tmp/desk"),
+            updated_at: 999,
+            desktop: Some(crate::desktop::DesktopThread {
+                thread_id: "thread-1".into(),
+                title: "Desk".into(),
+                project: String::new(),
+                project_path: String::new(),
+                location: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                created_at: 0,
+                updated_at: 999,
+                last_prompt_at: 0,
+                turn_state: String::new(),
+                outcome: String::new(),
+                branch: String::new(),
+                archived: false,
+            }),
+            ..ChatSummary::default()
+        };
+        let chats = vec![
+            cli("old", 10),
+            cli("live", 50),
+            cli("newest-external", 30),
+            desk,
+        ];
+        let live = vec!["/tmp/live".to_string()];
+        let picked = pick_import_chat(&chats, &live, &[]).expect("an external chat");
+        assert_eq!(picked.chat_id, "newest-external");
+        // With every chat live or desktop there is nothing to import.
+        let all_live = vec![
+            "/tmp/live".to_string(),
+            "/tmp/newest-external".to_string(),
+            "/tmp/old".to_string(),
+        ];
+        assert!(pick_import_chat(&chats, &all_live, &[]).is_none());
+        // A log that names the current process is never "external".
+        let base = std::env::temp_dir().join(format!("bd_owner_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("projects/Work/chats/own");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("log.jsonl"),
+            format!(
+                "{{\"level\":\"INFO\",\"pid\":{},\"msg\":\"hi\"}}\n",
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            log_owner_pid(&dir.join("log.jsonl")),
+            Some(std::process::id())
+        );
+        let own = ChatSummary {
+            dir: dir.clone(),
+            ..ChatSummary::default()
+        };
+        assert!(!chat_externally_live(&own, &[]));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stop_external_cli_stops_a_freebuff_process_only() {
+        use std::process::{Command, Stdio};
+        // A process that is not a Freebuff CLI is refused and left alive.
+        let mut other = Command::new("sleep")
+            .arg("5")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(!stop_external_cli(other.id()));
+        assert!(other.try_wait().unwrap().is_none());
+        let _ = other.kill();
+        let _ = other.wait();
+        // A process whose argv[0] contains "freebuff" (like the CLI) is stopped.
+        let mut cli = Command::new("bash")
+            .args(["-c", "exec -a freebuff sleep 30"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = cli.id();
+        let mut seen = false;
+        for _ in 0..50 {
+            if pid_is_freebuff_cli(pid) {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(seen, "freebuff stand-in did not start");
+        // Mentioning freebuff in a later argument is not a Freebuff CLI.
+        let mut decoy = Command::new("bash")
+            .args(["-c", "sleep 5", "freebuff-decoy"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(!pid_is_freebuff_cli(decoy.id()));
+        assert!(!stop_external_cli(decoy.id()));
+        assert!(decoy.try_wait().unwrap().is_none());
+        let _ = decoy.kill();
+        let _ = decoy.wait();
+        // A chat log that names this external process is detected as owned by it.
+        let base = std::env::temp_dir().join(format!("bd_takeover_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("projects/Work/chats/external");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("log.jsonl"),
+            format!("{{\"level\":\"INFO\",\"pid\":{pid},\"msg\":\"hi\"}}\n"),
+        )
+        .unwrap();
+        let chat = ChatSummary {
+            dir: dir.clone(),
+            ..ChatSummary::default()
+        };
+        assert_eq!(chat_external_pid(&chat, &[]), Some(pid));
+        assert!(chat_externally_live(&chat, &[]));
+        assert!(stop_external_cli(pid));
+        assert!(!pid_is_freebuff_cli(pid));
+        assert_eq!(chat_external_pid(&chat, &[]), None);
+        assert!(!chat_externally_live(&chat, &[]));
+        let _ = cli.wait();
+        let _ = fs::remove_dir_all(&base);
+        assert!(!stop_external_cli(std::process::id()));
     }
 }

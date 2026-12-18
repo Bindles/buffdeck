@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct DayStat {
+    /// Local day key (`YYYY-MM-DD`), used to order the credits trend.
+    pub key: String,
     pub label: String,
     pub sessions: u32,
     pub messages: u32,
     pub tool_calls: u32,
     pub tokens: u64,
+    /// Credits spent on this day (estimate).
+    pub credits: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,7 +51,8 @@ pub fn compute_stats(chats: &[ChatSummary], n_days: usize) -> StatsSummary {
     }
     s.days = days
         .iter()
-        .map(|(_, label, _)| DayStat {
+        .map(|(key, label, _)| DayStat {
+            key: key.clone(),
             label: label.clone(),
             ..Default::default()
         })
@@ -66,7 +71,11 @@ pub fn compute_stats(chats: &[ChatSummary], n_days: usize) -> StatsSummary {
         s.messages += c.messages;
         s.steps += c.steps.len() as u32;
         s.credits += c.credits;
-        let key = day_key(if c.created_at > 0 { c.created_at } else { c.updated_at });
+        let key = day_key(if c.created_at > 0 {
+            c.created_at
+        } else {
+            c.updated_at
+        });
         distinct_days.insert(key.clone());
         if let Some(&idx) = day_map.get(&key) {
             let d = &mut s.days[idx];
@@ -74,6 +83,7 @@ pub fn compute_stats(chats: &[ChatSummary], n_days: usize) -> StatsSummary {
             d.messages += c.messages;
             d.tool_calls += c.tool_calls;
             d.tokens += c.prompt_tokens;
+            d.credits += c.credits;
         }
         if key == today {
             s.today_tokens += c.prompt_tokens;
@@ -159,4 +169,188 @@ pub fn shorten_path(p: &str) -> String {
         return format!("~{}", rest);
     }
     p.to_string()
+}
+
+/// Count messages for the local day `today`: answered rows whose `at` is today,
+/// dropped rows whose `at` is today, and all pending rows as waiting.
+/// Returns `(answered, waiting, dropped)`.
+pub fn digest_message_counts(
+    answered_at: &[i64],
+    dropped_at: &[i64],
+    waiting: usize,
+    today: &str,
+) -> (u32, u32, u32) {
+    let answered = answered_at.iter().filter(|t| day_key(**t) == today).count() as u32;
+    let dropped = dropped_at.iter().filter(|t| day_key(**t) == today).count() as u32;
+    (answered, waiting as u32, dropped)
+}
+
+/// Digest input for the local day: sessions, tokens, and tools from today's
+/// chats, with the top project and busiest account from the same chats. The
+/// session, token, and tool totals match the `today_*` KPI fields.
+pub fn today_digest_input(
+    chats: &[ChatSummary],
+    account_name: impl Fn(usize) -> String,
+    answered: u32,
+    waiting: u32,
+    dropped: u32,
+) -> crate::digest::DigestInput {
+    let today = local_today_key();
+    let mut sessions = 0u32;
+    let mut prompt_tokens = 0u64;
+    let mut tool_calls = 0u32;
+    let mut projects: BTreeMap<String, u32> = BTreeMap::new();
+    let mut accounts: BTreeMap<String, u32> = BTreeMap::new();
+    for c in chats {
+        let key = day_key(if c.created_at > 0 {
+            c.created_at
+        } else {
+            c.updated_at
+        });
+        if key != today {
+            continue;
+        }
+        sessions += 1;
+        prompt_tokens += c.prompt_tokens;
+        tool_calls += c.tool_calls;
+        let proj = if c.project_root.is_empty() {
+            c.project.clone()
+        } else {
+            c.project_root.clone()
+        };
+        *projects.entry(shorten_path(&proj)).or_insert(0) += 1;
+        *accounts.entry(account_name(c.slot)).or_insert(0) += 1;
+    }
+    crate::digest::DigestInput {
+        sessions,
+        prompt_tokens,
+        tool_calls,
+        projects: projects.into_iter().collect(),
+        accounts: accounts.into_iter().collect(),
+        answered,
+        waiting,
+        dropped,
+    }
+}
+
+/// Today's prompt tokens per account slot (0..MAX_PROFILES), for budget bars.
+pub fn today_tokens_by_slot(chats: &[ChatSummary]) -> Vec<u64> {
+    let today = local_today_key();
+    let mut out = vec![0u64; crate::config::MAX_PROFILES];
+    for c in chats {
+        let key = day_key(if c.created_at > 0 {
+            c.created_at
+        } else {
+            c.updated_at
+        });
+        if key == today && c.slot < out.len() {
+            out[c.slot] += c.prompt_tokens;
+        }
+    }
+    out
+}
+
+/// Credits spent in the local month `month` (`YYYY-MM`), for the monthly budget.
+pub fn month_credits(chats: &[ChatSummary], month: &str) -> f64 {
+    chats
+        .iter()
+        .filter(|c| {
+            let key = day_key(if c.created_at > 0 {
+                c.created_at
+            } else {
+                c.updated_at
+            });
+            key.starts_with(month)
+        })
+        .map(|c| c.credits)
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::now_ms;
+
+    fn chat(slot: usize, at_ms: i64, tokens: u64, credits: f64) -> ChatSummary {
+        ChatSummary {
+            slot,
+            project: "proj".into(),
+            project_root: "/work/proj".into(),
+            created_at: at_ms,
+            updated_at: at_ms,
+            prompt_tokens: tokens,
+            credits,
+            tool_calls: 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn digest_message_counts_use_the_local_day() {
+        let now = now_ms();
+        let today = local_today_key();
+        let yesterday = now - 26 * 60 * 60 * 1000;
+        let (a, w, d) =
+            digest_message_counts(&[now, now - 1000, yesterday], &[now, yesterday], 2, &today);
+        assert_eq!((a, w, d), (2, 2, 1));
+        let (a, w, d) = digest_message_counts(&[], &[], 0, &today);
+        assert_eq!((a, w, d), (0, 0, 0));
+    }
+
+    #[test]
+    fn today_digest_input_matches_today_stats() {
+        let now = now_ms();
+        let old = now - 40 * 24 * 60 * 60 * 1000;
+        let chats = vec![
+            chat(0, now, 100, 0.5),
+            chat(0, now, 50, 0.25),
+            chat(1, now, 30, 0.1),
+            chat(1, old, 999, 9.0),
+        ];
+        let s = compute_stats(&chats, 14);
+        let input = today_digest_input(&chats, |slot| format!("acct{}", slot + 1), 3, 1, 2);
+        assert_eq!(input.sessions, s.today_sessions);
+        assert_eq!(input.prompt_tokens, s.today_tokens);
+        assert_eq!(input.tool_calls, s.today_tools);
+        assert_eq!(input.answered, 3);
+        assert_eq!(input.waiting, 1);
+        assert_eq!(input.dropped, 2);
+        let d = crate::digest::compute(&input);
+        assert_eq!(d.busiest_account, "acct1");
+        assert_eq!(d.top_project, shorten_path("/work/proj"));
+        assert!(crate::digest::markdown(&d).contains("Messages: 3 answered, 1 waiting, 2 dropped"));
+    }
+
+    #[test]
+    fn day_credits_and_today_tokens_are_bucketed() {
+        let now = now_ms();
+        let old = now - 40 * 24 * 60 * 60 * 1000;
+        let chats = vec![
+            chat(0, now, 100, 0.5),
+            chat(1, now, 40, 0.25),
+            chat(0, old, 7, 1.0),
+        ];
+        let s = compute_stats(&chats, 7);
+        let today = s.days.last().expect("today row");
+        assert_eq!(today.tokens, 140);
+        assert!(
+            (today.credits - 0.75).abs() < 1e-9,
+            "credits {}",
+            today.credits
+        );
+        let by_slot = today_tokens_by_slot(&chats);
+        assert_eq!(by_slot[0], 100);
+        assert_eq!(by_slot[1], 40);
+        let month = local_today_key()[..7].to_string();
+        let mc = month_credits(&chats, &month);
+        assert!((mc - 0.75).abs() < 1e-9, "month credits {}", mc);
+        let trend = crate::digest::credits_trend(
+            &s.days
+                .iter()
+                .map(|d| (d.key.clone(), d.credits))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(trend.len(), s.days.len());
+        assert_eq!(trend.last().map(|(_, v)| *v), Some(0.75));
+    }
 }

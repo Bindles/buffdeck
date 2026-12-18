@@ -1,19 +1,52 @@
+mod actions;
 mod app;
+mod attachments;
+mod backup;
+mod brain;
+mod budgets;
 mod charts;
+mod checks;
+mod cli_release;
+mod compare;
 mod config;
 mod control;
 mod desktop;
+mod desktop_pane;
+mod digest;
 mod fleet;
 mod history;
+mod history_meta;
+mod instance;
+mod log;
+mod login;
+mod mailbox;
 mod msg_cli;
+mod notify;
+mod onboarding;
+mod panel;
+mod peers;
+mod project;
 mod pty_session;
+mod queue;
+mod restore;
+mod rules;
+mod scale;
+mod scan;
+mod scan_bench;
+mod spellfix;
 mod stats;
+mod teams;
+mod templates;
+mod terminal_buffer;
 mod theme;
+mod threads;
+mod ui_state;
 mod util;
 mod views_common;
 mod views_deck;
 mod views_fleet;
 mod views_history;
+mod views_messages;
 mod views_settings;
 mod views_stats;
 mod widgets;
@@ -27,27 +60,117 @@ fn fleet_json() {
     let chats = desktop::merged_chats(&profiles, &desktop);
     let stats = stats::compute_stats(&chats, 14);
     let live: Vec<Option<fleet::LiveSnapshot>> = (0..config::MAX_PROFILES).map(|_| None).collect();
-    let snap = fleet::build_snapshot(&settings, &profiles, &chats, &stats, &live, desktop::fleet_snapshot(&desktop));
-    println!("{}", serde_json::to_string_pretty(&snap).unwrap_or_default());
+    let snap = fleet::build_snapshot(
+        &settings,
+        &profiles,
+        &chats,
+        &stats,
+        &live,
+        desktop::fleet_snapshot(&desktop),
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&snap).unwrap_or_default()
+    );
+}
+
+fn rect_from_bounds(b: Bounds<Pixels>) -> ui_state::WindowRect {
+    ui_state::WindowRect {
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        w: f32::from(b.size.width),
+        h: f32::from(b.size.height),
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--version") {
+        println!("buffdeck {}", config::VERSION);
+        return;
+    }
     if args.iter().any(|a| a == "--fleet-json") {
         fleet_json();
         return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--desktop-pane") {
+        std::process::exit(desktop_pane::cli(&args[2..]));
     }
     if args.get(1).map(|s| s.as_str()) == Some("msg") {
         let code = msg_cli::cli(&args[2..]);
         std::process::exit(code);
     }
+    if args.get(1).map(|s| s.as_str()) == Some("--scan-bench") {
+        let n = args
+            .get(2)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(500);
+        std::process::exit(scan_bench::run(n));
+    }
+    if args.iter().any(|a| a == "--doctor") {
+        log::init();
+        let rows = checks::run_checks();
+        print!("{}", checks::doctor_text(&rows));
+        std::process::exit(if checks::healthy(&rows) { 0 } else { 1 });
+    }
+    log::init();
+    // Single instance: a second launch prints the holder PID and exits 0 without
+    // touching ctl.env. A stale lock (dead process, reused PID) is replaced.
+    let home = config::buffdeck_home();
+    let _lock = match instance::acquire(&home) {
+        Ok(lock) => Some(lock),
+        Err(instance::AcquireError::AlreadyRunning(pid)) => {
+            log::log_line(
+                log::Level::Info,
+                "app",
+                &format!("another BuffDeck is already running (pid {})", pid),
+            );
+            println!("BuffDeck is already running (pid {})", pid);
+            return;
+        }
+        Err(instance::AcquireError::Io(err)) => {
+            log::log_line(
+                log::Level::Error,
+                "app",
+                &format!("could not write the instance lock: {}", err),
+            );
+            eprintln!("buffdeck: could not write the instance lock: {}", err);
+            None
+        }
+    };
+    log::log_line(
+        log::Level::Info,
+        "app",
+        &format!(
+            "BuffDeck {} starting (pid {})",
+            config::VERSION,
+            std::process::id()
+        ),
+    );
+    instance::install_signal_handlers();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            // Restore the saved window bounds fitted to the connected displays.
+            let displays: Vec<ui_state::WindowRect> = cx
+                .displays()
+                .iter()
+                .map(|d| rect_from_bounds(d.visible_bounds()))
+                .collect();
+            let primary = cx
+                .primary_display()
+                .map(|d| rect_from_bounds(d.visible_bounds()));
+            let saved_ui = ui_state::load_ui_state();
+            let rect = ui_state::fit_window(
+                saved_ui.window,
+                &displays,
+                primary,
+                ui_state::DEFAULT_WINDOW,
+            );
             let bounds = Bounds {
-                origin: point(px(70.), px(48.)),
-                size: size(px(1520.), px(950.)),
+                origin: point(px(rect.x), px(rect.y)),
+                size: size(px(rect.w), px(rect.h)),
             };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -60,8 +183,17 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| app::AppView::new(window, cx))
+                let view = cx.new(|cx| app::AppView::new(window, cx));
+                // A close request (window X, compositor kill) runs the shared
+                // shutdown path while the view and its tabs still exist.
+                let closing = view.clone();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    closing.update(cx, |app, cx| app.on_window_closing(cx));
+                    true
+                });
+                view
             })
             .detach_and_log_err(cx);
         });
+    log::log_line(log::Level::Info, "app", "BuffDeck stopped");
 }

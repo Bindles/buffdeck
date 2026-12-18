@@ -2,14 +2,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, OUTER_PAD};
+use crate::app::{AppView, Nav, OUTER_PAD};
 use crate::config;
 use crate::fleet::MachineSnapshot;
+use crate::peers;
 use crate::stats;
 use crate::theme::{accent_for_slot, hx, hxa, pal};
 use crate::util::*;
-use crate::widgets::*;
 use crate::views_common::page_header;
+use crate::widgets::*;
 
 fn age_short(ms: i64) -> String {
     let secs = (ms / 1000).max(0);
@@ -22,13 +23,24 @@ fn age_short(ms: i64) -> String {
     }
 }
 
-fn more_messages(n: usize, word: &str) -> Div {
+fn more_messages(n: usize, word: &str, cx: &mut Context<AppView>) -> Stateful<Div> {
     let p = pal();
     div()
+        .id(format!("msg-more-{}", word.replace(' ', "-")))
+        .w_full()
+        .px(px(4.))
+        .py(px(2.))
+        .rounded(px(5.))
+        .cursor_pointer()
         .font_family(FONT_MONO)
         .text_size(px(9.5))
-        .text_color(hx(p.faint))
-        .child(format!("+{} more {} · full list: buffdeck-msg list", n, word))
+        .text_color(hx(p.cyan))
+        .hover(|s| s.bg(hxa(p.cyan, 0.1)))
+        .child(format!("+{} more {} · open MESSAGES →", n, word))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.nav = Nav::Messages;
+            cx.notify();
+        }))
 }
 
 /// Small action button used inside an agent message row (CANCEL, RETRY).
@@ -142,13 +154,25 @@ impl AppView {
             .items_center()
             .gap_2()
             .when(working_all > 0, |el| {
-                el.child(pill(format!("{} WORKING", working_all), p.lime, 0.1, p.lime))
+                el.child(pill(
+                    format!("{} WORKING", working_all),
+                    p.lime,
+                    0.1,
+                    p.lime,
+                ))
             })
             .when(desktop_working, |el| {
                 el.child(pill("DESKTOP", p.blue, 0.1, p.blue))
             })
+            .when(self.scanning && self.chats.is_empty(), |el| {
+                el.child(pill("SCANNING…", p.amber, 0.1, p.amber))
+            })
             .child(pill(
-                format!("{} PC{}", pcs_online, if pcs_online == 1 { "" } else { "S" }),
+                format!(
+                    "{} PC{}",
+                    pcs_online,
+                    if pcs_online == 1 { "" } else { "S" }
+                ),
                 p.violet,
                 0.1,
                 p.violet,
@@ -167,6 +191,10 @@ impl AppView {
 
         // Sharing strip.
         scroll = scroll.child(self.share_strip(cx));
+
+        // Remote action approvals (APPROVE / DENY) and paired PC trust levels.
+        scroll = scroll.child(self.remote_strip(cx));
+        scroll = scroll.child(self.trust_strip(cx));
 
         // Agent messages waiting for a reply, and dropped ones.
         scroll = scroll.child(self.messages_card(cx));
@@ -207,7 +235,8 @@ impl AppView {
         }
 
         for st in &peers {
-            let (ok, addr, err, last_ok) = (st.ok, st.addr.clone(), st.error.clone(), st.last_ok_ms);
+            let (ok, addr, err, last_ok) =
+                (st.ok, st.addr.clone(), st.error.clone(), st.last_ok_ms);
             let card_el: AnyElement = if let Some(snap) = st.snapshot.clone() {
                 self.render_machine(&snap, Some(&addr), ok, err.as_deref(), last_ok, cx)
             } else {
@@ -285,7 +314,10 @@ impl AppView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(10.5))
                                 .text_color(hx(p.rose))
-                                .child(format!("CANNOT SHARE ON PORT {}", self.settings.fleet_port)),
+                                .child(format!(
+                                    "CANNOT SHARE ON PORT {}",
+                                    self.settings.fleet_port
+                                )),
                         )
                         .child(
                             div()
@@ -350,8 +382,240 @@ impl AppView {
         row.into_any_element()
     }
 
+    /// Approval strip for remote actions (item 27): each row waits for APPROVE
+    /// or DENY. Nothing runs before APPROVE. New requests are announced from the
+    /// app tick, so they also show on other screens.
+    fn remote_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let requests = self.control.pending_remote_requests();
+        let on = self.control.remote_approval();
+        let accent = if requests.is_empty() {
+            p.panel
+        } else {
+            p.amber
+        };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(hxa(accent, 0.07))
+            .border_1()
+            .border_color(if requests.is_empty() {
+                hx(p.border)
+            } else {
+                hxa(p.amber, 0.45)
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(dot(
+                        if on { p.amber } else { p.muted },
+                        !requests.is_empty(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .child(format!(
+                                "REMOTE ACTIONS · APPROVAL {}",
+                                if on { "ON" } else { "OFF" }
+                            )),
+                    )
+                    .child(
+                        button_base(
+                            "fleet-approval-toggle",
+                            if on {
+                                "TURN APPROVAL OFF"
+                            } else {
+                                "TURN APPROVAL ON"
+                            },
+                            p.amber,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let now = !this.control.remote_approval();
+                            this.control.set_remote_approval(now);
+                            this.toast(
+                                format!(
+                                    "Remote action approval {}",
+                                    if now { "on" } else { "off" }
+                                ),
+                                pal().cyan,
+                            );
+                            cx.notify();
+                        })),
+                    ),
+            );
+        if requests.is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child("Paired PCs with trust CONTROL can ask this PC to start, restart, or stop an account. With approval on, nothing runs before APPROVE."),
+            );
+        }
+        for r in &requests {
+            let rid = r.id.clone();
+            let rid_deny = r.id.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .p(px(9.))
+                    .rounded(px(9.))
+                    .bg(hx(p.bg_deep))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.35))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .child(format!("{} asks to {} a{}", r.peer, r.action, r.slot + 1)),
+                    )
+                    .child(
+                        button_base(
+                            format!("fleet-req-approve-{}", r.id),
+                            "APPROVE",
+                            p.lime,
+                            true,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let res = this.control.resolve_remote_request(&rid, true);
+                            if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                                this.toast(format!("Approved remote request {}", rid), pal().lime);
+                            } else {
+                                let e = res
+                                    .get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("could not approve the request")
+                                    .to_string();
+                                this.toast(e, pal().rose);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button_base(format!("fleet-req-deny-{}", r.id), "DENY", p.rose, false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let res = this.control.resolve_remote_request(&rid_deny, false);
+                                if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                                    this.toast(
+                                        format!("Denied remote request {}", rid_deny),
+                                        pal().amber,
+                                    );
+                                } else {
+                                    let e = res
+                                        .get("error")
+                                        .and_then(|e| e.as_str())
+                                        .unwrap_or("could not deny the request")
+                                        .to_string();
+                                    this.toast(e, pal().rose);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        card.into_any_element()
+    }
+
+    /// Paired PCs and their trust level (item 27): status only, messages, or control.
+    fn trust_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let list = peers::load_peers();
+        if list.is_empty() {
+            return div().into_any_element();
+        }
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(hx(p.border))
+            .child(section_label("PAIRED PCS · TRUST", p.muted));
+        for peer in &list {
+            let name = peer.name.clone();
+            let current = peer.trust;
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text))
+                        .truncate()
+                        .child(name.clone()),
+                )
+                .child(pill(
+                    current.as_str().to_uppercase(),
+                    p.violet,
+                    0.1,
+                    p.violet,
+                ));
+            for (level, label, color) in [
+                (peers::TrustLevel::StatusOnly, "STATUS", p.muted),
+                (peers::TrustLevel::Messages, "MESSAGES", p.cyan),
+                (peers::TrustLevel::Control, "CONTROL", p.amber),
+            ] {
+                let pn = name.clone();
+                row = row.child(
+                    button_base(
+                        format!("fleet-trust-{}-{}", level.as_str().replace(' ', "-"), name),
+                        label,
+                        color,
+                        level == current,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match peers::set_trust(&pn, level) {
+                            Ok(()) => {
+                                this.toast(format!("{} trust: {}", pn, level.as_str()), pal().cyan)
+                            }
+                            Err(e) => this.toast(e, pal().rose),
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            card = card.child(row);
+        }
+        card.into_any_element()
+    }
+
     /// One row in the AGENT MESSAGES card: waiting (CANCEL), dropped (RETRY), or answered.
-    fn msg_row(&self, r: &crate::control::MsgRow, accent: u32, cx: &mut Context<Self>) -> AnyElement {
+    fn msg_row(
+        &self,
+        r: &crate::control::MsgRow,
+        accent: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let state = r.state;
         // On this PC's card, show "Bindles6/a3" instead of "<pc-name>/Bindles6/a3".
@@ -365,38 +629,64 @@ impl AppView {
         let waiting = state == crate::control::MsgState::Waiting;
         let dropped = state == crate::control::MsgState::Dropped;
         let answered = state == crate::control::MsgState::Answered;
+        let queued = r.queued;
         let state_txt = if waiting {
-            format!("WAITING {}", age_short(r.age_ms))
+            if queued {
+                format!("QUEUED {}", age_short(r.age_ms))
+            } else {
+                format!("WAITING {}", age_short(r.age_ms))
+            }
         } else if dropped {
             format!("DROPPED {}", age_short(r.age_ms))
         } else {
             format!("ANSWERED {}", age_short(r.age_ms))
         };
-        let action: Option<Stateful<Div>> = if waiting {
+        let action: Option<AnyElement> = if waiting {
             let id = r.id.clone();
-            Some(
-                row_action(format!("msg-cancel-{}", r.id), "CANCEL", p.muted).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let res = this.control.handle_cancel(&id);
-                        if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-                            this.toast(format!("Cancelled #{}", id), pal().amber);
-                        } else {
-                            let e = res
-                                .get("error")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("could not cancel the message")
-                                .to_string();
-                            this.toast(e, pal().rose);
-                        }
-                        cx.notify();
-                    }),
-                ),
-            )
+            let cancel = row_action(format!("msg-cancel-{}", r.id), "CANCEL", p.muted).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    let res = this.control.handle_cancel(&id);
+                    if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        this.toast(format!("Cancelled #{}", id), pal().amber);
+                    } else {
+                        let e = res
+                            .get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("could not cancel the message")
+                            .to_string();
+                        this.toast(e, pal().rose);
+                    }
+                    cx.notify();
+                }),
+            );
+            let mut wrap = div().flex().items_center().gap_1().child(cancel);
+            if queued {
+                let sid = r.id.clone();
+                wrap = wrap.child(
+                    row_action(format!("msg-send-now-{}", r.id), "SEND NOW", p.cyan).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let res = this.control.handle_send_now(&sid);
+                            if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                                this.toast(format!("Sending #{} now", sid), pal().cyan);
+                            } else {
+                                let e = res
+                                    .get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("could not send the message now")
+                                    .to_string();
+                                this.toast(e, pal().rose);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            Some(wrap.into_any_element())
         } else if dropped && r.retryable {
             let id = r.id.clone();
             Some(
-                row_action(format!("msg-retry-{}", r.id), "RETRY", p.cyan).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                row_action(format!("msg-retry-{}", r.id), "RETRY", p.cyan)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let res = this.control.handle_retry(&id);
                         if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                             let new_id = res
@@ -414,8 +704,8 @@ impl AppView {
                             this.toast(e, pal().rose);
                         }
                         cx.notify();
-                    }),
-                ),
+                    }))
+                    .into_any_element(),
             )
         } else {
             None
@@ -428,7 +718,11 @@ impl AppView {
                 format!("{} · \"{}\"", r.note, one_line(&r.preview, 88))
             }
             crate::control::MsgState::Answered => {
-                format!("{} · {}", if r.auto { "auto-reply" } else { "reply" }, r.note)
+                format!(
+                    "{} · {}",
+                    if r.auto { "auto-reply" } else { "reply" },
+                    r.note
+                )
             }
         };
         div()
@@ -445,7 +739,11 @@ impl AppView {
                     .gap_2()
                     .w_full()
                     .min_w_0()
-                    .child(if waiting { dot(accent, true) } else { dot(accent, false) })
+                    .child(if waiting {
+                        dot(accent, true)
+                    } else {
+                        dot(accent, false)
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -458,6 +756,14 @@ impl AppView {
                             .child(format!("{} → {}", from_show, r.target)),
                     )
                     .child(pill(state_txt, accent, 0.1, accent))
+                    .when(r.files > 0, |el| {
+                        el.child(pill(
+                            format!("{} FILE{}", r.files, if r.files == 1 { "" } else { "S" }),
+                            p.cyan,
+                            0.1,
+                            p.cyan,
+                        ))
+                    })
                     .child(
                         div()
                             .font_family(FONT_MONO)
@@ -472,11 +778,7 @@ impl AppView {
                     .w_full()
                     .min_w_0()
                     .text_size(px(10.5))
-                    .text_color(hx(if waiting {
-                        p.text_soft
-                    } else {
-                        accent
-                    }))
+                    .text_color(hx(if waiting { p.text_soft } else { accent }))
                     .whitespace_normal()
                     .child(note),
             )
@@ -555,16 +857,15 @@ impl AppView {
 
         const SHOW: usize = 5;
         if !pending.is_empty() {
-            body = body.child(
-                div()
-                    .pt(px(4.))
-                    .child(section_label("WAITING FOR A REPLY · CANCEL TO STOP", p.amber)),
-            );
+            body = body.child(div().pt(px(4.)).child(section_label(
+                "WAITING FOR A REPLY · CANCEL TO STOP",
+                p.amber,
+            )));
             for r in pending.iter().take(SHOW) {
                 body = body.child(self.msg_row(r, p.amber, cx));
             }
             if pending.len() > SHOW {
-                body = body.child(more_messages(pending.len() - SHOW, "waiting"));
+                body = body.child(more_messages(pending.len() - SHOW, "waiting", cx));
             }
         }
         if !dropped.is_empty() {
@@ -577,20 +878,23 @@ impl AppView {
                 body = body.child(self.msg_row(r, p.rose, cx));
             }
             if dropped.len() > SHOW {
-                body = body.child(more_messages(dropped.len() - SHOW, "dropped"));
+                body = body.child(more_messages(dropped.len() - SHOW, "dropped", cx));
             }
         }
         if !answered.is_empty() {
-            body = body.child(
-                div()
-                    .pt(px(4.))
-                    .child(section_label("RECENT REPLIES · SAVED IN messages.json", p.lime)),
-            );
+            body = body.child(div().pt(px(4.)).child(section_label(
+                "RECENT REPLIES · SAVED IN messages.json",
+                p.lime,
+            )));
             for r in answered.iter().take(SHOW) {
                 body = body.child(self.msg_row(r, p.lime, cx));
             }
             if answered.len() > SHOW {
-                body = body.child(more_messages(answered.len() - SHOW, "replies in the log"));
+                body = body.child(more_messages(
+                    answered.len() - SHOW,
+                    "replies in the log",
+                    cx,
+                ));
             }
         }
 
@@ -616,7 +920,12 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_peer_offline(&self, addr: &str, error: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_peer_offline(
+        &self,
+        addr: &str,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let addr_owned = addr.to_string();
         let rm = button_base(format!("peer-remove-{}", addr), "REMOVE", p.rose, false).on_click(
@@ -733,7 +1042,11 @@ impl AppView {
             .rounded(px(10.))
             .bg(hx(p.bg_deep))
             .border_1()
-            .border_color(if working { hxa(p.lime, 0.45) } else { hxa(accent, 0.28) })
+            .border_color(if working {
+                hxa(p.lime, 0.45)
+            } else {
+                hxa(accent, 0.28)
+            })
             .when(!ok, |el| el.opacity(0.82))
             .child(
                 div()
@@ -861,7 +1174,15 @@ impl AppView {
                     .bg(hxa(accent, 0.12))
                     .border_1()
                     .border_color(hxa(accent, 0.35))
-                    .child(icon(if is_local { IconName::Monitor } else { IconName::Server }, accent, 17.)),
+                    .child(icon(
+                        if is_local {
+                            IconName::Monitor
+                        } else {
+                            IconName::Server
+                        },
+                        accent,
+                        17.,
+                    )),
             )
             .child(
                 div()
@@ -907,9 +1228,14 @@ impl AppView {
                             } else {
                                 format!("host {} · agent v{}", snap.hostname, snap.version)
                             })
-                            .when_some(if is_local { None } else { Some(snap.updated_at) }, |el, t| {
-                                el.child(format!("· seen {}", fmt_ago(t)))
-                            })
+                            .when_some(
+                                if is_local {
+                                    None
+                                } else {
+                                    Some(snap.updated_at)
+                                },
+                                |el, t| el.child(format!("· seen {}", fmt_ago(t))),
+                            )
                             .when_some(if stale { error } else { None }, |el, e| {
                                 el.child(format!("· {}", e))
                             }),
@@ -939,123 +1265,146 @@ impl AppView {
                     .font_family(FONT_MONO)
                     .text_size(px(9.))
                     .text_color(hx(p.faint))
-                    .child(format!("polled {}s ago", ((now - last_ok_ms).max(0)) / 1000)),
+                    .child(format!(
+                        "polled {}s ago",
+                        ((now - last_ok_ms).max(0)) / 1000
+                    )),
             );
         }
         if let Some(a) = addr {
             header = header.child(
-                icon_btn(format!("peer-remove-{}", a), IconName::X, p.rose).on_click(
-                    cx.listener({
+                icon_btn(format!("peer-remove-{}", a), IconName::X, p.rose).on_click(cx.listener(
+                    {
                         let a = a.to_string();
                         move |this, _, _, cx| {
                             this.remove_peer(&a, cx);
                         }
-                    }),
-                ),
+                    },
+                )),
             );
         }
 
-        let accounts_row = div()
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .w_full()
-            .children(snap.accounts.iter().map(|acc| {
-                let slot = acc.slot;
-                let acc_accent = accent_for_slot(slot);
-                let acc_working = ok && acc.status == "working" && acc.live;
-                let acc_color = if acc_working {
-                    p.lime
-                } else if acc.live {
-                    acc_accent
-                } else {
-                    p.muted
-                };
-                let status_text = if stale {
-                    "UNKNOWN"
-                } else if acc.live {
-                    if acc_working { "WORKING" } else { "IDLE" }
-                } else {
-                    "OFFLINE"
-                };
-                let ctx_tokens = acc.context_tokens;
-                let ctx_pct = acc
-                    .context_percent
-                    .or_else(|| ctx_tokens.map(|t| (t as f32 / 128_000.0 * 100.0).clamp(0.0, 100.0)));
+        let peer_name = snap.machine_name.trim().to_string();
+        let peer_trust = if is_local {
+            None
+        } else {
+            peers::load_peers()
+                .into_iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&peer_name))
+                .map(|p| p.trust)
+        };
 
-                let mut col = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .flex_1()
-                    .min_w(px(330.))
-                    .p(px(12.))
-                    .rounded(px(11.))
-                    .bg(hx(p.bg_deep))
-                    .border_1()
-                    .border_color(if acc_working { hxa(p.lime, 0.45) } else { hx(p.border) })
-                    .when(!ok || stale, |el| el.opacity(0.82));
+        let accounts_row =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .w_full()
+                .children(snap.accounts.iter().map(|acc| {
+                    let slot = acc.slot;
+                    let acc_accent = accent_for_slot(slot);
+                    let acc_working = ok && acc.status == "working" && acc.live;
+                    let acc_color = if acc_working {
+                        p.lime
+                    } else if acc.live {
+                        acc_accent
+                    } else {
+                        p.muted
+                    };
+                    let status_text = if stale {
+                        "UNKNOWN"
+                    } else if acc.live {
+                        if acc_working { "WORKING" } else { "IDLE" }
+                    } else {
+                        "OFFLINE"
+                    };
+                    let ctx_tokens = acc.context_tokens;
+                    let ctx_pct = acc.context_percent.or_else(|| {
+                        ctx_tokens.map(|t| (t as f32 / 128_000.0 * 100.0).clamp(0.0, 100.0))
+                    });
 
-                // account header
-                col = col.child(
-                    div()
+                    let mut col = div()
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .gap_2()
-                        .w_full()
-                        .child(dot(if acc.live && ok { acc_color } else { p.faint }, acc_working))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_size(px(12.5))
-                                                .text_color(hx(p.text))
-                                                .child(acc.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(8.5))
-                                                .text_color(hx(p.faint))
-                                                .child(format!("A{}", slot + 1)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(9.5))
-                                        .text_color(hx(p.muted))
-                                        .truncate()
-                                        .child(acc.email.clone().unwrap_or_else(|| {
-                                            if acc.logged_in { "logged in".into() } else { "not logged in".into() }
-                                        })),
-                                ),
-                        )
-                        .child(pill(status_text, acc_color, 0.1, acc_color)),
-                );
+                        .flex_1()
+                        .min_w(px(330.))
+                        .p(px(12.))
+                        .rounded(px(11.))
+                        .bg(hx(p.bg_deep))
+                        .border_1()
+                        .border_color(if acc_working {
+                            hxa(p.lime, 0.45)
+                        } else {
+                            hx(p.border)
+                        })
+                        .when(!ok || stale, |el| el.opacity(0.82));
 
-                // project + model
-                let project = acc
-                    .cwd
-                    .clone()
-                    .map(|c| stats::shorten_path(&c))
-                    .or_else(|| acc.project.clone());
-                if project.is_some() || acc.model.is_some() {
-                    let mut row = div().flex().items_center().gap_2().w_full();
-                    if let Some(pj) = project {
-                        row = row
-                            .child(icon(IconName::FolderOpen, p.muted, 11.))
+                    // account header
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(dot(
+                                if acc.live && ok { acc_color } else { p.faint },
+                                acc_working,
+                            ))
                             .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_size(px(12.5))
+                                                    .text_color(hx(p.text))
+                                                    .child(acc.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(8.5))
+                                                    .text_color(hx(p.faint))
+                                                    .child(format!("A{}", slot + 1)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.5))
+                                            .text_color(hx(p.muted))
+                                            .truncate()
+                                            .child(acc.email.clone().unwrap_or_else(|| {
+                                                if acc.logged_in {
+                                                    "logged in".into()
+                                                } else {
+                                                    "not logged in".into()
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(pill(status_text, acc_color, 0.1, acc_color)),
+                    );
+
+                    // project + model
+                    let project = acc
+                        .cwd
+                        .clone()
+                        .map(|c| stats::shorten_path(&c))
+                        .or_else(|| acc.project.clone());
+                    if project.is_some() || acc.model.is_some() {
+                        let mut row = div().flex().items_center().gap_2().w_full();
+                        if let Some(pj) = project {
+                            row = row.child(icon(IconName::FolderOpen, p.muted, 11.)).child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -1065,20 +1414,15 @@ impl AppView {
                                     .truncate()
                                     .child(pj),
                             );
+                        }
+                        if let Some(m) = acc.model.clone() {
+                            row = row.child(pill(one_line(&m, 26), p.violet, 0.1, p.violet));
+                        }
+                        col = col.child(row);
                     }
-                    if let Some(m) = acc.model.clone() {
-                        row = row.child(pill(one_line(&m, 26), p.violet, 0.1, p.violet));
-                    }
-                    col = col.child(row);
-                }
 
-                // context
-                let mut ctx = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .w_full()
-                    .child(
+                    // context
+                    let mut ctx = div().flex().flex_col().gap_1().w_full().child(
                         div()
                             .flex()
                             .items_center()
@@ -1098,128 +1442,210 @@ impl AppView {
                                     }),
                             ),
                     );
-                if let Some(pc) = ctx_pct {
-                    let color = if pc < 50.0 {
-                        p.lime
-                    } else if pc < 78.0 {
-                        p.amber
-                    } else {
-                        p.rose
-                    };
-                    ctx = ctx.child(progress(pc / 100.0, color, 5.));
-                }
-                col = col.child(ctx);
-
-                // last prompt
-                let prompt_time = acc.last_prompt_at;
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w_full()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .w_full()
-                                .child(section_label("LAST PROMPT", p.muted))
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(9.))
-                                        .text_color(hx(p.faint))
-                                        .child(prompt_time.map(fmt_ago).unwrap_or_default()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .p(px(9.))
-                                .rounded(px(8.))
-                                .bg(hx(p.panel))
-                                .border_1()
-                                .border_color(hx(p.border))
-                                .child(match acc.last_prompt.clone().filter(|s| !s.is_empty()) {
-                                    Some(t) => div()
-                                        .text_size(px(11.5))
-                                        .text_color(hx(p.text))
-                                        .whitespace_normal()
-                                        .line_clamp(3)
-                                        .child(t),
-                                    None => div()
-                                        .text_size(px(11.))
-                                        .italic()
-                                        .text_color(hx(p.muted))
-                                        .child("No prompt recorded yet."),
-                                }),
-                        ),
-                );
-
-                // agents
-                if !acc.agents.is_empty() {
-                    let mut agents_col = div().flex().flex_col().gap_1().w_full();
-                    for a in acc.agents.iter().take(3) {
-                        let ag_color = if a.state == "working" {
+                    if let Some(pc) = ctx_pct {
+                        let color = if pc < 50.0 {
                             p.lime
-                        } else if a.is_sub {
-                            p.violet
+                        } else if pc < 78.0 {
+                            p.amber
                         } else {
-                            acc_accent
+                            p.rose
                         };
-                        agents_col = agents_col.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .w_full()
-                                .when(a.is_sub, |el| el.ml(px(10.)))
-                                .child(dot(ag_color, a.state == "working"))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(9.5))
-                                        .text_color(hx(p.text_soft))
-                                        .truncate()
-                                        .child(if a.is_sub {
-                                            format!("└ {}", one_line(&a.name, 24))
-                                        } else {
-                                            one_line(&a.name, 28)
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(9.))
-                                        .text_color(hx(ag_color))
-                                        .child(format!("{} · {} steps", a.state.to_uppercase(), a.steps_done)),
-                                ),
-                        );
+                        ctx = ctx.child(progress(pc / 100.0, color, 5.));
                     }
+                    col = col.child(ctx);
+
+                    // last prompt
+                    let prompt_time = acc.last_prompt_at;
                     col = col.child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
                             .w_full()
-                            .child(section_label("AGENTS", p.muted))
-                            .child(agents_col),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .w_full()
+                                    .child(section_label("LAST PROMPT", p.muted))
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.))
+                                            .text_color(hx(p.faint))
+                                            .child(prompt_time.map(fmt_ago).unwrap_or_default()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(px(9.))
+                                    .rounded(px(8.))
+                                    .bg(hx(p.panel))
+                                    .border_1()
+                                    .border_color(hx(p.border))
+                                    .child(
+                                        match acc.last_prompt.clone().filter(|s| !s.is_empty()) {
+                                            Some(t) => div()
+                                                .text_size(px(11.5))
+                                                .text_color(hx(p.text))
+                                                .whitespace_normal()
+                                                .line_clamp(3)
+                                                .child(t),
+                                            None => div()
+                                                .text_size(px(11.))
+                                                .italic()
+                                                .text_color(hx(p.muted))
+                                                .child("No prompt recorded yet."),
+                                        },
+                                    ),
+                            ),
                     );
-                }
 
-                if is_local && !acc.live {
-                    let slot = acc.slot;
-                    let logged_in = acc.logged_in;
-                    let label = if logged_in {
-                        format!("START {}", acc.name.to_uppercase())
-                    } else {
-                        format!("START & LOG IN {}", acc.name.to_uppercase())
-                    };
-                    col = col.child(
-                        div().flex().w_full().child(
+                    // agents
+                    if !acc.agents.is_empty() {
+                        let mut agents_col = div().flex().flex_col().gap_1().w_full();
+                        for a in acc.agents.iter().take(3) {
+                            let ag_color = if a.state == "working" {
+                                p.lime
+                            } else if a.is_sub {
+                                p.violet
+                            } else {
+                                acc_accent
+                            };
+                            agents_col = agents_col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .w_full()
+                                    .when(a.is_sub, |el| el.ml(px(10.)))
+                                    .child(dot(ag_color, a.state == "working"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.5))
+                                            .text_color(hx(p.text_soft))
+                                            .truncate()
+                                            .child(if a.is_sub {
+                                                format!("└ {}", one_line(&a.name, 24))
+                                            } else {
+                                                one_line(&a.name, 28)
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.))
+                                            .text_color(hx(ag_color))
+                                            .child(format!(
+                                                "{} · {} steps",
+                                                a.state.to_uppercase(),
+                                                a.steps_done
+                                            )),
+                                    ),
+                            );
+                        }
+                        col = col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .w_full()
+                                .child(section_label("AGENTS", p.muted))
+                                .child(agents_col),
+                        );
+                    }
+
+                    // Remote control buttons (item 27): only for peers with trust CONTROL.
+                    if !is_local && ok && peer_trust == Some(peers::TrustLevel::Control) {
+                        let slot = acc.slot;
+                        let pname = peer_name.clone();
+                        let mut actions = div().flex().items_center().gap_1().w_full();
+                        for (act, label, color) in [
+                            ("start", "START", p.cyan),
+                            ("restart", "RESTART", p.amber),
+                            ("stop", "STOP", p.rose),
+                        ] {
+                            let pn = pname.clone();
+                            actions = actions.child(
+                            row_action(format!("remote-{}-{}-{}", act, pn, slot), label, color)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // Send on a worker thread: an unreachable peer can
+                                    // take the full 3 s timeout and must not freeze the UI.
+                                    if this
+                                        .fleet_ui
+                                        .remote_busy
+                                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                                    {
+                                        this.toast(
+                                            "A remote action is still in progress.",
+                                            pal().amber,
+                                        );
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let ctl = this.control.clone();
+                                    let pn2 = pn.clone();
+                                    let out = this.fleet_ui.remote_msg.clone();
+                                    let busy = this.fleet_ui.remote_busy.clone();
+                                    std::thread::spawn(move || {
+                                        let res = ctl.send_remote_action(&pn2, slot, act);
+                                        let text = if res.get("ok").and_then(|b| b.as_bool())
+                                            == Some(true)
+                                        {
+                                            let pending =
+                                                res.get("pending").and_then(|b| b.as_bool())
+                                                    == Some(true);
+                                            if pending {
+                                                format!(
+                                                    "ok:Asked {} to {} a{}: waiting for approval",
+                                                    pn2,
+                                                    act,
+                                                    slot + 1
+                                                )
+                                            } else {
+                                                format!(
+                                                    "ok:Remote {} a{} sent to {}",
+                                                    act,
+                                                    slot + 1,
+                                                    pn2
+                                                )
+                                            }
+                                        } else {
+                                            let e = res
+                                                .get("error")
+                                                .and_then(|e| e.as_str())
+                                                .unwrap_or("remote action failed");
+                                            format!("err:Remote {} failed: {}", act, e)
+                                        };
+                                        if let Ok(mut g) = out.lock() {
+                                            *g = Some(text);
+                                        }
+                                        busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                                    });
+                                    cx.notify();
+                                })),
+                        );
+                        }
+                        if !acc.logged_in {
+                            actions = actions.child(pill("NOT LOGGED IN", p.amber, 0.1, p.amber));
+                        }
+                        col = col.child(actions);
+                    }
+
+                    if is_local && !acc.live {
+                        let slot = acc.slot;
+                        let logged_in = acc.logged_in;
+                        let label = if logged_in {
+                            format!("START {}", acc.name.to_uppercase())
+                        } else {
+                            format!("START & LOG IN {}", acc.name.to_uppercase())
+                        };
+                        col = col.child(div().flex().w_full().child(
                             button_base(("fleet-start", slot), label, acc_accent, false).on_click(
                                 cx.listener(move |this, _, window, cx| {
                                     this.active_tab = Some(slot);
@@ -1227,12 +1653,11 @@ impl AppView {
                                     this.start_session(slot, None, window, cx);
                                 }),
                             ),
-                        ),
-                    );
-                }
+                        ));
+                    }
 
-                col.into_any_element()
-            }));
+                    col.into_any_element()
+                }));
 
         div()
             .flex()
@@ -1273,4 +1698,54 @@ impl AppView {
             )
             .into_any_element()
     }
+
+    /// Announce new remote requests and toast finished remote actions (item 27).
+    /// Runs from the app tick, so it works on every screen.
+    pub fn fleet_tick(&mut self, cx: &mut Context<Self>) {
+        let requests = self.control.pending_remote_requests();
+        let ids: Vec<String> = requests.iter().map(|r| r.id.clone()).collect();
+        if ids != self.fleet_ui.seen_requests {
+            for r in &requests {
+                if !self.fleet_ui.seen_requests.contains(&r.id) {
+                    self.toast(
+                        format!(
+                            "{} requests remote {} on a{} — approve or deny in FLEET",
+                            r.peer,
+                            r.action,
+                            r.slot + 1
+                        ),
+                        pal().amber,
+                    );
+                }
+            }
+            self.fleet_ui.seen_requests = ids;
+            cx.notify();
+        }
+        let msg = self
+            .fleet_ui
+            .remote_msg
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(text) = msg {
+            if let Some(rest) = text.strip_prefix("ok:") {
+                self.toast(rest.to_string(), pal().cyan);
+            } else {
+                let body = text.strip_prefix("err:").unwrap_or(&text).to_string();
+                self.toast(body, pal().rose);
+            }
+            cx.notify();
+        }
+    }
+}
+
+/// Fleet peer trust, remote action, and approval state (item 27).
+#[derive(Default)]
+pub struct FleetUi {
+    /// Request ids already announced with a toast.
+    pub seen_requests: Vec<String>,
+    /// Result of the last remote action sent from FLEET, for the app tick to toast.
+    pub remote_msg: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// True while a remote action request is on the wire.
+    pub remote_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }

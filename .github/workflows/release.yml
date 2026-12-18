@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  APT_PACKAGES: >-
+    build-essential pkg-config
+    libxcb1-dev libxcb-render0-dev libxcb-shm0-dev libxcb-shape0-dev
+    libxcb-xfixes0-dev libxcb-xkb-dev libxcb-xinput-dev libxcb-randr0-dev
+    libxcb-cursor-dev libxcb-keysyms1-dev libxcb-util-dev libxcb-icccm4-dev
+    libxcb-image0-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libfontconfig1-dev libwayland-dev libx11-dev libx11-xcb-dev
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Linux build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$cargo_version" != "$tag_version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_version" >&2
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches Cargo.toml version $cargo_version"
+
+      - name: Stage release archive
+        run: |
+          set -euo pipefail
+          name="buffdeck-x86_64-linux"
+          stage="dist/$name"
+          rm -rf dist
+          mkdir -p "$stage"
+          install -m 0755 target/release/buffdeck "$stage/buffdeck"
+          install -m 0755 scripts/install.sh "$stage/install.sh"
+          install -m 0644 packaging/buffdeck.desktop "$stage/buffdeck.desktop"
+          install -m 0644 packaging/buffdeck.svg "$stage/buffdeck.svg"
+          install -m 0644 README.md "$stage/README.md"
+          install -m 0644 LICENSE "$stage/LICENSE"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          ls -l dist
+          cat "dist/$name.tar.gz.sha256"
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          notes="dist/notes.section.md"
+          if awk -v ver="$version" '
+              BEGIN { found = 0 }
+              /^## \[/ {
+                if (found) exit
+                if (index($0, "[" ver "]") > 0) { found = 1; next }
+              }
+              found { print }
+            ' CHANGELOG.md > "$notes" && [ -s "$notes" ]; then
+            :
+          elif awk '
+              /^## \[Unreleased\]/ { found = 1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes" && [ -s "$notes" ]; then
+            :
+          else
+            printf 'See CHANGELOG.md for the full history.\n' > "$notes"
+          fi
+          {
+            printf '## BuffDeck %s\n\n' "$version"
+            cat "$notes"
+            printf '\n### SHA-256\n\n```\n'
+            cat dist/buffdeck-x86_64-linux.tar.gz.sha256
+            printf '```\n'
+          } > dist/notes.md
+          cat dist/notes.md
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/buffdeck-x86_64-linux.tar.gz" \
+            "dist/buffdeck-x86_64-linux.tar.gz.sha256" \
+            --title "BuffDeck $GITHUB_REF_NAME" \
+            --notes-file dist/notes.md \
+            --verify-tag

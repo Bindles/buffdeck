@@ -1,0 +1,226 @@
+# Changelog
+
+All notable changes to BuffDeck are listed in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+release tags use semantic versioning (`vX.Y.Z`).
+
+## [Unreleased]
+
+### Added
+
+- One-step Linux install: `scripts/install.sh` copies `buffdeck` and the
+  `buffdeck-msg` wrapper to `~/.local/bin` (or `--prefix DIR`), installs
+  `buffdeck.desktop` and the `buffdeck.svg` icon, and refreshes the desktop and
+  icon caches. It works from a release archive or a source checkout.
+- `buffdeck --version` prints `buffdeck <version>` and exits.
+- `packaging/buffdeck.desktop`, `packaging/buffdeck.svg`, and an MIT `LICENSE`.
+- End-to-end test harness: `scripts/e2e.sh [tabs|ui|threads|restart|lan|lifecycle|all]`
+  drives the real debug binary under a headless sway compositor, with
+  `scripts/fake-freebuff` as a stand-in CLI and `grim` for screenshots. The
+  suites cover tabs and auto-replies, all six screens (MESSAGES with a seeded
+  thread), threads/follow-ups/teams (including a cancelled message, its retry,
+  and the final answer in one thread timeline), restart and retry, two-instance
+  LAN messaging on one PC (including a broadcast with one live and one offline
+  target that exits 2), and lifecycle (single instance, window close cleanup,
+  restore session, stale lock, SIGTERM).
+- CI workflow (`.github/workflows/ci.yml`): on every push and pull request, runs
+  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+  `cargo build --release`, and the E2E suites.
+- Release workflow (`.github/workflows/release.yml`): a `v*` tag builds and
+  uploads `buffdeck-x86_64-linux.tar.gz` with a `.sha256` file, takes the
+  release notes from this file, and publishes a GitHub Release.
+- LAN discovery test seams: `BUFFDECK_DISCOVERY_PORT` overrides UDP port 8790
+  and `BUFFDECK_NO_DISCOVERY=1` turns discovery beacons off.
+- Background scan engine (`src/scan.rs`): one worker thread does history and
+  desktop scans with an incremental chat cache and a desktop SQLite cache keyed
+  by file modification time and size, returns generation-tagged `Arc` results,
+  and serves live-tab lookups from the same cache. Startup opens the window
+  first; History, Stats, and Fleet show a scanning state until the first result.
+- `buffdeck --scan-bench [N]` synthetic history benchmark (default 500 chats)
+  reporting cold, cached, one-chat-change, live-lookup, and stats-recompute
+  timings.
+- Window bounds, last screen, and active account tab are saved in
+  `ui_state.json` and restored on start, clamped to a connected display
+  (`src/ui_state.rs`).
+- Single-instance lock (`src/instance.rs`): `instance.lock` holds the PID and
+  process start time; a second launch prints `BuffDeck is already running
+  (pid N)` and exits 0 without touching `ctl.env`; stale locks are replaced.
+- One clean shutdown path for window close, SIGTERM, and SIGINT: stops every tab
+  (SIGTERM, then SIGKILL after up to 0.7 s), settles pending messages as
+  dropped with reason `BuffDeck closed before a reply arrived`, removes
+  `ctl.env` and `instance.lock`, and flushes `ui_state.json`.
+- Session restore (`src/restore.rs`): a clean exit saves the running tabs
+  (account, folder, chat ID) in `restore.json`; the next start shows a
+  **RESTORE SESSION** banner on Deck with **RESTORE SESSION** and **DISMISS**,
+  and resumed tabs start in their saved folder, with `--continue <chat-id>`
+  when the tab had a chat. The offer stays when no tab can start or when you
+  close BuffDeck without choosing. `BUFFDECK_DEV_RESTORE=1` debug hook.
+- Signed LAN messages and pairing (`src/peers.rs`): per-peer pairing with a
+  6-digit one-time code (5-minute expiry) in CONFIG → FLEET or with
+  `buffdeck-msg pair-show` / `pair <pc> <code>`; `peers.json` (mode 0600)
+  stores the 256-bit keys. Every `/msg` and `/msg-reply` is signed with
+  HMAC-SHA256 over method, path, timestamp, nonce, and body; missing or wrong
+  signatures, timestamps over 60 s off, reused nonces (2-minute window), and
+  unpaired peers get HTTP 403. `/fleet` stays readable; **HIDE PROMPTS AND
+  TITLES ON /fleet** removes prompts, chat titles, and agent tasks from the
+  snapshot. Old `msg_key` values migrate once to the paired peer `legacy` and
+  are removed from `settings.json`.
+- Offline mailbox (`src/mailbox.rs`): outgoing LAN messages carry a delivery
+  state (`queued`, `sent`, `delivered`, `answered`, `dropped`, `expired`) with
+  attempt count and last error saved in `messages.json`. A message to a peer that
+  cannot be reached retries with backoff (5 s, 15 s, 45 s, 2 min, then every
+  5 min) until `--hold N` (default 60 minutes) and drops with
+  `no answer within N minutes`; it is sent at once when the peer is back.
+  Queued messages with hold time left resume after a clean restart, and keep
+  their thread id and broadcast id when delivered. Failed reply and drop-notice
+  forwards retry too. `buffdeck-msg send-now <id>`, and the FLEET card shows
+  QUEUED rows with SEND NOW and CANCEL.
+- Message threads and the MESSAGES screen (`src/threads.rs`,
+  `src/views_messages.rs`): every message carries a thread id; replies,
+  retries, and `buffdeck-msg followup <id> "<text>"` stay in the same thread,
+  and `--new` starts a new one. `ask` and `send` print `#<id> thread <tid>`;
+  `buffdeck-msg list --thread <tid>` prints the ordered timeline. The MESSAGES
+  rail screen (also `Ctrl+6`, the command palette, and last-screen restore)
+  lists threads by participants and state (waiting, answered, dropped), groups
+  broadcast threads, filters by state, participant, and text, and opens a
+  timeline of prompts, attempts, drops, retries, answers, follow-ups, and
+  cancellations. Actions: compose a new message or `@team`, reply/follow up in
+  the thread, `COPY ID`, `EXPORT MD` (writes `exports/<tid>.md` and copies it),
+  and two-step `CLEAR OLD` (keeps waiting messages). Answers to messages sent
+  from the screen stay in the log and thread (no dropped row). The broadcast
+  detail shows target, state, latest answer, and thread id in columns.
+  `--with-context` adds a short single-line handoff block (`[BuffDeck context]
+  sender: … · folder: … · title: … · last prompt: … · last reply: …`, capped at
+  600 characters) from the sending tab's live chat.
+- Named teams and broadcasts (`src/teams.rs`): `buffdeck-msg team list|add|rm`
+  stores teams in `settings.json` (1–12 targets, name letters/digits/`_`/`-`).
+  A team or comma list sends one broadcast with one broadcast id, one thread
+  per target, and at most 12 targets. `ask` and `send` accept `@name` anywhere
+  a target is accepted (including the MESSAGES compose card and comma lists).
+  `ask @team` waits and prints one summary
+  (`broadcast <id>: X answered, Y pending, Z failed`) with one line per target,
+  and exits 0 only when every target answered (else 2; refused requests exit
+  1). The MESSAGES compose card shows team chips, the DECK message box shows
+  team chips, and the FLEET card's `+N more` opens MESSAGES.
+- Terminal scrollback, search, selection copy, and wheel/PageUp scrolling on
+  Deck, with up to 5000 vt100 scrollback lines kept in memory per session.
+- History answer search, account/desktop/date/TOOLS filters, pins, tags, and
+  notes saved in `history_meta.json`, and Markdown export to
+  `<buffdeck_home>/exports/` (default).
+- Deck **GET STARTED** checklist, **PINNED CHATS** strip, persistent
+  **AGENT MESSAGE** panel conversations with **FOLLOW UP** and **CANCEL**,
+  **COMPARE** mode across several targets, and prompt templates with a fill-in
+  form.
+- CONFIG **TEMPLATES**, **BUDGETS**, **RULES**, **BACKUP & RESET**, and
+  **CHECKUP** cards; real CLI version detection, **UPDATE**, **ROLL BACK**, and
+  the **DAILY UPDATE CHECK** switch; UI scale presets (90/100/110/125%) and
+  **REDUCE MOTION** in **APPEARANCE**. UI scale covers buttons, pills, inputs,
+  icons, page headers, and the terminal font and cells.
+- Rules refuse an unknown template or one with `{{field}}` fields when added,
+  report refusals in the card with a throttled toast and desktop notice, and
+  write an action row for start-session runs.
+- Stats range pills (7D/14D/30D), **TODAY DIGEST** card with **COPY DIGEST**,
+  budget bars, and a credits trend chart.
+- Attachments: `buffdeck-msg --file`, inbox copies (mode 0600, 7-day cleanup),
+  signed `/msg-file` fetch, and a **FILES** block with **COPY PATH**.
+- Prompt templates on the helper CLI: `buffdeck-msg --template <name> key=value`.
+- Remote control on trusted peers: per-peer trust strip, **START**, **RESTART**,
+  and **STOP** on CONTROL peers, signed `POST /ctl-action`, approval strip,
+  5 s per-peer rate limit, and a `LogState::Action` row in the message log.
+  New requests toast from the app tick and add to the FLEET rail badge; sent
+  actions run on a worker thread; APPROVE re-checks CONTROL trust and login.
+- Unit tests for terminal scrollback, history filters/pins/notes/export,
+  templates, budgets, rules, backup/reset, CLI release checks, onboarding,
+  digest, compare, attachments, and remote control (213 tests in total, plus
+  the ignored `snapshot_bench`).
+- Threads E2E suite covers `--template` (fill, missing field, unknown name) and
+  `--file` (inbox copy, mode 0600, thread file line, missing file, 6-file cap).
+- Unit tests for threads, follow-ups, broadcast groups, handoff context, and
+  CLEAR OLD (`control::tests`), plus the threads and teams modules, the
+  instance lock (7), the restore file (3), the delivery mailbox (9), delivery
+  decisions, typed log states, and small-log PID lookups.
+
+### Changed
+
+- Notifications: a bell in the top bar keeps the last 50 events (replies, dropped
+  messages, turn ended, saved peer offline) with an unread count; opening the
+  list marks them read. Desktop notifications use `gdbus` or
+  `BUFFDECK_NOTIFY_CMD` and fire only when the window is not focused. Each kind
+  has a switch in CONFIG → NOTIFICATIONS.
+- Command palette (`Ctrl+K`) with search over one action registry; global
+  shortcuts `Ctrl+1`…`Ctrl+6`, `Alt+1`…`Alt+4`, `Ctrl+Shift+M`, and `F1` work
+  from any focus; the F1 shortcut sheet and CONFIG → ABOUT & SHORTCUTS read the
+  same registry.
+
+- The installed `buffdeck-msg` wrapper now finds `buffdeck` through
+  `BUFFDECK_BIN` or `PATH` first (the binary that installed it is only a last
+  resort), so moving the binary does not break the helper.
+- The tree is formatted with `cargo fmt`, and all clippy warnings are fixed.
+- Terminal snapshots are cached per output byte count, grid size, and cursor
+  focus and returned as `Arc<ScreenSnapshot>`; rebuilding no longer allocates
+  per cell, and `render_terminal` skips blank trailing rows and uses
+  `SharedString` runs. On the dev PC the cached call costs about 30 ns and a
+  rebuild about 105 µs (down from about 178 µs).
+- `run-state.json` is streamed with a typed reader that ignores unknown keys;
+  `chat-messages.json` and `log.jsonl` use typed readers with a JSON value
+  fallback. With `--scan-bench 500`, a cached full scan takes about 2.7 ms
+  against about 70 ms for the cold scan (25×), and a one-chat change about
+  4.7 ms.
+- Palette contrast pass: `muted` and `faint` are raised in all three themes and
+  Daylight accents are darker, so every text role and accent color reaches at
+  least 4.5:1 on `bg`, `bg_deep`, `panel`, `panel_hi`, and `card`.
+- Ghost button borders and hover fills are stronger, and the input focus
+  border is more visible.
+- History shows **NO CHATS YET** with an empty or missing history and **NO
+  CHATS MATCH** only when a search or filter hides results.
+- The Deck account heading shows `ACCOUNT N` alone for default profile names
+  (no more `ACCOUNT 1 · ACCOUNT 1`), and the Config header pill reads **ENTER
+  OR SAVE TO APPLY**.
+- Auto-replies have one owner: removed `auto_due`, `auto_reply_pending`, and
+  `auto_reply_since`; the per-turn `turn_answers` loop is the only caller of
+  `finish_turn`.
+- Message log entries use `LogState` (`answered`, `dropped`, `retried`) instead
+  of a string; old `messages.json` files load unchanged. Drop rows and log
+  entries are built through `Dropped::from_pending`, `from_saved_pending`,
+  `from_log`, `bare`, `outgoing`, and `LogEntry::from_dropped`, with one
+  `Dropped::new` constructor.
+- The prompt delivery decision (`inject_ready`, the 0.5 s gap, and the tab
+  start/dead grace checks) moved next to the queue in `control.rs`
+  (`TabPhase` → `InjectAction`); `AppView::deliver_injections` only applies the
+  action.
+- Fixed `history::log_has_pid` for small logs: it now checks every line, so a
+  resumed chat's appended PID is found.
+- Fixed session restore to start each tab in its saved folder, not the last
+  typed folder; a finished turn with no text still answers a pending message
+  with the "no text reply" placeholder.
+- The instance lock is created by hard-linking a fully written temp file, so a
+  concurrent launch never sees an empty lock and replaces it.
+- An unknown `state` string in `messages.json` no longer fails the whole log
+  load; the row is kept and shown in no list.
+- On shutdown, BuffDeck waits up to 0.3 s for drop notices of remote pending
+  messages to go out before it exits.
+
+## [0.2.0] - 2026-12-16
+
+First tagged baseline.
+
+### Added
+
+- Native GPUI desktop deck for four Freebuff CLI account tabs with real PTY
+  sessions, tab start, stop, restart and resume, and login-state detection.
+- Fleet screen and LAN fleet server and poller: `/fleet` snapshots, UDP
+  discovery on port 8790, saved peers, **SHARE ON LAN**, and `--fleet-json`.
+- Agent messages: `buffdeck-msg` helper (`list`, `ask`, `send`, `reply`,
+  `retry`, `cancel`), message router, turn-end auto-replies, a saved message
+  log in `messages.json`, pending and dropped rows, and an optional message key
+  for LAN posts.
+- INSPECT side panels (AGENT MESSAGE, NOW, AGENT TREE, PULSE) and a layout
+  editor with saved layout version 2.
+- History screen with CLI chat parsing, search, tools filter, and step detail;
+  read-only reader for Freebuff Desktop threads.
+- Stats screen with KPI tiles, 14-day charts, project and account breakdowns.
+- Config screen: CLI engine and accounts, desktop app, names, fleet, agent
+  messages, appearance (three themes), about and shortcuts.
+- 9 unit tests covering message routing, history parsing, message targets,
+  prompt delivery timing, and layout migration.

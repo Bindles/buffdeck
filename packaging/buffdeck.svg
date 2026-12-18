@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>BuffDeck</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F1830"/>
+      <stop offset="1" stop-color="#05070F"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="cardTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1C2B47"/>
+      <stop offset="1" stop-color="#101A2E"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- body -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="none" stroke="url(#edge)" stroke-width="4" opacity="0.9"/>
+
+  <!-- back cards, fanned out -->
+  <g transform="rotate(-11 128 134)">
+    <rect x="80" y="54" width="96" height="136" rx="14" fill="#14203A" stroke="#33456A" stroke-width="2.5"/>
+  </g>
+  <g transform="rotate(11 128 134)">
+    <rect x="80" y="54" width="96" height="136" rx="14" fill="#182742" stroke="#3D5078" stroke-width="2.5"/>
+  </g>
+
+  <!-- front card -->
+  <rect x="78" y="58" width="100" height="140" rx="14" fill="url(#cardTop)" stroke="#7DD3FC" stroke-width="2.5"/>
+
+  <!-- terminal prompt -->
+  <g filter="url(#glow)">
+    <path d="M97 88 L117 102 L97 116" fill="none" stroke="#22D3EE" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <rect x="124" y="107" width="36" height="7" rx="3.5" fill="#22D3EE"/>
+
+  <!-- reply rows in the deck palette -->
+  <rect x="95" y="134" width="66" height="6" rx="3" fill="#A78BFA"/>
+  <rect x="95" y="148" width="50" height="6" rx="3" fill="#FBBF24"/>
+  <rect x="95" y="162" width="58" height="6" rx="3" fill="#34D399"/>
+  <rect x="95" y="176" width="32" height="6" rx="3" fill="#FB7185"/>
+</svg>

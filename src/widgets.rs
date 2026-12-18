@@ -8,18 +8,19 @@ pub const FONT_UI: &str = "Adwaita Sans";
 pub const FONT_MONO: &str = "JetBrainsMono Nerd Font";
 
 pub fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32) -> Div {
+    let sc = crate::scale::current();
     div()
         .flex()
         .items_center()
         .gap_1()
-        .h(px(20.))
-        .px(px(8.))
+        .h(px(crate::scale::hit_height(crate::scale::scale(20., sc))))
+        .px(px(crate::scale::scale(8., sc)))
         .rounded(px(999.))
         .bg(hxa(bg_color, bg_alpha))
         .text_color(hx(fg))
         .font_family(FONT_MONO)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(10.))
+        .text_size(px(crate::scale::font(10., sc)))
         .whitespace_nowrap()
         .child(text.into())
         .border_1()
@@ -56,21 +57,27 @@ pub fn icon(name: IconName, color: u32, size: f32) -> Icon {
     Icon::new(name).size(px(size)).text_color(hx(color))
 }
 
-pub fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>, accent: u32, filled: bool) -> Stateful<Div> {
+pub fn button_base(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    accent: u32,
+    filled: bool,
+) -> Stateful<Div> {
     let p = pal();
+    let sc = crate::scale::current();
     let base = div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
         .gap_1()
-        .h(px(28.))
-        .px(px(12.))
+        .h(px(crate::scale::hit_height(crate::scale::scale(28., sc))))
+        .px(px(crate::scale::scale(12., sc)))
         .rounded(px(7.))
         .cursor_pointer()
         .font_family(FONT_MONO)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(11.))
+        .text_size(px(crate::scale::font(11., sc)))
         .whitespace_nowrap()
         .border_1();
     let label: SharedString = label.into();
@@ -83,22 +90,23 @@ pub fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>, acc
     } else {
         base.bg(hxa(accent, 0.09))
             .text_color(hx(accent))
-            .border_color(hxa(accent, 0.38))
-            .hover(|s| s.bg(hxa(accent, 0.2)))
+            .border_color(hxa(accent, 0.6))
+            .hover(|s| s.bg(hxa(accent, 0.28)))
             .child(label)
     }
 }
 
 pub fn icon_btn(id: impl Into<ElementId>, name: IconName, color: u32) -> Stateful<Div> {
+    let sc = crate::scale::current();
     div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .size(px(crate::scale::hit_height(crate::scale::scale(24., sc))))
         .rounded(px(6.))
         .cursor_pointer()
-        .hover(|s| s.bg(hxa(color, 0.16)))
+        .hover(|s| s.bg(hxa(color, 0.24)))
         .child(icon(name, color, 13.))
 }
 
@@ -148,7 +156,12 @@ pub fn key_value(label: &str, value: impl Into<SharedString>, value_color: u32) 
 }
 
 /// KPI tile used in the fleet and stats headers.
-pub fn kpi(label: &str, value: impl Into<SharedString>, sub: impl Into<SharedString>, accent: u32) -> Div {
+pub fn kpi(
+    label: &str,
+    value: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    accent: u32,
+) -> Div {
     let p = pal();
     let sub: SharedString = sub.into();
     let mut el = div()

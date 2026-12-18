@@ -1,4 +1,4 @@
-use crate::config::{DISCOVERY_PORT, Profile, Settings, VERSION, hostname, machine_id};
+use crate::config::{Profile, Settings, VERSION, hostname, machine_id};
 use crate::history::ChatSummary;
 use crate::stats::StatsSummary;
 use crate::util::now_ms;
@@ -140,7 +140,11 @@ pub fn build_snapshot(
         // History-derived "today" numbers for this account.
         let today = crate::util::local_today_key();
         for c in chats.iter().filter(|c| c.slot == p.slot) {
-            let key = crate::util::day_key(if c.created_at > 0 { c.created_at } else { c.updated_at });
+            let key = crate::util::day_key(if c.created_at > 0 {
+                c.created_at
+            } else {
+                c.updated_at
+            });
             if key == today {
                 acc.today_tokens += c.prompt_tokens;
                 acc.today_tool_calls += c.tool_calls;
@@ -148,11 +152,25 @@ pub fn build_snapshot(
             }
         }
         // Latest known activity from history when no live session.
-        if let Some(last) = chats.iter().filter(|c| c.slot == p.slot).max_by_key(|c| c.updated_at) {
+        if let Some(last) = chats
+            .iter()
+            .filter(|c| c.slot == p.slot)
+            .max_by_key(|c| c.updated_at)
+        {
             acc.last_prompt = Some(last.last_prompt.clone()).filter(|s| !s.is_empty());
-            acc.last_prompt_at = Some(if last.updated_at > 0 { last.updated_at } else { last.created_at });
+            acc.last_prompt_at = Some(if last.updated_at > 0 {
+                last.updated_at
+            } else {
+                last.created_at
+            });
             acc.last_activity_at = Some(last.updated_at);
-            acc.project = Some(crate::stats::shorten_path(if last.project_root.is_empty() { &last.project } else { &last.project_root }));
+            acc.project = Some(crate::stats::shorten_path(
+                if last.project_root.is_empty() {
+                    &last.project
+                } else {
+                    &last.project_root
+                },
+            ));
             acc.active_chat_id = Some(last.chat_id.clone());
             acc.active_chat_title = Some(last.title.clone());
             if last.context_tokens > 0 {
@@ -162,7 +180,11 @@ pub fn build_snapshot(
         if let Some(l) = live_slot {
             live_count += 1;
             acc.live = true;
-            acc.status = if l.working { "working".into() } else { "idle".into() };
+            acc.status = if l.working {
+                "working".into()
+            } else {
+                "idle".into()
+            };
             if l.working {
                 working_count += 1;
             }
@@ -194,7 +216,11 @@ pub fn build_snapshot(
             }
             acc.agents = l.agents.clone();
         } else if p.logged_in {
-            acc.status = if acc.last_activity_at.map(|t| now_ms() - t < 86_400_000).unwrap_or(false) {
+            acc.status = if acc
+                .last_activity_at
+                .map(|t| now_ms() - t < 86_400_000)
+                .unwrap_or(false)
+            {
                 "idle".into()
             } else {
                 "offline".into()
@@ -204,7 +230,7 @@ pub fn build_snapshot(
     }
     let total_today_tokens = accounts.iter().map(|a| a.today_tokens).sum();
     let total_today_tools = accounts.iter().map(|a| a.today_tool_calls).sum();
-    MachineSnapshot {
+    let mut snap = MachineSnapshot {
         machine_id: machine_id(),
         beacon_id: crate::config::beacon_id(),
         machine_name: if settings.machine_name.trim().is_empty() {
@@ -223,6 +249,26 @@ pub fn build_snapshot(
         working_count,
         live_count,
         desktop,
+    };
+    if settings.hide_fleet_prompts {
+        hide_prompts(&mut snap);
+    }
+    snap
+}
+
+/// Clear prompts, chat titles, and agent tasks from a snapshot (privacy switch
+/// `hide_fleet_prompts`). Projects, folders, counts, and status stay visible.
+pub fn hide_prompts(snap: &mut MachineSnapshot) {
+    for acc in &mut snap.accounts {
+        acc.last_prompt = None;
+        acc.active_chat_title = None;
+        for agent in &mut acc.agents {
+            agent.task.clear();
+            agent.last_tool = None;
+        }
+    }
+    if let Some(d) = &mut snap.desktop {
+        d.active_title.clear();
     }
 }
 
@@ -262,10 +308,7 @@ impl FleetServer {
                 }
             }
         });
-        Ok(FleetServer {
-            snapshot,
-            shutdown,
-        })
+        Ok(FleetServer { snapshot, shutdown })
     }
 
     pub fn update(&self, snapshot: &MachineSnapshot) {
@@ -280,25 +323,53 @@ fn handle_fleet_conn(
     snap: Arc<Mutex<String>>,
     ctl: Option<Arc<crate::control::Control>>,
 ) {
-    use crate::control::{read_http_request, write_http};
+    use crate::control::{read_http_request_with, write_http};
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1800)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(4000)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(2500)));
-    let Some(req) = read_http_request(&mut stream, 64 * 1024) else {
+    // `/msg-file` carries one raw file (up to 25 MB); every other endpoint is JSON.
+    let limit = |path: &str, _headers: &std::collections::HashMap<String, String>| -> usize {
+        if path == "/msg-file" {
+            crate::attachments::MAX_FILE_BYTES as usize + 4096
+        } else {
+            64 * 1024
+        }
+    };
+    let Some(req) = read_http_request_with(&mut stream, &limit) else {
         return;
     };
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/fleet") | ("GET", "/") => {
-            let body = snap.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
+            let body = snap
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "{}".into());
             write_http(&mut stream, 200, "application/json", &body);
         }
-        ("POST", "/msg") | ("POST", "/msg-reply") => {
+        ("POST", "/msg-file") => {
+            let (status, out) = match &ctl {
+                Some(c) => c.handle_fleet_file(&req.query, &req.headers, &req.bytes),
+                None => (
+                    503,
+                    serde_json::json!({"ok": false, "error": "messages are off on this PC"}),
+                ),
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/msg")
+        | ("POST", "/msg-reply")
+        | ("POST", "/ctl-action")
+        | ("POST", "/pair/complete") => {
             // Require a JSON content type: a web page cannot send this cross-origin without
             // a CORS preflight, which this server never grants.
             let ct_ok = req
                 .headers
                 .get("content-type")
-                .map(|v| v.trim().to_ascii_lowercase().starts_with("application/json"))
+                .map(|v| {
+                    v.trim()
+                        .to_ascii_lowercase()
+                        .starts_with("application/json")
+                })
                 .unwrap_or(false);
             if !ct_ok {
                 write_http(
@@ -309,23 +380,15 @@ fn handle_fleet_conn(
                 );
                 return;
             }
-            let key = req
-                .headers
-                .get("x-buffdeck-key")
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let out = match &ctl {
-                Some(c) if req.path == "/msg" => c.handle_remote_msg(&req.body, key),
-                Some(c) => c.handle_remote_reply(&req.body, key),
-                None => serde_json::json!({"ok": false, "error": "messages are off on this PC"}),
+            let (status, out) = match &ctl {
+                Some(c) if req.path == "/pair/complete" => c.handle_pair_complete(&req.body),
+                Some(c) => c.handle_fleet_post(&req.path, &req.headers, &req.body),
+                None => (
+                    503,
+                    serde_json::json!({"ok": false, "error": "messages are off on this PC"}),
+                ),
             };
-            let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
-            write_http(
-                &mut stream,
-                if ok { 200 } else { 400 },
-                "application/json",
-                &out.to_string(),
-            );
+            write_http(&mut stream, status, "application/json", &out.to_string());
         }
         _ => write_http(
             &mut stream,
@@ -359,12 +422,17 @@ fn fetch_snapshot(addr: &str) -> Result<MachineSnapshot, String> {
         .map_err(|e| format!("resolve: {}", e))?
         .next()
         .ok_or_else(|| "cannot resolve".to_string())?;
-    let mut stream =
-        TcpStream::connect_timeout(&sockaddr, Duration::from_millis(700)).map_err(|e| e.to_string())?;
+    let mut stream = TcpStream::connect_timeout(&sockaddr, Duration::from_millis(700))
+        .map_err(|e| e.to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1100)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(700)));
-    let req = format!("GET /fleet HTTP/1.0\r\nHost: {}\r\nUser-Agent: BuffDeck/{}\r\n\r\n", target, VERSION);
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let req = format!(
+        "GET /fleet HTTP/1.0\r\nHost: {}\r\nUser-Agent: BuffDeck/{}\r\n\r\n",
+        target, VERSION
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&raw);
@@ -409,6 +477,10 @@ pub struct ShareInfo {
 
 fn bind_discovery_socket() -> Option<UdpSocket> {
     use std::os::fd::FromRawFd;
+    if !crate::config::discovery_enabled() {
+        return None;
+    }
+    let port = crate::config::discovery_port();
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
         if fd < 0 {
@@ -422,7 +494,7 @@ fn bind_discovery_socket() -> Option<UdpSocket> {
         libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, one_ptr, one_len);
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
-        addr.sin_port = DISCOVERY_PORT.to_be();
+        addr.sin_port = port.to_be();
         addr.sin_addr.s_addr = libc::INADDR_ANY;
         let rc = libc::bind(
             fd,
@@ -450,6 +522,7 @@ fn discovery_loop(
     let Some(sock) = bind_discovery_socket() else {
         return;
     };
+    let port = crate::config::discovery_port();
     let _ = sock.set_nonblocking(true);
     let _ = sock.set_broadcast(true);
     let mut local_bcast = crate::config::local_ip()
@@ -468,7 +541,11 @@ fn discovery_loop(
                     let Ok(mut b) = serde_json::from_slice::<Beacon>(&buf[..n]) else {
                         continue;
                     };
-                    if b.buffdeck != 1 || b.port == 0 || b.beacon_id.is_empty() || b.beacon_id.len() > 128 {
+                    if b.buffdeck != 1
+                        || b.port == 0
+                        || b.beacon_id.is_empty()
+                        || b.beacon_id.len() > 128
+                    {
                         continue;
                     }
                     b.machine_name = b.machine_name.chars().take(64).collect();
@@ -476,16 +553,22 @@ fn discovery_loop(
                     let addr = format!("{}:{}", src.ip(), b.port);
                     // Already known and verified at this address: just refresh it.
                     let mut known = false;
-                    if let Ok(mut g) = discovered.lock() {
-                        if let Some(d) = g.iter_mut().find(|d| d.beacon_id == b.beacon_id && d.addr == addr) {
-                            d.last_seen_ms = now;
-                            if !b.machine_name.trim().is_empty() {
-                                d.machine_name = b.machine_name.clone();
-                            }
-                            known = true;
+                    if let Ok(mut g) = discovered.lock()
+                        && let Some(d) = g
+                            .iter_mut()
+                            .find(|d| d.beacon_id == b.beacon_id && d.addr == addr)
+                    {
+                        d.last_seen_ms = now;
+                        if !b.machine_name.trim().is_empty() {
+                            d.machine_name = b.machine_name.clone();
                         }
+                        known = true;
                     }
-                    if !known && !fresh.iter().any(|(x, _)| x.beacon_id == b.beacon_id && x.port == b.port) {
+                    if !known
+                        && !fresh
+                            .iter()
+                            .any(|(x, _)| x.beacon_id == b.beacon_id && x.port == b.port)
+                    {
                         fresh.push((b, addr));
                     }
                 }
@@ -553,12 +636,12 @@ fn discovery_loop(
                     version: VERSION.into(),
                 };
                 if let Ok(bytes) = serde_json::to_vec(&beacon) {
-                    let _ = sock.send_to(&bytes, ("255.255.255.255", DISCOVERY_PORT));
+                    let _ = sock.send_to(&bytes, ("255.255.255.255", port));
                     if let Some(bcast) = local_bcast {
-                        let _ = sock.send_to(&bytes, (bcast, DISCOVERY_PORT));
+                        let _ = sock.send_to(&bytes, (bcast, port));
                     }
                     // Loopback broadcast lets two BuffDeck windows on this PC find each other too.
-                    let _ = sock.send_to(&bytes, ("127.255.255.255", DISCOVERY_PORT));
+                    let _ = sock.send_to(&bytes, ("127.255.255.255", port));
                 }
             }
         }
@@ -649,7 +732,10 @@ impl PeerPoller {
     }
 
     pub fn discovered(&self) -> Vec<DiscoveredPeer> {
-        self.discovered.lock().map(|g| g.clone()).unwrap_or_default()
+        self.discovered
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn states(&self) -> Vec<PeerState> {
@@ -663,3 +749,48 @@ impl Drop for PeerPoller {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_prompts_clears_prompts_titles_and_tasks() {
+        let mut snap = MachineSnapshot {
+            machine_name: "PC-A".into(),
+            accounts: vec![AccountSnapshot {
+                slot: 0,
+                name: "Alpha".into(),
+                live: true,
+                status: "working".into(),
+                cwd: Some("/home/u/work".into()),
+                project: Some("work".into()),
+                last_prompt: Some("secret prompt".into()),
+                active_chat_title: Some("secret title".into()),
+                agents: vec![AgentBeat {
+                    name: "a".into(),
+                    task: "secret task".into(),
+                    last_tool: Some("bash".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            desktop: Some(DesktopSnapshot {
+                active_title: "secret desktop".into(),
+                projects: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        hide_prompts(&mut snap);
+        let acc = &snap.accounts[0];
+        assert!(acc.last_prompt.is_none());
+        assert!(acc.active_chat_title.is_none());
+        assert!(acc.agents[0].task.is_empty());
+        assert!(acc.agents[0].last_tool.is_none());
+        assert!(snap.desktop.as_ref().unwrap().active_title.is_empty());
+        assert_eq!(acc.project.as_deref(), Some("work"));
+        assert_eq!(acc.status, "working");
+        assert_eq!(acc.cwd.as_deref(), Some("/home/u/work"));
+        assert_eq!(snap.desktop.as_ref().unwrap().projects, 2);
+    }
+}

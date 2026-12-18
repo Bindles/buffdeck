@@ -1,6 +1,7 @@
 use crate::config::{DESKTOP_SLOT, Profile};
 use crate::fleet::DesktopSnapshot;
 use crate::history::{self, ChatSummary};
+use crate::scan::FileSig;
 use crate::util::{day_key, local_today_key};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
@@ -67,7 +68,10 @@ impl DesktopThread {
             || t.eq_ignore_ascii_case("new chat")
             || t.eq_ignore_ascii_case("untitled")
         {
-            format!("Thread {}", &self.thread_id.chars().take(8).collect::<String>())
+            format!(
+                "Thread {}",
+                self.thread_id.chars().take(8).collect::<String>()
+            )
         } else {
             t.to_string()
         }
@@ -154,42 +158,54 @@ impl DesktopData {
 }
 
 /// Data folder of the Freebuff desktop app.
+///
+/// Order: `BUFFDECK_DESKTOP_HOME`; else `~/Work/desktop` when it already holds
+/// `state.json` (the visible folder ProjMap also reads); else the app default
+/// `~/.config/freebuff-desktop`.
 pub fn desktop_home() -> PathBuf {
-    if let Some(v) = std::env::var_os("BUFFDECK_DESKTOP_HOME") {
-        if !v.is_empty() {
-            return PathBuf::from(v);
-        }
+    if let Some(v) = std::env::var_os("BUFFDECK_DESKTOP_HOME")
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
     }
-    crate::config::home_dir().join(".config").join("freebuff-desktop")
+    desktop_home_in(&crate::config::home_dir())
 }
 
-#[derive(Deserialize, Default)]
+fn desktop_home_in(home: &std::path::Path) -> PathBuf {
+    let visible = home.join("Work").join("desktop");
+    if visible.join("state.json").is_file() {
+        return visible;
+    }
+    home.join(".config").join("freebuff-desktop")
+}
+
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct StateFile {
     auth_sessions: HashMap<String, AuthSession>,
     projects: HashMap<String, StateProject>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 struct AuthSession {
     user: Option<StateUser>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 struct StateUser {
     email: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 struct StateProject {
     name: Option<String>,
     location: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct ProjectMeta {
     project_path: Option<String>,
@@ -208,7 +224,11 @@ fn fallback_project_name(path: &str, project_id: &str, location: &str) -> String
         || (!base.is_empty() && base.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
     if base.is_empty() || looks_like_id {
         let short: String = project_id.chars().take(8).collect();
-        let kind = if location.is_empty() { "desktop" } else { location };
+        let kind = if location.is_empty() {
+            "desktop"
+        } else {
+            location
+        };
         if short.is_empty() {
             format!("{} project", kind)
         } else {
@@ -337,18 +357,59 @@ fn read_threads(db_path: &Path) -> Option<Vec<DesktopThread>> {
     }
 }
 
+/// In-memory cache for the desktop app scan: `state.json`, each project's
+/// `project.json`, and the thread rows of each SQLite database are re-read only
+/// when their files change. Reused by the background scan worker.
+/// Cached rows of one project database, keyed by the db + `-wal` file signatures.
+/// Failed reads are not cached, so a busy database is retried on the next scan.
+type DbCacheEntry = ((FileSig, FileSig), Vec<DesktopThread>);
+/// Cached `project.json` values, keyed by the file signature.
+type MetaCacheEntry = (FileSig, ProjectMeta);
+
+#[derive(Default)]
+pub struct DesktopCache {
+    state_sig: Option<FileSig>,
+    state: StateFile,
+    meta: HashMap<PathBuf, MetaCacheEntry>,
+    dbs: HashMap<PathBuf, DbCacheEntry>,
+    /// SQLite databases opened and queried (cold-scan and re-read counter).
+    pub db_reads: u64,
+}
+
 /// Read the Freebuff desktop app data on this PC: account, projects and thread info.
 pub fn scan() -> DesktopData {
+    scan_cached(&mut DesktopCache::default())
+}
+
+pub fn scan_cached(cache: &mut DesktopCache) -> DesktopData {
     let home = desktop_home();
+    scan_home(&home, cache)
+}
+
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+/// Cached scan of a desktop data folder. Same output as a fresh `scan()`; a
+/// database is only opened again when its file (or `-wal` file) changed.
+pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
     let mut data = DesktopData {
         home: home.to_string_lossy().to_string(),
         ..Default::default()
     };
 
-    let state: StateFile = fs::read_to_string(home.join("state.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let state_path = home.join("state.json");
+    let state_sig = FileSig::of(&state_path);
+    if cache.state_sig != Some(state_sig) {
+        cache.state_sig = Some(state_sig);
+        cache.state = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+    }
+    let state = cache.state.clone();
 
     if let Some(email) = state
         .auth_sessions
@@ -363,6 +424,8 @@ pub fn scan() -> DesktopData {
     let mut threads: Vec<DesktopThread> = Vec::new();
     let mut projects: Vec<DesktopProject> = Vec::new();
 
+    let mut seen_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen_dbs: Vec<PathBuf> = Vec::new();
     if let Ok(rd) = fs::read_dir(&projects_dir) {
         data.found = true;
         for entry in rd.flatten() {
@@ -370,10 +433,20 @@ pub fn scan() -> DesktopData {
             if !dir.is_dir() {
                 continue;
             }
-            let meta: ProjectMeta = fs::read_to_string(dir.join("project.json"))
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_default();
+            let pj_path = dir.join("project.json");
+            let pj_sig = FileSig::of(&pj_path);
+            let meta: ProjectMeta = match cache.meta.get(&dir) {
+                Some((sig, m)) if *sig == pj_sig => m.clone(),
+                _ => {
+                    let m: ProjectMeta = fs::read_to_string(&pj_path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default();
+                    cache.meta.insert(dir.clone(), (pj_sig, m.clone()));
+                    m
+                }
+            };
+            seen_dirs.push(dir.clone());
             let project_path = meta.project_path.clone().unwrap_or_default();
             let project_id = meta.project_id.clone().unwrap_or_default();
             let db_name = meta
@@ -385,6 +458,7 @@ pub fn scan() -> DesktopData {
             if !db_path.is_file() {
                 continue;
             }
+            seen_dbs.push(db_path.clone());
             let st = state.projects.get(&project_path);
             let location = st
                 .and_then(|p| p.location.clone())
@@ -407,7 +481,27 @@ pub fn scan() -> DesktopData {
             };
             let mut chats = 0u32;
             let mut newest = 0i64;
-            match read_threads(&db_path) {
+            let db_sig = (FileSig::of(&db_path), FileSig::of(&wal_path(&db_path)));
+            let rows: Option<Vec<DesktopThread>> = match cache.dbs.get(&db_path) {
+                Some((sig, rows)) if *sig == db_sig => Some(rows.clone()),
+                _ => {
+                    let r = read_threads(&db_path);
+                    cache.db_reads += 1;
+                    match r {
+                        Some(rows) => {
+                            cache.dbs.insert(db_path.clone(), (db_sig, rows.clone()));
+                            Some(rows)
+                        }
+                        None => {
+                            // Never cache a failed read: retry on the next scan even
+                            // when the database file did not change (busy/locked DB).
+                            cache.dbs.remove(&db_path);
+                            None
+                        }
+                    }
+                }
+            };
+            match rows {
                 Some(rows) => {
                     for mut t in rows {
                         chats += 1;
@@ -430,6 +524,9 @@ pub fn scan() -> DesktopData {
     } else {
         data.found = home.join("state.json").is_file();
     }
+    // Drop cache entries for projects and databases that are no longer there.
+    cache.meta.retain(|k, _| seen_dirs.contains(k));
+    cache.dbs.retain(|k, _| seen_dbs.contains(k));
 
     // Projects known to the desktop app that have no local database yet.
     for (path, sp) in &state.projects {
@@ -464,7 +561,11 @@ pub fn threads_as_chats(data: &DesktopData) -> Vec<ChatSummary> {
             project_root: String::new(),
             chat_id: t.thread_id.clone(),
             title: t.display_title(),
-            created_at: if t.created_at > 0 { t.created_at } else { t.updated_at },
+            created_at: if t.created_at > 0 {
+                t.created_at
+            } else {
+                t.updated_at
+            },
             updated_at: t.updated_at.max(t.created_at),
             desktop: Some(t.clone()),
             ..Default::default()
@@ -494,7 +595,11 @@ pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
         .threads
         .iter()
         .filter(|t| {
-            let ts = if t.updated_at > 0 { t.updated_at } else { t.created_at };
+            let ts = if t.updated_at > 0 {
+                t.updated_at
+            } else {
+                t.created_at
+            };
             day_key(ts) == today
         })
         .count() as u32;
@@ -528,4 +633,130 @@ pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
         snap.updated_at = a.updated_at.max(a.created_at);
     }
     Some(snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_home_prefers_work_desktop_only_when_indexed() {
+        let base = std::env::temp_dir().join(format!("bd_desktop_home_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("Work").join("desktop")).unwrap();
+        let legacy = base.join(".config").join("freebuff-desktop");
+        assert_eq!(desktop_home_in(&base), legacy);
+
+        let visible = base.join("Work").join("desktop");
+        fs::write(visible.join("state.json"), "{}").unwrap();
+        assert_eq!(desktop_home_in(&base), visible);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_cache_reuses_unchanged_db() {
+        let base = std::env::temp_dir().join(format!("bd_desktop_cache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("desk");
+        let proj = home.join("projects").join("p1");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"projectPath":"/work/app","projectId":"pid1","database":"desktop-v2.db"}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join("state.json"),
+            r#"{"authSessions":{"a":{"user":{"email":"me@example.com"}}},"projects":{"/work/app":{"name":"App","location":"local"}}}"#,
+        )
+        .unwrap();
+        let db_path = proj.join("desktop-v2.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE threads (id TEXT, title TEXT, model TEXT, reasoning_effort TEXT, created_at INTEGER, updated_at INTEGER, last_prompt_at INTEGER, turn_state TEXT, attention_reason TEXT, last_turn_outcome TEXT, branch TEXT, sidebar_archived_at INTEGER);\nINSERT INTO threads VALUES ('t1','First','m1','high',1000,2000,1500,'idle','','finished','main',0);",
+            )
+            .unwrap();
+        }
+        let mut cache = DesktopCache::default();
+        let a = scan_home(&home, &mut cache);
+        assert_eq!(a.threads.len(), 1);
+        assert_eq!(a.email, "me@example.com");
+        assert_eq!(a.threads[0].project, "App");
+        assert_eq!(a.projects.len(), 1);
+        assert_eq!(a.projects[0].name, "App");
+        assert_eq!(cache.db_reads, 1);
+        let b = scan_home(&home, &mut cache);
+        assert_eq!(b, a);
+        assert_eq!(cache.db_reads, 1, "unchanged db must not be reopened");
+        // Add a row: the db file changes, so it is read once more.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO threads VALUES ('t2','Second','m2','low',1100,3000,2500,'idle','','finished','main',0);",
+            )
+            .unwrap();
+        }
+        let c = scan_home(&home, &mut cache);
+        assert_eq!(c.threads.len(), 2);
+        assert_eq!(cache.db_reads, 2);
+        // A state.json change applies without reopening the database.
+        fs::write(
+            home.join("state.json"),
+            r#"{"authSessions":{"a":{"user":{"email":"new@example.com"}}}}"#,
+        )
+        .unwrap();
+        let d = scan_home(&home, &mut cache);
+        assert_eq!(d.email, "new@example.com");
+        assert_eq!(cache.db_reads, 2);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failed_desktop_read_is_retried_after_unlock() {
+        let base = std::env::temp_dir().join(format!("bd_desktop_retry_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("desk");
+        let proj = home.join("projects").join("p1");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"projectPath":"/work/app","projectId":"pid1","database":"desktop-v2.db"}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join("state.json"),
+            r#"{"authSessions":{},"projects":{}}"#,
+        )
+        .unwrap();
+        let db_path = proj.join("desktop-v2.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE threads (id TEXT, title TEXT, model TEXT, reasoning_effort TEXT, created_at INTEGER, updated_at INTEGER, last_prompt_at INTEGER, turn_state TEXT, attention_reason TEXT, last_turn_outcome TEXT, branch TEXT, sidebar_archived_at INTEGER);\nINSERT INTO threads VALUES ('t1','First','m1','high',1000,2000,1500,'idle','','finished','main',0);",
+            )
+            .unwrap();
+        }
+        // Hold an exclusive write lock: the read-only scan fails while it is held.
+        let lock = Connection::open(&db_path).unwrap();
+        lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let mut cache = DesktopCache::default();
+        let a = scan_home(&home, &mut cache);
+        assert!(a.threads.is_empty());
+        assert_eq!(a.failed, vec!["/work/app".to_string()]);
+        assert_eq!(cache.db_reads, 1);
+        // Release the lock without changing the db file: the next scan must retry
+        // and recover the threads instead of reusing the cached failure.
+        lock.execute_batch("ROLLBACK").unwrap();
+        drop(lock);
+        let b = scan_home(&home, &mut cache);
+        assert_eq!(b.threads.len(), 1);
+        assert!(b.failed.is_empty());
+        assert_eq!(cache.db_reads, 2);
+        // A healthy database is cached again.
+        let c = scan_home(&home, &mut cache);
+        assert_eq!(c.threads.len(), 1);
+        assert_eq!(cache.db_reads, 2);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

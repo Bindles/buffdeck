@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""Stand-in for the Freebuff CLI, used by scripts/e2e.sh.
+
+It behaves enough like the real CLI for BuffDeck to drive it in a PTY:
+- draws a small TUI with the model/effort status bar on the bottom rows
+  ("FakeModel • High · Chat: ..."), which BuffDeck's screen parser reads;
+- is not ready for input at first: it draws its TUI, then spends
+  FAKE_FREEBUFF_READY_MS draining and throwing away stdin, like the real CLI
+  dropping input typed before it settles;
+- answers each prompt line with a complete turn in chat-messages.json
+  (user + ai with isComplete: true and text/reasoning blocks), and appends
+  pid-tagged lines to log.jsonl so BuffDeck finds the chat for this process;
+- prints the reply on the terminal.
+
+Environment:
+  FREEBUFF_CONFIG_DIR      profile folder (set by BuffDeck); chats go under
+                          <dir>/projects/<project>/chats/<chat-id>/
+  BUFFDECK_SLOT           slot number shown in the banner (set by BuffDeck)
+  FAKE_FREEBUFF_READY_MS  time until input is accepted (default 1600)
+  FAKE_FREEBUFF_THINK_MS  time per turn before the AI message is complete (default 350)
+  FAKE_FREEBUFF_SLOW_MS   time for a turn whose prompt starts with "slow:" (default 1500)
+  FAKE_FREEBUFF_PREFIX    reply prefix (default "fake-reply")
+  FAKE_FREEBUFF_PIDFILE   append this process id to a file (for test cleanup)
+  FAKE_FREEBUFF_TURN_LOG  append one JSON line per finished turn (for tests)
+  FAKE_FREEBUFF_LOGIN=1   simulate a first-run login when credentials.json is
+                          missing: show "Press ENTER to login", drop the first
+                          FAKE_FREEBUFF_LOGIN_DROP (default 1) Enter presses,
+                          accept the next Enter, show a login link for
+                          FAKE_FREEBUFF_LOGIN_WAIT_MS (default 1200), then write
+                          <config>/credentials.json and enter the normal TUI
+  FAKE_FREEBUFF_LOGIN_HANG=1  ignore all Enter presses on the login prompt
+                          (tests the plain `freebuff login` fallback)
+  FAKE_FREEBUFF_LOGIN_LOG  append login markers (prompt, enter-dropped, enter,
+                          url, plain-url, creds, ready, timeout) for tests
+
+Arguments: `--continue <chat-id>` resumes an existing chat folder, like the CLI.
+"""
+import datetime
+import json
+import os
+import select
+import shutil
+import signal
+import sys
+import time
+
+PIDFILE = os.environ.get("FAKE_FREEBUFF_PIDFILE", "")
+TURN_LOG = os.environ.get("FAKE_FREEBUFF_TURN_LOG", "")
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+READY_MS = env_int("FAKE_FREEBUFF_READY_MS", 1600)
+THINK_MS = env_int("FAKE_FREEBUFF_THINK_MS", 350)
+SLOW_MS = env_int("FAKE_FREEBUFF_SLOW_MS", 1500)
+PREFIX = os.environ.get("FAKE_FREEBUFF_PREFIX", "fake-reply") or "fake-reply"
+PID = os.getpid()
+
+
+def iso_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def chat_id_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H-%M-%S.%f")[:-3] + "Z"
+
+
+def append_pidfile() -> None:
+    if not PIDFILE:
+        return
+    try:
+        with open(PIDFILE, "a") as f:
+            f.write(f"{PID}\n")
+    except OSError:
+        pass
+
+
+def atomic_write(path: str, text: str) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+    os.replace(tmp, path)
+
+
+def load_messages(path: str) -> list:
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def log_line(path: str, msg: str, data: dict | None = None) -> None:
+    entry = {"level": "INFO", "pid": PID, "msg": msg, "timestamp": iso_now()}
+    if data is not None:
+        entry["data"] = data
+    try:
+        with open(path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def prompt_text(prompt: str) -> str:
+    """Strip the BuffDeck wrapper from an injected prompt, like a model would read it."""
+    for start in ("[BuffDeck msg #", "[BuffDeck reply #"):
+        if prompt.startswith(start):
+            idx = prompt.find("] ")
+            if idx >= 0:
+                prompt = prompt[idx + 2 :]
+            break
+    text = " ".join(prompt.split())
+    if len(text) > 120:
+        text = text[:117] + "..."
+    return text
+
+
+def make_reply(prompt: str) -> str:
+    return f"{PREFIX}: {prompt_text(prompt)}"
+
+
+def out(text: str) -> None:
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+class Tty:
+    """Keep stdin in line mode without echo, and restore it on exit."""
+
+    def __init__(self) -> None:
+        self.saved = None
+        self.is_tty = os.isatty(0)
+        if self.is_tty:
+            import termios
+
+            self.termios = termios
+            try:
+                self.saved = termios.tcgetattr(0)
+                attrs = termios.tcgetattr(0)
+                attrs[3] = (attrs[3] & ~(termios.ECHO)) | termios.ICANON | termios.ICRNL
+                termios.tcsetattr(0, termios.TCSANOW, attrs)
+            except termios.error:
+                self.saved = None
+
+    def flush_input(self) -> None:
+        if self.is_tty and self.saved is not None:
+            try:
+                self.termios.tcflush(0, self.termios.TCIFLUSH)
+            except self.termios.error:
+                pass
+
+    def restore(self) -> None:
+        if self.is_tty and self.saved is not None:
+            try:
+                self.termios.tcsetattr(0, self.termios.TCSANOW, self.saved)
+            except self.termios.error:
+                pass
+            self.saved = None
+
+
+def term_size() -> tuple:
+    try:
+        size = os.get_terminal_size(1)
+        return max(8, size.lines), max(20, size.columns)
+    except OSError:
+        return 36, 100
+
+
+def fit(text: str, cols: int) -> str:
+    text = text.replace("\r", " ").replace("\n", " ")
+    width = max(8, cols - 1)
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def draw(ctx: dict, footer: str) -> None:
+    """Draw the whole fake TUI. The status bar stays on the bottom rows because
+    BuffDeck reads the model, effort and chat title from the last 16 lines."""
+    rows, cols = term_size()
+    lines = ctx["lines"]
+    buf = ["\x1b[2J\x1b[H"]
+    buf.append("\x1b[1;1H\x1b[1;36m" + fit("Freebuff Fake CLI", cols) + "\x1b[0m (test stand-in)")
+    buf.append("\x1b[2;1H" + fit(f"project: {ctx['cwd']}", cols))
+    buf.append("\x1b[3;1H\x1b[2m" + "-" * max(8, min(cols - 1, 46)) + "\x1b[0m")
+    area_top = 5
+    if footer:
+        buf.append(f"\x1b[4;1H" + fit(footer, cols))
+        area_top = 6
+    max_lines = max(1, rows - area_top - 3)
+    for i, line in enumerate(lines[-max_lines:]):
+        buf.append(f"\x1b[{area_top + i};1H\x1b[2K" + fit(line, cols))
+    status = f"FakeModel • High · Chat: Fake chat a{ctx['slot']} · 1.2K (1%)"
+    buf.append(f"\x1b[{max(1, rows - 1)};1H\x1b[2K\x1b[2m" + fit(status, cols) + "\x1b[0m")
+    buf.append(f"\x1b[{rows};1H\x1b[2K\x1b[1;36m> \x1b[0m")
+    out("".join(buf))
+
+
+def wait_think(millis: int) -> bool:
+    """Sleep for a turn; return True if stdin became readable early (a second
+    prompt arrived while this turn was still running)."""
+    if millis <= 0:
+        return False
+    deadline = time.monotonic() + millis / 1000.0
+    early = False
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            ready, _, _ = select.select([sys.stdin], [], [], min(left, 0.05))
+        except (OSError, ValueError):
+            time.sleep(left)
+            break
+        if ready and not early:
+            early = True
+        if early:
+            # Do not consume the early input; just finish the turn and log it.
+            time.sleep(left)
+            break
+    return early
+
+
+def handle_turn(prompt: str, ctx: dict) -> None:
+    ts_ms = int(time.time() * 1000)
+    start_ms = ts_ms
+    messages_path = os.path.join(ctx["chat_dir"], "chat-messages.json")
+    ctx["turn"] += 1
+    turn = ctx["turn"]
+    run_key = f"run-{PID}"
+    # Write the Start agent line BEFORE the user message: BuffDeck treats an open
+    # Start agent step as "tab is working", so there is never a moment where the new
+    # prompt is in the chat but the tab still looks idle (and the previous answer
+    # could be sent back as this prompt's reply).
+    log_line(
+        ctx["log_path"],
+        f"Start agent main ({run_key} - fake)",
+        {
+            "iteration": turn,
+            "agentId": "main-agent",
+            "contextTokenCount": 1200,
+            "prompt": prompt,
+        },
+    )
+    # Like the real CLI: write the user message AND an unfinished AI message for
+    # the same turn at start (same timestamp in both ids, no isComplete yet), then
+    # mark that AI message complete when the turn ends. BuffDeck's turn pairing
+    # depends on the AI turn existing (unfinished) while the turn runs.
+    messages = load_messages(messages_path)
+    messages.append(
+        {
+            "variant": "user",
+            "id": f"user-{ts_ms}",
+            "content": prompt,
+            "timestamp": iso_now(),
+        }
+    )
+    ai_id = f"ai-{ts_ms}-fake"
+    messages.append(
+        {
+            "variant": "ai",
+            "id": ai_id,
+            "blocks": [{"type": "text", "textType": "reasoning", "content": "fake thinking"}],
+        }
+    )
+    atomic_write(messages_path, json.dumps(messages))
+    ctx["lines"].append(f"\x1b[1;36mYou>\x1b[0m {prompt_text(prompt)}")
+    draw(ctx, "Working…")
+
+    think_ms = SLOW_MS if prompt_text(prompt).startswith("slow:") else THINK_MS
+    early_input = wait_think(max(0, think_ms))
+
+    reply = make_reply(prompt)
+    messages = load_messages(messages_path)
+    for m in reversed(messages):
+        if m.get("id") == ai_id:
+            m["isComplete"] = True
+            m["content"] = reply
+            m["blocks"] = [
+                {"type": "text", "textType": "reasoning", "content": "fake thinking"},
+                {"type": "text", "textType": "text", "content": reply},
+            ]
+            m["credits"] = 0.01
+            m["completionTime"] = f"{max(0, think_ms)}ms"
+            break
+    atomic_write(messages_path, json.dumps(messages))
+    log_line(
+        ctx["log_path"],
+        f"End agent main ({run_key} - fake)",
+        {
+            "iteration": turn,
+            "agentId": "main-agent",
+            "duration": max(0, think_ms),
+            "stepCreditsUsed": 0.01,
+            "toolCalls": [],
+            "prompt": prompt,
+        },
+    )
+    if TURN_LOG:
+        try:
+            with open(TURN_LOG, "a") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "pid": PID,
+                            "slot": ctx["slot"],
+                            "prompt": prompt,
+                            "reply": reply,
+                            "start_ms": start_ms,
+                            "end_ms": int(time.time() * 1000),
+                            "early_input": early_input,
+                        }
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+    ctx["lines"].append(f"\x1b[1;32mAI>\x1b[0m {reply}")
+    draw(ctx, "Ready. Type a prompt and press Enter.")
+
+
+def drain_input(millis: int) -> None:
+    """Throw away input typed before the fake CLI is ready (like the real CLI)."""
+    deadline = time.monotonic() + millis / 1000.0
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            ready, _, _ = select.select([sys.stdin], [], [], min(left, 0.05))
+        except (OSError, ValueError):
+            time.sleep(max(0.0, left))
+            break
+        if ready:
+            try:
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    return
+            except OSError:
+                return
+
+
+def login_marker(event: str) -> None:
+    path = os.environ.get("FAKE_FREEBUFF_LOGIN_LOG", "")
+    if not path:
+        return
+    try:
+        with open(path, "a") as f:
+            f.write(event + "\n")
+    except OSError:
+        pass
+
+
+def read_line_timeout(seconds: float) -> str | None:
+    """Read one stdin line if it arrives within `seconds`; None on timeout."""
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], max(0.0, seconds))
+    except (OSError, ValueError):
+        return None
+    if not ready:
+        return None
+    try:
+        return sys.stdin.readline()
+    except (OSError, ValueError):
+        return None
+
+
+def login_phase(ctx: dict, config_dir: str) -> None:
+    """Fake the CLI login screen: drop an early Enter, show a wrapped link, write credentials."""
+    drop_needed = env_int("FAKE_FREEBUFF_LOGIN_DROP", 1)
+    if os.environ.get("FAKE_FREEBUFF_LOGIN_HANG", "") not in ("", "0"):
+        # Simulate a login prompt that ignores Enter forever (tests the fallback).
+        drop_needed = 10_000_000
+    wait_ms = env_int("FAKE_FREEBUFF_LOGIN_WAIT_MS", 1200)
+    prompt_lines = ["Freebuff login required", "Press ENTER to login..."]
+    ctx["lines"] = list(prompt_lines)
+    draw(ctx, "Login required: press ENTER")
+    login_marker("prompt")
+    dropped = 0
+    accepted = False
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        line = read_line_timeout(min(0.2, max(0.0, deadline - time.monotonic())))
+        if line is None:
+            continue
+        if line == "":
+            break  # stdin closed
+        if dropped < drop_needed:
+            dropped += 1
+            login_marker("enter-dropped")
+            continue
+        accepted = True
+        login_marker("enter")
+        break
+    if not accepted:
+        login_marker("timeout")
+        ctx["lines"] = []
+        return
+    # Like the real TUI: the URL wraps across rows at `/`, `?`, `&` or `=`.
+    ctx["lines"] = list(prompt_lines) + [
+        "Open this URL in your browser to login:",
+        "https://example.test/login/",
+        "verify?flow=wrapped&",
+        "state=abc123",
+        "The link wraps across lines - click will cut it off. Press c to copy the full link instead.",
+        "[ Copy link (c) ]",
+        "Waiting for login...",
+    ]
+    draw(ctx, "Waiting for login in your browser...")
+    login_marker("url")
+    wait_until = time.monotonic() + wait_ms / 1000.0
+    while True:
+        left = wait_until - time.monotonic()
+        if left <= 0:
+            break
+        line = read_line_timeout(min(0.05, left))
+        if line == "":
+            break
+    os.makedirs(config_dir, exist_ok=True)
+    slot = ctx.get("slot", "?")
+    atomic_write(
+        os.path.join(config_dir, "credentials.json"),
+        json.dumps({"email": f"fake-login-a{slot}@example.test"}),
+    )
+    login_marker("creds")
+    ctx["lines"] = []
+    login_marker("ready")
+
+
+def plain_login_phase(config_dir: str, slot: str) -> None:
+    """Fake plain `freebuff login`: prints the full URL as text and exits on success."""
+    wait_ms = env_int("FAKE_FREEBUFF_LOGIN_WAIT_MS", 1200)
+    url_lines = [
+        "https://example.test/login/",
+        "verify?flow=plain&",
+        "state=plain789",
+    ]
+    out("\nFreebuff Login\n\nGenerating login URL...\n\n")
+    out("Open this URL in your browser to log in:\n\n")
+    out("\n".join(url_lines) + "\n\n")
+    out("Please open the URL above manually to complete login.\n\nWaiting for login...\n")
+    login_marker("plain-url")
+    deadline = time.monotonic() + wait_ms / 1000.0
+    while time.monotonic() < deadline:
+        line = read_line_timeout(min(0.05, max(0.0, deadline - time.monotonic())))
+        if line == "":
+            return
+    os.makedirs(config_dir, exist_ok=True)
+    atomic_write(
+        os.path.join(config_dir, "credentials.json"),
+        json.dumps({"email": f"fake-login-a{slot}@example.test"}),
+    )
+    login_marker("creds")
+    out(f"\n✓ Logged in as fake-login-a{slot}@example.test\n\nYou can now run freebuff to start.\n")
+    login_marker("ready")
+
+
+def main() -> int:
+    append_pidfile()
+    config_dir = os.environ.get("FREEBUFF_CONFIG_DIR") or os.path.join(
+        os.path.expanduser("~"), ".config", "manicode"
+    )
+    slot = os.environ.get("BUFFDECK_SLOT", "?")
+    cwd = os.getcwd()
+    args = sys.argv[1:]
+    login_mode = os.environ.get("FAKE_FREEBUFF_LOGIN", "") not in ("", "0")
+    creds_path = os.path.join(config_dir, "credentials.json")
+    if "login" in args and login_mode and not os.path.exists(creds_path):
+        plain_login_phase(config_dir, slot)
+        return 0
+    project = os.path.basename(cwd.rstrip("/")) or "work"
+    chats_root = os.path.join(config_dir, "projects", project, "chats")
+    continue_chat = None
+    for i, a in enumerate(args):
+        if a == "--continue" and i + 1 < len(args):
+            continue_chat = args[i + 1]
+        elif a.startswith("--continue="):
+            continue_chat = a.split("=", 1)[1]
+
+    chat_id = None
+    chat_dir = None
+    if continue_chat:
+        if os.path.isabs(continue_chat) and os.path.isdir(continue_chat):
+            chat_dir = continue_chat
+            chat_id = os.path.basename(chat_dir)
+        elif os.path.isdir(os.path.join(chats_root, continue_chat)):
+            chat_id = continue_chat
+            chat_dir = os.path.join(chats_root, chat_id)
+    if chat_dir is None:
+        chat_id = chat_id_now()
+        chat_dir = os.path.join(chats_root, chat_id)
+    os.makedirs(chat_dir, exist_ok=True)
+
+    messages_path = os.path.join(chat_dir, "chat-messages.json")
+    log_path = os.path.join(chat_dir, "log.jsonl")
+    atomic_write(
+        os.path.join(chat_dir, "run-state.json"),
+        json.dumps({"sessionState": {"fileContext": {"cwd": cwd, "projectRoot": cwd}}}),
+    )
+    atomic_write(os.path.join(chat_dir, "chat-title.txt"), f"Fake chat a{slot}\n")
+    if continue_chat is None or not os.path.exists(messages_path):
+        atomic_write(messages_path, "[]")
+    log_line(log_path, "fake-freebuff started")
+
+    ctx = {"slot": slot, "cwd": cwd, "lines": [], "turn": 0, "chat_dir": chat_dir, "log_path": log_path}
+
+    tty = Tty()
+    if login_mode and "login" not in args and not os.path.exists(creds_path):
+        login_phase(ctx, config_dir)
+    # Draw the TUI right away, but do not accept input until the ready delay ends:
+    # anything typed before that is drained and discarded.
+    draw(ctx, "Starting…")
+    drain_input(READY_MS)
+    tty.flush_input()
+    draw(ctx, "Ready. Type a prompt and press Enter.")
+
+    try:
+        while True:
+            line = sys.stdin.readline()
+            if line == "":
+                break
+            prompt = line.strip()
+            if not prompt:
+                continue
+            handle_turn(prompt, ctx)
+    except (KeyboardInterrupt, BrokenPipeError, OSError):
+        pass
+    finally:
+        tty.restore()
+    return 0
+
+
+def _on_signal(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _on_signal)
+    sys.exit(main())

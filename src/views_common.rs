@@ -7,13 +7,20 @@ use crate::widgets::*;
 
 pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
     let p = pal();
+    let sc = crate::scale::current();
     let mut row = div()
         .flex()
         .items_center()
         .gap_3()
         .w_full()
         .pb(px(14.))
-        .child(div().w(px(4.)).h(px(36.)).rounded(px(999.)).bg(hx(accent)))
+        .child(
+            div()
+                .w(px(4.))
+                .h(px(crate::scale::scale(36., sc)))
+                .rounded(px(999.))
+                .bg(hx(accent)),
+        )
         .child(
             div()
                 .flex()
@@ -25,14 +32,14 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(21.))
+                        .text_size(px(crate::scale::font(21., sc)))
                         .text_color(hx(p.text))
                         .child(title.to_string()),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.))
+                        .text_size(px(crate::scale::font(10., sc)))
                         .text_color(hx(p.muted))
                         .child(subtitle.to_string()),
                 ),
@@ -91,17 +98,26 @@ impl AppView {
         };
         let focused = focus.is_focused(window);
         let text_for_value = text.clone();
+        let sc = crate::scale::current();
         div()
             .id(format!("input-{}", id))
             .track_focus(&focus)
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
+            .px(px(crate::scale::scale(10., sc)))
             .rounded(px(8.))
             .flex()
             .items_center()
-            .bg(if focused { hx(p.panel_hi) } else { hx(p.bg_deep) })
+            .bg(if focused {
+                hx(p.panel_hi)
+            } else {
+                hx(p.bg_deep)
+            })
             .border_1()
-            .border_color(if focused { hxa(p.cyan, 0.7) } else { hx(p.border) })
+            .border_color(if focused {
+                hxa(p.cyan, 0.85)
+            } else {
+                hx(p.border)
+            })
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -119,7 +135,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(11.5))
+                    .text_size(px(crate::scale::font(11.5, sc)))
                     .when(text.is_empty(), |el| {
                         el.text_color(hx(p.faint)).child(placeholder.to_string())
                     })

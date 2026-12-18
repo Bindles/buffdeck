@@ -2,10 +2,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, Nav, OUTER_PAD};
+use crate::app::{AppView, OUTER_PAD};
 use crate::charts::{hbar_rows, sparkline};
-use crate::config::MAX_PROFILES;
+use crate::config::account_tabs;
 use crate::history::ChatSummary;
+use crate::history_meta;
 use crate::stats::shorten_path;
 use crate::theme::{accent_for_slot, hx, hxa, pal};
 use crate::util::*;
@@ -16,16 +17,26 @@ impl AppView {
     /// Chat dirs that belong to a live session which is working right now.
     fn live_running_dirs(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for slot in 0..MAX_PROFILES {
-            if let Some(l) = &self.live[slot] {
-                if l.working {
-                    if let Some(c) = &l.chat {
-                        out.push(c.dir.to_string_lossy().to_string());
-                    }
-                }
+        for live in &self.live {
+            if let Some(l) = live
+                && l.working
+                && let Some(c) = &l.chat
+            {
+                out.push(c.dir.to_string_lossy().to_string());
             }
         }
         out
+    }
+
+    /// Process id of another terminal's CLI that owns this chat, if any.
+    fn external_live_pid(&self, c: &ChatSummary) -> Option<u32> {
+        let own: Vec<u32> = self
+            .live
+            .iter()
+            .flatten()
+            .filter_map(|l| l.session.pid)
+            .collect();
+        crate::history::chat_external_pid(c, &own)
     }
 
     pub fn render_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -33,39 +44,37 @@ impl AppView {
         let live_running = self.live_running_dirs();
         let query = self.input_text("search").trim().to_lowercase().to_string();
         let tools_only = self.history_selected_tools_only;
-
-        let matches_query = |c: &ChatSummary| -> bool {
-            if tools_only && c.tool_calls == 0 {
-                return false;
-            }
-            if query.is_empty() {
-                return true;
-            }
-            if let Some(d) = &c.desktop {
-                if d.model.to_lowercase().contains(&query)
-                    || d.effort.to_lowercase().contains(&query)
-                    || d.location.to_lowercase().contains(&query)
-                    || d.outcome.to_lowercase().contains(&query)
-                    || d.project.to_lowercase().contains(&query)
-                {
-                    return true;
-                }
-            }
-            if c.title.to_lowercase().contains(&query)
-                || c.project.to_lowercase().contains(&query)
-                || c.project_root.to_lowercase().contains(&query)
-                || c.last_prompt.to_lowercase().contains(&query)
-                || c.first_prompt.to_lowercase().contains(&query)
-                || c.prompts.iter().any(|x| x.to_lowercase().contains(&query))
-                || c.tools.iter().any(|(t, _)| t.to_lowercase().contains(&query))
-            {
-                return true;
-            }
-            c.prompts.iter().any(|x| x.to_lowercase().contains(&query))
+        let meta = history_meta::load();
+        let account_filter = self.history_ui.account;
+        let range = if self.history_ui.range.is_empty() {
+            "all".to_string()
+        } else {
+            self.history_ui.range.clone()
+        };
+        let cutoff = match range.as_str() {
+            "today" => start_of_today_ms(),
+            "7d" => now_ms() - 7 * 86_400_000,
+            "30d" => now_ms() - 30 * 86_400_000,
+            _ => i64::MIN,
         };
 
         let desktop_chats = self.chats.iter().filter(|c| c.is_desktop()).count();
-        let filtered: Vec<ChatSummary> = self.chats.iter().filter(|c| matches_query(c)).cloned().collect();
+        let filtered = filter_chats(
+            &self.chats,
+            &query,
+            tools_only,
+            account_filter,
+            cutoff,
+            &meta,
+        );
+        let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            filtered
+                .iter()
+                .filter_map(|c| crate::history::answer_match(c, &query).map(|m| (c.key(), m)))
+                .collect()
+        };
         let selected_key = self
             .history_selected
             .clone()
@@ -74,6 +83,15 @@ impl AppView {
         let selected: Option<ChatSummary> = selected_key
             .as_ref()
             .and_then(|k| filtered.iter().find(|c| &c.key() == k).cloned());
+        // Load the selected chat's saved note into the note input when it changes.
+        if let Some(c) = &selected {
+            let key = c.key();
+            if self.history_ui.note_for != key {
+                self.set_input_text("histnote", meta.note(&key).to_string());
+                self.set_input_text("histtag", String::new());
+                self.history_ui.note_for = key;
+            }
+        }
 
         let mut left = div()
             .w(px(410.))
@@ -91,12 +109,12 @@ impl AppView {
                 .gap_2()
                 .w_full()
                 .flex_none()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.input_box("search", "Search prompts, titles, folders, tools…", window, cx)),
-                )
+                .child(div().flex_1().min_w_0().child(self.input_box(
+                    "search",
+                    "Search prompts, answers, titles, folders, tools…",
+                    window,
+                    cx,
+                )))
                 .child(
                     div()
                         .id("history-tools-only")
@@ -109,7 +127,9 @@ impl AppView {
                         .cursor_pointer()
                         .border_1()
                         .when(tools_only, |el| {
-                            el.bg(hxa(p.violet, 0.16)).border_color(hxa(p.violet, 0.55)).text_color(hx(p.violet))
+                            el.bg(hxa(p.violet, 0.16))
+                                .border_color(hxa(p.violet, 0.55))
+                                .text_color(hx(p.violet))
                         })
                         .when(!tools_only, |el| {
                             el.bg(hx(p.bg_deep))
@@ -121,7 +141,11 @@ impl AppView {
                             this.history_selected_tools_only = !this.history_selected_tools_only;
                             cx.notify();
                         }))
-                        .child(icon(IconName::Wrench, if tools_only { p.violet } else { p.muted }, 12.))
+                        .child(icon(
+                            IconName::Wrench,
+                            if tools_only { p.violet } else { p.muted },
+                            12.,
+                        ))
                         .child(
                             div()
                                 .font_family(FONT_MONO)
@@ -131,6 +155,116 @@ impl AppView {
                         ),
                 ),
         );
+
+        // Account / kind chips (CLI accounts and the desktop app) and date range.
+        let chip_btn = |id: String, label: String, active: bool, color: u32| -> Stateful<Div> {
+            div()
+                .id(id)
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .border_1()
+                .when(active, |el| {
+                    el.bg(hxa(color, 0.14))
+                        .border_color(hxa(color, 0.6))
+                        .text_color(hx(color))
+                })
+                .when(!active, |el| {
+                    el.bg(hx(p.bg_deep))
+                        .border_color(hx(p.border))
+                        .text_color(hx(p.muted))
+                        .hover(|s| s.border_color(hxa(color, 0.45)))
+                })
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(9.))
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+        };
+        let mut acct_chips = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .flex_none()
+            .flex_wrap();
+        acct_chips = acct_chips.child(
+            chip_btn(
+                "hist-acct-all".into(),
+                "ALL".into(),
+                account_filter.is_none(),
+                p.cyan,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.history_ui.account = None;
+                cx.notify();
+            })),
+        );
+        for slot in 0..crate::config::MAX_PROFILES {
+            let count = self.chats.iter().filter(|c| c.slot == slot).count();
+            if count == 0 {
+                continue;
+            }
+            let name = self
+                .profiles
+                .iter()
+                .find(|pr| pr.slot == slot)
+                .map(|pr| pr.name.clone())
+                .unwrap_or_else(|| format!("Account {}", slot + 1));
+            let label = format!("a{} {}", slot + 1, one_line(&name, 14));
+            let active = account_filter == Some(slot);
+            let color = accent_for_slot(slot);
+            acct_chips = acct_chips.child(
+                chip_btn(format!("hist-acct-{}", slot), label, active, color).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.history_ui.account = Some(slot);
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        if desktop_chats > 0 {
+            acct_chips = acct_chips.child(
+                chip_btn(
+                    "hist-acct-desktop".into(),
+                    "DESKTOP".into(),
+                    account_filter == Some(crate::config::DESKTOP_SLOT),
+                    p.blue,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.history_ui.account = Some(crate::config::DESKTOP_SLOT);
+                    cx.notify();
+                })),
+            );
+        }
+        left = left.child(acct_chips);
+
+        let mut range_chips = div().flex().items_center().gap_1().w_full().flex_none();
+        range_chips = range_chips.child(section_label("DATE", p.muted));
+        for (key, label) in [
+            ("all", "ALL TIME"),
+            ("today", "TODAY"),
+            ("7d", "7 DAYS"),
+            ("30d", "30 DAYS"),
+        ] {
+            let active = range == key;
+            let key_s = key.to_string();
+            range_chips = range_chips.child(
+                chip_btn(format!("hist-range-{}", key), label.into(), active, p.amber).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.history_ui.range = key_s.clone();
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        left = left.child(range_chips);
 
         left = left.child(
             div()
@@ -143,7 +277,22 @@ impl AppView {
                     format!("{} OF {} CHATS", filtered.len(), self.chats.len()),
                     p.muted,
                 ))
-                .when(!query.is_empty(), |el| el.child(pill(format!("SEARCH: {}", one_line(&query, 22)), p.cyan, 0.1, p.cyan))),
+                .when(!query.is_empty(), |el| {
+                    el.child(pill(
+                        format!("SEARCH: {}", one_line(&query, 22)),
+                        p.cyan,
+                        0.1,
+                        p.cyan,
+                    ))
+                })
+                .when(range != "all", |el| {
+                    el.child(pill(
+                        format!("DATE: {}", range.to_uppercase()),
+                        p.amber,
+                        0.1,
+                        p.amber,
+                    ))
+                }),
         );
 
         let mut list = div()
@@ -158,16 +307,34 @@ impl AppView {
             .pb(px(4.));
 
         if filtered.is_empty() {
-            list = list.child(empty_state(
-                "NO CHATS MATCH",
-                "Try a different search or clear the TOOLS filter.",
-                p.muted,
-            ));
+            list = list.child(if self.scanning && self.chats.is_empty() {
+                empty_state(
+                    "SCANNING…",
+                    "Reading chat history and Freebuff Desktop data.",
+                    p.muted,
+                )
+            } else if self.chats.is_empty() {
+                empty_state(
+                    "NO CHATS YET",
+                    "Start a chat in a terminal tab, or open Freebuff Desktop.",
+                    p.muted,
+                )
+            } else {
+                empty_state(
+                    "NO CHATS MATCH",
+                    "Try a different search or clear the TOOLS filter.",
+                    p.muted,
+                )
+            });
         }
 
         for c in &filtered {
             let key_s = c.key();
             let is_sel = selected_key.as_deref() == Some(key_s.as_str());
+            let is_pinned = meta.is_pinned(&key_s);
+            let note_text = meta.note(&key_s).trim().to_string();
+            let tags_text = meta.tags(&key_s).join(" · ");
+            let answer_hit = answer_hits.get(&key_s).cloned().unwrap_or_default();
             let accent = accent_for_slot(c.slot);
             let is_desktop = c.is_desktop();
             let profile_name = if let Some(d) = &c.desktop {
@@ -190,7 +357,7 @@ impl AppView {
             } else if !c.last_prompt.is_empty() {
                 one_line(&c.last_prompt, 64)
             } else {
-                format!("Chat {}", &c.chat_id.chars().take(8).collect::<String>())
+                format!("Chat {}", c.chat_id.chars().take(8).collect::<String>())
             };
             let prompt_preview = if let Some(d) = &c.desktop {
                 let mut bits: Vec<String> = Vec::new();
@@ -227,9 +394,17 @@ impl AppView {
                 .p(px(10.))
                 .rounded(px(11.))
                 .cursor_pointer()
-                .bg(if is_sel { hxa(accent, 0.1) } else { hx(p.panel) })
+                .bg(if is_sel {
+                    hxa(accent, 0.1)
+                } else {
+                    hx(p.panel)
+                })
                 .border_1()
-                .border_color(if is_sel { hxa(accent, 0.55) } else { hx(p.border) })
+                .border_color(if is_sel {
+                    hxa(accent, 0.55)
+                } else {
+                    hx(p.border)
+                })
                 .when(!is_sel, |el| el.hover(|s| s.bg(hx(p.panel_hi))))
                 .on_click(cx.listener({
                     let key_s = key_s.clone();
@@ -268,7 +443,12 @@ impl AppView {
                                         .truncate()
                                         .child(title),
                                 )
-                                .when(is_desktop, |el| el.child(pill("DESKTOP", p.blue, 0.1, p.blue)))
+                                .when(is_pinned, |el| {
+                                    el.child(pill("PINNED", p.amber, 0.1, p.amber))
+                                })
+                                .when(is_desktop, |el| {
+                                    el.child(pill("DESKTOP", p.blue, 0.1, p.blue))
+                                })
                                 .when(running, |el| el.child(pill("RUNNING", p.lime, 0.1, p.lime))),
                         )
                         .child(
@@ -279,6 +459,33 @@ impl AppView {
                                 .truncate()
                                 .child(prompt_preview),
                         )
+                        .when(!answer_hit.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.cyan))
+                                    .truncate()
+                                    .child(format!("answer: {}", answer_hit)),
+                            )
+                        })
+                        .when(!note_text.is_empty() || !tags_text.is_empty(), |el| {
+                            let mut line = tags_text.clone();
+                            if !note_text.is_empty() {
+                                if !line.is_empty() {
+                                    line.push_str(" · ");
+                                }
+                                line.push_str(&note_text);
+                            }
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.amber))
+                                    .truncate()
+                                    .child(line),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -294,7 +501,12 @@ impl AppView {
                                 .child(if is_desktop {
                                     format!("thread · {}", fmt_ago(c.updated_at))
                                 } else {
-                                    format!("{} steps · {} tools · {}", c.steps.len(), c.tool_calls, fmt_ago(c.updated_at))
+                                    format!(
+                                        "{} steps · {} tools · {}",
+                                        c.steps.len(),
+                                        c.tool_calls,
+                                        fmt_ago(c.updated_at)
+                                    )
                                 }),
                         ),
                 );
@@ -304,25 +516,34 @@ impl AppView {
 
         // Right: chat detail.
         let detail: AnyElement = match selected {
-            Some(c) if c.is_desktop() => self.render_desktop_detail(&c, cx),
+            Some(c) if c.is_desktop() => self.render_desktop_detail(&c, window, cx),
             Some(c) => self.render_chat_detail(&c, window, cx),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .rounded(px(14.))
-                .bg(hx(p.panel))
-                .border_1()
-                .border_color(hx(p.border))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(empty_state(
-                    "PICK A CHAT",
-                    "Select a chat on the left to see its prompts, steps, agents and tools.",
-                    p.muted,
-                ))
-                .into_any_element(),
+            None => {
+                let (title, sub) = if self.chats.is_empty() {
+                    (
+                        "NO CHATS YET",
+                        "Start a chat in a terminal tab, or open Freebuff Desktop. Your conversations show up here.",
+                    )
+                } else {
+                    (
+                        "PICK A CHAT",
+                        "Select a chat on the left to see its prompts, steps, agents and tools.",
+                    )
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .rounded(px(14.))
+                    .bg(hx(p.panel))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(empty_state(title, sub, p.muted))
+                    .into_any_element()
+            }
         };
 
         div()
@@ -335,7 +556,7 @@ impl AppView {
             .pt(px(14.))
             .child(page_header(
                 "HISTORY",
-                "every chat from every account and the Freebuff desktop app · full text search · open details",
+                "every chat from every account and the Freebuff desktop app · search prompts and answers · pins, notes, export",
                 p.amber,
                 Some(
                     div()
@@ -363,7 +584,12 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_chat_detail(&self, c: &ChatSummary, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat_detail(
+        &mut self,
+        c: &ChatSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let accent = accent_for_slot(c.slot);
         let profile = self.profiles.get(c.slot).cloned();
@@ -372,13 +598,20 @@ impl AppView {
             .map(|pr| pr.name.clone())
             .unwrap_or_else(|| format!("Account {}", c.slot + 1));
         let slot_busy = self.sessions.get(c.slot).and_then(|s| s.as_ref()).is_some();
+        let slot_working = self.slot_busy_now(c.slot);
+        let extra_free = account_tabs(c.slot)
+            .skip(1)
+            .any(|t| self.sessions[t].is_none() && self.live[t].is_none());
+        let can_import = !slot_working || extra_free;
         let is_running = self.live_running_dirs().contains(&c.key());
+        let external_pid = self.external_live_pid(c);
+        let is_external = external_pid.is_some();
         let title = if !c.title.is_empty() && c.title != "New chat" {
             c.title.clone()
         } else if !c.last_prompt.is_empty() {
             one_line(&c.last_prompt, 80)
         } else {
-            format!("Chat {}", &c.chat_id.chars().take(8).collect::<String>())
+            format!("Chat {}", c.chat_id.chars().take(8).collect::<String>())
         };
         let project_path = if c.project_root.is_empty() {
             c.project.clone()
@@ -389,37 +622,33 @@ impl AppView {
         let mut col = div().flex().flex_col().gap_3().w_full();
 
         // Title + actions.
-        let resume_btn = button_base("hist-resume", "RESUME IN TERMINAL", accent, !slot_busy)
-            .on_click(cx.listener({
+        // One-click import: a free account starts the chat at once; an idle or
+        // ended primary tab is replaced; a working primary opens a free extra
+        // chat tab instead, so running work is never stopped.
+        let resume_label = if is_external {
+            "TAKE OVER CHAT"
+        } else if slot_busy {
+            "IMPORT & RESUME"
+        } else {
+            "RESUME IN TERMINAL"
+        };
+        let resume_btn =
+            button_base("hist-resume", resume_label, accent, can_import).on_click(cx.listener({
                 let chat_id = c.chat_id.clone();
                 let slot = c.slot;
                 move |this, _, window, cx| {
-                    if this.sessions[slot].is_some() {
-                        let name = this
-                            .profiles
-                            .get(slot)
-                            .map(|pr| pr.name.clone())
-                            .unwrap_or_default();
-                        this.toast(
-                            format!("{} already has a live session. Close it first, then resume this chat.", name),
-                            pal().amber,
-                        );
-                        cx.notify();
-                    } else {
-                        this.nav = Nav::Deck;
-                        this.active_tab = Some(slot);
-                        this.start_session(slot, Some(&chat_id), window, cx);
-                    }
+                    this.import_chat(slot, &chat_id, window, cx);
                 }
             }));
-        let copy_btn = button_base("hist-copy", "COPY CHAT ID", p.muted, false).on_click(cx.listener({
-            let chat_id = c.chat_id.clone();
-            move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(chat_id.clone()));
-                this.toast("Chat id copied.", pal().cyan);
-                cx.notify();
-            }
-        }));
+        let copy_btn =
+            button_base("hist-copy", "COPY CHAT ID", p.muted, false).on_click(cx.listener({
+                let chat_id = c.chat_id.clone();
+                move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(chat_id.clone()));
+                    this.toast("Chat id copied.", pal().cyan);
+                    cx.notify();
+                }
+            }));
 
         col = col.child(
             div()
@@ -469,10 +698,21 @@ impl AppView {
                                                 .font_family(FONT_MONO)
                                                 .text_size(px(10.))
                                                 .text_color(hx(p.muted))
-                                                .child(format!("· {}", fmt_datetime(c.created_at.max(c.updated_at)))),
+                                                .child(format!(
+                                                    "· {}",
+                                                    fmt_datetime(c.created_at.max(c.updated_at))
+                                                )),
                                         )
                                         .when(is_running, |el| {
                                             el.child(pill("RUNNING NOW", p.lime, 0.1, p.lime))
+                                        })
+                                        .when(is_external, |el| {
+                                            el.child(pill(
+                                                "IN ANOTHER TERMINAL",
+                                                p.amber,
+                                                0.1,
+                                                p.amber,
+                                            ))
                                         }),
                                 ),
                         )
@@ -507,18 +747,24 @@ impl AppView {
                                 .text_size(px(9.5))
                                 .text_color(hx(p.faint))
                                 .child(format!(
-                                    "id {} · {}{}",
-                                    &c.chat_id.chars().take(14).collect::<String>(),
-                                    if slot_busy {
-                                        "session running for this account — close it to resume"
+                                    "id {} · {}",
+                                    c.chat_id.chars().take(14).collect::<String>(),
+                                    if is_external {
+                                        "running in another terminal — TAKE OVER closes it and resumes here with --continue"
+                                    } else if slot_working && extra_free {
+                                        "account is working — opens in a free chat tab; work continues"
+                                    } else if slot_working {
+                                        "all 3 chat tabs are busy — close one chat tab first"
+                                    } else if slot_busy {
+                                        "replaces the idle session in this account; resumes with --continue"
                                     } else {
                                         "resumes with --continue"
-                                    },
-                                    ""
+                                    }
                                 )),
                         ),
                 ),
         );
+        col = col.child(self.render_meta_card(c, window, cx));
 
         // Mini KPIs.
         let stat = |label: &str, value: String, color: u32| -> Div {
@@ -552,11 +798,50 @@ impl AppView {
                 .child(stat("PROMPT TOKENS", fmt_k(c.prompt_tokens), p.cyan))
                 .child(stat("TOOL CALLS", c.tool_calls.to_string(), p.text))
                 .child(stat("STEPS", c.steps.len().to_string(), p.text))
-                .child(stat("DURATION", fmt_elapsed(c.duration_ms as i64), p.text_soft)),
+                .child(stat(
+                    "DURATION",
+                    fmt_elapsed(c.duration_ms as i64),
+                    p.text_soft,
+                )),
         );
+        if !c.steps.is_empty() {
+            let steps = c.steps.len() as u64;
+            let tokens_per = c.prompt_tokens / steps;
+            let tools_per = c.tool_calls as f64 / steps as f64;
+            let secs_per = c.duration_ms as f64 / steps as f64 / 1000.0;
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .child(section_label("EFFICIENCY · AVERAGE PER STEP", p.muted))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .w_full()
+                            .child(stat("TOKENS / STEP", fmt_k(tokens_per), p.cyan))
+                            .child(stat("TOOLS / STEP", format!("{:.1}", tools_per), p.violet))
+                            .child(stat(
+                                "TIME / STEP",
+                                format!("{:.1}s", secs_per),
+                                p.text_soft,
+                            )),
+                    ),
+            );
+        }
 
         if c.context_series.len() >= 2 {
-            let vals: Vec<f64> = c.context_series.iter().rev().take(60).rev().map(|v| *v as f64).collect();
+            let vals: Vec<f64> = c
+                .context_series
+                .iter()
+                .rev()
+                .take(60)
+                .rev()
+                .map(|v| *v as f64)
+                .collect();
             let first = vals.first().cloned().unwrap_or(0.0) as u64;
             let last = vals.last().cloned().unwrap_or(0.0) as u64;
             let peak = vals.iter().cloned().fold(0.0, f64::max) as u64;
@@ -583,7 +868,12 @@ impl AppView {
                                     .font_family(FONT_MONO)
                                     .text_size(px(9.5))
                                     .text_color(hx(p.cyan))
-                                    .child(format!("{} → {} · peak {}", fmt_k(first), fmt_k(last), fmt_k(peak))),
+                                    .child(format!(
+                                        "{} → {} · peak {}",
+                                        fmt_k(first),
+                                        fmt_k(last),
+                                        fmt_k(peak)
+                                    )),
                             ),
                     )
                     .child(sparkline(vals, p.cyan, 52.)),
@@ -592,6 +882,16 @@ impl AppView {
 
         // Prompts.
         if !c.prompts.is_empty() {
+            let copy_all = button_base("hist-copy-prompts", "COPY ALL", p.cyan, false).on_click(
+                cx.listener({
+                    let prompts = c.prompts.clone();
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(prompts.join("\n\n")));
+                        this.toast(format!("{} prompts copied.", prompts.len()), pal().lime);
+                        cx.notify();
+                    }
+                }),
+            );
             let mut pl = div()
                 .flex()
                 .flex_col()
@@ -602,9 +902,47 @@ impl AppView {
                 .bg(hx(p.bg_deep))
                 .border_1()
                 .border_color(hx(p.border))
-                .child(section_label(format!("PROMPTS · {}", c.prompts.len()), p.muted));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(div().flex_1().child(section_label(
+                            format!("PROMPTS · {}", c.prompts.len()),
+                            p.muted,
+                        )))
+                        .child(copy_all),
+                );
             for (i, prompt) in c.prompts.iter().enumerate() {
                 let when = c.prompt_times.get(i).cloned().unwrap_or_default();
+                let copy_btn = button_base(("hist-copy-prompt", i), "COPY", p.muted, false)
+                    .on_click(cx.listener({
+                        let prompt = prompt.clone();
+                        move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
+                            this.toast("Prompt copied.", pal().cyan);
+                            cx.notify();
+                        }
+                    }));
+                let use_btn = button_base(("hist-use-prompt", i), "USE", accent, false).on_click(
+                    cx.listener({
+                        let prompt = prompt.clone();
+                        let slot = c.slot;
+                        move |this, _, window, cx| {
+                            this.set_input_text("msg", prompt.clone());
+                            this.msg_target = Some(format!("a{}", slot + 1));
+                            this.active_tab = Some(slot);
+                            this.nav = crate::app::Nav::Deck;
+                            this.focus_input("msg", window, cx);
+                            this.toast(
+                                "Prompt loaded in the Deck message box. Edit it, then press SEND.",
+                                pal().cyan,
+                            );
+                            cx.notify();
+                        }
+                    }),
+                );
                 pl = pl.child(
                     div()
                         .flex()
@@ -622,7 +960,7 @@ impl AppView {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap_0p5()
+                                .gap_1()
                                 .flex_1()
                                 .min_w_0()
                                 .child(
@@ -632,15 +970,25 @@ impl AppView {
                                         .whitespace_normal()
                                         .child(prompt.clone()),
                                 )
-                                .when(!when.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(9.))
-                                            .text_color(hx(p.faint))
-                                            .child(when),
-                                    )
-                                }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .w_full()
+                                        .when(!when.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(9.))
+                                                    .text_color(hx(p.faint))
+                                                    .child(when),
+                                            )
+                                        })
+                                        .child(div().flex_1())
+                                        .child(copy_btn)
+                                        .child(use_btn),
+                                ),
                         ),
                 );
             }
@@ -684,7 +1032,10 @@ impl AppView {
                 .bg(hx(p.bg_deep))
                 .border_1()
                 .border_color(hx(p.border))
-                .child(section_label(format!("AGENTS · {}", c.agents.len()), p.muted));
+                .child(section_label(
+                    format!("AGENTS · {}", c.agents.len()),
+                    p.muted,
+                ));
             for a in &c.agents {
                 let color = if a.is_sub { p.violet } else { accent };
                 let tools_total: u32 = a.tools.iter().map(|(_, n)| *n).sum();
@@ -724,7 +1075,11 @@ impl AppView {
                                             .text_color(hx(p.muted))
                                             .truncate()
                                             .child(one_line(
-                                                if !a.task.is_empty() { &a.task } else { &a.prompt },
+                                                if !a.task.is_empty() {
+                                                    &a.task
+                                                } else {
+                                                    &a.prompt
+                                                },
                                                 110,
                                             )),
                                     )
@@ -801,7 +1156,11 @@ impl AppView {
                     format!(
                         "STEPS · {}{}",
                         c.steps.len(),
-                        if c.steps.len() > 40 { " · SHOWING FIRST 40" } else { "" }
+                        if c.steps.len() > 40 {
+                            " · SHOWING FIRST 40"
+                        } else {
+                            ""
+                        }
                     ),
                     p.muted,
                 ));
@@ -855,11 +1214,17 @@ impl AppView {
                                 .text_color(hx(row_color))
                                 .child(format!(
                                     "{} · {}",
-                                    if st.context_tokens > 0 { fmt_k(st.context_tokens) } else { "—".into() },
+                                    if st.context_tokens > 0 {
+                                        fmt_k(st.context_tokens)
+                                    } else {
+                                        "—".into()
+                                    },
                                     fmt_elapsed(st.duration_ms as i64)
                                 )),
                         )
-                        .when(st.running, |el| el.child(pill("RUNNING", p.lime, 0.1, p.lime))),
+                        .when(st.running, |el| {
+                            el.child(pill("RUNNING", p.lime, 0.1, p.lime))
+                        }),
                 );
             }
             col = col.child(sl);
@@ -881,7 +1246,12 @@ impl AppView {
     }
 
     /// Detail pane for a thread of the Freebuff desktop app.
-    fn render_desktop_detail(&self, c: &ChatSummary, cx: &mut Context<Self>) -> AnyElement {
+    fn render_desktop_detail(
+        &mut self,
+        c: &ChatSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let Some(d) = c.desktop.as_ref() else {
             return div().into_any_element();
@@ -895,14 +1265,15 @@ impl AppView {
             _ => p.muted,
         };
         let title = d.display_title();
-        let copy_btn = button_base("hist-copy", "COPY THREAD ID", p.muted, false).on_click(cx.listener({
-            let thread_id = d.thread_id.clone();
-            move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(thread_id.clone()));
-                this.toast("Thread id copied.", pal().cyan);
-                cx.notify();
-            }
-        }));
+        let copy_btn =
+            button_base("hist-copy", "COPY THREAD ID", p.muted, false).on_click(cx.listener({
+                let thread_id = d.thread_id.clone();
+                move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(thread_id.clone()));
+                    this.toast("Thread id copied.", pal().cyan);
+                    cx.notify();
+                }
+            }));
 
         let mut col = div().flex().flex_col().gap_3().w_full();
 
@@ -950,7 +1321,12 @@ impl AppView {
                                                 .child(crate::desktop::DISPLAY_NAME),
                                         )
                                         .child(pill("DESKTOP APP", accent, 0.1, accent))
-                                        .child(pill(d.status_label(), status_color, 0.1, status_color))
+                                        .child(pill(
+                                            d.status_label(),
+                                            status_color,
+                                            0.1,
+                                            status_color,
+                                        ))
                                         .when(!self.desktop.email.is_empty(), |el| {
                                             el.child(
                                                 div()
@@ -1010,6 +1386,7 @@ impl AppView {
                         ),
                 ),
         );
+        col = col.child(self.render_meta_card(c, window, cx));
 
         // Mini KPIs.
         let stat = |label: &str, value: String, color: u32| -> Div {
@@ -1042,22 +1419,38 @@ impl AppView {
                 .w_full()
                 .child(stat(
                     "OUTCOME",
-                    if d.outcome.is_empty() { "—".into() } else { d.outcome.clone() },
+                    if d.outcome.is_empty() {
+                        "—".into()
+                    } else {
+                        d.outcome.clone()
+                    },
                     status_color,
                 ))
                 .child(stat(
                     "MODEL",
-                    if d.model.is_empty() { "—".into() } else { crate::desktop::short_model(&d.model) },
+                    if d.model.is_empty() {
+                        "—".into()
+                    } else {
+                        crate::desktop::short_model(&d.model)
+                    },
                     p.violet,
                 ))
                 .child(stat(
                     "EFFORT",
-                    if d.effort.is_empty() { "—".into() } else { d.effort.clone() },
+                    if d.effort.is_empty() {
+                        "—".into()
+                    } else {
+                        d.effort.clone()
+                    },
                     p.text,
                 ))
                 .child(stat(
                     "LOCATION",
-                    if d.location.is_empty() { "—".into() } else { format!("{} project", d.location) },
+                    if d.location.is_empty() {
+                        "—".into()
+                    } else {
+                        format!("{} project", d.location)
+                    },
                     p.text_soft,
                 )),
         );
@@ -1076,7 +1469,11 @@ impl AppView {
             .child(section_label("THREAD INFO", p.muted))
             .child(key_value(
                 "MODEL",
-                if d.model.is_empty() { "—".into() } else { d.model.clone() },
+                if d.model.is_empty() {
+                    "—".into()
+                } else {
+                    d.model.clone()
+                },
                 p.violet,
             ))
             .child(key_value("PROJECT", d.project.clone(), p.text))
@@ -1090,10 +1487,22 @@ impl AppView {
                 p.text_soft,
             ))
             .child(key_value("THREAD ID", d.thread_id.clone(), p.text_soft))
-            .child(key_value("CREATED", fmt_datetime(c.created_at), p.text_soft))
-            .child(key_value("UPDATED", fmt_datetime(c.updated_at), p.text_soft));
+            .child(key_value(
+                "CREATED",
+                fmt_datetime(c.created_at),
+                p.text_soft,
+            ))
+            .child(key_value(
+                "UPDATED",
+                fmt_datetime(c.updated_at),
+                p.text_soft,
+            ));
         if d.last_prompt_at > 0 {
-            info = info.child(key_value("LAST PROMPT", fmt_datetime(d.last_prompt_at), p.text_soft));
+            info = info.child(key_value(
+                "LAST PROMPT",
+                fmt_datetime(d.last_prompt_at),
+                p.text_soft,
+            ));
         }
         if !d.branch.is_empty() {
             info = info.child(key_value("BRANCH", d.branch.clone(), p.text_soft));
@@ -1143,5 +1552,530 @@ impl AppView {
             .border_color(hxa(accent, 0.35))
             .child(col)
             .into_any_element()
+    }
+
+    /// Pin, tags, note, and Markdown export for one chat (item 14).
+    fn render_meta_card(
+        &mut self,
+        c: &ChatSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal();
+        let key = c.key();
+        let meta = history_meta::load();
+        let pinned = meta.is_pinned(&key);
+        let tags: Vec<String> = meta.tags(&key).to_vec();
+        let export_dir_default = crate::config::buffdeck_home().join("exports");
+
+        let pin_btn = button_base(
+            "hist-pin",
+            if pinned { "UNPIN" } else { "PIN" },
+            if pinned { p.amber } else { p.muted },
+            false,
+        )
+        .on_click(cx.listener({
+            let key = key.clone();
+            move |this, _, _, cx| {
+                let mut meta = history_meta::load();
+                let now_pinned = meta.toggle_pin(&key);
+                match history_meta::save(&meta) {
+                    Ok(()) => this.toast(
+                        if now_pinned {
+                            "Chat pinned. Pinned chats sort first and show on DECK."
+                        } else {
+                            "Chat unpinned."
+                        },
+                        pal().amber,
+                    ),
+                    Err(e) => this.toast(format!("Could not save history meta: {}", e), pal().rose),
+                }
+                cx.notify();
+            }
+        }));
+
+        let export_btn =
+            button_base("hist-export", "EXPORT MD", p.cyan, false).on_click(cx.listener({
+                let c = c.clone();
+                move |this, _, _, cx| {
+                    let wanted = this.input_text("histexport").trim().to_string();
+                    let dir = if wanted.is_empty() {
+                        crate::config::buffdeck_home().join("exports")
+                    } else if let Some(rest) = wanted.strip_prefix("~/") {
+                        crate::config::home_dir().join(rest)
+                    } else {
+                        let pb = std::path::PathBuf::from(&wanted);
+                        if pb.is_absolute() {
+                            pb
+                        } else {
+                            crate::config::buffdeck_home().join(pb)
+                        }
+                    };
+                    let md = crate::history::chat_to_markdown(&c);
+                    let safe: String = c
+                        .chat_id
+                        .chars()
+                        .map(|ch| {
+                            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                                ch
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect();
+                    let name = if c.is_desktop() {
+                        format!("desktop-{}.md", safe)
+                    } else {
+                        format!("chat-{}.md", safe)
+                    };
+                    if let Err(e) = std::fs::create_dir_all(&dir) {
+                        this.toast(
+                            format!("Could not create {}: {}", dir.display(), e),
+                            pal().rose,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let path = dir.join(name);
+                    if let Err(e) = std::fs::write(&path, md.as_bytes()) {
+                        this.toast(
+                            format!("Could not write {}: {}", path.display(), e),
+                            pal().rose,
+                        );
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(md));
+                        this.toast(
+                            format!("Exported {} · Markdown copied.", path.display()),
+                            pal().lime,
+                        );
+                    }
+                    cx.notify();
+                }
+            }));
+
+        let add_tag_btn =
+            button_base("hist-add-tag", "ADD TAG", p.violet, false).on_click(cx.listener({
+                let key = key.clone();
+                move |this, _, _, cx| {
+                    let tag = this.input_text("histtag").trim().to_string();
+                    if tag.is_empty() {
+                        this.toast("Type a tag first.", pal().amber);
+                        cx.notify();
+                        return;
+                    }
+                    let mut meta = history_meta::load();
+                    if !meta.add_tag(&key, &tag) {
+                        this.toast(
+                            format!("Tag '{}' is already on this chat.", tag),
+                            pal().amber,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    match history_meta::save(&meta) {
+                        Ok(()) => {
+                            this.clear_input("histtag");
+                            this.toast(format!("Tag '{}' added.", tag), pal().violet);
+                        }
+                        Err(e) => {
+                            this.toast(format!("Could not save history meta: {}", e), pal().rose)
+                        }
+                    }
+                    cx.notify();
+                }
+            }));
+
+        let save_note_btn =
+            button_base("hist-save-note", "SAVE NOTE", p.lime, false).on_click(cx.listener({
+                let key = key.clone();
+                move |this, _, _, cx| {
+                    let note = this.input_text("histnote").trim().to_string();
+                    let mut meta = history_meta::load();
+                    meta.set_note(&key, &note);
+                    match history_meta::save(&meta) {
+                        Ok(()) => this.toast(
+                            if note.is_empty() {
+                                "Note cleared."
+                            } else {
+                                "Note saved."
+                            },
+                            pal().lime,
+                        ),
+                        Err(e) => {
+                            this.toast(format!("Could not save history meta: {}", e), pal().rose)
+                        }
+                    }
+                    cx.notify();
+                }
+            }));
+
+        let mut head = div().flex().items_center().gap_2().w_full().flex_wrap();
+        head = head
+            .child(section_label("CHAT META", p.muted))
+            .child(pin_btn)
+            .child(export_btn);
+        if pinned {
+            head = head.child(pill("PINNED", p.amber, 0.1, p.amber));
+        }
+
+        let mut tag_row = div().flex().items_center().gap_1().flex_wrap().w_full();
+        tag_row = tag_row.child(section_label("TAGS", p.muted));
+        if tags.is_empty() {
+            tag_row = tag_row.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .child("no tags"),
+            );
+        }
+        for tag in &tags {
+            let tag_s = tag.clone();
+            let tag_c = tag.clone();
+            let key_c = key.clone();
+            tag_row = tag_row.child(
+                div()
+                    .id(format!("hist-tag-{}-{}", c.chat_id, tag_s))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .rounded(px(999.))
+                    .cursor_pointer()
+                    .bg(hxa(p.violet, 0.1))
+                    .border_1()
+                    .border_color(hxa(p.violet, 0.45))
+                    .hover(|s| s.bg(hxa(p.rose, 0.16)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut meta = history_meta::load();
+                        if meta.remove_tag(&key_c, &tag_c) {
+                            if let Err(e) = history_meta::save(&meta) {
+                                this.toast(
+                                    format!("Could not save history meta: {}", e),
+                                    pal().rose,
+                                );
+                            } else {
+                                this.toast(format!("Tag '{}' removed.", tag_c), pal().amber);
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(9.))
+                            .text_color(hx(p.violet))
+                            .child(tag_s.clone()),
+                    )
+                    .child(icon(IconName::X, p.muted, 9.)),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .p(px(12.))
+            .rounded(px(11.))
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(hxa(p.amber, 0.3))
+            .child(head)
+            .child(tag_row)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.input_box("histtag", "Add a tag…", window, cx)),
+                    )
+                    .child(add_tag_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div().flex_1().min_w_0().child(self.input_box(
+                            "histnote",
+                            "Short note for this chat…",
+                            window,
+                            cx,
+                        )),
+                    )
+                    .child(save_note_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div().flex_1().min_w_0().child(self.input_box(
+                            "histexport",
+                            &format!(
+                                "Export folder (default {})",
+                                shorten_path(&export_dir_default.to_string_lossy())
+                            ),
+                            window,
+                            cx,
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .whitespace_normal()
+                    .child("Pinned chats sort first and show on DECK. Tags and notes are saved in history_meta.json. EXPORT MD writes the chat as Markdown and copies it."),
+            )
+            .into_any_element()
+    }
+}
+
+/// Filter and sort History chats: text search (titles, prompts, tools, desktop
+/// fields, and answer text), TOOLS-only, account/desktop slot, and a date cutoff.
+/// Pinned chats sort first, then newest activity first.
+pub fn filter_chats(
+    chats: &[ChatSummary],
+    query: &str,
+    tools_only: bool,
+    account: Option<usize>,
+    cutoff: i64,
+    meta: &history_meta::HistoryMeta,
+) -> Vec<ChatSummary> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<ChatSummary> = chats
+        .iter()
+        .filter(|c| {
+            if tools_only && c.tool_calls == 0 {
+                return false;
+            }
+            if let Some(slot) = account
+                && c.slot != slot
+            {
+                return false;
+            }
+            if c.updated_at < cutoff {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            if let Some(d) = &c.desktop
+                && (d.model.to_lowercase().contains(&q)
+                    || d.effort.to_lowercase().contains(&q)
+                    || d.location.to_lowercase().contains(&q)
+                    || d.outcome.to_lowercase().contains(&q)
+                    || d.project.to_lowercase().contains(&q))
+            {
+                return true;
+            }
+            if c.title.to_lowercase().contains(&q)
+                || c.project.to_lowercase().contains(&q)
+                || c.project_root.to_lowercase().contains(&q)
+                || c.last_prompt.to_lowercase().contains(&q)
+                || c.first_prompt.to_lowercase().contains(&q)
+                || c.prompts.iter().any(|x| x.to_lowercase().contains(&q))
+                || c.tools.iter().any(|(t, _)| t.to_lowercase().contains(&q))
+            {
+                return true;
+            }
+            crate::history::answer_match(c, &q).is_some()
+        })
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        let pa = meta.is_pinned(&a.key());
+        let pb = meta.is_pinned(&b.key());
+        pb.cmp(&pa).then(b.updated_at.cmp(&a.updated_at))
+    });
+    out
+}
+
+/// Local midnight today in milliseconds.
+fn start_of_today_ms() -> i64 {
+    use chrono::{Local, TimeZone};
+    let now = Local::now();
+    now.date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|n| Local.from_local_datetime(&n).single())
+        .map(|d| d.timestamp_millis())
+        .unwrap_or_else(|| now.timestamp_millis() - 86_400_000)
+}
+
+/// Pinned chats for the DECK launcher, newest first. The key is `ChatSummary::key()`.
+/// Kept ready for the DECK launcher; allowed dead until DECK calls it.
+#[allow(dead_code)]
+pub fn pinned_chats(chats: &[ChatSummary]) -> Vec<ChatSummary> {
+    pinned_chats_with(chats, &history_meta::load())
+}
+
+/// Pinned chats from chats and already-loaded metadata (testable core).
+#[allow(dead_code)]
+pub fn pinned_chats_with(
+    chats: &[ChatSummary],
+    meta: &history_meta::HistoryMeta,
+) -> Vec<ChatSummary> {
+    if meta.ids_by_pin().is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<ChatSummary> = chats
+        .iter()
+        .filter(|c| meta.is_pinned(&c.key()))
+        .cloned()
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+    out
+}
+
+/// History filters, notes, pins, and export state (item 14).
+#[derive(Default)]
+pub struct HistoryUi {
+    /// Selected account slot (`None` = all accounts and desktop).
+    pub account: Option<usize>,
+    /// Date range: "" (all), "today", "7d", or "30d".
+    pub range: String,
+    /// Chat key whose saved note is loaded in the `histnote` input.
+    pub note_for: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatSummary, filter_chats, history_meta, pinned_chats_with, start_of_today_ms};
+    use crate::util::now_ms;
+    use std::path::PathBuf;
+
+    fn chat(
+        key: &str,
+        slot: usize,
+        updated_at: i64,
+        tools: u32,
+        prompts: Vec<&str>,
+        answers: Vec<(&str, &str)>,
+    ) -> ChatSummary {
+        ChatSummary {
+            slot,
+            project: "proj".into(),
+            project_root: "/work/proj".into(),
+            chat_id: key.into(),
+            dir: PathBuf::from(format!("/chats/{}", key)),
+            title: format!("title {}", key),
+            first_prompt: prompts.first().copied().unwrap_or("").into(),
+            last_prompt: prompts.last().copied().unwrap_or("").into(),
+            prompts: prompts.into_iter().map(str::to_string).collect(),
+            last_ai: answers
+                .last()
+                .map(|(_, a)| a.to_string())
+                .unwrap_or_default(),
+            turn_answers: answers
+                .into_iter()
+                .map(|(p, a)| (p.to_string(), a.to_string()))
+                .collect(),
+            prompt_times: Vec::new(),
+            last_ai_done: true,
+            created_at: updated_at - 1000,
+            updated_at,
+            messages: 2,
+            user_messages: 1,
+            ai_messages: 1,
+            tool_calls: tools,
+            tools: Vec::new(),
+            context_tokens: 0,
+            prompt_tokens: 0,
+            credits: 0.0,
+            duration_ms: 0,
+            steps: Vec::new(),
+            agents: Vec::new(),
+            context_series: Vec::new(),
+            unclosed_steps: 0,
+            active_tool: None,
+            desktop: None,
+        }
+    }
+
+    #[test]
+    fn filter_finds_word_only_in_an_answer() {
+        let chats = vec![
+            chat(
+                "a",
+                0,
+                3000,
+                2,
+                vec!["write the docs"],
+                vec![("write the docs", "the widget uses a cache")],
+            ),
+            chat("b", 1, 2000, 0, vec!["plain question"], vec![]),
+        ];
+        let meta = history_meta::HistoryMeta::default();
+        let hits = filter_chats(&chats, "widget", false, None, i64::MIN, &meta);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chat_id, "a");
+        assert_eq!(
+            crate::history::answer_match(&hits[0], "widget").as_deref(),
+            Some("the widget uses a cache")
+        );
+        // Prompt text and answer text both match.
+        let both = filter_chats(&chats, "plain", false, None, i64::MIN, &meta);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].chat_id, "b");
+    }
+
+    #[test]
+    fn filter_applies_account_tools_and_date() {
+        let chats = vec![
+            chat("a", 0, 10_000, 2, vec!["one"], vec![]),
+            chat("b", 1, 20_000, 0, vec!["two"], vec![]),
+            chat("c", 1, 30_000, 3, vec!["three"], vec![]),
+        ];
+        let meta = history_meta::HistoryMeta::default();
+        let slot1 = filter_chats(&chats, "", false, Some(1), i64::MIN, &meta);
+        assert_eq!(slot1.len(), 2);
+        assert!(slot1.iter().all(|c| c.slot == 1));
+        let with_tools = filter_chats(&chats, "", true, None, i64::MIN, &meta);
+        assert_eq!(with_tools.len(), 2);
+        assert!(with_tools.iter().all(|c| c.tool_calls > 0));
+        let recent = filter_chats(&chats, "", false, None, 25_000, &meta);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].chat_id, "c");
+    }
+
+    #[test]
+    fn pinned_chats_sort_first_then_newest() {
+        let chats = vec![
+            chat("old", 0, 10_000, 1, vec!["q"], vec![]),
+            chat("new", 0, 30_000, 1, vec!["q"], vec![]),
+            chat("mid", 0, 20_000, 1, vec!["q"], vec![]),
+        ];
+        let mut meta = history_meta::HistoryMeta::default();
+        meta.toggle_pin(&chats[0].key());
+        meta.set_note(&chats[2].key(), "remember this");
+        let ordered = filter_chats(&chats, "", false, None, i64::MIN, &meta);
+        let ids: Vec<&str> = ordered.iter().map(|c| c.chat_id.as_str()).collect();
+        assert_eq!(ids, vec!["old", "new", "mid"]);
+        let pinned = pinned_chats_with(&ordered, &meta);
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].chat_id, "old");
+        assert_eq!(meta.note(&chats[2].key()), "remember this");
+    }
+
+    #[test]
+    fn today_cutoff_is_inside_the_current_day() {
+        let start = start_of_today_ms();
+        let now = now_ms();
+        assert!(start <= now);
+        assert!(now - start < 86_400_000 + 3_600_000);
     }
 }

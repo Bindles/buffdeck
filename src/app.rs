@@ -1,18 +1,31 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::config::{self, Profile, Settings, MAX_PROFILES, PROFILE_INPUT_IDS};
+use crate::actions::{self, Screen as ActionScreen};
+use crate::brain::{self, BrainPrompt, BrainQueued};
+use crate::config::{
+    self, EXTRA_CHAT_TABS, MAX_CHAT_TABS, MAX_PROFILES, PROFILE_INPUT_IDS, Profile, Settings,
+    account_tabs, extra_chat_number, is_primary_tab, tab_account,
+};
 use crate::control::{self, Control, RouteAccount, RoutePeer, Routes};
-use crate::fleet::{self, AgentBeat, FleetServer, LiveSnapshot, MachineSnapshot, PeerPoller, PeerState, ShareInfo};
-use crate::history::{self, AgentNode, ChatSummary};
-use crate::pty_session::{encode_key, PtySession, ScreenSnapshot};
+use crate::fleet::{
+    self, AgentBeat, FleetServer, LiveSnapshot, MachineSnapshot, PeerPoller, PeerState, ShareInfo,
+};
+use crate::history::{AgentNode, ChatSummary};
+use crate::instance;
+use crate::log::{self, bd_log};
+use crate::notify::{self, EventKind, EventLog, EventTarget, NotifyPrefs};
+use crate::pty_session::{PtySession, ScreenSnapshot, encode_key};
+use crate::restore::{self, RestoreTab};
+use crate::scan::{LiveQuery, ScanEngine, ScanOutput, ScanRequest};
 use crate::stats::{self, StatsSummary};
-use crate::theme::{self, hxa, hx, hsa, pal};
+use crate::theme::{self, hsa, hx, hxa, pal};
+use crate::ui_state::{self, UiState, WindowRect};
 use crate::util::*;
 use crate::widgets::*;
 
@@ -20,9 +33,47 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 12] = [
-    "cwd", "search", "peer", "nudge", "machine", "profile0", "profile1", "profile2", "profile3", "port", "msgkey",
+pub const INPUT_IDS: [&str; 40] = [
+    "cwd",
+    "search",
+    "peer",
+    "nudge",
+    "machine",
+    "profile0",
+    "profile1",
+    "profile2",
+    "profile3",
+    "port",
+    "pairpc",
+    "paircode",
     "msg",
+    "queue",
+    "msgq",
+    "msgwho",
+    "msgreply",
+    "msgnewto",
+    "msgnewtext",
+    "histnote",
+    "histtag",
+    "histexport",
+    "tplname",
+    "tpltext",
+    "tplfill",
+    "tplimport",
+    "rulename",
+    "ruletarget",
+    "ruletext",
+    "ruletime",
+    "rulecool",
+    "budgetdaily",
+    "budgetacct",
+    "budgetmonth",
+    "resetconfirm",
+    "termsearch",
+    "backuppath",
+    "newprojname",
+    "newprojidea",
+    "braintell",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,10 +83,19 @@ pub enum Nav {
     Stats,
     History,
     Settings,
+    Messages,
 }
 
 impl Nav {
-    pub const ALL: [Nav; 5] = [Nav::Deck, Nav::Fleet, Nav::Stats, Nav::History, Nav::Settings];
+    /// Rail order, matching `actions::screens()` and `Ctrl+1`..`Ctrl+6`.
+    pub const ALL: [Nav; 6] = [
+        Nav::Deck,
+        Nav::Fleet,
+        Nav::Stats,
+        Nav::History,
+        Nav::Settings,
+        Nav::Messages,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Nav::Deck => "DECK",
@@ -43,6 +103,7 @@ impl Nav {
             Nav::Stats => "STATS",
             Nav::History => "HISTORY",
             Nav::Settings => "CONFIG",
+            Nav::Messages => "MESSAGES",
         }
     }
     pub fn icon(self) -> IconName {
@@ -52,6 +113,7 @@ impl Nav {
             Nav::Stats => IconName::ChartPie,
             Nav::History => IconName::Clock,
             Nav::Settings => IconName::Settings,
+            Nav::Messages => IconName::Inbox,
         }
     }
     pub fn idx(self) -> usize {
@@ -61,6 +123,29 @@ impl Nav {
             Nav::Stats => 2,
             Nav::History => 3,
             Nav::Settings => 4,
+            Nav::Messages => 5,
+        }
+    }
+    /// Key stored in `ui_state.json`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Nav::Deck => "deck",
+            Nav::Fleet => "fleet",
+            Nav::Stats => "stats",
+            Nav::History => "history",
+            Nav::Settings => "settings",
+            Nav::Messages => "messages",
+        }
+    }
+    pub fn from_key(key: &str) -> Option<Nav> {
+        match key {
+            "deck" => Some(Nav::Deck),
+            "fleet" => Some(Nav::Fleet),
+            "stats" => Some(Nav::Stats),
+            "history" => Some(Nav::History),
+            "settings" => Some(Nav::Settings),
+            "messages" => Some(Nav::Messages),
+            _ => None,
         }
     }
 }
@@ -70,46 +155,63 @@ pub struct InputState {
     pub focus: FocusHandle,
 }
 
-/// How long a fresh CLI tab must settle before BuffDeck types a prompt into it.
-/// The CLI can drop input typed earlier (more so when it resumes a crashed session).
-const TAB_SETTLE_MS: i64 = 2600;
-/// Minimum time between two prompts typed into the same tab. The CLI loses input
-/// when two prompts arrive in the same instant.
-const INJECT_GAP_MS: i64 = 500;
-/// If the tab shows no prompt or model line, it counts ready after this long silence.
-const READY_SILENCE_AFTER_MS: i64 = 7000;
-const READY_SILENCE_MS: i64 = 900;
-/// A tab that never shows a prompt is dropped after this long.
-const READY_WAIT_MAX_MS: i64 = 120_000;
-/// A queued prompt waits this long for its tab to start at all.
-const TAB_START_GRACE_MS: i64 = 20_000;
-/// A dead tab gets this long to finish its start before its prompt is dropped.
-const DEAD_TAB_GRACE_MS: i64 = 5000;
-
-/// Why a queued prompt cannot be typed into its tab yet.
+/// Where keyboard focus was before an overlay (command palette or shortcut
+/// sheet) opened, so Esc puts it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InjectWait {
-    Ready,
-    NotYet,
-    GiveUp,
+enum PrevFocus {
+    Root,
+    Term(usize),
+    Input(&'static str),
 }
 
-/// Decision for one queued prompt: type it now, wait, or drop it with a reason.
-fn inject_ready(tab_age_ms: i64, login_screen: bool, has_ui: bool, silent_for_ms: i64) -> InjectWait {
-    if login_screen {
-        // Typing would go into the login screen.
-        return InjectWait::GiveUp;
+fn notify_prefs_from_settings(s: &Settings) -> NotifyPrefs {
+    NotifyPrefs {
+        reply: s.notify_reply,
+        dropped: s.notify_dropped,
+        turn_ended: s.notify_turn,
+        peer_offline: s.notify_peer,
+        ..NotifyPrefs::default()
     }
-    if tab_age_ms < TAB_SETTLE_MS {
-        return InjectWait::NotYet;
+}
+
+/// Normalized shortcut id for a keystroke (`ctrl-k`, `ctrl-shift-m`, `alt-1`,
+/// `f1`), or `None` for plain typing and unmodified keys.
+fn shortcut_key(ks: &Keystroke) -> Option<String> {
+    let key = ks.key.to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
     }
-    let ready = has_ui || (tab_age_ms > READY_SILENCE_AFTER_MS && silent_for_ms > READY_SILENCE_MS);
-    if ready {
-        InjectWait::Ready
-    } else if tab_age_ms > READY_WAIT_MAX_MS {
-        InjectWait::GiveUp
-    } else {
-        InjectWait::NotYet
+    let ctrl = ks.modifiers.control || ks.modifiers.platform;
+    let alt = ks.modifiers.alt;
+    let shift = ks.modifiers.shift;
+    let is_fkey =
+        key.len() >= 2 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit());
+    if !ctrl && !alt && !is_fkey {
+        return None;
+    }
+    let mut out = String::new();
+    if ctrl {
+        out.push_str("ctrl-");
+    }
+    if alt {
+        out.push_str("alt-");
+    }
+    if shift && !is_fkey {
+        out.push_str("shift-");
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
+fn event_kind_label(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Reply => "reply",
+        EventKind::Dropped => "dropped",
+        EventKind::TurnEnded => "turn ended",
+        EventKind::PeerOffline => "peer offline",
+        EventKind::Rule => "rule",
+        EventKind::Budget => "budget",
+        EventKind::Info => "info",
     }
 }
 
@@ -163,7 +265,9 @@ pub struct ScreenMeta {
 
 pub struct LiveState {
     pub session: Arc<PtySession>,
-    pub snapshot: ScreenSnapshot,
+    /// Working folder the tab was started in (saved in `restore.json`).
+    pub cwd: String,
+    pub snapshot: Arc<ScreenSnapshot>,
     pub app_cursor: bool,
     pub seen_bytes: u64,
     pub last_bytes_time: i64,
@@ -182,8 +286,8 @@ pub struct LiveState {
     pub last_meta_parse_ms: i64,
     pub dead_notified: bool,
     pub login_screen: bool,
-    pub auto_reply_pending: bool,
-    pub auto_reply_since: i64,
+    /// True while this tab runs the plain `freebuff login` fallback.
+    pub plain_login: bool,
     /// When a prompt was last typed into this tab (ms); keeps a short gap between prompts.
     pub last_inject_at: i64,
 }
@@ -191,9 +295,11 @@ pub struct LiveState {
 impl LiveState {
     pub fn new(session: Arc<PtySession>, continue_chat: Option<String>) -> Self {
         let now = now_ms();
+        let cwd = session.cwd.clone();
         Self {
             session,
-            snapshot: ScreenSnapshot::default(),
+            cwd,
+            snapshot: Arc::new(ScreenSnapshot::default()),
             app_cursor: false,
             seen_bytes: 0,
             last_bytes_time: now,
@@ -212,14 +318,16 @@ impl LiveState {
             last_meta_parse_ms: 0,
             dead_notified: false,
             login_screen: false,
-            auto_reply_pending: false,
-            auto_reply_since: 0,
+            plain_login: false,
             last_inject_at: 0,
         }
     }
 
     pub fn agents(&self) -> &[AgentNode] {
-        self.chat.as_ref().map(|c| c.agents.as_slice()).unwrap_or(&[])
+        self.chat
+            .as_ref()
+            .map(|c| c.agents.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn work_elapsed_ms(&self) -> u64 {
@@ -229,24 +337,57 @@ impl LiveState {
             0
         }
     }
-
 }
 
 pub struct AppView {
     pub settings: Settings,
     pub profiles: Vec<Profile>,
-    pub chats: Vec<ChatSummary>,
-    pub desktop: crate::desktop::DesktopData,
-    pub stats: StatsSummary,
+    /// History chats (CLI + desktop) from the background scan worker.
+    pub chats: Arc<Vec<ChatSummary>>,
+    pub desktop: Arc<crate::desktop::DesktopData>,
+    pub stats: Arc<StatsSummary>,
+    /// True until the first full scan result arrives (views show "Scanning…").
+    pub scanning: bool,
+    pub scan: ScanEngine,
+    pub scan_chats_rev: u64,
+    pub scan_desktop_rev: u64,
+    pub scan_live_ticket: u64,
+    /// Per-tab ticket of the live refresh request in flight (0 = none).
+    pub live_inflight: [u64; MAX_CHAT_TABS],
     pub nav: Nav,
-    pub sessions: [Option<Arc<PtySession>>; MAX_PROFILES],
-    pub live: [Option<LiveState>; MAX_PROFILES],
+    /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
+    /// extra chats per account (see `config::tab_account`).
+    pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],
+    pub live: [Option<LiveState>; MAX_CHAT_TABS],
     pub active_tab: Option<usize>,
+    /// Last chat tab shown for each account (for instant account switches).
+    pub account_last_tab: [usize; MAX_PROFILES],
+    /// Brain dialog open.
+    pub brain_open: bool,
+    /// Prompts waiting to be typed into the brain chat.
+    pub brain_pending: VecDeque<BrainQueued>,
+    /// Opt-in prompt queue per chat tab (saved in prompt_queue.json).
+    pub prompt_queues: Vec<crate::queue::PromptQueue>,
+    /// PROMPT QUEUE panel editor state (composer, edit row, free undo).
+    pub queue_ui: crate::views_deck::QueueUi,
+    /// Last time the helper-facing queue snapshot was refreshed by the tick.
+    pub last_queue_status_ms: i64,
+    /// Away mode: the brain gets a heartbeat when idle (runtime only).
+    pub brain_away: bool,
+    /// The brain called `buffdeck-msg brain idle`; away ticks pause.
+    pub brain_sleeping: bool,
+    pub brain_ticks: u32,
+    pub brain_next_tick_ms: i64,
+    pub brain_last_prompt_ms: i64,
+    /// The brain chat was started for this away session (no restart loops).
+    pub brain_auto_started: bool,
+    pub brain_last_note: String,
+    pub brain_status_ms: i64,
     pub want_grid: (u16, u16),
     pub cell_w: f32,
     pub inputs: HashMap<&'static str, InputState>,
     pub focus_root: FocusHandle,
-    pub term_focus: [FocusHandle; MAX_PROFILES],
+    pub term_focus: [FocusHandle; MAX_CHAT_TABS],
     pub focused_term: Option<usize>,
     pub nudge_open: bool,
     pub edit_layout: bool,
@@ -279,6 +420,80 @@ pub struct AppView {
     pub msg_done: Arc<Mutex<HashMap<u64, MsgReply>>>,
     pub msg_reply: Option<MsgReply>,
     pub history_selected_tools_only: bool,
+    /// MESSAGES screen: selected thread, selected broadcast group, state filter,
+    /// and the two-step CLEAR OLD confirmation.
+    pub messages_selected: Option<String>,
+    pub messages_broadcast: Option<String>,
+    pub messages_state: String,
+    pub messages_clear_armed: bool,
+    /// Latest window bounds reported by the window (saved in `ui_state.json`).
+    pub window_rect: Option<WindowRect>,
+    /// Last screen/tab/window state known to be written to `ui_state.json`.
+    pub ui_saved: UiState,
+    /// Changed UI state and the time it was first seen (saved after a debounce).
+    pub ui_pending: Option<(UiState, i64)>,
+    /// Keeps the window-bounds observer alive.
+    bounds_sub: Option<Subscription>,
+    /// Keeps the app-quit callback alive (closing the window runs `shutdown`).
+    quit_sub: Option<Subscription>,
+    /// Tabs saved in `restore.json` by the last clean exit (Deck offer).
+    pub restore_offer: Option<Vec<RestoreTab>>,
+    /// Set once by `shutdown` so every quit path is idempotent.
+    shut_down: bool,
+    /// Dev hooks changed the visible screen / active tab; do not persist them.
+    ui_dev_nav: bool,
+    ui_dev_tab: bool,
+    /// True while the platform window is focused (quiet rule for desktop notifications).
+    pub window_active: bool,
+    /// Keeps the window-activation observer alive.
+    activation_sub: Option<Subscription>,
+    /// Per-kind desktop notification switches (mirrors settings).
+    pub notify_prefs: NotifyPrefs,
+    /// The bell list: the last 50 events, newest first.
+    pub notifications: EventLog,
+    pub bell_open: bool,
+    /// Message ids already reported to the bell (answered and dropped).
+    seen_answered: HashSet<String>,
+    seen_dropped: HashSet<String>,
+    /// Saved peers' online state from the last poll (for offline events).
+    peer_online: HashMap<String, bool>,
+    /// Command palette overlay (Ctrl+K).
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_sel: usize,
+    palette_focus: FocusHandle,
+    palette_prev_focus: Option<PrevFocus>,
+    /// F1 shortcut sheet overlay.
+    pub shortcuts_open: bool,
+    shortcuts_prev_focus: Option<PrevFocus>,
+    /// Feature UI state, owned by the view modules that define each struct.
+    pub term_ui: crate::views_deck::TermUi,
+    pub panel_ui: crate::views_deck::PanelUi,
+    pub history_ui: crate::views_history::HistoryUi,
+    pub stats_ui: crate::views_stats::StatsUi,
+    pub settings_ui: crate::views_settings::SettingsUi,
+    pub fleet_ui: crate::views_fleet::FleetUi,
+    pub msg_ui: crate::views_messages::MessagesUi,
+    /// Stats chart range in days (7, 14, or 30).
+    pub stats_days: u32,
+    /// Background desk layout job result (Hyprland moves run off the UI thread).
+    pub desk_result: Arc<Mutex<Option<crate::desktop_pane::PaneStatus>>>,
+    pub desk_inflight: bool,
+    /// Per-tab login automation (auto Enter, browser link, signed-in notice).
+    pub login_auto: [crate::login::LoginAuto; MAX_CHAT_TABS],
+    /// New Project dialog state (simple folder = project; checks run first).
+    pub newproj_open: bool,
+    pub newproj_checks: Option<crate::project::Preflight>,
+    /// "name\nidea" that produced `newproj_checks` (second click = create anyway).
+    pub newproj_checked_input: String,
+    pub newproj_error: Option<String>,
+    /// Off = simple folder only (default); on = ProjMap structure files + git.
+    pub newproj_full: bool,
+    /// Warnings were shown and the next CREATE click is "CREATE ANYWAY".
+    pub newproj_confirm_warn: bool,
+    /// Background project job (send to PC); tick shows the result toast.
+    pub project_result: Arc<Mutex<Option<(bool, String)>>>,
+    pub project_inflight: bool,
 }
 
 /// Turn the router's `/ctl/send` JSON into the result shown in the message box.
@@ -329,10 +544,10 @@ pub fn pick_message_target<'a>(
     chosen: Option<&str>,
     active: Option<usize>,
 ) -> Option<&'a MsgTarget> {
-    if let Some(t) = chosen {
-        if let Some(hit) = targets.iter().find(|x| x.target == t) {
-            return Some(hit);
-        }
+    if let Some(t) = chosen
+        && let Some(hit) = targets.iter().find(|x| x.target == t)
+    {
+        return Some(hit);
     }
     targets
         .iter()
@@ -415,27 +630,60 @@ pub fn message_targets_from_routes(routes: &Routes) -> Vec<MsgTarget> {
     out
 }
 
+/// Log a failed settings save to `logs/buffdeck.log`.
+fn log_settings_error(e: &std::io::Error) {
+    bd_log!(error, "settings", "could not save settings: {}", e);
+}
+
+/// Saved text and undo snapshot of one queued row.
+#[derive(PartialEq, Eq)]
+struct QueueRowState {
+    text: String,
+    undo: Option<String>,
+}
+
+/// The edited row's state before a fix/undo mutation, used to refresh the
+/// draft only when that row actually changed.
+struct QueueEditorSnapshot {
+    id: u64,
+    row: Option<QueueRowState>,
+}
+
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let font_id = window
-            .text_system()
-            .resolve_font(&font(FONT_MONO));
-        let measured = f32::from(
-            window
-                .text_system()
-                .layout_width(font_id, px(crate::views_deck::TERM_FONT), '0'),
-        );
+        let font_id = window.text_system().resolve_font(&font(FONT_MONO));
+        let measured = f32::from(window.text_system().layout_width(
+            font_id,
+            px(crate::views_deck::TERM_FONT),
+            '0',
+        ));
         let cell_w = if measured.is_finite() && measured > 4.0 && measured < 20.0 {
             measured
         } else {
             8.1
         };
-        let settings = config::load_settings();
+        let mut settings = config::load_settings();
+        // Old shared message keys move into peers.json once; settings keeps no key.
+        if control::migrate_legacy_msg_key(&mut settings) {
+            let _ = config::save_settings(&settings);
+        }
         theme::set_theme(&settings.theme);
+        crate::scale::set_current(settings.ui_scale);
         let profiles = config::detect_profiles(&settings);
-        let desktop = crate::desktop::scan();
-        let chats = crate::desktop::merged_chats(&profiles, &desktop);
-        let stats = stats::compute_stats(&chats, 14);
+        // Remembered window, last screen, and active tab (dev hooks can override).
+        let saved_ui = ui_state::load_ui_state();
+        // Tabs that were running at the last clean exit; offered on the Deck.
+        let restore_offer = restore::load();
+        let start_nav = Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Deck);
+        let start_tab = saved_ui.tab.min(MAX_CHAT_TABS - 1);
+        // Start the background scan worker. The first frame opens before any chat
+        // folder or SQLite database is read; the tick loop applies the first result.
+        let scan = ScanEngine::start();
+        scan.request(ScanRequest {
+            profiles: profiles.clone(),
+            full: true,
+            live: Vec::new(),
+        });
         let mut inputs: HashMap<&'static str, InputState> = HashMap::new();
         for id in INPUT_IDS {
             let text = match id {
@@ -448,7 +696,6 @@ impl AppView {
                 }
                 "machine" => settings.machine_name.clone(),
                 "port" => settings.fleet_port.to_string(),
-                "msgkey" => settings.msg_key.clone(),
                 _ if id.starts_with("profile") => id[7..]
                     .parse::<usize>()
                     .ok()
@@ -467,16 +714,46 @@ impl AppView {
         let peers = PeerPoller::start();
         peers.set_peers(settings.peers.clone());
         let control = Control::start();
+        let notify_prefs = notify_prefs_from_settings(&settings);
         let mut app = Self {
             settings,
             profiles,
-            chats,
-            desktop,
-            stats,
-            nav: Nav::Deck,
+            chats: Arc::new(Vec::new()),
+            desktop: Arc::new(crate::desktop::DesktopData::default()),
+            stats: Arc::new(StatsSummary::default()),
+            scanning: true,
+            scan,
+            scan_chats_rev: 0,
+            scan_desktop_rev: 0,
+            scan_live_ticket: 0,
+            live_inflight: [0; MAX_CHAT_TABS],
+            nav: start_nav,
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
-            active_tab: Some(0),
+            active_tab: Some(start_tab),
+            account_last_tab: std::array::from_fn(|i| {
+                if tab_account(start_tab) == i {
+                    start_tab
+                } else {
+                    i
+                }
+            }),
+            brain_open: false,
+            brain_pending: VecDeque::new(),
+            prompt_queues: crate::queue::load(
+                &config::buffdeck_home().join(crate::queue::QUEUE_FILE),
+                MAX_CHAT_TABS,
+            ),
+            queue_ui: Default::default(),
+            last_queue_status_ms: 0,
+            brain_away: false,
+            brain_sleeping: false,
+            brain_ticks: 0,
+            brain_next_tick_ms: 0,
+            brain_last_prompt_ms: 0,
+            brain_auto_started: false,
+            brain_last_note: String::new(),
+            brain_status_ms: 0,
             want_grid: (36, 112),
             cell_w,
             inputs,
@@ -498,6 +775,15 @@ impl AppView {
             last_snapshot_ms: 0,
             last_history_scan_ms: now_ms(),
             last_profiles_refresh_ms: now_ms(),
+            login_auto: std::array::from_fn(|_| crate::login::LoginAuto::default()),
+            newproj_open: false,
+            newproj_checks: None,
+            newproj_checked_input: String::new(),
+            newproj_error: None,
+            newproj_full: false,
+            newproj_confirm_warn: false,
+            project_result: Arc::new(Mutex::new(None)),
+            project_inflight: false,
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,
             toast: None,
@@ -512,9 +798,70 @@ impl AppView {
             msg_done: Arc::new(Mutex::new(HashMap::new())),
             msg_reply: None,
             history_selected_tools_only: false,
+            messages_selected: None,
+            messages_broadcast: None,
+            messages_state: "all".into(),
+            messages_clear_armed: false,
+            window_rect: None,
+            ui_saved: saved_ui,
+            ui_pending: None,
+            bounds_sub: None,
+            quit_sub: None,
+            restore_offer,
+            shut_down: false,
+            ui_dev_nav: false,
+            ui_dev_tab: false,
+            window_active: window.is_window_active(),
+            activation_sub: None,
+            notify_prefs,
+            notifications: EventLog::new(),
+            bell_open: false,
+            seen_answered: HashSet::new(),
+            seen_dropped: HashSet::new(),
+            peer_online: HashMap::new(),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_sel: 0,
+            palette_focus: cx.focus_handle(),
+            palette_prev_focus: None,
+            shortcuts_open: false,
+            shortcuts_prev_focus: None,
+            term_ui: Default::default(),
+            panel_ui: Default::default(),
+            history_ui: Default::default(),
+            stats_ui: Default::default(),
+            settings_ui: Default::default(),
+            fleet_ui: Default::default(),
+            msg_ui: Default::default(),
+            stats_days: 14,
+            desk_result: Arc::new(Mutex::new(None)),
+            desk_inflight: false,
         };
+        app.record_window_bounds(window);
+        app.seed_notify_seen();
+        app.bounds_sub = Some(cx.observe_window_bounds(window, |this, window, _cx| {
+            this.record_window_bounds(window);
+        }));
+        app.activation_sub = Some(cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            cx.notify();
+        }));
+        // Closing the window quits the app; run the shared shutdown path first.
+        app.quit_sub = Some(cx.on_app_quit(|this: &mut Self, _cx: &mut Context<Self>| {
+            this.shutdown();
+            async {}
+        }));
         app.sync_fleet_server();
+        // If the scan thread could not start (rare: thread limit), fall back to
+        // one synchronous scan so history and desktop data still load.
+        if !app.scan.is_alive() {
+            app.desktop = Arc::new(crate::desktop::scan());
+            app.chats = Arc::new(crate::desktop::merged_chats(&app.profiles, &app.desktop));
+            app.stats = Arc::new(crate::stats::compute_stats(&app.chats, 14));
+            app.scanning = false;
+        }
         app.rebuild_snapshot();
+        app.publish_queue_status();
 
         // Debug-build test hooks (ignored in release builds).
         #[cfg(debug_assertions)]
@@ -532,10 +879,24 @@ impl AppView {
                     }
                 }
             }
-            if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME") {
-                if !v.is_empty() {
-                    app.apply_theme(&v, cx);
+            // BUFFDECK_DEV_EXTRA=<n> opens n extra chats in the active account (e2e/render).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_EXTRA") {
+                let n = v.parse::<usize>().unwrap_or(1).min(EXTRA_CHAT_TABS);
+                for _ in 0..n {
+                    app.new_chat_in_active_account(None, window, cx);
                 }
+            }
+            // BUFFDECK_DEV_BRAIN=1 opens the Brain dialog (render check).
+            if std::env::var("BUFFDECK_DEV_BRAIN").ok().as_deref() == Some("1") {
+                app.open_brain_dialog(window, cx);
+                if let Ok(t) = std::env::var("BUFFDECK_DEV_BRAIN_TEXT") {
+                    app.set_input_text("braintell", t);
+                }
+            }
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME")
+                && !v.is_empty()
+            {
+                app.apply_theme(&v, cx);
             }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_NAV") {
                 app.nav = match v.as_str() {
@@ -543,20 +904,66 @@ impl AppView {
                     "stats" => Nav::Stats,
                     "history" => Nav::History,
                     "settings" => Nav::Settings,
+                    "messages" => Nav::Messages,
                     _ => Nav::Deck,
                 };
             }
-            if std::env::var("BUFFDECK_DEV_PICK").ok().as_deref() == Some("desktop") {
-                app.history_selected = app.chats.iter().find(|c| c.is_desktop()).map(|c| c.key());
-            }
+            // BUFFDECK_DEV_PICK=desktop is applied when the first scan result lands.
             // "target|text": send one message from the INSPECT message box at startup.
-            if let Ok(v) = std::env::var("BUFFDECK_DEV_MSG") {
-                if let Some((target, text)) = v.split_once('|') {
-                    app.msg_target = Some(target.to_string());
-                    app.set_input_text("msg", text.to_string());
-                    app.send_ui_message(window, cx);
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_MSG")
+                && let Some((target, text)) = v.split_once('|')
+            {
+                app.msg_target = Some(target.to_string());
+                app.set_input_text("msg", text.to_string());
+                app.send_ui_message(window, cx);
+            }
+            // BUFFDECK_DEV_RESTORE=1 clicks RESTORE SESSION on launch (e2e).
+            if std::env::var("BUFFDECK_DEV_RESTORE").ok().as_deref() == Some("1") {
+                app.restore_session(window, cx);
+            }
+            // BUFFDECK_DEV_NEWPROJ=<name> opens the New Project dialog (render check).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_NEWPROJ") {
+                app.newproj_open = true;
+                let name = v.trim().to_string();
+                if !name.is_empty() {
+                    app.set_input_text("newprojname", name);
+                    app.focus_input("newprojname", window, cx);
                 }
             }
+            // BUFFDECK_DEV_QUEUE=1 opens the PROMPT QUEUE panel (render check).
+            if std::env::var("BUFFDECK_DEV_QUEUE").ok().as_deref() == Some("1") {
+                app.show_queue_panel();
+            }
+            if let Ok(t) = std::env::var("BUFFDECK_DEV_QUEUE_TEXT") {
+                app.set_input_text("queue", t);
+            }
+            if std::env::var("BUFFDECK_DEV_QUEUE_FIX").ok().as_deref() == Some("1") {
+                app.queue_fix_composer(cx);
+            }
+        }
+        // A crash in the last run left a marker: tell the user where the log is.
+        if let Some(crash) = log::take_crash_marker() {
+            log::log_line(
+                log::Level::Info,
+                "app",
+                &format!("previous run ended after a crash: {}", crash),
+            );
+            app.toast(
+                format!(
+                    "BuffDeck closed after a crash · log: {}",
+                    log::log_path().display()
+                ),
+                pal().rose,
+            );
+        }
+        bd_log!(info, "app", "BuffDeck {} window opened", config::VERSION);
+        // Start with keyboard focus on the root so global shortcuts work at once.
+        window.focus(&app.focus_root, cx);
+        // Dev hooks must not be saved back as the remembered screen/tab.
+        app.ui_dev_tab = app.active_tab != Some(start_tab);
+        #[cfg(debug_assertions)]
+        {
+            app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok();
         }
 
         // Background tick loop: event-driven redraws, faster only while a session is working.
@@ -600,8 +1007,206 @@ impl AppView {
         self.live.iter().flatten().count()
     }
 
-    pub fn live_for(&self, slot: usize) -> Option<&LiveState> {
-        self.live.get(slot).and_then(|l| l.as_ref())
+    pub fn live_for(&self, account: usize) -> Option<&LiveState> {
+        self.account_tab_live(account)
+            .and_then(|t| self.live.get(t).and_then(|l| l.as_ref()))
+    }
+
+    /// A live chat tab of an account: a working one first, then any live one.
+    pub fn account_tab_live(&self, account: usize) -> Option<usize> {
+        let account = account.min(MAX_PROFILES - 1);
+        let alive = |t: usize| {
+            self.live
+                .get(t)
+                .and_then(|l| l.as_ref())
+                .is_some_and(|l| l.session.alive())
+        };
+        account_tabs(account)
+            .find(|t| alive(*t) && self.live[*t].as_ref().is_some_and(|l| l.working))
+            .or_else(|| account_tabs(account).find(|t| alive(*t)))
+            .or_else(|| account_tabs(account).find(|t| self.live[*t].is_some()))
+    }
+
+    /// Tab that an account button / `Alt+N` shows: keep the current tab when it
+    /// belongs to the account; else the account's remembered chat tab when it
+    /// still has a session; else its working or live chat; else the primary.
+    pub fn account_focus_tab(&self, account: usize) -> usize {
+        let account = account.min(MAX_PROFILES - 1);
+        if let Some(t) = self.active_tab
+            && tab_account(t) == account
+        {
+            return t;
+        }
+        let remembered = self.account_last_tab[account];
+        if tab_account(remembered) == account
+            && (self.sessions[remembered].is_some() || self.live[remembered].is_some())
+        {
+            return remembered;
+        }
+        self.account_tab_live(account).unwrap_or(account)
+    }
+
+    /// Index of the active chat tab (always valid).
+    pub fn active_tab_idx(&self) -> usize {
+        self.active_tab.unwrap_or(0).min(MAX_CHAT_TABS - 1)
+    }
+
+    /// Account of the active chat tab.
+    pub fn active_account(&self) -> usize {
+        tab_account(self.active_tab_idx())
+    }
+
+    /// First free chat tab of an account (primary first, then its extras).
+    /// The reserved brain chat tab is never handed out as a free chat slot.
+    pub fn free_account_tab(&self, account: usize) -> Option<usize> {
+        account_tabs(account).find(|t| {
+            !self.is_brain_tab(*t) && self.sessions[*t].is_none() && self.live[*t].is_none()
+        })
+    }
+
+    /// Short name for logs and toasts: `a2` or `a2 chat 2`.
+    pub fn tab_name(&self, tab: usize) -> String {
+        let account = tab_account(tab);
+        if is_primary_tab(tab) {
+            format!("a{}", account + 1)
+        } else {
+            let n = extra_chat_number(tab).unwrap_or(2);
+            format!("a{} chat {}", account + 1, n)
+        }
+    }
+
+    /// Short title of a chat tab: `Chat N · <chat title or folder>` for extra
+    /// chats, else `<chat title or folder>` or `Main · <account>` for primary.
+    pub fn tab_title(&self, tab: usize) -> String {
+        let account = tab_account(tab);
+        if self.is_brain_tab(tab) {
+            let name = self
+                .profiles
+                .get(account)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            return format!("Brain · {}", one_line(&name, 16));
+        }
+        let extra = extra_chat_number(tab);
+        let max = if extra.is_some() { 18 } else { 22 };
+        let mut title: Option<String> = None;
+        if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) {
+            let chat_title = live
+                .chat_title
+                .clone()
+                .or_else(|| live.chat.as_ref().map(|c| c.title.clone()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "New chat");
+            title = chat_title.or_else(|| {
+                std::path::Path::new(&live.cwd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+                    .map(|s| s.to_string())
+            });
+        }
+        match (extra, title) {
+            (Some(n), Some(t)) => format!("Chat {} · {}", n, one_line(&t, max)),
+            (None, Some(t)) => one_line(&t, max),
+            (Some(n), None) => format!("Chat {}", n),
+            (None, None) => {
+                let name = self
+                    .profiles
+                    .get(account)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                format!("Main · {}", one_line(&name, 16))
+            }
+        }
+    }
+
+    /// Switch to an account (returns to its last active chat tab).
+    pub fn select_account(&mut self, account: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let account = account.min(MAX_PROFILES - 1);
+        let cur = self.active_tab_idx();
+        if self.active_tab.is_some() {
+            self.account_last_tab[tab_account(cur)] = cur;
+        }
+        let tab = self.account_focus_tab(account);
+        self.activate_tab(tab, window, cx);
+    }
+
+    /// Show a chat tab and focus its terminal when it has a session.
+    pub fn activate_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = tab.min(MAX_CHAT_TABS - 1);
+        self.account_last_tab[tab_account(tab)] = tab;
+        self.nav = Nav::Deck;
+        if self.sessions[tab].is_some() {
+            self.focus_terminal(tab, window, cx);
+        } else {
+            self.active_tab = Some(tab);
+            self.focused_term = None;
+            window.focus(&self.focus_root, cx);
+            cx.notify();
+        }
+    }
+
+    /// Open a new chat in the active account, in the current chat's folder
+    /// (or `cwd_override` when given). One process per chat; up to
+    /// `EXTRA_CHAT_TABS` extra chats per account.
+    pub fn new_chat_in_active_account(
+        &mut self,
+        cwd_override: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let account = self.active_account();
+        let Some(tab) = self.free_account_tab(account) else {
+            let name = self
+                .profiles
+                .get(account)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| format!("Account {}", account + 1));
+            self.toast(
+                format!(
+                    "{} already has {} chat tabs. Close one chat tab first.",
+                    name,
+                    1 + EXTRA_CHAT_TABS
+                ),
+                pal().amber,
+            );
+            cx.notify();
+            return false;
+        };
+        let cwd = cwd_override
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(config::clean_cwd)
+            .filter(|d| std::path::Path::new(d).is_dir())
+            .or_else(|| {
+                self.live
+                    .get(self.active_tab_idx())
+                    .and_then(|l| l.as_ref())
+                    .map(|l| l.cwd.clone())
+                    .filter(|d| std::path::Path::new(d).is_dir())
+            });
+        self.spawn_session_in(tab, None, cwd.as_deref(), true, Some(window), cx)
+    }
+
+    /// Cycle through open chat tabs (those with a session), grouped by
+    /// account: a1 Main -> a1 Chat 2 -> a1 Chat 3 -> a2 Main -> ...
+    pub fn cycle_chat_tab(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let open: Vec<usize> = (0..MAX_PROFILES)
+            .flat_map(account_tabs)
+            .filter(|t| self.sessions[*t].is_some() || self.live[*t].is_some())
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let cur = self.active_tab_idx();
+        let next = match open.iter().position(|t| *t == cur) {
+            Some(i) => {
+                let n = open.len() as i32;
+                open[(i as i32 + dir).rem_euclid(n) as usize]
+            }
+            None => open[0],
+        };
+        self.activate_tab(next, window, cx);
     }
 
     pub fn toast(&mut self, msg: impl Into<String>, color: u32) {
@@ -609,17 +1214,22 @@ impl AppView {
     }
 
     pub fn save_settings(&self) {
-        if let Err(e) = config::save_settings(&self.settings) {
-            eprintln!("buffdeck: could not save settings: {}", e);
+        // `buffdeck-msg team` writes teams into settings.json directly and the app
+        // has no team editor, so the file is always the source of truth for teams.
+        let mut s = self.settings.clone();
+        s.teams = config::load_settings().teams;
+        if let Err(e) = config::save_settings(&s) {
+            log_settings_error(&e);
         }
     }
 
     pub fn refresh_profiles(&mut self, cx: &mut Context<Self>) {
         let fresh = config::detect_profiles(&self.settings);
         let changed = fresh.len() != self.profiles.len()
-            || fresh.iter().zip(self.profiles.iter()).any(|(a, b)| {
-                a.email != b.email || a.logged_in != b.logged_in || a.name != b.name
-            });
+            || fresh
+                .iter()
+                .zip(self.profiles.iter())
+                .any(|(a, b)| a.email != b.email || a.logged_in != b.logged_in || a.name != b.name);
         if changed {
             self.profiles = fresh;
             cx.notify();
@@ -668,7 +1278,100 @@ impl AppView {
             if let Some(s) = self.inputs.get_mut(id) {
                 s.text.push_str(&clean);
             }
+            if id == "queue" {
+                self.queue_draft_edited();
+            }
             cx.notify();
+        }
+    }
+
+    /// Manual typing or pasting in the queue box invalidates a spelling-fix
+    /// undo snapshot, so UNDO can never silently discard the user's edits.
+    fn queue_draft_edited(&mut self) {
+        if self.queue_ui.edit.is_some() {
+            self.queue_ui.edit_undo = None;
+        } else {
+            self.queue_ui.composer_undo = None;
+        }
+    }
+
+    /// Keep an open queue editor in step when a helper command changes that
+    /// tab's rows (fix, undo, edit). If the row is gone, close the editor.
+    fn queue_sync_editor_from_item(&mut self, tab: usize) {
+        let Some((edit_tab, edit_id)) = self.queue_ui.edit else {
+            return;
+        };
+        if edit_tab != tab {
+            return;
+        }
+        let Some(item) = self.prompt_queues[tab].get(edit_id) else {
+            self.queue_ui.edit = None;
+            self.queue_ui.edit_undo = None;
+            self.clear_input("queue");
+            return;
+        };
+        let text = item.text.clone();
+        let undo = item.undo.clone();
+        self.set_input_text("queue", text);
+        self.queue_ui.edit_undo = undo;
+        self.queue_ui.composer_undo = None;
+    }
+
+    /// Point the queue editor at the active tab. Called from the tick and from
+    /// every queue action, so a hidden or collapsed panel cannot leave a stale
+    /// editor blocking another tab. The first call only records the tab, so a
+    /// launch draft placed by a dev hook survives until the user switches.
+    pub fn queue_editor_sync_tab(&mut self, tab: usize) {
+        if self.queue_ui.tab == Some(tab) {
+            return;
+        }
+        let switched = self.queue_ui.tab.is_some();
+        self.queue_ui.tab = Some(tab);
+        self.queue_ui.clear_armed = false;
+        if switched {
+            self.queue_ui.edit = None;
+            self.queue_ui.edit_undo = None;
+            self.queue_ui.composer_undo = None;
+            self.clear_input("queue");
+        }
+    }
+
+    /// Snapshot the row open in the editor before a fix/undo mutation.
+    fn queue_editor_snapshot(&self, tab: usize) -> Option<QueueEditorSnapshot> {
+        let (edit_tab, id) = self.queue_ui.edit?;
+        if edit_tab != tab {
+            return None;
+        }
+        let row = self
+            .prompt_queues
+            .get(tab)
+            .and_then(|q| q.get(id))
+            .map(|i| QueueRowState {
+                text: i.text.clone(),
+                undo: i.undo.clone(),
+            });
+        Some(QueueEditorSnapshot { id, row })
+    }
+
+    /// Refresh the open editor only when its row actually changed, so a bulk
+    /// fix/undo keeps an untouched unsaved draft.
+    fn queue_editor_refresh_if_changed(&mut self, tab: usize, before: Option<QueueEditorSnapshot>) {
+        let Some(QueueEditorSnapshot { id, row: old }) = before else {
+            return;
+        };
+        if self.queue_ui.edit != Some((tab, id)) {
+            return;
+        }
+        let now = self
+            .prompt_queues
+            .get(tab)
+            .and_then(|q| q.get(id))
+            .map(|i| QueueRowState {
+                text: i.text.clone(),
+                undo: i.undo.clone(),
+            });
+        if now != old {
+            self.queue_sync_editor_from_item(tab);
         }
     }
 
@@ -680,6 +1383,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if self.handle_shortcut(ks, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
         let alt = ks.modifiers.alt;
         match ks.key.as_str() {
@@ -689,8 +1396,14 @@ impl AppView {
                 return;
             }
             "escape" => {
-                window.focus(&self.focus_root, cx);
-                cx.notify();
+                if self.brain_open && id == "braintell" {
+                    self.close_brain_dialog(window, cx);
+                } else if self.newproj_open && (id == "newprojname" || id == "newprojidea") {
+                    self.close_newproj_dialog(window, cx);
+                } else {
+                    window.focus(&self.focus_root, cx);
+                    cx.notify();
+                }
                 cx.stop_propagation();
                 return;
             }
@@ -703,6 +1416,9 @@ impl AppView {
                     } else {
                         s.text.pop();
                     }
+                }
+                if id == "queue" {
+                    self.queue_draft_edited();
                 }
                 cx.notify();
                 cx.stop_propagation();
@@ -721,43 +1437,48 @@ impl AppView {
         }
         let mut changed = false;
         if let Some(ch) = ks.key_char.as_deref() {
-            if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
-                if let Some(s) = self.inputs.get_mut(id) {
-                    s.text.push_str(ch);
-                    changed = true;
-                }
-            }
-        } else if ks.key == "space" {
-            if let Some(s) = self.inputs.get_mut(id) {
-                s.text.push(' ');
+            if !ch.is_empty()
+                && !ch.chars().any(|c| c.is_control())
+                && let Some(s) = self.inputs.get_mut(id)
+            {
+                s.text.push_str(ch);
                 changed = true;
             }
+        } else if ks.key == "space"
+            && let Some(s) = self.inputs.get_mut(id)
+        {
+            s.text.push(' ');
+            changed = true;
         }
         if changed {
+            if id == "queue" {
+                self.queue_draft_edited();
+            }
             cx.notify();
         }
         cx.stop_propagation();
     }
 
-    pub fn input_submit(
-        &mut self,
-        id: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn input_submit(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "cwd" => {
-                // Enter in the project path starts the next available account.
+                // Enter in the project path starts the next free account, or a
+                // new chat in the active account when all 4 accounts are live.
                 let next = (0..MAX_PROFILES)
-                    .find(|s| self.live[*s].is_none() && self.profiles.get(*s).map(|p| p.logged_in).unwrap_or(false))
+                    .find(|s| {
+                        self.live[*s].is_none()
+                            && self.profiles.get(*s).map(|p| p.logged_in).unwrap_or(false)
+                    })
                     .or_else(|| (0..MAX_PROFILES).find(|s| self.live[*s].is_none()));
                 if let Some(slot) = next {
                     self.start_session(slot, None, window, cx);
                 } else {
-                    self.toast(format!("All {} account slots already have live sessions.", MAX_PROFILES), pal().amber);
-                    cx.notify();
+                    let typed = self.input_text("cwd").to_string();
+                    self.new_chat_in_active_account(Some(&typed), window, cx);
                 }
             }
+            "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
+            "braintell" => self.brain_tell_submit(window, cx),
             "search" => {}
             "peer" => {
                 let raw = self.input_text("peer").to_string();
@@ -810,28 +1531,29 @@ impl AppView {
                 }
                 cx.notify();
             }
-            "msgkey" => {
-                let key: String = self
-                    .input_text("msgkey")
-                    .chars()
-                    .filter(|c| c.is_ascii_graphic())
-                    .take(64)
-                    .collect();
-                self.settings.msg_key = key.clone();
-                self.save_settings();
-                self.set_input_text("msgkey", key.clone());
-                self.last_snapshot_ms = 0;
-                if key.is_empty() {
+            "pairpc" | "paircode" => {
+                let pc = self.input_text("pairpc").trim().to_string();
+                let code = self.input_text("paircode").trim().to_string();
+                if pc.is_empty() {
                     self.toast(
-                        "Message key cleared. Any LAN host with SHARE ON LAN can send prompts.",
+                        "Enter the other PC's name, then its pairing code.",
+                        pal().amber,
+                    );
+                } else if code.is_empty() {
+                    self.toast(
+                        "Enter the 6-digit pairing code shown on the other PC.",
                         pal().amber,
                     );
                 } else {
-                    self.toast("Message key saved. Use the same key on your other PCs.", pal().cyan);
+                    self.pair_with_pc(&pc, &code, cx);
                 }
                 cx.notify();
             }
-            "msg" => self.send_ui_message(window, cx),
+            "msg" => self.panel_send(window, cx),
+            "queue" => self.queue_submit(window, cx),
+            "tplfill" => self.tpl_finish(true, window, cx),
+            "msgreply" => self.send_thread_reply(window, cx),
+            "msgnewtext" | "msgnewto" => self.send_compose_message(window, cx),
             _ if id.starts_with("profile") => {
                 if let Some(slot) = PROFILE_INPUT_IDS.iter().position(|p| *p == id) {
                     let name = self.input_text(id).trim().to_string();
@@ -891,6 +1613,128 @@ impl AppView {
             cx.notify();
             return;
         }
+        // A selected `@team` token expands to its targets and sends one broadcast.
+        if let Some(tok) = self
+            .msg_target
+            .clone()
+            .filter(|t| crate::teams::is_team_token(t))
+        {
+            let teams_now = config::load_settings().teams;
+            let list = match crate::teams::expand_targets(std::slice::from_ref(&tok), &teams_now) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.toast(e, pal().rose);
+                    cx.notify();
+                    return;
+                }
+            };
+            if list.is_empty() {
+                self.toast(format!("{} has no targets.", tok), pal().rose);
+                cx.notify();
+                return;
+            }
+            if list.len() > crate::teams::MAX_TEAM_TARGETS {
+                self.toast(
+                    format!(
+                        "A broadcast can have at most {} targets (got {}).",
+                        crate::teams::MAX_TEAM_TARGETS,
+                        list.len()
+                    ),
+                    pal().rose,
+                );
+                cx.notify();
+                return;
+            }
+            let label = tok.clone();
+            let bid = format!("b{:x}", (now_ms().max(0) as u64) & 0xffff_ffff);
+            self.clear_input("msg");
+            self.msg_reply = None;
+            self.msg_job = self.msg_job.wrapping_add(1);
+            let job = self.msg_job;
+            self.msg_wait = Some(MsgWait {
+                label: label.clone(),
+                preview: one_line(&text, 56),
+                started_ms: now_ms(),
+            });
+            if let Ok(mut g) = self.msg_done.lock() {
+                g.clear();
+            }
+            let control = self.control.clone();
+            let done = self.msg_done.clone();
+            let timeout_ms = control::MAX_TIMEOUT_SECS * 1000;
+            let bid_job = bid.clone();
+            std::thread::spawn(move || {
+                let handles: Vec<_> = list
+                    .iter()
+                    .map(|target| {
+                        let control = control.clone();
+                        let target = target.clone();
+                        let text = text.clone();
+                        let bid = bid_job.clone();
+                        std::thread::spawn(move || {
+                            let opts = control::SendOptions {
+                                broadcast_id: bid,
+                                ui_origin: true,
+                                ..Default::default()
+                            };
+                            let resp = control.handle_send_ext(
+                                &target,
+                                &text,
+                                None,
+                                true,
+                                timeout_ms,
+                                crate::mailbox::DEFAULT_HOLD_MS,
+                                &opts,
+                            );
+                            let ok = resp.get("ok").and_then(|v| v.as_bool()) == Some(true);
+                            let state = if !ok {
+                                crate::teams::BroadcastState::Failed(
+                                    resp.get("error")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("send failed")
+                                        .to_string(),
+                                )
+                            } else if let Some(reply) = resp.get("reply").and_then(|v| v.as_str()) {
+                                crate::teams::BroadcastState::Answered(reply.to_string())
+                            } else {
+                                crate::teams::BroadcastState::Pending
+                            };
+                            crate::teams::BroadcastResult { target, state }
+                        })
+                    })
+                    .collect();
+                let results: Vec<crate::teams::BroadcastResult> =
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect();
+                let answered = results
+                    .iter()
+                    .filter(|r| matches!(r.state, crate::teams::BroadcastState::Answered(_)))
+                    .count();
+                let failed = results
+                    .iter()
+                    .filter(|r| matches!(r.state, crate::teams::BroadcastState::Failed(_)))
+                    .count();
+                let outcome = if answered > 0 {
+                    MsgOutcome::Reply
+                } else if !results.is_empty() && failed == results.len() {
+                    MsgOutcome::Error
+                } else {
+                    MsgOutcome::NoReplyYet
+                };
+                let reply = MsgReply {
+                    outcome,
+                    target_label: label,
+                    text: crate::teams::broadcast_summary(&bid_job, &results),
+                    from: String::new(),
+                    auto: false,
+                };
+                if let Ok(mut g) = done.lock() {
+                    g.insert(job, reply);
+                }
+            });
+            self.focus_input("msg", window, cx);
+            cx.notify();
+            return;
+        }
         let targets = self.message_targets();
         let Some(sel) = self.selected_message_target(&targets) else {
             self.toast(
@@ -931,6 +1775,254 @@ impl AppView {
         cx.notify();
     }
 
+    /// Keep the Control handoff context in step with the live tabs so
+    /// `buffdeck-msg ask/send --with-context` can include it.
+    fn sync_sender_context(&mut self) {
+        let mut active: Option<(String, String, String, String)> = None;
+        for tab in 0..MAX_CHAT_TABS {
+            let Some(live) = self.live[tab].as_ref() else {
+                continue;
+            };
+            let Some(chat) = live.chat.as_ref() else {
+                continue;
+            };
+            let account = tab_account(tab);
+            if chat.slot != account || chat.is_desktop() {
+                continue;
+            }
+            self.control.set_sender_context(
+                account,
+                &chat.title,
+                &chat.last_prompt,
+                &chat.last_ai,
+                &live.cwd,
+            );
+            if self.active_tab == Some(tab) || active.is_none() {
+                active = Some((
+                    chat.title.clone(),
+                    chat.last_prompt.clone(),
+                    chat.last_ai.clone(),
+                    live.cwd.clone(),
+                ));
+            }
+        }
+        if let Some((title, prompt, reply, cwd)) = active {
+            self.control
+                .set_default_sender_context(&title, &prompt, &reply, &cwd);
+        }
+    }
+
+    /// Send the MESSAGES reply box as a follow-up in the selected thread.
+    pub fn send_thread_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tid) = self.messages_selected.clone() else {
+            self.toast("Open a thread first.", pal().amber);
+            cx.notify();
+            return;
+        };
+        let text = self.input_text("msgreply").trim().to_string();
+        if text.is_empty() {
+            self.toast("Type a reply first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let resp = self.control.handle_followup(
+            &tid,
+            &text,
+            None,
+            false,
+            0,
+            crate::mailbox::DEFAULT_HOLD_MS,
+            false,
+            true,
+        );
+        if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            let id = resp.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            self.clear_input("msgreply");
+            self.toast(format!("Sent #{} in thread {}", id, tid), pal().cyan);
+        } else {
+            let e = resp
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("could not send the reply")
+                .to_string();
+            self.toast(e, pal().rose);
+        }
+        self.focus_input("msgreply", window, cx);
+        cx.notify();
+    }
+
+    /// Send the MESSAGES compose row: one target, a comma list, or a `@team` broadcast.
+    pub fn send_compose_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target_tok = self.input_text("msgnewto").trim().to_string();
+        let text = self.input_text("msgnewtext").trim().to_string();
+        if target_tok.is_empty() {
+            self.toast(
+                "Enter a target (a3, PC-B/a2, a2,a3, or @team).",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        if text.is_empty() {
+            self.toast("Type a message first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let teams_now = config::load_settings().teams;
+        let tokens = crate::teams::parse_target_list(&target_tok);
+        let list = match crate::teams::expand_targets(&tokens, &teams_now) {
+            Ok(v) => v,
+            Err(e) => {
+                self.toast(e, pal().rose);
+                cx.notify();
+                return;
+            }
+        };
+        if list.is_empty() {
+            self.toast("No targets to send to.", pal().rose);
+            cx.notify();
+            return;
+        }
+        if list.len() > crate::teams::MAX_TEAM_TARGETS {
+            self.toast(
+                format!(
+                    "A broadcast can have at most {} targets (got {}).",
+                    crate::teams::MAX_TEAM_TARGETS,
+                    list.len()
+                ),
+                pal().rose,
+            );
+            cx.notify();
+            return;
+        }
+        let bid = if list.len() > 1 {
+            format!("b{:x}", (now_ms().max(0) as u64) & 0xffff_ffff)
+        } else {
+            String::new()
+        };
+        let mut ok = 0usize;
+        let mut queued = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        let mut last_tid = String::new();
+        for t in &list {
+            let opts = control::SendOptions {
+                broadcast_id: bid.clone(),
+                ui_origin: true,
+                ..Default::default()
+            };
+            let resp = self.control.handle_send_ext(
+                t,
+                &text,
+                None,
+                false,
+                0,
+                crate::mailbox::DEFAULT_HOLD_MS,
+                &opts,
+            );
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                ok += 1;
+                if resp.get("queued").and_then(|v| v.as_bool()) == Some(true) {
+                    queued += 1;
+                }
+                if let Some(tid) = resp.get("thread_id").and_then(|v| v.as_str()) {
+                    last_tid = tid.to_string();
+                }
+            } else {
+                let e = resp
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("send failed")
+                    .to_string();
+                errors.push(format!("{}: {}", t, e));
+            }
+        }
+        if ok > 0 {
+            self.clear_input("msgnewtext");
+            if list.len() == 1 && !last_tid.is_empty() {
+                self.messages_selected = Some(last_tid);
+                self.messages_broadcast = None;
+            } else {
+                self.messages_selected = None;
+                self.messages_broadcast = Some(bid.clone());
+            }
+            let note = if list.len() > 1 {
+                let q = if queued > 0 {
+                    format!(", {} queued", queued)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Sent to {}/{} targets (broadcast {}{})",
+                    ok,
+                    list.len(),
+                    bid,
+                    q
+                )
+            } else if queued > 0 {
+                format!("Queued to {} (sends when the peer is reachable)", list[0])
+            } else {
+                format!("Sent to {}", list[0])
+            };
+            if errors.is_empty() {
+                self.toast(note, pal().cyan);
+            } else {
+                self.toast(format!("{} · {}", note, errors.join(" · ")), pal().amber);
+            }
+            self.focus_input("msgnewto", window, cx);
+        } else {
+            self.toast(errors.join(" · "), pal().rose);
+        }
+        cx.notify();
+    }
+
+    /// Write the selected thread as Markdown to `<home>/exports/` and copy it.
+    pub fn export_thread_markdown(&mut self, tid: &str, cx: &mut Context<Self>) {
+        let Some(md) = self.control.thread_markdown(tid) else {
+            self.toast(format!("Unknown thread {}.", tid), pal().rose);
+            cx.notify();
+            return;
+        };
+        let safe: String = tid
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let dir = config::buffdeck_home().join("exports");
+        let name = if safe.is_empty() {
+            "thread".to_string()
+        } else {
+            safe
+        };
+        let path = dir.join(format!("{}.md", name));
+        let res = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &md));
+        match res {
+            Ok(()) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(md));
+                self.toast(
+                    format!("Exported thread {} · copied · {}", tid, path.display()),
+                    pal().cyan,
+                );
+            }
+            Err(e) => self.toast(format!("Could not export thread: {}", e), pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// CLEAR OLD on the MESSAGES screen: drop resolved log rows, keep pending.
+    pub fn clear_message_log(&mut self, cx: &mut Context<Self>) {
+        let n = self.control.clear_resolved_log();
+        self.messages_clear_armed = false;
+        self.messages_selected = None;
+        self.messages_broadcast = None;
+        self.toast(format!("Cleared {} resolved message rows.", n), pal().cyan);
+        cx.notify();
+    }
+
     /// Hide the waiting strip. The message stays pending in the router (it can be
     /// cancelled in FLEET → AGENT MESSAGES); a late reply for this ask still appears
     /// in the box.
@@ -945,6 +2037,7 @@ impl AppView {
         window.focus(&self.term_focus[slot], cx);
         self.focused_term = Some(slot);
         self.active_tab = Some(slot);
+        self.account_last_tab[tab_account(slot)] = slot;
         cx.notify();
     }
 
@@ -954,8 +2047,8 @@ impl AppView {
         continue_chat: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.spawn_session(slot, continue_chat, true, Some(window), cx);
+    ) -> bool {
+        self.spawn_session(slot, continue_chat, true, Some(window), cx)
     }
 
     /// Start a CLI tab. `focus` is false for tabs started quietly to receive a message.
@@ -966,31 +2059,72 @@ impl AppView {
         focus: bool,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
-    ) {
-        if slot >= MAX_PROFILES {
-            return;
+    ) -> bool {
+        self.spawn_session_in(slot, continue_chat, None, focus, window, cx)
+    }
+
+    /// Start a CLI tab in an explicit folder when `cwd_override` names an existing
+    /// directory (RESTORE SESSION uses the folder saved in `restore.json`).
+    pub fn spawn_session_in(
+        &mut self,
+        slot: usize,
+        continue_chat: Option<&str>,
+        cwd_override: Option<&str>,
+        focus: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if slot >= MAX_CHAT_TABS {
+            return false;
         }
+        let account = tab_account(slot);
+        let label = self.tab_name(slot);
         if self.sessions[slot].is_some() {
             if focus {
                 self.active_tab = Some(slot);
+                self.account_last_tab[account] = slot;
                 if let Some(window) = window {
                     self.focus_terminal(slot, window, cx);
                 }
             }
-            return;
+            return true;
         }
+        self.prompt_queues[slot].inflight = None;
         if !config::cli_installed() {
             if focus {
-                self.toast("Freebuff CLI not found. Open CONFIG to install it.", pal().rose);
+                self.toast(
+                    "Freebuff CLI not found. Open CONFIG to install it.",
+                    pal().rose,
+                );
                 self.nav = Nav::Settings;
                 cx.notify();
             }
-            return;
+            return false;
         }
-        let profile = self.profiles[slot].clone();
+        let profile = self.profiles[account].clone();
 
-        let cwd = if let Some(chat_id) = continue_chat {
-            let found = self.chats.iter().find(|c| c.slot == slot && c.chat_id == chat_id);
+        // Extra chat tabs open in the folder of the chat you are looking at.
+        let current_cwd = (!is_primary_tab(slot) && self.active_account() == account)
+            .then(|| {
+                self.live
+                    .get(self.active_tab_idx())
+                    .and_then(|l| l.as_ref())
+                    .map(|l| l.cwd.clone())
+                    .filter(|d| std::path::Path::new(d).is_dir())
+            })
+            .flatten();
+        let cwd = if let Some(dir) = cwd_override
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && std::path::Path::new(d).is_dir())
+        {
+            dir.to_string()
+        } else if let Some(dir) = current_cwd {
+            dir
+        } else if let Some(chat_id) = continue_chat {
+            let found = self
+                .chats
+                .iter()
+                .find(|c| c.slot == account && c.chat_id == chat_id);
             found
                 .map(|c| c.project_root.clone())
                 .filter(|p| std::path::Path::new(p).is_dir())
@@ -1002,7 +2136,10 @@ impl AppView {
                 cleaned
             } else if focus {
                 let fallback = config::default_cwd();
-                self.toast(format!("Folder not found: {}. Using {}", typed.trim(), fallback), pal().amber);
+                self.toast(
+                    format!("Folder not found: {}. Using {}", typed.trim(), fallback),
+                    pal().amber,
+                );
                 self.set_input_text("cwd", fallback.clone());
                 fallback
             } else {
@@ -1010,13 +2147,16 @@ impl AppView {
             }
         };
         let _ = std::fs::create_dir_all(&profile.config_dir);
-        self.settings.last_cwd = cwd.clone();
-        self.save_settings();
+        // A quiet brain start must not overwrite the user's last folder.
+        if focus || !self.is_brain_tab(slot) {
+            self.settings.last_cwd = cwd.clone();
+            self.save_settings();
+        }
 
         let cli_bin = config::cli_bin();
         let wasm = config::default_cli_dir().join("tree-sitter.wasm");
         let (rows, cols) = self.want_grid;
-        match PtySession::spawn(
+        let started = match PtySession::spawn(
             &cli_bin,
             &profile.config_dir,
             &cwd,
@@ -1024,51 +2164,304 @@ impl AppView {
             rows,
             cols,
             Some(wasm.as_path()),
+            account,
             slot,
         ) {
             Ok(sess) => {
+                bd_log!(
+                    info,
+                    "pty",
+                    "started CLI for {} (pid {:?}) in {} (continue: {})",
+                    label,
+                    sess.pid,
+                    cwd,
+                    continue_chat.unwrap_or("no")
+                );
                 self.sessions[slot] = Some(sess.clone());
+                self.login_auto[slot] = crate::login::LoginAuto::new(profile.logged_in);
                 let mut live = LiveState::new(sess.clone(), continue_chat.map(|s| s.to_string()));
                 live.last_chat_refresh = 0;
                 self.live[slot] = Some(live);
                 self.last_history_scan_ms = 0;
                 self.update_routes();
+                let started_msg = if is_primary_tab(slot) {
+                    format!("Started {} in {}", profile.name, stats::shorten_path(&cwd))
+                } else {
+                    format!(
+                        "Started new chat in {} ({})",
+                        profile.name,
+                        stats::shorten_path(&cwd)
+                    )
+                };
                 if focus {
                     self.active_tab = Some(slot);
+                    self.account_last_tab[account] = slot;
                     self.nav = Nav::Deck;
                     if let Some(window) = window {
                         window.focus(&self.term_focus[slot], cx);
                     }
                     self.focused_term = Some(slot);
                     if !profile.logged_in {
-                        self.toast(format!("{} is not logged in yet: press Enter in the terminal, then finish login in your browser.", profile.name), pal().amber);
+                        self.toast(
+                            format!(
+                                "{} is signing in: pressing Enter and opening the login link. Use the sign-in bar if the browser does not open.",
+                                profile.name
+                            ),
+                            pal().amber,
+                        );
                     } else {
-                        self.toast(format!("Started {} in {}", profile.name, stats::shorten_path(&cwd)), pal().cyan);
+                        self.toast(started_msg, pal().cyan);
                     }
-                } else {
-                    self.toast(format!("Started {} for an incoming message", profile.name), pal().cyan);
+                } else if !self.is_brain_tab(slot) {
+                    self.toast(started_msg, pal().cyan);
                 }
+                true
             }
             Err(e) => {
+                bd_log!(error, "pty", "could not start CLI for {}: {}", label, e);
                 self.toast(format!("Could not start CLI: {}", e), pal().rose);
+                false
             }
-        }
+        };
         cx.notify();
+        started
     }
 
-    pub fn close_session(&mut self, slot: usize, cx: &mut Context<Self>) {
+    /// Fallback sign-in: run plain `freebuff login` in this tab. It prints the
+    /// full URL as text (no TUI modal), BuffDeck opens/copies it, and once the
+    /// account is signed in the normal CLI starts again automatically.
+    pub fn spawn_plain_login_tab(
+        &mut self,
+        slot: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if slot >= MAX_CHAT_TABS {
+            return false;
+        }
+        if !config::cli_installed() {
+            self.toast(
+                "Freebuff CLI not found. Open CONFIG to install it.",
+                pal().rose,
+            );
+            return false;
+        }
+        let account = tab_account(slot);
+        let profile = self.profiles[account].clone();
+        let cwd = self
+            .live
+            .get(slot)
+            .and_then(|l| l.as_ref())
+            .map(|l| l.cwd.clone())
+            .filter(|d| std::path::Path::new(d).is_dir())
+            .unwrap_or_else(|| {
+                let cleaned = config::clean_cwd(self.input_text("cwd"));
+                if std::path::Path::new(&cleaned).is_dir() {
+                    cleaned
+                } else {
+                    config::default_cwd()
+                }
+            });
+        let _ = std::fs::create_dir_all(&profile.config_dir);
         if let Some(live) = self.live[slot].take() {
             live.session.terminate();
         }
         self.sessions[slot] = None;
+        self.prompt_queues[slot].inflight = None;
         if self.focused_term == Some(slot) {
             self.focused_term = None;
         }
-        if self.active_tab == Some(slot) {
-            self.active_tab = (0..MAX_PROFILES)
-                .find(|s| *s != slot && self.sessions[*s].is_some())
-                .or_else(|| (0..MAX_PROFILES).find(|s| self.sessions[*s].is_some()));
+        let cli_bin = config::cli_bin();
+        let wasm = config::default_cli_dir().join("tree-sitter.wasm");
+        let (rows, cols) = self.want_grid;
+        match PtySession::spawn_plain_login(
+            &cli_bin,
+            &profile.config_dir,
+            &cwd,
+            rows,
+            cols,
+            Some(wasm.as_path()),
+            account,
+            slot,
+        ) {
+            Ok(sess) => {
+                bd_log!(
+                    info,
+                    "pty",
+                    "started plain CLI login for a{} (pid {:?}) in {}",
+                    account + 1,
+                    sess.pid,
+                    cwd
+                );
+                self.sessions[slot] = Some(sess.clone());
+                self.login_auto[slot] = crate::login::LoginAuto::new(false);
+                let mut live = LiveState::new(sess, None);
+                live.plain_login = true;
+                live.last_chat_refresh = 0;
+                self.live[slot] = Some(live);
+                if let Some(window) = window {
+                    self.active_tab = Some(slot);
+                    self.account_last_tab[account] = slot;
+                    self.focus_terminal(slot, window, cx);
+                }
+                self.toast(
+                    "Plain `freebuff login` fallback started. The link opens in your browser; COPY LINK is on the sign-in bar.",
+                    pal().cyan,
+                );
+                self.update_routes();
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                bd_log!(
+                    error,
+                    "pty",
+                    "could not start plain CLI login for a{}: {}",
+                    account + 1,
+                    e
+                );
+                self.toast(format!("Could not start CLI login: {}", e), pal().rose);
+                cx.notify();
+                false
+            }
         }
+    }
+
+    /// Restart the CLI login from scratch in `slot` (fresh login modal).
+    pub fn retry_login(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if slot >= MAX_CHAT_TABS {
+            return;
+        }
+        let account = tab_account(slot);
+        if self.profiles.get(account).is_some_and(|p| p.logged_in) {
+            self.toast("This account is already signed in.", pal().muted);
+            cx.notify();
+            return;
+        }
+        let cwd = self
+            .live
+            .get(slot)
+            .and_then(|l| l.as_ref())
+            .map(|l| l.cwd.clone());
+        self.close_session_keep_queue(slot, cx);
+        self.active_tab = Some(slot);
+        self.account_last_tab[account] = slot;
+        if self.spawn_session_in(slot, None, cwd.as_deref(), true, Some(window), cx) {
+            self.toast("Fresh login started in this tab.", pal().cyan);
+        }
+    }
+
+    /// Plain `freebuff login` finished: replace the fallback tab with the normal CLI.
+    fn finish_plain_login(&mut self, slot: usize, account: usize, cx: &mut Context<Self>) -> bool {
+        let cwd = self
+            .live
+            .get(slot)
+            .and_then(|l| l.as_ref())
+            .map(|l| l.cwd.clone())
+            .unwrap_or_default();
+        let name = self
+            .profiles
+            .get(account)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("Account {}", account + 1));
+        self.close_session_keep_queue(slot, cx);
+        self.active_tab = Some(slot);
+        self.account_last_tab[account] = slot;
+        self.toast(format!("Signed in: {}", name), pal().lime);
+        let restarted = self.spawn_session_in(slot, None, Some(&cwd), false, None, cx);
+        if !restarted {
+            self.toast(
+                "Signed in, but the CLI could not restart. Press START SESSION.",
+                pal().amber,
+            );
+        }
+        restarted
+    }
+
+    /// Close a tab / stop its session explicitly. This drops that tab's queue.
+    pub fn close_session(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.close_session_impl(slot, false, cx);
+    }
+
+    /// Replace a tab's CLI process (sign-in fallback, RESTART, import, update)
+    /// without dropping or unpausing its queued prompts. Delivery waits for the
+    /// new session to be alive, signed in, and idle.
+    pub fn close_session_keep_queue(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.close_session_impl(slot, true, cx);
+    }
+
+    fn close_session_impl(&mut self, slot: usize, keep_queue: bool, cx: &mut Context<Self>) {
+        if slot >= MAX_CHAT_TABS {
+            return;
+        }
+        if let Some(live) = self.live[slot].take() {
+            live.session.terminate();
+        }
+        self.sessions[slot] = None;
+        self.prompt_queues[slot].inflight = None;
+        if keep_queue {
+            let kept = self.prompt_queues[slot].items.len();
+            if kept > 0 {
+                bd_log!(
+                    info,
+                    "queue",
+                    "reset {} and kept {} queued prompt(s)",
+                    self.tab_name(slot),
+                    kept
+                );
+            }
+        } else {
+            let dropped = self.prompt_queues[slot].clear();
+            self.prompt_queues[slot].paused = false;
+            if !dropped.is_empty() {
+                bd_log!(
+                    info,
+                    "queue",
+                    "closed {} and dropped {} queued prompt(s)",
+                    self.tab_name(slot),
+                    dropped.len()
+                );
+            }
+            if self.queue_ui.edit.is_some_and(|(t, _)| t == slot) {
+                self.queue_ui.edit = None;
+                self.queue_ui.edit_undo = None;
+                self.clear_input("queue");
+            }
+        }
+        self.save_queues();
+        self.login_auto[slot] = crate::login::LoginAuto::default();
+        if self.focused_term == Some(slot) {
+            self.focused_term = None;
+        }
+        let account = tab_account(slot);
+        if self.account_last_tab[account] == slot {
+            self.account_last_tab[account] = account_tabs(account)
+                .find(|t| *t != slot && self.sessions[*t].is_some())
+                .unwrap_or(account);
+        }
+        if self.active_tab == Some(slot) {
+            self.active_tab = account_tabs(account)
+                .find(|t| *t != slot && self.sessions[*t].is_some())
+                .or_else(|| (0..MAX_CHAT_TABS).find(|t| *t != slot && self.sessions[*t].is_some()));
+            if let Some(next) = self.active_tab {
+                self.account_last_tab[tab_account(next)] = next;
+            }
+        }
+        // Closing the brain chat turns away mode off instead of restarting it
+        // in a loop.
+        if self.settings.brain_enabled
+            && self.brain_away
+            && slot == brain::brain_tab_for(self.brain_account_index())
+        {
+            self.brain_away = false;
+            self.brain_sleeping = false;
+            self.brain_auto_started = false;
+            self.brain_pending
+                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+            self.brain_last_note = "Away mode off: the brain chat closed".into();
+            bd_log!(info, "brain", "away mode off: the brain chat closed");
+        }
+        self.publish_brain_status();
         self.last_history_scan_ms = 0;
         self.last_snapshot_ms = 0;
         self.update_routes();
@@ -1076,13 +2469,160 @@ impl AppView {
         cx.notify();
     }
 
+    /// Close every live chat tab for a CLI update while keeping queued prompts.
+    pub fn close_all_chats_keep_queues(&mut self, cx: &mut Context<Self>) {
+        for tab in 0..MAX_CHAT_TABS {
+            if self.sessions[tab].is_some() || self.live[tab].is_some() {
+                self.close_session_keep_queue(tab, cx);
+            }
+        }
+    }
+
+    /// Reopen the saved tabs from `restore.json` (the RESTORE SESSION button).
+    /// Each tab starts in its saved folder and resumes its saved chat. The offer
+    /// stays when no tab could start (for example, the CLI is not installed).
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tabs) = self.restore_offer.clone() else {
+            return;
+        };
+        let mut first = true;
+        let mut started = 0usize;
+        for tab in &tabs {
+            if tab.slot >= MAX_CHAT_TABS || self.sessions[tab.slot].is_some() {
+                continue;
+            }
+            let chat = tab.chat_id.as_deref().filter(|c| !c.trim().is_empty());
+            let cwd = Some(tab.cwd.as_str());
+            if first {
+                self.spawn_session_in(tab.slot, chat, cwd, true, Some(&mut *window), cx);
+                first = false;
+            } else {
+                self.spawn_session_in(tab.slot, chat, cwd, false, None, cx);
+            }
+            if self.sessions[tab.slot].is_some() {
+                started += 1;
+            }
+        }
+        if started > 0 {
+            self.restore_offer = None;
+            restore::clear();
+        }
+        self.last_history_scan_ms = 0;
+        cx.notify();
+    }
+
+    /// Called before the window closes (platform close request). The view is
+    /// still alive here, so the shared shutdown runs with all state intact.
+    pub fn on_window_closing(&mut self, cx: &mut Context<Self>) {
+        self.shutdown();
+        cx.notify();
+    }
+
+    /// Drop the RESTORE SESSION offer and remove `restore.json`.
+    pub fn dismiss_restore(&mut self, cx: &mut Context<Self>) {
+        self.restore_offer = None;
+        restore::clear();
+        cx.notify();
+    }
+
+    /// One idempotent shutdown path for window close, SIGTERM, and SIGINT.
+    ///
+    /// Saves the running tabs to `restore.json`, stops every tab (force-killing
+    /// children that do not exit), settles pending messages as dropped, removes
+    /// `ctl.env` and the instance lock, and flushes `ui_state.json`.
+    pub fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        bd_log!(info, "app", "BuffDeck shutting down");
+
+        // 1. Record the tabs that are still running for the next start.
+        self.save_queues();
+        let mut tabs: Vec<RestoreTab> = Vec::new();
+        for (tab, live) in self.live.iter().enumerate() {
+            let Some(live) = live.as_ref() else {
+                continue;
+            };
+            if !live.session.alive() {
+                continue;
+            }
+            let account = tab_account(tab);
+            let chat_id = live
+                .chat
+                .as_ref()
+                .filter(|c| c.slot == account && !c.is_desktop())
+                .map(|c| c.chat_id.clone())
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| live.continue_chat.clone());
+            tabs.push(RestoreTab {
+                slot: tab,
+                cwd: live.cwd.clone(),
+                chat_id,
+            });
+        }
+        if !tabs.is_empty() {
+            restore::save(&tabs);
+        } else if self.restore_offer.is_none() {
+            // No tab is running and there is no open offer (it was restored or
+            // dismissed): drop any old restore file. An unaccepted offer stays
+            // for the next start.
+            restore::clear();
+        }
+
+        // 2. Stop every tab and make sure no child process is left behind.
+        let sessions: Vec<Arc<PtySession>> = self
+            .live
+            .iter_mut()
+            .filter_map(|l| l.take().map(|live| live.session))
+            .collect();
+        self.sessions = std::array::from_fn(|_| None);
+        self.focused_term = None;
+        for s in &sessions {
+            s.terminate();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        while std::time::Instant::now() < deadline
+            && sessions
+                .iter()
+                .any(|s| s.pid.is_some_and(instance::pid_running))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for s in &sessions {
+            if s.pid.is_some_and(instance::pid_running) {
+                s.force_kill();
+            }
+        }
+
+        // 3. Settle pending messages and remove the helper file. When a dropped
+        //    message came from another PC, give the outbound thread a moment to
+        //    send the drop notice before the process exits.
+        let remote_drops = self
+            .control
+            .settle_on_shutdown("BuffDeck closed before a reply arrived");
+        if remote_drops > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        control::remove_ctl_env();
+
+        // 4. Flush the remembered window, screen, and tab (dev pins respected).
+        let cur = self.current_ui_state();
+        let _ = ui_state::save_ui_state(&cur);
+        self.ui_saved = cur;
+        self.ui_pending = None;
+
+        // 5. Release the instance lock (needed when exit skips Drop).
+        instance::release_own_lock(&config::buffdeck_home());
+    }
+
     pub fn send_key_bytes(&mut self, slot: usize, bytes: &[u8], cx: &mut Context<Self>) {
-        if let Some(sess) = &self.sessions[slot] {
-            if sess.alive() {
-                sess.write_bytes(bytes);
-                if let Some(live) = &mut self.live[slot] {
-                    live.last_activity_at = now_ms();
-                }
+        if let Some(sess) = &self.sessions[slot]
+            && sess.alive()
+        {
+            sess.write_bytes(bytes);
+            if let Some(live) = &mut self.live[slot] {
+                live.last_activity_at = now_ms();
             }
         }
         cx.notify();
@@ -1096,24 +2636,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
-        if ks.modifiers.alt && !ks.modifiers.control {
-            let target = match ks.key.as_str() {
-                "1" => Some(0usize),
-                "2" => Some(1usize),
-                "3" => Some(2usize),
-                "4" => Some(3usize),
-                _ => None,
-            };
-            if let Some(t) = target {
-                self.active_tab = Some(t);
-                if self.sessions[t].is_some() {
-                    self.focus_terminal(t, window, cx);
-                } else {
-                    cx.notify();
-                }
-                cx.stop_propagation();
-                return;
-            }
+        // Scrollback, search, and selection keys for the focused terminal.
+        if self.focused_term == Some(slot) && self.term_handle_key(slot, ks, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.handle_shortcut(ks, window, cx) {
+            cx.stop_propagation();
+            return;
         }
         if self.focused_term != Some(slot) {
             return;
@@ -1131,7 +2661,10 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
-        let app_cursor = self.live[slot].as_ref().map(|l| l.app_cursor).unwrap_or(false);
+        let app_cursor = self.live[slot]
+            .as_ref()
+            .map(|l| l.app_cursor)
+            .unwrap_or(false);
         if let Some(bytes) = encode_key(
             &ks.key,
             ks.key_char.as_deref(),
@@ -1139,14 +2672,12 @@ impl AppView {
             ks.modifiers.alt,
             shift,
             app_cursor,
-        ) {
-            if let Some(sess) = &self.sessions[slot] {
-                if sess.alive() {
-                    sess.write_bytes(&bytes);
-                    if let Some(live) = &mut self.live[slot] {
-                        live.last_activity_at = now_ms();
-                    }
-                }
+        ) && let Some(sess) = &self.sessions[slot]
+            && sess.alive()
+        {
+            sess.write_bytes(&bytes);
+            if let Some(live) = &mut self.live[slot] {
+                live.last_activity_at = now_ms();
             }
         }
         cx.stop_propagation();
@@ -1166,6 +2697,7 @@ impl AppView {
                         self.fleet_error = None;
                     }
                     Err(e) => {
+                        bd_log!(error, "fleet", "could not start the fleet server: {}", e);
                         self.fleet_server_port = 0;
                         self.fleet_error = Some(e);
                     }
@@ -1181,7 +2713,10 @@ impl AppView {
 
     /// Tell the LAN discovery thread what to announce (only while sharing works).
     pub fn update_share_beacon(&self) {
-        let info = if self.settings.share_fleet && self.fleet_error.is_none() && self.fleet_server.is_some() {
+        let info = if self.settings.share_fleet
+            && self.fleet_error.is_none()
+            && self.fleet_server.is_some()
+        {
             Some(ShareInfo {
                 beacon_id: config::beacon_id(),
                 machine_name: if self.settings.machine_name.trim().is_empty() {
@@ -1208,9 +2743,88 @@ impl AppView {
                 self.toast(e, pal().rose);
             } else {
                 let ip = config::local_ip().unwrap_or_else(|| "127.0.0.1".into());
-                self.toast(format!("Sharing fleet at http://{}:{}/fleet", ip, self.settings.fleet_port), pal().cyan);
+                self.toast(
+                    format!(
+                        "Sharing fleet at http://{}:{}/fleet",
+                        ip, self.settings.fleet_port
+                    ),
+                    pal().cyan,
+                );
             }
         }
+        cx.notify();
+    }
+
+    /// Show a fresh 6-digit pairing code on this PC (CONFIG → FLEET → PAIR PC).
+    pub fn start_pairing(&mut self, cx: &mut Context<Self>) {
+        let p = self.control.start_pairing();
+        self.toast(
+            format!(
+                "Pairing code {} · valid for 5 minutes. Enter it on the other PC (CONFIG → FLEET).",
+                p.code
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+    }
+
+    pub fn cancel_pairing(&mut self, cx: &mut Context<Self>) {
+        self.control.cancel_pairing();
+        self.toast("Pairing cancelled.", pal().amber);
+        cx.notify();
+    }
+
+    /// Pair with `pc` using the 6-digit code it shows. Returns true on success.
+    pub fn pair_with_pc(&mut self, pc: &str, code: &str, cx: &mut Context<Self>) -> bool {
+        let out = self.control.pair_with(pc, code);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let msg = out
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("paired");
+            self.toast(format!("{} — signed messages are on.", msg), pal().lime);
+            self.clear_input("pairpc");
+            self.clear_input("paircode");
+            cx.notify();
+            true
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("pairing failed")
+                .to_string();
+            self.toast(err, pal().rose);
+            cx.notify();
+            false
+        }
+    }
+
+    pub fn unpair_peer(&mut self, name: &str, cx: &mut Context<Self>) {
+        let out = self.control.unpair_peer(name);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            self.toast(
+                format!(
+                    "Unpaired {}. That PC can no longer send messages.",
+                    name.trim()
+                ),
+                pal().amber,
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn set_hide_fleet_prompts(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.hide_fleet_prompts = on;
+        self.save_settings();
+        self.last_snapshot_ms = 0;
+        self.toast(
+            if on {
+                "Prompts and chat titles are hidden from /fleet."
+            } else {
+                "Prompts and chat titles are shown in /fleet."
+            },
+            pal().cyan,
+        );
         cx.notify();
     }
 
@@ -1220,12 +2834,12 @@ impl AppView {
         if !self.settings.removed_peers.iter().any(|p| p == addr) {
             self.settings.removed_peers.push(addr.to_string());
         }
-        if let Some(st) = self.peer_states.iter().find(|s| s.addr == addr) {
-            if let Some(snap) = &st.snapshot {
-                for id in [&snap.beacon_id, &snap.machine_id] {
-                    if !id.is_empty() && !self.settings.removed_peers.iter().any(|p| p == id) {
-                        self.settings.removed_peers.push(id.clone());
-                    }
+        if let Some(st) = self.peer_states.iter().find(|s| s.addr == addr)
+            && let Some(snap) = &st.snapshot
+        {
+            for id in [&snap.beacon_id, &snap.machine_id] {
+                if !id.is_empty() && !self.settings.removed_peers.iter().any(|p| p == id) {
+                    self.settings.removed_peers.push(id.clone());
                 }
             }
         }
@@ -1262,9 +2876,17 @@ impl AppView {
                 });
             }
         }
-        let last_prompt = chat.map(|c| c.last_prompt.clone()).filter(|s| !s.is_empty());
+        let last_prompt = chat
+            .map(|c| c.last_prompt.clone())
+            .filter(|s| !s.is_empty());
         let last_prompt_at = chat
-            .map(|c| if c.updated_at > 0 { c.updated_at } else { c.created_at })
+            .map(|c| {
+                if c.updated_at > 0 {
+                    c.updated_at
+                } else {
+                    c.created_at
+                }
+            })
             .filter(|t| *t > 0);
         let chat_title = live
             .chat_title
@@ -1277,7 +2899,9 @@ impl AppView {
             last_prompt,
             last_prompt_at,
             last_activity_at: Some(live.last_activity_at),
-            context_tokens: live.context_tokens.or_else(|| chat.map(|c| c.context_tokens).filter(|t| *t > 0)),
+            context_tokens: live
+                .context_tokens
+                .or_else(|| chat.map(|c| c.context_tokens).filter(|t| *t > 0)),
             context_percent: live.context_percent,
             model: live.model.clone(),
             chat_id: chat.map(|c| c.chat_id.clone()),
@@ -1297,7 +2921,11 @@ impl AppView {
         let mut added: Vec<String> = Vec::new();
         for d in found {
             if d.beacon_id == own
-                || self.settings.removed_peers.iter().any(|x| x == &d.beacon_id || x == &d.addr)
+                || self
+                    .settings
+                    .removed_peers
+                    .iter()
+                    .any(|x| x == &d.beacon_id || x == &d.addr)
                 || self.settings.peers.iter().any(|p| p == &d.addr)
             {
                 continue;
@@ -1331,7 +2959,12 @@ impl AppView {
             let old_addr = self
                 .peer_states
                 .iter()
-                .find(|s| s.snapshot.as_ref().map(|m| m.beacon_id == d.beacon_id).unwrap_or(false))
+                .find(|s| {
+                    s.snapshot
+                        .as_ref()
+                        .map(|m| m.beacon_id == d.beacon_id)
+                        .unwrap_or(false)
+                })
                 .map(|s| s.addr.clone());
             if let Some(old) = old_addr {
                 self.settings.peers.retain(|p| p != &old);
@@ -1350,7 +2983,10 @@ impl AppView {
         self.peers.set_peers(self.settings.peers.clone());
         self.save_settings();
         self.last_snapshot_ms = 0;
-        self.toast(format!("Found on the LAN: {}", added.join(", ")), pal().cyan);
+        self.toast(
+            format!("Found on the LAN: {}", added.join(", ")),
+            pal().cyan,
+        );
         true
     }
 
@@ -1456,18 +3092,17 @@ impl AppView {
             fleet_port: if sharing { self.settings.fleet_port } else { 0 },
             sharing,
             share_error,
-            msg_key: self
-                .settings
-                .msg_key
-                .chars()
-                .filter(|c| c.is_ascii_graphic())
-                .take(64)
-                .collect(),
             accounts,
             peers,
         };
         self.routes = routes.clone();
         self.control.set_routes(routes);
+        // A peer that is online again gets queued messages at once.
+        for p in &self.routes.peers {
+            if p.ok {
+                self.control.wake_queued_peer(&p.name);
+            }
+        }
     }
 
     /// Type queued agent messages into their target terminals. Messages for tabs that
@@ -1481,38 +3116,73 @@ impl AppView {
         let mut requeue: Vec<control::Injection> = Vec::new();
         for inj in injs {
             let slot = inj.slot;
-            if slot >= MAX_PROFILES {
-                self.control.drop_injection(&inj, "the target slot does not exist");
+            let target_tab = inj.tab;
+            if target_tab.is_none() && slot >= MAX_PROFILES {
+                self.control
+                    .drop_injection(&inj, "the target slot does not exist");
                 continue;
             }
-            let Some(sess) = self.sessions[slot].clone() else {
+            if target_tab.is_some_and(|t| t >= MAX_CHAT_TABS) {
+                self.control
+                    .drop_injection(&inj, "the target tab does not exist");
+                continue;
+            }
+            // The delivery decision (settle time, readiness, the 0.5 s gap, and
+            // grace times) lives next to the queue in control.rs; the app only
+            // describes the tab and applies the returned action.
+            // Prefer the account's primary chat. If only an extra chat is live,
+            // deliver there so a running account can always take the message.
+            let primary_alive = self.sessions[slot].is_some()
+                && self
+                    .live
+                    .get(slot)
+                    .and_then(|l| l.as_ref())
+                    .is_some_and(|l| l.session.alive());
+            let tab = match target_tab {
+                Some(t) => t,
+                None if primary_alive => slot,
+                None => self.account_tab_live(slot).unwrap_or(slot),
+            };
+            let Some(sess) = self.sessions[tab].clone() else {
                 // No session yet: the tick loop starts queued tabs. If none starts,
-                // drop the prompt after a short wait so the failure is visible.
-                if now - inj.created_at > TAB_START_GRACE_MS {
-                    self.control.drop_injection(&inj, "the tab did not start");
-                    eprintln!(
-                        "buffdeck: dropped a queued message for a{} (the tab did not start)",
-                        slot + 1
-                    );
-                } else {
-                    requeue.push(inj);
+                // the prompt drops after a short wait so the failure is visible.
+                match control::delivery_action(control::TabPhase::Missing {
+                    wait_ms: now - inj.created_at,
+                }) {
+                    control::InjectAction::Drop(reason) => {
+                        self.control.drop_injection(&inj, reason);
+                        bd_log!(
+                            info,
+                            "delivery",
+                            "dropped a queued message for a{} ({})",
+                            slot + 1,
+                            reason
+                        );
+                    }
+                    _ => requeue.push(inj),
                 }
                 continue;
             };
             if !sess.alive() {
-                // The tab died before the message could be typed; drop it after a short wait.
-                if now - sess.started_at > DEAD_TAB_GRACE_MS {
-                    self.control.drop_injection(&inj, "the tab is not running");
-                    eprintln!(
-                        "buffdeck: dropped a queued message for a{} (the tab is not running)",
-                        slot + 1
-                    );
-                    continue;
+                // The tab died before the message could be typed; it drops after a short wait.
+                match control::delivery_action(control::TabPhase::Dead {
+                    age_ms: now - sess.started_at,
+                }) {
+                    control::InjectAction::Drop(reason) => {
+                        self.control.drop_injection(&inj, reason);
+                        bd_log!(
+                            info,
+                            "delivery",
+                            "dropped a queued message for a{} ({})",
+                            slot + 1,
+                            reason
+                        );
+                    }
+                    _ => requeue.push(inj),
                 }
-                requeue.push(inj);
                 continue;
             }
-            let wait = match self.live[slot].as_ref() {
+            let phase = match self.live[tab].as_ref() {
                 Some(l) => {
                     // A chat folder can exist before the TUI is ready for input (a
                     // resumed crashed session writes only a log at first), so wait for
@@ -1520,52 +3190,45 @@ impl AppView {
                     let has_ui = l.model.is_some()
                         || l.chat_title.is_some()
                         || l.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false);
-                    inject_ready(
-                        now - sess.started_at,
-                        l.login_screen,
+                    control::TabPhase::Live {
+                        age_ms: now - sess.started_at,
+                        login_screen: l.login_screen,
                         has_ui,
-                        now - l.last_bytes_time,
-                    )
+                        silent_for_ms: now - l.last_bytes_time,
+                        since_last_inject_ms: now - l.last_inject_at,
+                    }
                 }
-                None => InjectWait::NotYet,
+                None => control::TabPhase::Unknown,
             };
-            match wait {
-                InjectWait::Ready => {}
-                InjectWait::NotYet => {
+            match control::delivery_action(phase) {
+                control::InjectAction::Send => {}
+                control::InjectAction::Wait => {
                     requeue.push(inj);
                     continue;
                 }
-                InjectWait::GiveUp => {
-                    self.control.drop_injection(
-                        &inj,
-                        "the tab was not ready (login screen or no prompt)",
-                    );
-                    eprintln!(
-                        "buffdeck: dropped a queued message for a{} (the tab was not ready)",
-                        slot + 1
+                control::InjectAction::Drop(reason) => {
+                    self.control.drop_injection(&inj, reason);
+                    bd_log!(
+                        info,
+                        "delivery",
+                        "dropped a queued message for a{} ({})",
+                        slot + 1,
+                        reason
                     );
                     continue;
                 }
             }
-            // Type one message per slot and leave a short gap before the next one.
-            let since_last = self
-                .live[slot]
-                .as_ref()
-                .map(|l| now - l.last_inject_at)
-                .unwrap_or(i64::MAX);
-            if since_last < INJECT_GAP_MS {
-                requeue.push(inj);
-                continue;
-            }
             sess.send_text(&inj.text);
             sess.write_bytes(b"\r");
-            eprintln!(
-                "buffdeck: typed message #{} into a{} ({} ms after the tab started)",
+            bd_log!(
+                info,
+                "delivery",
+                "typed message #{} into a{} ({} ms after the tab started)",
                 inj.id,
                 slot + 1,
                 (now - sess.started_at).max(0)
             );
-            if let Some(live) = self.live[slot].as_mut() {
+            if let Some(live) = self.live[tab].as_mut() {
                 live.last_activity_at = now;
                 live.last_inject_at = now;
             }
@@ -1577,9 +3240,728 @@ impl AppView {
         changed
     }
 
+    // ------------------------------------------------------------------ prompt queue (opt-in)
+
+    fn queue_path() -> std::path::PathBuf {
+        config::buffdeck_home().join(crate::queue::QUEUE_FILE)
+    }
+
+    pub fn save_queues(&self) {
+        if let Err(e) = crate::queue::save(&Self::queue_path(), &self.prompt_queues) {
+            bd_log!(error, "queue", "could not save prompt queues: {}", e);
+        }
+        self.publish_queue_status();
+    }
+
+    /// Publish the queue snapshot for `buffdeck-msg queue list` and the brain.
+    pub fn publish_queue_status(&self) {
+        let tabs: Vec<serde_json::Value> = (0..MAX_CHAT_TABS)
+            .map(|tab| {
+                let q = &self.prompt_queues[tab];
+                let live = self.live.get(tab).and_then(|l| l.as_ref());
+                let items: Vec<serde_json::Value> = q
+                    .items
+                    .iter()
+                    .map(|i| {
+                        serde_json::json!({
+                            "id": i.id,
+                            "text": i.text,
+                            "can_undo": i.undo.is_some(),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "tab": tab,
+                    "account": tab_account(tab) + 1,
+                    "name": self.tab_name(tab),
+                    "paused": q.paused,
+                    "inflight": q.inflight.is_some(),
+                    "alive": live.map(|l| l.session.alive()).unwrap_or(false),
+                    "working": live.map(|l| l.working && l.session.alive()).unwrap_or(false),
+                    "items": items,
+                })
+            })
+            .collect();
+        let total: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+        self.control.set_queue_status(serde_json::json!({
+            "enabled": self.settings.queue_enabled,
+            "active_tab": self.active_tab_idx(),
+            "total": total,
+            "tabs": tabs,
+        }));
+    }
+
+    /// Apply `buffdeck-msg queue ...` commands on the UI thread.
+    pub fn handle_queue_commands(&mut self, cx: &mut Context<Self>) {
+        let cmds = self.control.take_queue_commands();
+        if cmds.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for cmd in cmds {
+            let action = cmd
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if action == "enable" {
+                let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.queue_enable(on, cx);
+                continue;
+            }
+            let tab = cmd
+                .get("tab")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or_else(|| self.active_tab_idx())
+                .min(MAX_CHAT_TABS - 1);
+            match action.as_str() {
+                "add" => {
+                    let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    match self.prompt_queues[tab].add(text) {
+                        Ok(id) => {
+                            bd_log!(
+                                info,
+                                "queue",
+                                "added prompt #{} to {} (cli)",
+                                id,
+                                self.tab_name(tab)
+                            );
+                            changed = true;
+                        }
+                        Err(e) => {
+                            self.toast(e, pal().rose);
+                        }
+                    }
+                }
+                "edit" => {
+                    let id = cmd.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if self.prompt_queues[tab]
+                        .edit_with_undo(id, text, None)
+                        .is_ok()
+                    {
+                        if self.queue_ui.edit == Some((tab, id)) {
+                            self.queue_sync_editor_from_item(tab);
+                        }
+                        changed = true;
+                    } else {
+                        self.toast(
+                            format!(
+                                "Could not edit queued prompt #{} (missing or empty text).",
+                                id
+                            ),
+                            pal().rose,
+                        );
+                    }
+                }
+                "fix" => {
+                    let target = cmd.get("id").and_then(|v| v.as_u64());
+                    let before = self.queue_editor_snapshot(tab);
+                    let n = match target {
+                        Some(id) => self.prompt_queues[tab].fix_item(id).unwrap_or(0),
+                        None => self.prompt_queues[tab].fix_all(),
+                    };
+                    if n > 0 {
+                        self.queue_editor_refresh_if_changed(tab, before);
+                        changed = true;
+                    }
+                }
+                "undo" => {
+                    let target = cmd.get("id").and_then(|v| v.as_u64());
+                    let before = self.queue_editor_snapshot(tab);
+                    let n = match target {
+                        Some(id) => usize::from(self.prompt_queues[tab].undo_item(id)),
+                        None => self.prompt_queues[tab].undo_all(),
+                    };
+                    if n > 0 {
+                        self.queue_editor_refresh_if_changed(tab, before);
+                        changed = true;
+                    }
+                }
+                "move" => {
+                    let id = cmd.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let moved = if let Some(to) = cmd.get("to").and_then(|v| v.as_u64()) {
+                        self.prompt_queues[tab].move_to(id, to as usize)
+                    } else {
+                        let by = cmd.get("by").and_then(|v| v.as_i64()).unwrap_or(0);
+                        self.prompt_queues[tab].move_by(id, by as isize)
+                    };
+                    if moved {
+                        changed = true;
+                    }
+                }
+                "delete" => {
+                    let id = cmd.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if self.prompt_queues[tab].remove(id) {
+                        if self.queue_ui.edit == Some((tab, id)) {
+                            self.queue_ui.edit = None;
+                            self.queue_ui.edit_undo = None;
+                            self.clear_input("queue");
+                        }
+                        changed = true;
+                    }
+                }
+                "clear" => {
+                    if !self.prompt_queues[tab].clear().is_empty() {
+                        if self.queue_ui.edit.is_some_and(|(t, _)| t == tab) {
+                            self.queue_ui.edit = None;
+                            self.queue_ui.edit_undo = None;
+                            self.clear_input("queue");
+                        }
+                        changed = true;
+                    }
+                }
+                "pause" => {
+                    let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+                    if self.prompt_queues[tab].paused != on {
+                        self.prompt_queues[tab].paused = on;
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.queue_ui.clear_armed = false;
+            self.save_queues();
+        }
+        self.publish_queue_status();
+        cx.notify();
+    }
+
+    /// Show the queue panel and switch it on/off. Off keeps normal terminal typing.
+    pub fn queue_enable(&mut self, on: bool, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let waiting: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+        self.settings.queue_enabled = on;
+        self.queue_ui.clear_armed = false;
+        if on {
+            self.settings.layout.right_open = true;
+            self.settings.layout.hidden_panels.retain(|p| p != "queue");
+            self.settings.layout.collapsed.retain(|c| c != "queue");
+        } else {
+            let was_editing = self.queue_ui.edit.is_some();
+            self.queue_ui.edit = None;
+            self.queue_ui.edit_undo = None;
+            self.queue_ui.composer_undo = None;
+            if was_editing {
+                self.clear_input("queue");
+            }
+        }
+        self.save_settings();
+        self.publish_queue_status();
+        if on {
+            self.toast(
+                "Prompt queue on. Prompts wait for each current turn to finish; the terminal still works as usual.",
+                pal().cyan,
+            );
+        } else if waiting > 0 {
+            self.toast(
+                format!(
+                    "Prompt queue off. {} queued prompt(s) are held until you turn it on.",
+                    waiting
+                ),
+                pal().amber,
+            );
+        } else {
+            self.toast(
+                "Prompt queue off. Normal terminal typing is back.",
+                pal().muted,
+            );
+        }
+        cx.notify();
+    }
+
+    /// Restore the queue panel to view (used by edit/action clicks).
+    pub fn show_queue_panel(&mut self) {
+        self.settings.layout.right_open = true;
+        self.settings.layout.hidden_panels.retain(|p| p != "queue");
+        self.settings.layout.collapsed.retain(|c| c != "queue");
+    }
+
+    /// Type queued user prompts one at a time, only after the current turn ends.
+    pub fn deliver_prompt_queues(&mut self, now: i64) -> bool {
+        if !self.settings.queue_enabled {
+            return false;
+        }
+        let editing = self.queue_ui.edit;
+        let mut changed = false;
+        for tab in 0..MAX_CHAT_TABS {
+            if self.prompt_queues[tab].is_empty() && self.prompt_queues[tab].inflight.is_none() {
+                continue;
+            }
+            let Some(sess) = self.sessions[tab].clone() else {
+                self.prompt_queues[tab].inflight = None;
+                continue;
+            };
+            if !sess.alive() {
+                self.prompt_queues[tab].inflight = None;
+                continue;
+            }
+            let Some(live) = self.live[tab].as_ref() else {
+                continue;
+            };
+            // A sign-in screen is never a prompt target. Hold the queue, do not drop it.
+            if live.login_screen || live.plain_login {
+                continue;
+            }
+            let working = live.working;
+            let phase = control::TabPhase::Live {
+                age_ms: now - sess.started_at,
+                login_screen: false,
+                has_ui: live.model.is_some()
+                    || live.chat_title.is_some()
+                    || live.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false),
+                silent_for_ms: now - live.last_bytes_time,
+                since_last_inject_ms: now - live.last_inject_at,
+            };
+            let q = &mut self.prompt_queues[tab];
+            // Always advance the in-flight marker, even while held: a paused
+            // queue must notice when the current turn has finished.
+            let turn_ready = q.turn_ready(working, now);
+            if q.paused || !turn_ready || q.is_empty() {
+                continue;
+            }
+            // Never send the row the user has open for editing; wait for SAVE
+            // or CANCEL. Other rows can still move while a later row is edited.
+            if editing.is_some_and(|(et, eid)| {
+                et == tab && q.items.first().is_some_and(|item| item.id == eid)
+            }) {
+                continue;
+            }
+            // `Wait` includes the tab settle time, the UI-ready check, and the
+            // 0.5 s gap after another prompt. `Drop` only means this prompt is
+            // not ready now; user prompts stay queued until the tab is ready.
+            if control::delivery_action(phase) != control::InjectAction::Send {
+                continue;
+            }
+            let Some(item) = q.take_head(now) else {
+                continue;
+            };
+            let left = q.items.len();
+            // Persist the popped queue BEFORE typing, so a crash right after
+            // typing cannot send the same prompt again on restart.
+            self.save_queues();
+            sess.send_text(&item.text);
+            sess.write_bytes(b"\r");
+            if let Some(l) = self.live[tab].as_mut() {
+                l.last_activity_at = now;
+                l.last_inject_at = now;
+            }
+            let who = self.tab_name(tab);
+            bd_log!(
+                info,
+                "queue",
+                "typed queued prompt #{} into {} ({} waiting)",
+                item.id,
+                who,
+                left
+            );
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn queue_toggle(&mut self, cx: &mut Context<Self>) {
+        let on = !self.settings.queue_enabled;
+        self.queue_enable(on, cx);
+    }
+
+    pub fn queue_toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let paused = self.prompt_queues[tab].toggle_paused();
+        self.queue_ui.clear_armed = false;
+        self.save_queues();
+        if paused {
+            let n = self.prompt_queues[tab].items.len();
+            self.toast(
+                format!(
+                    "Queue on hold{}. Add prompts now; RESUME sends them one at a time.",
+                    if n > 0 {
+                        format!(" · {} waiting", n)
+                    } else {
+                        String::new()
+                    }
+                ),
+                pal().amber,
+            );
+        } else {
+            self.toast(
+                "Queue resumed. The next prompt runs after the current turn ends.",
+                pal().cyan,
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn queue_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        if !self.settings.queue_enabled {
+            self.toast(
+                "Turn on the prompt queue first (ENABLE QUEUE in the panel).",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        let text = self.input_text("queue").trim().to_string();
+        // Editing an earlier row keeps its place in the queue.
+        if let Some((_, id)) = self.queue_ui.edit {
+            let undo = self.queue_ui.edit_undo.clone();
+            match self.prompt_queues[tab].edit_with_undo(id, &text, undo) {
+                Ok(()) => {
+                    self.clear_input("queue");
+                    self.queue_ui.edit = None;
+                    self.queue_ui.edit_undo = None;
+                    self.queue_ui.composer_undo = None;
+                    self.queue_ui.clear_armed = false;
+                    self.save_queues();
+                    self.toast(format!("Updated queued prompt #{}.", id), pal().cyan);
+                    self.focus_input("queue", window, cx);
+                }
+                Err(e) => {
+                    self.toast(e, pal().rose);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        match self.prompt_queues[tab].add(&text) {
+            Ok(id) => {
+                self.clear_input("queue");
+                self.queue_ui.composer_undo = None;
+                self.queue_ui.clear_armed = false;
+                let n = self.prompt_queues[tab].items.len();
+                let paused = self.prompt_queues[tab].paused;
+                let working = self
+                    .live
+                    .get(tab)
+                    .and_then(|l| l.as_ref())
+                    .is_some_and(|l| l.working && l.session.alive());
+                let note = if paused {
+                    format!("Queued prompt #{} · {} waiting · queue is on hold.", id, n)
+                } else if working {
+                    format!(
+                        "Queued prompt #{} · {} waiting · sends after this turn ends.",
+                        id, n
+                    )
+                } else {
+                    format!("Queued prompt #{} · {} waiting.", id, n)
+                };
+                self.save_queues();
+                self.toast(note, pal().cyan);
+                self.focus_input("queue", window, cx);
+            }
+            Err(e) => {
+                self.toast(e, pal().rose);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn queue_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let Some(item) = self.prompt_queues[tab].get(id) else {
+            self.toast("That queued prompt already left the queue.", pal().amber);
+            cx.notify();
+            return;
+        };
+        let text = item.text.clone();
+        let undo = item.undo.clone();
+        self.queue_ui.edit = Some((tab, id));
+        self.queue_ui.edit_undo = undo;
+        self.queue_ui.composer_undo = None;
+        self.queue_ui.clear_armed = false;
+        self.show_queue_panel();
+        self.set_input_text("queue", text);
+        self.focus_input("queue", window, cx);
+        cx.notify();
+    }
+
+    pub fn queue_cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queue_ui.edit = None;
+        self.queue_ui.edit_undo = None;
+        self.clear_input("queue");
+        self.focus_input("queue", window, cx);
+        cx.notify();
+    }
+
+    pub fn queue_fix_composer(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let text = self.input_text("queue").to_string();
+        if text.trim().is_empty() {
+            self.toast("Type a prompt to fix first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let fix = crate::spellfix::fix(&text);
+        if fix.changes == 0 {
+            self.toast("No spelling issues found.", pal().muted);
+            cx.notify();
+            return;
+        }
+        if self.queue_ui.edit.is_some() {
+            self.queue_ui.edit_undo = Some(text);
+        } else {
+            self.queue_ui.composer_undo = Some(text);
+        }
+        self.set_input_text("queue", fix.text);
+        self.toast(
+            format!(
+                "Fixed {} spelling issue{} locally. UNDO restores the exact text — no API use.",
+                fix.changes,
+                if fix.changes == 1 { "" } else { "s" }
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+    }
+
+    pub fn queue_undo_composer(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let snap = if self.queue_ui.edit.is_some() {
+            self.queue_ui.edit_undo.take()
+        } else {
+            self.queue_ui.composer_undo.take()
+        };
+        match snap {
+            Some(prev) => {
+                self.set_input_text("queue", prev);
+                self.toast(
+                    "Restored the exact earlier text (free local undo).",
+                    pal().cyan,
+                );
+            }
+            None => {
+                self.toast("Nothing to undo in the prompt box.", pal().muted);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn queue_fix_item(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let before = self.queue_editor_snapshot(tab);
+        match self.prompt_queues[tab].fix_item(id) {
+            Some(n) => {
+                self.queue_editor_refresh_if_changed(tab, before);
+                self.queue_ui.clear_armed = false;
+                self.save_queues();
+                self.toast(
+                    format!(
+                        "Fixed {} spelling issue{} in queued prompt #{}. UNDO is free.",
+                        n,
+                        if n == 1 { "" } else { "s" },
+                        id
+                    ),
+                    pal().cyan,
+                );
+            }
+            None => {
+                self.toast(
+                    format!("No spelling issues found in queued prompt #{}.", id),
+                    pal().muted,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn queue_undo_item(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let before = self.queue_editor_snapshot(tab);
+        if self.prompt_queues[tab].undo_item(id) {
+            self.queue_editor_refresh_if_changed(tab, before);
+            self.queue_ui.clear_armed = false;
+            self.save_queues();
+            self.toast(
+                format!(
+                    "Restored the exact earlier text of prompt #{} (free undo).",
+                    id
+                ),
+                pal().cyan,
+            );
+        } else {
+            self.toast("No spelling fix to undo for that prompt.", pal().muted);
+        }
+        cx.notify();
+    }
+
+    pub fn queue_fix_all(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        let before = self.queue_editor_snapshot(tab);
+        let n = self.prompt_queues[tab].fix_all();
+        if n == 0 {
+            self.toast("No spelling issues found in queued prompts.", pal().muted);
+            cx.notify();
+            return;
+        }
+        self.queue_editor_refresh_if_changed(tab, before);
+        self.queue_ui.clear_armed = false;
+        self.save_queues();
+        self.toast(
+            format!(
+                "Fixed {} spelling issue{} in queued prompts. Each row keeps its own free UNDO.",
+                n,
+                if n == 1 { "" } else { "s" }
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+    }
+
+    pub fn queue_move(&mut self, id: u64, delta: isize, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        if self.prompt_queues[tab].move_by(id, delta) {
+            self.queue_ui.clear_armed = false;
+            self.save_queues();
+            cx.notify();
+        }
+    }
+
+    pub fn queue_delete(&mut self, id: u64, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        if self.prompt_queues[tab].remove(id) {
+            if self
+                .queue_ui
+                .edit
+                .is_some_and(|(t, eid)| t == tab && eid == id)
+            {
+                self.queue_ui.edit = None;
+                self.queue_ui.edit_undo = None;
+                self.clear_input("queue");
+            }
+            self.queue_ui.clear_armed = false;
+            self.save_queues();
+            self.toast(format!("Deleted queued prompt #{}.", id), pal().amber);
+            cx.notify();
+        }
+    }
+
+    pub fn queue_clear_click(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        if !self.queue_ui.clear_armed {
+            self.queue_ui.clear_armed = true;
+            self.toast(
+                "Click CLEAR again to delete all queued prompts in this tab.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        self.queue_ui.clear_armed = false;
+        let dropped = self.prompt_queues[tab].clear();
+        if dropped.is_empty() {
+            cx.notify();
+            return;
+        }
+        if self.queue_ui.edit.is_some_and(|(t, _)| t == tab) {
+            self.queue_ui.edit = None;
+            self.queue_ui.edit_undo = None;
+            self.clear_input("queue");
+        }
+        self.save_queues();
+        self.toast(
+            format!(
+                "Deleted {} queued prompt{} in this tab.",
+                dropped.len(),
+                if dropped.len() == 1 { "" } else { "s" }
+            ),
+            pal().amber,
+        );
+        cx.notify();
+    }
+
+    /// Apply a finished background scan. Runs on the UI thread: only Arc swaps
+    /// and a few comparisons, no disk or SQLite work.
+    pub fn apply_scan_output(&mut self, out: &ScanOutput, now: i64, dirty: &mut bool) {
+        let mut changed = false;
+        if out.chats_rev != self.scan_chats_rev {
+            self.chats = out.chats.clone();
+            self.stats = out.stats.clone();
+            self.scan_chats_rev = out.chats_rev;
+            if out.chats_rev != 0 {
+                self.scanning = false;
+            }
+            changed = true;
+        }
+        if out.desktop_rev != self.scan_desktop_rev {
+            self.desktop = out.desktop.clone();
+            self.scan_desktop_rev = out.desktop_rev;
+            if !self.desktop.failed.is_empty() {
+                bd_log!(
+                    error,
+                    "scan",
+                    "could not read {} desktop database(s): {}",
+                    self.desktop.failed.len(),
+                    self.desktop.failed.join(", ")
+                );
+            }
+            changed = true;
+        }
+        #[cfg(debug_assertions)]
+        if !self.scanning
+            && self.history_selected.is_none()
+            && std::env::var("BUFFDECK_DEV_PICK").ok().as_deref() == Some("desktop")
+        {
+            self.history_selected = self.chats.iter().find(|c| c.is_desktop()).map(|c| c.key());
+        }
+        for slot in 0..MAX_CHAT_TABS {
+            let (ticket, started_at) = out.live_done[slot];
+            if ticket == 0 || self.live_inflight[slot] != ticket {
+                continue;
+            }
+            self.live_inflight[slot] = 0;
+            let Some(live) = self.live[slot].as_mut() else {
+                continue;
+            };
+            if live.session.started_at != started_at {
+                continue;
+            }
+            live.last_chat_refresh = now;
+            if let Some(c) = out.live_chats[slot].clone() {
+                let old_steps = live.chat.as_ref().map(|o| o.steps.len()).unwrap_or(0);
+                let old_upd = live.chat.as_ref().map(|o| o.updated_at).unwrap_or(0);
+                let old_unclosed = live.chat.as_ref().map(|o| o.unclosed_steps).unwrap_or(0);
+                if old_steps != c.steps.len()
+                    || old_upd != c.updated_at
+                    || old_unclosed != c.unclosed_steps
+                {
+                    changed = true;
+                }
+                live.chat = Some(c);
+            }
+        }
+        if changed {
+            *dirty = true;
+        }
+    }
+
     pub fn rebuild_snapshot(&mut self) {
-        let live: Vec<Option<LiveSnapshot>> = (0..MAX_PROFILES).map(|s| self.live_snapshot_for(s)).collect();
-        let snap = fleet::build_snapshot(&self.settings, &self.profiles, &self.chats, &self.stats, &live, crate::desktop::fleet_snapshot(&self.desktop));
+        let live: Vec<Option<LiveSnapshot>> = (0..MAX_PROFILES)
+            .map(|s| self.live_snapshot_for(s))
+            .collect();
+        let snap = fleet::build_snapshot(
+            &self.settings,
+            &self.profiles,
+            &self.chats,
+            &self.stats,
+            &live,
+            crate::desktop::fleet_snapshot(&self.desktop),
+        );
         if let Some(server) = &self.fleet_server {
             server.update(&snap);
         }
@@ -1611,11 +3993,1019 @@ impl AppView {
         cx.notify();
     }
 
+    // ------------------------------------------------------------------ notifications
+
+    /// Record one bell event and send a desktop notification when its switch is
+    /// on and the window is not focused (the quiet rule).
+    fn notify_event(&mut self, kind: EventKind, source: &str, text: &str, target: EventTarget) {
+        let prefs = self.notify_prefs.clone();
+        let allow = self
+            .notifications
+            .push_event(kind, source, text, target, &prefs);
+        if notify::should_notify(self.window_active, allow) {
+            notify::notify(
+                &format!("BuffDeck · {}", event_kind_label(kind)),
+                &format!("{}: {}", source, text),
+            );
+        }
+    }
+
+    /// Remember the rows already in the message log, so a start does not replay
+    /// old answers and drops as new events.
+    fn seed_notify_seen(&mut self) {
+        self.seen_answered = self.control.log_rows().into_iter().map(|r| r.id).collect();
+        let (_pending, dropped) = self.control.message_rows();
+        self.seen_dropped = dropped.into_iter().map(|r| r.id).collect();
+        self.last_msg_rev = self.control.revision();
+    }
+
+    /// Compare the message log and dropped list with the last look and add bell
+    /// events for new answers (from this PC) and new drops.
+    fn scan_message_events(&mut self) {
+        let machine = if self.routes.pc_name.trim().is_empty() {
+            self.settings.machine_name.trim().to_string()
+        } else {
+            self.routes.pc_name.trim().to_string()
+        };
+        let prefix = format!("{}/", machine);
+        for r in self.control.log_rows().into_iter().rev() {
+            if !self.seen_answered.insert(r.id.clone()) {
+                continue;
+            }
+            if machine.is_empty() || r.from.starts_with(&prefix) {
+                let text = if r.note.trim().is_empty() {
+                    one_line(&r.preview, 90)
+                } else {
+                    format!("{} → {}", one_line(&r.preview, 40), one_line(&r.note, 70))
+                };
+                self.notify_event(EventKind::Reply, &r.from, &text, EventTarget::deck());
+            }
+        }
+        let (_pending, dropped) = self.control.message_rows();
+        for r in dropped.into_iter().rev() {
+            if !self.seen_dropped.insert(r.id.clone()) {
+                continue;
+            }
+            let text = if r.note.trim().is_empty() {
+                one_line(&r.preview, 90)
+            } else {
+                format!("{} — {}", one_line(&r.preview, 40), one_line(&r.note, 70))
+            };
+            self.notify_event(EventKind::Dropped, &r.target, &text, EventTarget::fleet());
+        }
+    }
+
+    /// Flip one desktop notification switch in CONFIG → NOTIFICATIONS.
+    pub fn set_notify_pref(&mut self, kind: EventKind, on: bool, cx: &mut Context<Self>) {
+        match kind {
+            EventKind::Reply => self.settings.notify_reply = on,
+            EventKind::Dropped => self.settings.notify_dropped = on,
+            EventKind::TurnEnded => self.settings.notify_turn = on,
+            EventKind::PeerOffline => self.settings.notify_peer = on,
+            _ => return,
+        }
+        self.notify_prefs = notify_prefs_from_settings(&self.settings);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Open or close the bell list. Opening marks every event read.
+    pub fn toggle_bell(&mut self, cx: &mut Context<Self>) {
+        self.bell_open = !self.bell_open;
+        if self.bell_open {
+            self.notifications.mark_all_read();
+            self.palette_open = false;
+            self.shortcuts_open = false;
+        }
+        cx.notify();
+    }
+
+    /// Click a bell entry: raise the window and open the matching place.
+    pub fn open_event_target(
+        &mut self,
+        target: &EventTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target.screen.as_str() {
+            "fleet" | "messages" => self.nav = Nav::Fleet,
+            "stats" => self.nav = Nav::Stats,
+            "history" => {
+                self.nav = Nav::History;
+                if let Some(chat_id) = &target.chat_id
+                    && let Some(c) = self
+                        .chats
+                        .iter()
+                        .find(|c| &c.chat_id == chat_id || &c.key() == chat_id)
+                {
+                    self.history_selected = Some(c.key());
+                }
+            }
+            "settings" => self.nav = Nav::Settings,
+            _ => self.nav = Nav::Deck,
+        }
+        window.focus(&self.focus_root, cx);
+        self.focused_term = None;
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------ palette + shortcuts
+
+    fn capture_focus(&self, window: &Window) -> PrevFocus {
+        if let Some(slot) = self.focused_term
+            && self.term_focus[slot].is_focused(window)
+        {
+            return PrevFocus::Term(slot);
+        }
+        for id in INPUT_IDS {
+            if let Some(s) = self.inputs.get(id)
+                && s.focus.is_focused(window)
+            {
+                return PrevFocus::Input(id);
+            }
+        }
+        PrevFocus::Root
+    }
+
+    fn restore_focus(&mut self, prev: PrevFocus, window: &mut Window, cx: &mut Context<Self>) {
+        match prev {
+            PrevFocus::Term(slot) if slot < MAX_CHAT_TABS && self.sessions[slot].is_some() => {
+                self.focus_terminal(slot, window, cx);
+            }
+            PrevFocus::Input(id) if self.inputs.contains_key(id) => {
+                if let Some(s) = self.inputs.get(id) {
+                    window.focus(&s.focus, cx);
+                }
+                self.focused_term = None;
+            }
+            _ => {
+                window.focus(&self.focus_root, cx);
+                self.focused_term = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            return;
+        }
+        self.palette_prev_focus = Some(self.capture_focus(window));
+        self.shortcuts_open = false;
+        self.bell_open = false;
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_sel = 0;
+        self.focused_term = None;
+        window.focus(&self.palette_focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        let prev = self.palette_prev_focus.take().unwrap_or(PrevFocus::Root);
+        self.restore_focus(prev, window, cx);
+    }
+
+    fn palette_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = actions::search(&self.palette_query).len();
+        if len == 0 {
+            self.palette_sel = 0;
+        } else {
+            let cur = self.palette_sel.min(len - 1) as isize;
+            self.palette_sel = (cur + delta).rem_euclid(len as isize) as usize;
+        }
+        cx.notify();
+    }
+
+    fn palette_run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let results = actions::search(&self.palette_query);
+        if results.is_empty() {
+            return;
+        }
+        let sel = self.palette_sel.min(results.len() - 1);
+        let id = results[sel].id;
+        self.close_palette(window, cx);
+        self.run_action(id, window, cx);
+        cx.notify();
+    }
+
+    fn palette_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        if self.handle_shortcut(ks, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.palette_open {
+            cx.stop_propagation();
+            return;
+        }
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        let alt = ks.modifiers.alt;
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_palette(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "enter" => {
+                self.palette_run_selected(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "up" => {
+                self.palette_move(-1, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "down" | "tab" => {
+                self.palette_move(1, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "backspace" => {
+                if ctrl {
+                    let t = self.palette_query.trim_end().to_string();
+                    let cut = t.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+                    self.palette_query.truncate(cut);
+                } else {
+                    self.palette_query.pop();
+                }
+                self.palette_sel = 0;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            "v" if ctrl => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+                    self.palette_query.push_str(&clean);
+                    self.palette_sel = 0;
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+        if ctrl || alt {
+            cx.stop_propagation();
+            return;
+        }
+        let mut changed = false;
+        if let Some(ch) = ks.key_char.as_deref() {
+            if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) {
+                self.palette_query.push_str(ch);
+                changed = true;
+            }
+        } else if ks.key == "space" {
+            self.palette_query.push(' ');
+            changed = true;
+        }
+        if changed {
+            self.palette_sel = 0;
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_open {
+            return;
+        }
+        self.shortcuts_prev_focus = Some(self.capture_focus(window));
+        self.palette_open = false;
+        self.bell_open = false;
+        self.shortcuts_open = true;
+        self.focused_term = None;
+        window.focus(&self.focus_root, cx);
+        cx.notify();
+    }
+
+    pub fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shortcuts_open {
+            return;
+        }
+        self.shortcuts_open = false;
+        let prev = self.shortcuts_prev_focus.take().unwrap_or(PrevFocus::Root);
+        self.restore_focus(prev, window, cx);
+    }
+
+    /// Run a global shortcut from the registry. Returns true when the keystroke
+    /// matched a registered shortcut. Plain typing never matches.
+    fn handle_shortcut(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.newproj_open || self.brain_open {
+            return false;
+        }
+        let Some(key) = shortcut_key(ks) else {
+            return false;
+        };
+        let Some(action) = actions::by_key(&key) else {
+            return false;
+        };
+        match action.id {
+            "open-palette" => {
+                if self.palette_open {
+                    self.close_palette(window, cx);
+                } else {
+                    if self.shortcuts_open {
+                        self.close_shortcuts(window, cx);
+                    }
+                    self.open_palette(window, cx);
+                }
+            }
+            "show-shortcuts" => {
+                if self.shortcuts_open {
+                    self.close_shortcuts(window, cx);
+                } else {
+                    if self.palette_open {
+                        self.close_palette(window, cx);
+                    }
+                    self.open_shortcuts(window, cx);
+                }
+            }
+            id => {
+                if self.palette_open {
+                    self.close_palette(window, cx);
+                }
+                if self.shortcuts_open {
+                    self.close_shortcuts(window, cx);
+                }
+                self.bell_open = false;
+                self.run_action(id, window, cx);
+            }
+        }
+        true
+    }
+
+    fn on_root_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        if self.shortcuts_open
+            && ks.key.eq_ignore_ascii_case("escape")
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+        {
+            self.close_shortcuts(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.brain_open
+            && ks.key.eq_ignore_ascii_case("escape")
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+        {
+            self.close_brain_dialog(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.newproj_open
+            && ks.key.eq_ignore_ascii_case("escape")
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+        {
+            self.close_newproj_dialog(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.handle_shortcut(ks, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn selected_or_live_chat(&self) -> Option<ChatSummary> {
+        if let Some(sel) = &self.history_selected
+            && let Some(c) = self.chats.iter().find(|c| &c.key() == sel)
+        {
+            return Some(c.clone());
+        }
+        let slot = self.active_tab?;
+        let live = self.live[slot].as_ref()?;
+        if let Some(chat) = &live.chat
+            && chat.slot == tab_account(slot)
+            && !chat.is_desktop()
+        {
+            if let Some(c) = self
+                .chats
+                .iter()
+                .find(|c| c.key() == chat.dir.to_string_lossy())
+            {
+                return Some(c.clone());
+            }
+            return Some(chat.clone());
+        }
+        None
+    }
+
+    // ------------------------------------------------------------------ project hub
+
+    pub fn open_newproj_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.newproj_open = true;
+        self.newproj_checks = None;
+        self.newproj_checked_input.clear();
+        self.newproj_error = None;
+        self.newproj_confirm_warn = false;
+        self.focus_input("newprojname", window, cx);
+        cx.notify();
+    }
+
+    pub fn close_newproj_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.newproj_open = false;
+        self.newproj_checks = None;
+        self.newproj_checked_input.clear();
+        self.newproj_error = None;
+        self.newproj_confirm_warn = false;
+        window.focus(&self.focus_root, cx);
+        cx.notify();
+    }
+
+    /// CHECK button in the dialog: run the checks and show them, no creation.
+    pub fn newproj_check_only(&mut self, cx: &mut Context<Self>) {
+        let name = self.input_text("newprojname").trim().to_string();
+        let idea = self.input_text("newprojidea").trim().to_string();
+        let root = crate::project::projects_root();
+        let checks = crate::project::preflight(&root, &name, &idea);
+        self.newproj_error = checks.error.clone();
+        self.newproj_checked_input = format!("{name}\n{idea}");
+        self.newproj_checks = Some(checks);
+        self.newproj_confirm_warn = false;
+        cx.notify();
+    }
+
+    /// CREATE button / Enter in the dialog. Checks run live while typing and
+    /// again here. A clean project is created at once; warnings are already in
+    /// the checks card, the first click turns the button into "CREATE ANYWAY",
+    /// and the next click creates the project.
+    pub fn newproj_create_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.input_text("newprojname").trim().to_string();
+        let idea = self.input_text("newprojidea").trim().to_string();
+        let root = crate::project::projects_root();
+        let checks = crate::project::preflight(&root, &name, &idea);
+        let warn = checks.valid
+            && !checks.folder_exists
+            && (!checks.similar.is_empty() || checks.machine.fit != "here");
+        let valid = checks.valid && !checks.folder_exists;
+        let folder_err = if checks.valid && checks.folder_exists {
+            Some(format!("Folder already exists: {}", checks.path))
+        } else {
+            None
+        };
+        self.newproj_error = checks.error.clone().or(folder_err);
+        self.newproj_checked_input = format!("{name}\n{idea}");
+        self.newproj_checks = Some(checks);
+        if !valid {
+            self.newproj_confirm_warn = false;
+            cx.notify();
+            return;
+        }
+        if warn && !self.newproj_confirm_warn {
+            self.newproj_confirm_warn = true;
+            self.toast(
+                "Checks found notes (see the dialog). Click CREATE ANYWAY to continue.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        self.newproj_create_now(window, &name, cx);
+    }
+
+    fn newproj_create_now(&mut self, window: &mut Window, name: &str, cx: &mut Context<Self>) {
+        let root = crate::project::projects_root();
+        let res = if self.newproj_full {
+            crate::project::create_project(&root, name)
+        } else {
+            crate::project::create_project_simple(&root, name)
+        };
+        match res {
+            Ok(path) => {
+                let path_str = path.to_string_lossy().to_string();
+                let queued = self.control.request_open_folder(&path_str);
+                let queued_ok = queued.get("ok").and_then(|b| b.as_bool()) == Some(true);
+                bd_log!(
+                    info,
+                    "ui",
+                    "new project {} created (full: {})",
+                    path.display(),
+                    self.newproj_full
+                );
+                self.newproj_open = false;
+                self.newproj_checks = None;
+                self.newproj_checked_input.clear();
+                self.newproj_error = None;
+                self.newproj_confirm_warn = false;
+                self.clear_input("newprojname");
+                self.clear_input("newprojidea");
+                self.nav = Nav::Deck;
+                window.focus(&self.focus_root, cx);
+                self.toast(
+                    format!(
+                        "Created {} — opening in the next free tab",
+                        stats::shorten_path(&path_str)
+                    ),
+                    if queued_ok { pal().lime } else { pal().amber },
+                );
+                cx.notify();
+            }
+            Err(e) => {
+                self.newproj_error = Some(e.clone());
+                self.toast(format!("Could not create project: {e}"), pal().rose);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Open (or focus) the ProjMap app.
+    pub fn open_projmap_action(&mut self, cx: &mut Context<Self>) {
+        match crate::project::open_projmap() {
+            Ok(msg) => self.toast(msg, pal().cyan),
+            Err(e) => self.toast(e, pal().amber),
+        }
+        cx.notify();
+    }
+
+    /// One-click send: put the active tab's project folder on the Lan Mouse
+    /// shared clipboard, so the other PC (Windows) can paste it.
+    pub fn send_to_pc_action(&mut self, cx: &mut Context<Self>) {
+        if self.project_inflight {
+            self.toast("Still sending the last project…", pal().muted);
+            cx.notify();
+            return;
+        }
+        let path = self
+            .active_tab
+            .and_then(|slot| self.live.get(slot).and_then(|l| l.as_ref()))
+            .map(|l| l.cwd.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_default();
+        let path = path.trim().to_string();
+        if path.is_empty() || !std::path::Path::new(&path).is_dir() {
+            self.toast(
+                "Open the project folder in a tab first, then click SEND PC.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        self.project_inflight = true;
+        let slot = self.project_result.clone();
+        std::thread::spawn(move || {
+            let out = crate::project::send_to_pc(std::path::Path::new(&path));
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(match out {
+                    Ok(msg) => (true, msg),
+                    Err(e) => (false, e),
+                });
+            }
+        });
+        self.toast(
+            "Putting the project folder on the shared clipboard…",
+            pal().muted,
+        );
+        cx.notify();
+    }
+
+    /// Start the desk layout (desktop pane(s) + terminal in a 36% right column)
+    /// on a background thread; `tick` shows the result toast.
+    pub fn open_desk_action(&mut self, cx: &mut Context<Self>) {
+        if self.desk_inflight {
+            self.toast("Opening the desk layout…", pal().muted);
+            cx.notify();
+            return;
+        }
+        self.desk_inflight = true;
+        let slot = self.desk_result.clone();
+        let cwd = self.settings.last_cwd.trim().to_string();
+        std::thread::spawn(move || {
+            let dir = std::path::PathBuf::from(&cwd);
+            let cwd_opt = if dir.is_dir() {
+                Some(dir.as_path())
+            } else {
+                None
+            };
+            let st = crate::desktop_pane::open_desk(cwd_opt);
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(st);
+            }
+        });
+        self.toast("Opening desk layout…", pal().muted);
+        cx.notify();
+    }
+
+    /// True when the tab in `slot` looks busy right now. Uses fresh output and
+    /// chat signals so a turn that just started is not treated as idle from a
+    /// stale `working` flag.
+    pub fn slot_busy_now(&self, slot: usize) -> bool {
+        let Some(live) = self.live.get(slot).and_then(|l| l.as_ref()) else {
+            return false;
+        };
+        if !live.session.alive() {
+            return false;
+        }
+        if live.working || live.chat.as_ref().is_some_and(|c| c.unclosed_steps > 0) {
+            return true;
+        }
+        now_ms().saturating_sub(live.last_bytes_time) < 3000
+    }
+
+    /// Import an existing CLI chat into the Deck: resume it with `--continue`
+    /// in its own account profile and folder. An idle (or ended) account
+    /// primary tab is replaced in one step; when the primary tab is working,
+    /// the chat opens in a free extra chat tab of that account instead (the
+    /// working tab is never stopped). Returns true only when the resumed chat
+    /// is (already) running in a tab.
+    pub fn import_chat(
+        &mut self,
+        slot: usize,
+        chat_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if slot >= MAX_PROFILES {
+            return false;
+        }
+        let account = slot;
+        let name = self
+            .profiles
+            .get(account)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("Account {}", account + 1));
+        // Already open in one of this account's tabs: just show it.
+        for tab in account_tabs(account) {
+            let open = self.live[tab]
+                .as_ref()
+                .filter(|l| l.session.alive())
+                .map(|l| {
+                    l.continue_chat.as_deref() == Some(chat_id)
+                        || l.chat.as_ref().is_some_and(|c| c.chat_id == chat_id)
+                })
+                .unwrap_or(false);
+            if open {
+                self.nav = Nav::Deck;
+                self.activate_tab(tab, window, cx);
+                let where_ = if is_primary_tab(tab) {
+                    "this tab"
+                } else {
+                    "a chat tab"
+                };
+                self.toast(
+                    format!("{} chat is already open in {where_}.", name),
+                    pal().muted,
+                );
+                cx.notify();
+                return true;
+            }
+        }
+        let own_pids: Vec<u32> = self
+            .live
+            .iter()
+            .flatten()
+            .filter_map(|l| l.session.pid)
+            .collect();
+        let external_pid = self
+            .chats
+            .iter()
+            .find(|c| c.slot == account && c.chat_id == chat_id)
+            .and_then(|c| crate::history::chat_external_pid(c, &own_pids));
+        // Choose and validate the target FIRST. Never stop the other terminal's
+        // CLI unless the resumed chat can actually open somewhere.
+        let primary = account;
+        let target = if self.slot_busy_now(primary) {
+            // Primary is working: use a free extra chat tab (never stop work).
+            let Some(tab) = account_tabs(account).skip(1).find(|t| {
+                !self.is_brain_tab(*t) && self.sessions[*t].is_none() && self.live[*t].is_none()
+            }) else {
+                self.toast(
+                    format!(
+                        "{} is working and all {} chat tabs are full. Close a chat tab or stop it first.",
+                        name,
+                        1 + EXTRA_CHAT_TABS
+                    ),
+                    pal().amber,
+                );
+                cx.notify();
+                return false;
+            };
+            tab
+        } else {
+            primary
+        };
+        if let Some(pid) = external_pid {
+            if crate::history::stop_external_cli(pid) {
+                bd_log!(
+                    info,
+                    "import",
+                    "stopped external CLI pid {} to take over chat {}",
+                    pid,
+                    chat_id
+                );
+                self.toast(
+                    format!("Closed the other terminal (pid {}). Taking over chat…", pid),
+                    pal().amber,
+                );
+            } else {
+                self.toast(
+                    format!(
+                        "This chat is running in another terminal (pid {}), and it did not stop. Close it there, then try again.",
+                        pid
+                    ),
+                    pal().rose,
+                );
+                cx.notify();
+                return false;
+            }
+        }
+        if target == primary && self.sessions[primary].is_some() {
+            self.close_session_keep_queue(primary, cx);
+        }
+        self.nav = Nav::Deck;
+        self.active_tab = Some(target);
+        self.start_session(target, Some(chat_id), window, cx)
+    }
+
+    /// Import the most recently updated CLI chat that is not open in any tab.
+    pub fn import_latest_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let live_dirs: Vec<String> = self
+            .live
+            .iter()
+            .flatten()
+            .filter_map(|l| l.chat.as_ref().map(|c| c.dir.to_string_lossy().to_string()))
+            .collect();
+        let own_pids: Vec<u32> = self
+            .live
+            .iter()
+            .flatten()
+            .filter_map(|l| l.session.pid)
+            .collect();
+        let Some(chat) =
+            crate::history::pick_import_chat(&self.chats, &live_dirs, &own_pids).cloned()
+        else {
+            self.toast("No CLI chat outside your open tabs to import.", pal().muted);
+            cx.notify();
+            return false;
+        };
+        let title = if !chat.title.is_empty() && chat.title != "New chat" {
+            chat.title.clone()
+        } else {
+            one_line(&chat.last_prompt, 40)
+        };
+        let slot = chat.slot;
+        let chat_id = chat.chat_id.clone();
+        let logged_in = self
+            .profiles
+            .get(slot)
+            .map(|p| p.logged_in)
+            .unwrap_or(false);
+        if self.import_chat(slot, &chat_id, window, cx) {
+            // Keep the amber login notice when the account still needs sign-in.
+            if logged_in {
+                let label = if title.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", title)
+                };
+                self.toast(
+                    format!(
+                        "Imported chat{} in Account {} (full context)",
+                        label,
+                        slot + 1
+                    ),
+                    pal().cyan,
+                );
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Run one action from the registry (command palette, global shortcut, or click).
+    pub fn run_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(screen) = actions::screens()
+            .iter()
+            .copied()
+            .find(|s| id == format!("go-{}", s.id()))
+        {
+            bd_log!(
+                debug,
+                "ui",
+                "action {} opened screen {}",
+                id,
+                screen.label()
+            );
+            self.nav = match screen {
+                ActionScreen::Deck => Nav::Deck,
+                ActionScreen::Fleet => Nav::Fleet,
+                ActionScreen::Stats => Nav::Stats,
+                ActionScreen::History => Nav::History,
+                ActionScreen::Config => Nav::Settings,
+                ActionScreen::Messages => Nav::Messages,
+            };
+            self.bell_open = false;
+            window.focus(&self.focus_root, cx);
+            self.focused_term = None;
+            cx.notify();
+            return;
+        }
+        match id {
+            "tab-1" | "tab-2" | "tab-3" | "tab-4" => {
+                let account = id[4..].parse::<usize>().unwrap_or(1).saturating_sub(1);
+                self.select_account(account, window, cx);
+            }
+            "open-brain" => {
+                self.open_brain_dialog(window, cx);
+            }
+            "toggle-queue" => {
+                self.queue_toggle(cx);
+            }
+            "brain-away" => {
+                self.brain_set_away(!self.brain_away, cx);
+            }
+            "new-chat" => {
+                self.new_chat_in_active_account(None, window, cx);
+            }
+            "next-chat" => self.cycle_chat_tab(1, window, cx),
+            "prev-chat" => self.cycle_chat_tab(-1, window, cx),
+            "session-start" => {
+                let slot = self.active_tab_idx();
+                self.nav = Nav::Deck;
+                self.start_session(slot, None, window, cx);
+            }
+            "session-restart" => {
+                let slot = self.active_tab_idx();
+                self.nav = Nav::Deck;
+                if self.sessions[slot].is_some() || self.live[slot].is_some() {
+                    self.close_session_keep_queue(slot, cx);
+                }
+                self.start_session(slot, None, window, cx);
+            }
+            "session-stop" => {
+                let slot = self.active_tab_idx();
+                if self.sessions[slot].is_some() || self.live[slot].is_some() {
+                    self.close_session(slot, cx);
+                    let who = self
+                        .profiles
+                        .get(tab_account(slot))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| format!("Account {}", tab_account(slot) + 1));
+                    self.toast(format!("Stopped {}", who), pal().amber);
+                } else {
+                    self.toast("No live session to stop.", pal().muted);
+                }
+            }
+            "focus-message-box" => {
+                self.nav = Nav::Deck;
+                self.bell_open = false;
+                self.settings.layout.right_open = true;
+                self.settings
+                    .layout
+                    .hidden_panels
+                    .retain(|x| x != "message");
+                self.settings.layout.collapsed.retain(|c| c != "message");
+                self.save_settings();
+                self.focus_input("msg", window, cx);
+            }
+            "send-clipboard-message" => {
+                let clip = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                let clip = clip.trim().to_string();
+                if clip.is_empty() {
+                    self.toast("Clipboard is empty.", pal().amber);
+                    cx.notify();
+                    return;
+                }
+                self.nav = Nav::Deck;
+                self.settings.layout.right_open = true;
+                self.settings
+                    .layout
+                    .hidden_panels
+                    .retain(|x| x != "message");
+                self.settings.layout.collapsed.retain(|c| c != "message");
+                self.save_settings();
+                self.set_input_text("msg", clip);
+                if self.msg_target.is_some() && self.msg_wait.is_none() {
+                    self.send_ui_message(window, cx);
+                } else {
+                    self.focus_input("msg", window, cx);
+                    self.toast("Clipboard text is in the message box.", pal().cyan);
+                }
+            }
+            "cancel-waiting-message" => {
+                let (pending, _dropped) = self.control.message_rows();
+                if let Some(row) = pending.first() {
+                    let res = self.control.handle_cancel(&row.id);
+                    if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        self.toast(format!("Cancelled #{}", row.id), pal().amber);
+                    } else {
+                        let e = res
+                            .get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("could not cancel the message")
+                            .to_string();
+                        self.toast(e, pal().rose);
+                    }
+                } else {
+                    self.toast("No waiting message to cancel.", pal().muted);
+                }
+                cx.notify();
+            }
+            "retry-dropped-message" => {
+                let (_pending, dropped) = self.control.message_rows();
+                if let Some(row) = dropped.iter().find(|r| r.retryable) {
+                    let res = self.control.handle_retry(&row.id);
+                    if res.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        let new_id = res
+                            .get("id")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        self.toast(format!("Retrying #{} as #{}", row.id, new_id), pal().cyan);
+                    } else {
+                        let e = res
+                            .get("error")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("could not retry the message")
+                            .to_string();
+                        self.toast(e, pal().rose);
+                    }
+                } else {
+                    self.toast("No retryable dropped message.", pal().muted);
+                }
+                cx.notify();
+            }
+            "switch-theme" => {
+                let cur = self.settings.theme.clone();
+                let idx = config::THEMES
+                    .iter()
+                    .position(|(t, _)| *t == cur)
+                    .unwrap_or(0);
+                let (next_id, next_label) = config::THEMES[(idx + 1) % config::THEMES.len()];
+                self.apply_theme(next_id, cx);
+                self.toast(format!("Theme: {}", next_label), pal().cyan);
+            }
+            "toggle-share-lan" => {
+                let on = !self.settings.share_fleet;
+                self.set_share_fleet(on, cx);
+            }
+            "open-layout-editor" => {
+                self.nav = Nav::Deck;
+                self.edit_layout = true;
+                window.focus(&self.focus_root, cx);
+                self.focused_term = None;
+                self.toast(
+                    "Layout editor on · drag to resize · eye to hide panels",
+                    pal().cyan,
+                );
+                cx.notify();
+            }
+            "copy-chat-id" => match self.selected_or_live_chat() {
+                Some(c) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(c.chat_id.clone()));
+                    self.toast(format!("Copied chat ID {}", c.chat_id), pal().cyan);
+                }
+                None => self.toast("No chat selected.", pal().muted),
+            },
+            "desk-open" => self.open_desk_action(cx),
+            "import-latest-chat" => {
+                self.import_latest_chat(window, cx);
+            }
+            "new-project" => self.open_newproj_dialog(window, cx),
+            "open-projmap" => self.open_projmap_action(cx),
+            "send-to-pc" => self.send_to_pc_action(cx),
+            "open-palette" => self.open_palette(window, cx),
+            "show-shortcuts" => self.open_shortcuts(window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     // ------------------------------------------------------------------ periodic tick
 
     pub fn tick(&mut self, cx: &mut Context<Self>) {
+        // SIGTERM / SIGINT: run the same shutdown path as closing the window.
+        if instance::signal_requested() {
+            self.shutdown();
+            std::process::exit(0);
+        }
         let now = now_ms();
         let mut dirty = false;
+
+        // Named teams can change from the helper CLI at any time; keep the copy in
+        // step so pickers and saves never drop a team.
+        let disk_teams = config::load_settings().teams;
+        if disk_teams != self.settings.teams {
+            self.settings.teams = disk_teams;
+            dirty = true;
+        }
 
         // Tabs that an incoming agent message asked us to start. This runs in the tick
         // loop, not in render: a covered or minimized window does not render.
@@ -1625,36 +5015,251 @@ impl AppView {
             }
         }
 
-        // Install / CLI background message.
-        let cli_msg_arc = self.cli_install_msg.clone();
-        let cli_msg_now = cli_msg_arc.lock().ok().and_then(|g| g.clone());
-        if let Some(msg) = cli_msg_now {
-            if self.cli_seen_msg.as_ref() != Some(&msg) {
-                self.cli_seen_msg = Some(msg.clone());
-                let color = if msg.starts_with("ok:") {
-                    self.last_history_scan_ms = 0;
-                    self.last_profiles_refresh_ms = 0;
-                    pal().lime
-                } else if msg.starts_with("err:") {
-                    pal().rose
-                } else {
-                    pal().cyan
-                };
-                self.toast(
-                    msg.trim_start_matches("ok:")
-                        .trim_start_matches("err:")
-                        .trim(),
-                    color,
+        // Folders requested by `buffdeck-msg open-folder` (ProjMap and other
+        // tools): start each one in the next free account tab and show it.
+        // One attempt per request: prefer a free signed-in tab, else the first
+        // free tab. `spawn_session_in` already shows the start/failure toast, so
+        // this adds a toast only when there is no free tab or no CLI at all.
+        for folder in self.control.take_open_folders() {
+            let name = std::path::Path::new(&folder)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(folder.as_str())
+                .to_string();
+            if !config::cli_installed() {
+                bd_log!(
+                    info,
+                    "pty",
+                    "could not open folder {}: Freebuff CLI is not installed (open-folder)",
+                    folder
                 );
+                self.toast(
+                    "Freebuff CLI not found. Open CONFIG to install it.",
+                    pal().amber,
+                );
+                continue;
+            }
+            // Prefer a free account primary tab (signed in first); when all
+            // accounts are live, use a free extra chat tab (active account first).
+            let free: Vec<usize> = (0..MAX_CHAT_TABS)
+                .filter(|t| {
+                    !self.is_brain_tab(*t) && self.sessions[*t].is_none() && self.live[*t].is_none()
+                })
+                .collect();
+            let active_account = self.active_account();
+            let slot = free
+                .iter()
+                .copied()
+                .find(|t| is_primary_tab(*t) && self.profiles[tab_account(*t)].logged_in)
+                .or_else(|| free.iter().copied().find(|t| is_primary_tab(*t)))
+                .or_else(|| {
+                    free.iter()
+                        .copied()
+                        .filter(|t| self.profiles[tab_account(*t)].logged_in)
+                        .min_by_key(|t| (tab_account(*t) != active_account) as u8)
+                })
+                .or_else(|| {
+                    free.iter()
+                        .copied()
+                        .min_by_key(|t| (tab_account(*t) != active_account) as u8)
+                });
+            let Some(slot) = slot else {
+                bd_log!(
+                    info,
+                    "pty",
+                    "no free chat tab to open folder {} (open-folder)",
+                    folder
+                );
+                self.toast(format!("No free chat tab to open {}", name), pal().amber);
+                continue;
+            };
+            let label = self.tab_name(slot);
+            self.spawn_session_in(slot, None, Some(&folder), false, None, cx);
+            if self.sessions[slot].is_some() {
+                self.nav = Nav::Deck;
+                self.active_tab = Some(slot);
+                self.account_last_tab[tab_account(slot)] = slot;
+                dirty = true;
+                bd_log!(
+                    info,
+                    "pty",
+                    "opened folder {} in {} (open-folder)",
+                    folder,
+                    label
+                );
+            } else {
+                bd_log!(
+                    info,
+                    "pty",
+                    "could not start tab {} for folder {} (open-folder)",
+                    label,
+                    folder
+                );
+            }
+        }
+
+        // Brain commands from `buffdeck-msg brain ...`.
+        self.handle_brain_commands(cx);
+        // Prompt queue commands from `buffdeck-msg queue ...`.
+        let active_tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(active_tab);
+        self.handle_queue_commands(cx);
+
+        // Result of the background desk layout job (DESK button / palette).
+        if self.desk_inflight
+            && let Some(st) = self.desk_result.lock().ok().and_then(|mut g| g.take())
+        {
+            self.desk_inflight = false;
+            let partial = st.message.starts_with("Layout is partial");
+            let color = if partial {
+                pal().amber
+            } else {
+                match st.state {
+                    crate::desktop_pane::PaneState::Beside => pal().lime,
+                    crate::desktop_pane::PaneState::NoDeck
+                    | crate::desktop_pane::PaneState::Unavailable => pal().rose,
+                    _ => pal().amber,
+                }
+            };
+            self.toast(st.message.clone(), color);
+            dirty = true;
+        }
+
+        if self.project_inflight
+            && let Some((ok, msg)) = self.project_result.lock().ok().and_then(|mut g| g.take())
+        {
+            self.project_inflight = false;
+            self.toast(msg, if ok { pal().lime } else { pal().amber });
+            dirty = true;
+        }
+
+        // Live preflight checks while the New Project dialog is open: as soon
+        // as a name is typed, the dialog shows overlap and machine fit.
+        if self.newproj_open {
+            let name = self.input_text("newprojname").trim().to_string();
+            let idea = self.input_text("newprojidea").trim().to_string();
+            let sig = format!("{name}\n{idea}");
+            if name.is_empty() {
+                if self.newproj_checks.is_some() || self.newproj_confirm_warn {
+                    self.newproj_checks = None;
+                    self.newproj_checked_input.clear();
+                    self.newproj_error = None;
+                    self.newproj_confirm_warn = false;
+                    dirty = true;
+                }
+            } else if sig != self.newproj_checked_input {
+                let root = crate::project::projects_root();
+                let checks = crate::project::preflight(&root, &name, &idea);
+                self.newproj_error = checks.error.clone();
+                self.newproj_checks = Some(checks);
+                self.newproj_checked_input = sig;
+                self.newproj_confirm_warn = false;
                 dirty = true;
             }
         }
 
+        // Remote STOP and RESTART requests approved on this PC.
+        for cmd in self.control.take_app_commands() {
+            if cmd.slot >= MAX_PROFILES {
+                continue;
+            }
+            match cmd.action.as_str() {
+                "stop" => {
+                    self.close_session(cmd.slot, cx);
+                    self.toast(
+                        format!("{} asked to stop a{}: stopped", cmd.peer, cmd.slot + 1),
+                        pal().amber,
+                    );
+                }
+                "restart" => {
+                    self.close_session_keep_queue(cmd.slot, cx);
+                    self.spawn_session(cmd.slot, None, false, None, cx);
+                    self.toast(
+                        format!("{} asked to restart a{}: restarted", cmd.peer, cmd.slot + 1),
+                        pal().cyan,
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // Remote control: announce new approval requests on any screen and
+        // toast remote action results from FLEET's worker thread.
+        self.fleet_tick(cx);
+
+        // Budget alerts and rules (working -> idle, ended, daily schedules).
+        self.budget_tick(cx);
+        self.rules_tick(cx);
+
+        // Install / CLI background message.
+        let cli_msg_arc = self.cli_install_msg.clone();
+        let cli_msg_now = cli_msg_arc.lock().ok().and_then(|g| g.clone());
+        if let Some(msg) = cli_msg_now
+            && self.cli_seen_msg.as_ref() != Some(&msg)
+        {
+            self.cli_seen_msg = Some(msg.clone());
+            let color = if msg.starts_with("ok:") {
+                self.last_history_scan_ms = 0;
+                self.last_profiles_refresh_ms = 0;
+                pal().lime
+            } else if msg.starts_with("err:") {
+                pal().rose
+            } else {
+                pal().cyan
+            };
+            self.toast(
+                msg.trim_start_matches("ok:")
+                    .trim_start_matches("err:")
+                    .trim(),
+                color,
+            );
+            dirty = true;
+        }
+
+        // Background scan results: apply finished work (Arc swaps only).
+        if let Some(out) = self.scan.poll() {
+            self.apply_scan_output(&out, now, &mut dirty);
+        }
+
+        // Ask the scan worker for live-tab chat refreshes when new output arrived
+        // or the refresh interval passed. A slot waits while its last query runs.
+        let mut live_reqs: Vec<LiveQuery> = Vec::new();
+        for slot in 0..MAX_CHAT_TABS {
+            let due_info = self.live[slot].as_ref().and_then(|live| {
+                let bytes_changed = live.session.bytes_since() != live.seen_bytes;
+                let refresh_after = if live.working { 420 } else { 1800 };
+                let due = bytes_changed || now - live.last_chat_refresh > refresh_after;
+                if due {
+                    Some((live.session.pid, live.session.started_at))
+                } else {
+                    None
+                }
+            });
+            if let Some((pid, started_at)) = due_info
+                && self.live_inflight[slot] == 0
+                && self.profiles.get(tab_account(slot)).is_some()
+            {
+                self.scan_live_ticket = self.scan_live_ticket.wrapping_add(1).max(1);
+                let ticket = self.scan_live_ticket;
+                self.live_inflight[slot] = ticket;
+                live_reqs.push(LiveQuery {
+                    slot,
+                    pid,
+                    since_ms: started_at - 8000,
+                    started_at,
+                    ticket,
+                });
+            }
+        }
+
         // Terminal sessions: feed screen snapshots and live status.
-        for slot in 0..MAX_PROFILES {
+        for slot in 0..MAX_CHAT_TABS {
             let Some(live_before) = self.live[slot].as_ref() else {
                 continue;
             };
+            let account = tab_account(slot);
+            let label = self.tab_name(slot);
             let sess = live_before.session.clone();
             let bytes = sess.bytes_since();
             let alive = sess.alive();
@@ -1663,8 +5268,7 @@ impl AppView {
             let need_snap = bytes_changed || now - live_before.last_meta_parse_ms > 1500;
             if need_snap {
                 let snap = sess.snapshot(focused);
-                let text = snap.text.clone();
-                let parsed_meta = parse_screen_meta(&text);
+                let parsed_meta = parse_screen_meta(&snap.text);
                 if let Some(live) = self.live[slot].as_mut() {
                     live.snapshot = snap;
                     live.app_cursor = sess
@@ -1711,65 +5315,145 @@ impl AppView {
                 }
             }
 
-            // Chat history refresh for this live session.
-            let refresh_after = if self.live[slot].as_ref().map(|l| l.working).unwrap_or(false) {
-                420
-            } else {
-                1800
-            };
-            let last_ref = self.live[slot].as_ref().map(|l| l.last_chat_refresh).unwrap_or(0);
-            if bytes_changed || now - last_ref > refresh_after {
-                if let Some(profile) = self.profiles.get(slot).cloned() {
-                    let floor = self.live[slot]
-                        .as_ref()
-                        .map(|l| l.session.started_at - 8000)
-                        .unwrap_or(now - 60_000);
-                    let pid = self.live[slot].as_ref().and_then(|l| l.session.pid);
-                    let chat = match pid {
-                        Some(pid) => history::chat_for_pid(&profile, pid, floor),
-                        None => history::latest_chat_since(&profile, floor),
-                    };
-                    if let Some(live) = self.live[slot].as_mut() {
-                        live.last_chat_refresh = now;
-                        if let Some(c) = chat {
-                            let old_steps = live.chat.as_ref().map(|o| o.steps.len()).unwrap_or(0);
-                            let old_upd = live.chat.as_ref().map(|o| o.updated_at).unwrap_or(0);
-                            let old_unclosed = live.chat.as_ref().map(|o| o.unclosed_steps).unwrap_or(0);
-                            if old_steps != c.steps.len() || old_upd != c.updated_at || old_unclosed != c.unclosed_steps {
-                                dirty = true;
+            // Seamless login: detect every login stage (Enter prompt, wrapped
+            // link, waiting, error), open the full link, and notice sign-in.
+            if alive {
+                let (info, logged_in) = match self.live[slot].as_ref() {
+                    Some(live) => {
+                        let logged = self
+                            .profiles
+                            .get(account)
+                            .map(|p| p.logged_in)
+                            .unwrap_or(false);
+                        let mut info = crate::login::login_info(&live.snapshot.text);
+                        if !info.on_login
+                            && !logged
+                            && let Some(url) = crate::login::login_url(&live.snapshot.text)
+                        {
+                            info.on_login = true;
+                            info.waiting = true;
+                            info.url = Some(url);
+                        }
+                        (info, logged)
+                    }
+                    None => (crate::login::LoginInfo::default(), false),
+                };
+                let events = self.login_auto[slot].tick(
+                    now,
+                    info.on_login,
+                    info.needs_enter,
+                    logged_in,
+                    info.url.clone(),
+                );
+                for event in events {
+                    match event {
+                        crate::login::LoginEvent::PressEnter => {
+                            self.send_key_bytes(slot, b"\r", cx);
+                        }
+                        crate::login::LoginEvent::OpenUrl(url) => {
+                            let queued = crate::login::spawn_open_url(&url);
+                            if queued {
+                                self.toast(
+                                    "Opening the login link in your browser… If no window opens, use COPY LINK in the sign-in bar.",
+                                    pal().cyan,
+                                );
+                            } else {
+                                self.toast(
+                                    "Could not start a browser opener. Use COPY LINK in the sign-in bar, or CLI LOGIN.",
+                                    pal().amber,
+                                );
                             }
-                            live.chat = Some(c);
+                            dirty = true;
+                        }
+                        crate::login::LoginEvent::SignedIn => {
+                            let was_plain = self.live[slot].as_ref().is_some_and(|l| l.plain_login);
+                            self.last_profiles_refresh_ms = 0;
+                            self.refresh_profiles(cx);
+                            if was_plain {
+                                let _ = self.finish_plain_login(slot, account, cx);
+                            } else {
+                                let name = self
+                                    .profiles
+                                    .get(account)
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| format!("Account {}", account + 1));
+                                let email = self
+                                    .profiles
+                                    .get(account)
+                                    .and_then(|p| p.email.clone())
+                                    .filter(|e| !e.trim().is_empty());
+                                let msg = match email {
+                                    Some(e) => format!("Signed in: {} ({})", name, e),
+                                    None => format!("Signed in: {}", name),
+                                };
+                                self.toast(msg, pal().lime);
+                            }
+                            dirty = true;
+                        }
+                        crate::login::LoginEvent::Stuck => {
+                            let was_plain = self.live[slot].as_ref().is_some_and(|l| l.plain_login);
+                            let logged = self.profiles.get(account).is_some_and(|p| p.logged_in);
+                            if !was_plain && !logged {
+                                if self.spawn_plain_login_tab(slot, None, cx) {
+                                    self.toast(
+                                        "Login screen did not continue. Switched to plain `freebuff login` fallback.",
+                                        pal().amber,
+                                    );
+                                } else {
+                                    self.toast(
+                                        "Login is stuck. Use RETRY or CLI LOGIN in the sign-in bar.",
+                                        pal().amber,
+                                    );
+                                }
+                            } else {
+                                self.toast(
+                                    "Login is waiting. Use OPEN LINK or COPY LINK in the sign-in bar, or press RETRY.",
+                                    pal().amber,
+                                );
+                            }
+                            dirty = true;
                         }
                     }
+                }
+            } else {
+                let plain = self.live[slot].as_ref().is_some_and(|l| l.plain_login);
+                if plain {
+                    let logged = self.profiles.get(account).is_some_and(|p| p.logged_in);
+                    if logged {
+                        let _ = self.finish_plain_login(slot, account, cx);
+                        dirty = true;
+                    }
+                } else {
+                    // Do not keep polling fast for a dead session.
+                    self.login_auto[slot] = crate::login::LoginAuto::default();
                 }
             }
 
             // Working status.
             let mut now_working = false;
-            if alive {
-                if let Some(live) = self.live[slot].as_ref() {
-                    let unclosed = live.chat.as_ref().map(|c| c.unclosed_steps > 0).unwrap_or(false);
-                    let recent_ai = live
-                        .chat
-                        .as_ref()
-                        .map(|c| now - c.updated_at < 2600)
-                        .unwrap_or(false);
-                    let recent_bytes = now - live.last_bytes_time < 1100;
-                    now_working = unclosed || (recent_ai && recent_bytes);
-                }
+            if alive && let Some(live) = self.live[slot].as_ref() {
+                let unclosed = live
+                    .chat
+                    .as_ref()
+                    .map(|c| c.unclosed_steps > 0)
+                    .unwrap_or(false);
+                let recent_ai = live
+                    .chat
+                    .as_ref()
+                    .map(|c| now - c.updated_at < 2600)
+                    .unwrap_or(false);
+                let recent_bytes = now - live.last_bytes_time < 1100;
+                now_working = unclosed || (recent_ai && recent_bytes);
             }
             let mut working_changed = false;
             if let Some(live) = self.live[slot].as_mut() {
                 if live.working != now_working {
                     if now_working {
                         live.working_since = now;
-                        live.auto_reply_pending = false;
                     } else {
                         // Session finished a run: refresh history soon.
                         self.last_history_scan_ms = 0;
                         live.last_chat_refresh = 0;
-                        live.auto_reply_pending = true;
-                        live.auto_reply_since = now;
                     }
                     live.working = now_working;
                     working_changed = true;
@@ -1778,6 +5462,13 @@ impl AppView {
                 if !alive && !live.dead_notified {
                     live.dead_notified = true;
                     dirty = true;
+                    bd_log!(
+                        info,
+                        "pty",
+                        "CLI for {} exited (code {:?})",
+                        label,
+                        sess.exit_code()
+                    );
                 }
             }
             if working_changed {
@@ -1785,64 +5476,37 @@ impl AppView {
                 // ends must still see the tab as idle and get the auto-reply.
                 self.update_routes();
             }
-
-            // A message arrived while this tab was idle: send the agent's last answer back
-            // when its turn ends, so the sender gets a reply without an extra model turn.
-            let auto_due = self
-                .live[slot]
-                .as_ref()
-                .map(|l| {
-                    l.auto_reply_pending
-                        && !l.working
-                        && l.chat.as_ref().map(|c| c.last_ai_done).unwrap_or(false)
-                        && (l.last_chat_refresh >= l.auto_reply_since
-                            || now - l.auto_reply_since > 2500)
-                })
-                .unwrap_or(false);
-            if auto_due {
-                let (reply, last_prompt) = match self.live[slot].as_ref() {
-                    Some(l) => (
-                        l.chat.as_ref().map(|c| c.last_ai.clone()).unwrap_or_default(),
-                        l.chat
-                            .as_ref()
-                            .map(|c| c.last_prompt.clone())
-                            .unwrap_or_default(),
-                    ),
-                    None => (String::new(), String::new()),
+            if working_changed && !now_working && alive {
+                let source = self
+                    .profiles
+                    .get(account)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| format!("Account {}", account + 1));
+                let title = self.live[slot]
+                    .as_ref()
+                    .and_then(|l| l.chat_title.clone())
+                    .filter(|t| !t.trim().is_empty());
+                let text = match title {
+                    Some(t) => format!("Finished a turn · {}", one_line(&t, 60)),
+                    None => "Finished a turn".to_string(),
                 };
-                if self.control.finish_turn(slot, &reply, &last_prompt) {
-                    if let Some(l) = self.live[slot].as_mut() {
-                        l.auto_reply_pending = false;
-                    }
-                    dirty = true;
-                } else {
-                    // History may not be flushed yet: retry on later ticks for a short while.
-                    let still_pending = self.control.has_auto_pending(slot);
-                    let expired = self
-                        .live[slot]
-                        .as_ref()
-                        .map(|l| now - l.auto_reply_since > 15_000)
-                        .unwrap_or(true);
-                    if !still_pending || expired {
-                        if let Some(l) = self.live[slot].as_mut() {
-                            l.auto_reply_pending = false;
-                        }
-                    }
-                }
+                self.notify_event(EventKind::TurnEnded, &source, &text, EventTarget::deck());
+                dirty = true;
             }
 
-            // A queued message can start right after the previous turn, so the tab may
-            // never show an idle gap. Use the per-turn answers from the chat history:
-            // every finished turn sends its answer back for the message id in its prompt.
-            if self.control.has_auto_pending(slot) {
+            // The per-turn answers from the chat history are the only auto-reply
+            // owner: every finished turn sends its answer back for the message id in
+            // its prompt. A queued message can start right after the previous turn,
+            // so the tab may never show an idle gap.
+            if self.control.has_auto_pending(account) {
                 let chat = self.live[slot].as_ref().and_then(|l| l.chat.clone());
                 if let Some(chat) = chat {
                     let mut replied = false;
                     for (prompt, answer) in &chat.turn_answers {
-                        if !prompt.contains("[BuffDeck msg #") || answer.trim().is_empty() {
+                        if !prompt.contains("[BuffDeck msg #") {
                             continue;
                         }
-                        if self.control.finish_turn(slot, answer, prompt) {
+                        if self.control.finish_turn(account, answer, prompt) {
                             replied = true;
                         }
                     }
@@ -1853,53 +5517,70 @@ impl AppView {
             }
         }
 
+        // A tab switch during this tick must not leave a stale queue editor
+        // blocking delivery (for example while the queue panel is hidden).
+        let active_tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(active_tab);
+
         // Type queued agent messages into their target terminals.
         if self.deliver_injections(now) {
             dirty = true;
         }
 
-        // Profiles can change while a login happens inside a terminal.
-        if now - self.last_profiles_refresh_ms > 4000 {
+        // Type the next opt-in prompt-queue item only after the current turn ends.
+        if self.deliver_prompt_queues(now) {
+            dirty = true;
+        }
+
+        // Brain: deliver queued prompts and send away ticks when it is idle.
+        if self.tick_brain(now, cx) {
+            dirty = true;
+        }
+
+        // Keep the helper-facing queue snapshot fresh (active tab, working,
+        // alive, and the in-flight flag change without a queue mutation).
+        if now - self.last_queue_status_ms > 1000 {
+            self.last_queue_status_ms = now;
+            self.publish_queue_status();
+        }
+
+        // Profiles can change while a login happens inside a terminal. Poll
+        // faster while a tab shows the login screen so sign-in is noticed fast.
+        let login_active = self.login_auto.iter().any(|a| a.is_active())
+            || self.live.iter().flatten().any(|l| l.login_screen);
+        let refresh_every = if login_active { 700 } else { 4000 };
+        if now - self.last_profiles_refresh_ms > refresh_every {
             self.last_profiles_refresh_ms = now;
             let before = self.profiles.clone();
             self.refresh_profiles(cx);
-            if before.iter().zip(self.profiles.iter()).any(|(a, b)| a.logged_in != b.logged_in || a.email != b.email) {
+            if before
+                .iter()
+                .zip(self.profiles.iter())
+                .any(|(a, b)| a.logged_in != b.logged_in || a.email != b.email)
+            {
                 dirty = true;
             }
         }
 
-        // History + stats rescan.
+        // History + desktop rescan: ask the worker; results arrive on a later tick.
+        // Events that reset `last_history_scan_ms` to 0 scan at once.
         let any_working = self.any_working();
         let scan_every = if any_working { 2200 } else { 6000 };
-        if now - self.last_history_scan_ms > scan_every {
+        let mut full_due = false;
+        if self.last_history_scan_ms == 0 || now - self.last_history_scan_ms > scan_every {
             self.last_history_scan_ms = now;
-            let desktop = crate::desktop::scan().keep_failed_from(&self.desktop);
-            let new_chats = crate::desktop::merged_chats(&self.profiles, &desktop);
-            let desktop_changed = desktop != self.desktop;
-            let changed = new_chats.len() != self.chats.len()
-                || new_chats
-                    .iter()
-                    .zip(self.chats.iter())
-                    .any(|(a, b)| {
-                        a.updated_at != b.updated_at
-                            || a.title != b.title
-                            || a.steps.len() != b.steps.len()
-                            || a.unclosed_steps != b.unclosed_steps
-                            || a.desktop != b.desktop
-                    });
-            if desktop_changed {
-                self.desktop = desktop;
-            }
-            if changed {
-                self.chats = new_chats;
-                self.stats = stats::compute_stats(&self.chats, 14);
-                dirty = true;
-            } else if desktop_changed {
-                dirty = true;
-            }
+            full_due = true;
+        }
+        if full_due || !live_reqs.is_empty() {
+            self.scan.request(ScanRequest {
+                profiles: self.profiles.clone(),
+                full: full_due,
+                live: live_reqs,
+            });
         }
 
-        // Peers.
+        // Peers. A saved peer that was online and stops answering adds a bell
+        // event (and a desktop notification when the window is not focused).
         if now - self.last_peers_copy_ms > 900 {
             self.last_peers_copy_ms = now;
             let states = self.peers.states();
@@ -1907,8 +5588,41 @@ impl AppView {
                 || states.iter().zip(self.peer_states.iter()).any(|(a, b)| {
                     a.ok != b.ok || a.last_ok_ms != b.last_ok_ms || a.error != b.error
                 });
+            let mut offline_events: Vec<(String, String)> = Vec::new();
+            let mut seen: HashMap<String, bool> = HashMap::new();
+            for st in &states {
+                if let Some(&was) = self.peer_online.get(&st.addr)
+                    && was
+                    && !st.ok
+                {
+                    let name = st
+                        .snapshot
+                        .as_ref()
+                        .map(|s| {
+                            if s.machine_name.trim().is_empty() {
+                                s.hostname.clone()
+                            } else {
+                                s.machine_name.clone()
+                            }
+                        })
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| st.addr.clone());
+                    offline_events.push((name, st.addr.clone()));
+                }
+                seen.insert(st.addr.clone(), st.ok);
+            }
+            self.peer_online = seen;
             if changed {
                 self.peer_states = states;
+                dirty = true;
+            }
+            for (name, addr) in offline_events {
+                self.notify_event(
+                    EventKind::PeerOffline,
+                    &name,
+                    &format!("Went offline ({})", addr),
+                    EventTarget::fleet(),
+                );
                 dirty = true;
             }
         }
@@ -1924,11 +5638,11 @@ impl AppView {
         }
 
         // Expire toast.
-        if let Some((_, _, ts)) = &self.toast {
-            if now - ts > 7000 {
-                self.toast = None;
-                dirty = true;
-            }
+        if let Some((_, _, ts)) = &self.toast
+            && now - ts > 7000
+        {
+            self.toast = None;
+            dirty = true;
         }
 
         // Clock minute granularity to keep idle redraws near zero.
@@ -1947,6 +5661,7 @@ impl AppView {
         let msg_rev = self.control.revision();
         if msg_rev != self.last_msg_rev {
             self.last_msg_rev = msg_rev;
+            self.scan_message_events();
             dirty = true;
         }
 
@@ -1992,12 +5707,14 @@ impl AppView {
                         };
                         (format!("Reply from {}", from), pal().lime)
                     }
-                    MsgOutcome::NoReplyYet => {
-                        (format!("No reply yet from {}", reply.target_label), pal().amber)
-                    }
-                    MsgOutcome::Error => {
-                        (format!("Not sent: {}", one_line(&reply.text, 70)), pal().rose)
-                    }
+                    MsgOutcome::NoReplyYet => (
+                        format!("No reply yet from {}", reply.target_label),
+                        pal().amber,
+                    ),
+                    MsgOutcome::Error => (
+                        format!("Not sent: {}", one_line(&reply.text, 70)),
+                        pal().rose,
+                    ),
                 };
                 self.toast(note, color);
             }
@@ -2005,12 +5722,554 @@ impl AppView {
             dirty = true;
         }
 
+        // Handoff context for `buffdeck-msg ask/send --with-context`.
+        self.sync_sender_context();
+
+        // Remember window bounds, last screen, and active tab (debounced write).
+        self.persist_ui_state(now);
+
         if dirty {
             cx.notify();
         }
     }
 
-    // ------------------------------------------------------------------ root UI
+    /// Record the window bounds reported by the window manager.
+    fn record_window_bounds(&mut self, window: &Window) {
+        self.window_active = window.is_window_active();
+        let b = window.window_bounds().get_bounds();
+        let rect = WindowRect {
+            x: f32::from(b.origin.x),
+            y: f32::from(b.origin.y),
+            w: f32::from(b.size.width),
+            h: f32::from(b.size.height),
+        };
+        if rect.is_valid() && self.window_rect != Some(rect) {
+            self.window_rect = Some(rect);
+        }
+    }
+
+    fn current_ui_state(&self) -> UiState {
+        let mut cur = UiState {
+            window: self.window_rect.or(self.ui_saved.window),
+            screen: self.nav.key().to_string(),
+            tab: self.active_tab.unwrap_or(self.ui_saved.tab),
+        };
+        if self.ui_dev_nav {
+            cur.screen = self.ui_saved.screen.clone();
+        }
+        if self.ui_dev_tab {
+            cur.tab = self.ui_saved.tab;
+        }
+        cur
+    }
+
+    /// Write `ui_state.json` once the state has been unchanged for the debounce time.
+    fn persist_ui_state(&mut self, now: i64) {
+        let cur = self.current_ui_state();
+        if cur == self.ui_saved {
+            self.ui_pending = None;
+            return;
+        }
+        match &self.ui_pending {
+            Some((pending, since)) if *pending == cur => {
+                if now - *since >= ui_state::SAVE_DEBOUNCE_MS {
+                    let _ = ui_state::save_ui_state(&cur);
+                    self.ui_saved = cur;
+                    self.ui_pending = None;
+                }
+            }
+            _ => self.ui_pending = Some((cur, now)),
+        }
+    }
+
+    fn render_bell_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = pal();
+        let unread = self.notifications.unread();
+        let color = if self.bell_open || unread > 0 {
+            p.cyan
+        } else {
+            p.muted
+        };
+        div()
+            .id("bell-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .bg(if self.bell_open {
+                hxa(p.cyan, 0.16)
+            } else {
+                hxa(p.panel_hi, 0.6)
+            })
+            .border_1()
+            .border_color(if self.bell_open {
+                hxa(p.cyan, 0.55)
+            } else {
+                hx(p.border)
+            })
+            .hover(|s| s.bg(hxa(p.cyan, 0.16)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_bell(cx);
+            }))
+            .child(icon(IconName::Bell, color, 14.))
+            .when(unread > 0, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(16.))
+                        .min_w(px(16.))
+                        .px(px(4.))
+                        .rounded(px(999.))
+                        .bg(hx(p.cyan))
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(9.))
+                        .text_color(hx(p.bg_deep))
+                        .child(if unread > 99 {
+                            "99+".to_string()
+                        } else {
+                            unread.to_string()
+                        }),
+                )
+            })
+    }
+
+    fn render_bell_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let entries = self.notifications.entries();
+        let mut list = div()
+            .id("bell-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .max_h(px(360.))
+            .overflow_y_scroll();
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(12.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(hx(p.muted))
+                    .child("No notifications yet."),
+            );
+        }
+        for (i, e) in entries.iter().enumerate() {
+            let ev = e.clone();
+            let color = match e.kind {
+                EventKind::Reply => p.lime,
+                EventKind::Dropped => p.rose,
+                EventKind::TurnEnded => p.cyan,
+                EventKind::PeerOffline => p.amber,
+                EventKind::Rule => p.violet,
+                EventKind::Budget => p.pink,
+                EventKind::Info => p.muted,
+            };
+            list = list.child(
+                div()
+                    .id(format!("bell-item-{}", i))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .w_full()
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hxa(p.cyan, 0.08)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.activate_window();
+                        this.bell_open = false;
+                        this.open_event_target(&ev.target, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(dot(color, false))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(10.))
+                                    .text_color(hx(color))
+                                    .child(one_line(&e.source, 24)),
+                            )
+                            .child(pill(
+                                event_kind_label(e.kind).to_uppercase(),
+                                color,
+                                0.10,
+                                color,
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.))
+                                    .text_color(hx(p.muted))
+                                    .child(fmt_clock(e.at)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child(one_line(&e.text, 120)),
+                    ),
+            );
+        }
+        let panel = div()
+            .id("bell-panel")
+            .w(px(410.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(10.))
+            .rounded(px(12.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.45))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.))
+                    .child(section_label("NOTIFICATIONS", p.text_soft))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .child(format!("{} events · last 50 kept", entries.len())),
+                    ),
+            )
+            .child(list);
+        div()
+            .id("bell-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_end()
+            .items_start()
+            .pt(px(TOPBAR_H + 6.0))
+            .pr(px(16.))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.bell_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn render_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let results = actions::search(&self.palette_query);
+        let sel = if results.is_empty() {
+            0
+        } else {
+            self.palette_sel.min(results.len() - 1)
+        };
+        let focused = self.palette_focus.is_focused(window);
+        let mut list = div()
+            .id("palette-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .max_h(px(360.))
+            .overflow_y_scroll();
+        if results.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .py(px(12.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.))
+                    .text_color(hx(p.muted))
+                    .child("No matching actions."),
+            );
+        }
+        for (i, a) in results.iter().enumerate() {
+            let selected = i == sel;
+            let id = a.id.to_string();
+            let mut row = div()
+                .id(format!("palette-item-{}", a.id))
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .bg(if selected {
+                    hxa(p.cyan, 0.16)
+                } else {
+                    hxa(p.panel, 0.0)
+                })
+                .when(selected, |el| el.border_1().border_color(hxa(p.cyan, 0.5)))
+                .hover(|s| s.bg(hxa(p.cyan, 0.1)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_palette(window, cx);
+                    this.run_action(&id, window, cx);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(180.))
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.))
+                        .text_color(hx(if selected { p.text } else { p.text_soft }))
+                        .truncate()
+                        .child(a.title),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .truncate()
+                        .child(a.group),
+                );
+            if let Some(k) = a.key {
+                row = row.child(pill(actions::pretty_key(k), p.cyan, 0.10, p.cyan));
+            }
+            list = list.child(row);
+        }
+        let query_el = if self.palette_query.is_empty() {
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.))
+                .text_color(hx(p.faint))
+                .child("Type a command…")
+        } else {
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.))
+                .text_color(hx(p.text))
+                .child(self.palette_query.clone())
+        };
+        let input_el = div()
+            .id("palette-input")
+            .track_focus(&self.palette_focus)
+            .h(px(34.))
+            .px(px(12.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(hx(p.panel_hi))
+            .border_1()
+            .border_color(if focused {
+                hxa(p.cyan, 0.85)
+            } else {
+                hx(p.border)
+            })
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.palette_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.palette_key(ev, window, cx);
+            }))
+            .child(icon(IconName::Search, p.cyan, 13.))
+            .child(div().flex_1().min_w_0().truncate().child(query_el))
+            .when(focused, |el| {
+                el.child(div().w(px(2.)).h(px(15.)).flex_none().bg(hx(p.cyan)))
+            });
+        let panel = div()
+            .id("palette-panel")
+            .w(px(560.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(10.))
+            .rounded(px(14.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.45))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(input_el)
+            .child(list);
+        div()
+            .id("palette-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(88.))
+            .bg(hxa(0x000000, 0.5))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_palette(window, cx);
+                }),
+            )
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn render_shortcuts_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let mut body = div().flex().flex_col().gap_1().w_full();
+        let mut last_group = "";
+        for a in actions::actions() {
+            let Some(k) = a.key else { continue };
+            if a.group != last_group {
+                last_group = a.group;
+                body = body.child(
+                    div()
+                        .pt(px(4.))
+                        .child(section_label(a.group.to_uppercase(), p.cyan)),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .h(px(24.))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.))
+                            .text_color(hx(p.text_soft))
+                            .child(a.title),
+                    )
+                    .child(pill(actions::pretty_key(k), p.cyan, 0.10, p.cyan)),
+            );
+        }
+        // One-page agent message reference (item 13): commands, targets, states.
+        body = body.child(
+            div()
+                .pt(px(4.))
+                .child(section_label("AGENT MESSAGES", p.cyan)),
+        );
+        for (k, v) in crate::onboarding::help_message_reference() {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .h(px(22.))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text_soft))
+                            .child(k),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .child(v),
+                    ),
+            );
+        }
+        let close = button_base("shortcuts-close", "CLOSE", p.cyan, false).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.close_shortcuts(window, cx);
+            },
+        ));
+        let panel = div()
+            .id("shortcuts-panel")
+            .w(px(430.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p(px(16.))
+            .rounded(px(14.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.45))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(section_label("SHORTCUTS", p.text_soft))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.muted))
+                                    .child("Esc or F1 closes · Ctrl+K opens the command palette"),
+                            ),
+                    )
+                    .child(close),
+            )
+            .child(body);
+        div()
+            .id("shortcuts-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_center()
+            .bg(hxa(0x000000, 0.5))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_shortcuts(window, cx);
+                }),
+            )
+            .child(panel)
+            .into_any_element()
+    }
 
     fn render_topbar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
@@ -2023,7 +6282,13 @@ impl AppView {
         let live = self.live_count();
         let working = self.working_count();
         let peers_online = self.peer_states.iter().filter(|s| s.ok).count();
-        let accent_ok = if working > 0 { p.lime } else if live > 0 { p.cyan } else { p.muted };
+        let accent_ok = if working > 0 {
+            p.lime
+        } else if live > 0 {
+            p.cyan
+        } else {
+            p.muted
+        };
         let status_text = if working > 0 {
             format!("{} WORKING", working)
         } else if live > 0 {
@@ -2142,7 +6407,11 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
                             .text_color(hx(p.violet))
-                            .child(format!("{} PEER{} ONLINE", peers_online, if peers_online == 1 { "" } else { "S" })),
+                            .child(format!(
+                                "{} PEER{} ONLINE",
+                                peers_online,
+                                if peers_online == 1 { "" } else { "S" }
+                            )),
                     ),
             );
         }
@@ -2176,32 +6445,29 @@ impl AppView {
             bar = bar.child(el);
         }
 
+        bar = bar.child(self.render_bell_button(_cx));
         bar = bar.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(15.))
-                                .text_color(hx(p.text))
-                                .child(fmt_clock(now)),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(p.muted))
-                                .child(short_date(now)),
-                        ),
-                ),
+            div().flex().items_center().gap_2().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(15.))
+                            .text_color(hx(p.text))
+                            .child(fmt_clock(now)),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .child(short_date(now)),
+                    ),
+            ),
         );
         bar
     }
@@ -2210,10 +6476,12 @@ impl AppView {
         let p = pal();
         let active = self.nav == nav;
         let accent = p.cyan;
-        // Small count badge on FLEET while messages wait or were dropped.
+        // Small count badge on FLEET while messages wait or were dropped, or
+        // while a remote action request waits for approval.
         let msg_badge = if nav == Nav::Fleet {
             let (pending, dropped) = self.control.message_rows();
-            let n = pending.len() + dropped.len();
+            let reqs = self.control.pending_remote_requests().len();
+            let n = pending.len() + dropped.len() + reqs;
             if n > 0 {
                 Some((n, if pending.is_empty() { p.rose } else { p.amber }))
             } else {
@@ -2302,7 +6570,13 @@ impl AppView {
                         div()
                             .size(px(8.))
                             .rounded(px(999.))
-                            .bg(if self.any_working() { hx(p.lime) } else if self.live_count() > 0 { hx(p.cyan) } else { hxa(p.faint, 1.0) }),
+                            .bg(if self.any_working() {
+                                hx(p.lime)
+                            } else if self.live_count() > 0 {
+                                hx(p.cyan)
+                            } else {
+                                hxa(p.faint, 1.0)
+                            }),
                     )
                     .child(
                         div()
@@ -2332,7 +6606,11 @@ chmod +x "{cfg}/freebuff"
 echo installed
 "#
     );
-    match std::process::Command::new("bash").arg("-c").arg(&script).output() {
+    match std::process::Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .output()
+    {
         Ok(out) if out.status.success() => {
             if dir.join("freebuff").is_file() {
                 "ok: Freebuff CLI v0.2.39 installed and checked.".into()
@@ -2361,7 +6639,7 @@ fn local_minute(ts_ms: i64) -> u32 {
 pub fn parse_screen_meta(text: &str) -> ScreenMeta {
     let mut meta = ScreenMeta::default();
     // Login screen: the TUI underneath is hidden, so do not report stale model/chat data.
-    if text.contains("Press ENTER to login") {
+    if crate::login::login_info(text).on_login {
         meta.login_screen = true;
         return meta;
     }
@@ -2480,6 +6758,7 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.record_window_bounds(window);
         let p = pal();
         let vp = window.viewport_size();
         let vw = f32::from(vp.width);
@@ -2490,11 +6769,18 @@ impl Render for AppView {
             Nav::Stats => self.render_stats(window, cx).into_any_element(),
             Nav::History => self.render_history(window, cx).into_any_element(),
             Nav::Settings => self.render_settings(window, cx).into_any_element(),
+            Nav::Messages => self.render_messages(window, cx).into_any_element(),
         };
 
-        div()
+        let bell_open = self.bell_open;
+        let shortcuts_open = self.shortcuts_open;
+        let palette_open = self.palette_open;
+        let base = div()
             .id("buffdeck-root")
             .track_focus(&self.focus_root)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.on_root_key(ev, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -2541,17 +6827,54 @@ impl Render for AppView {
                             .flex_col()
                             .child(content),
                     ),
-            )
+            );
+        let mut root = div().relative().size_full().child(base);
+        if bell_open {
+            root = root.child(self.render_bell_panel(cx));
+        }
+        if shortcuts_open {
+            root = root.child(self.render_shortcuts_overlay(cx));
+        }
+        if palette_open {
+            root = root.child(self.render_palette(window, cx));
+        }
+        if self.newproj_open {
+            root = root.child(self.render_newproj_dialog(window, cx));
+        }
+        if self.brain_open {
+            root = root.child(self.render_brain_dialog(window, cx));
+        }
+        root
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        inject_ready, message_targets_from_routes, msg_reply_from_response, pick_message_target,
-        InjectWait, MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, READY_SILENCE_AFTER_MS,
-        READY_SILENCE_MS, READY_WAIT_MAX_MS, TAB_SETTLE_MS,
+        MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, log_settings_error,
+        message_targets_from_routes, msg_reply_from_response, pick_message_target,
     };
+
+    #[test]
+    fn failed_settings_save_adds_one_log_line() {
+        let dir = std::env::temp_dir().join(format!("bd_app_log_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::log::with_log_dir_for_test(&dir, || {
+            let err = std::io::Error::other("disk full");
+            log_settings_error(&err);
+            let text = std::fs::read_to_string(crate::log::log_path()).unwrap_or_default();
+            assert_eq!(
+                text.lines()
+                    .filter(|l| l.contains("could not save settings"))
+                    .count(),
+                1,
+                "log: {}",
+                text
+            );
+            assert!(text.contains("disk full"));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn target(target: &str, slot: usize, remote: bool, live: bool) -> MsgTarget {
         MsgTarget {
@@ -2590,39 +6913,11 @@ mod tests {
     }
 
     #[test]
-    fn inject_ready_rules() {
-        // A fresh tab must settle, even when the model line is already drawn.
-        assert_eq!(inject_ready(1500, false, true, 100), InjectWait::NotYet);
-        assert_eq!(inject_ready(TAB_SETTLE_MS - 1, false, true, 100), InjectWait::NotYet);
-        // A login screen always stops the prompt.
-        assert_eq!(inject_ready(TAB_SETTLE_MS + 50, true, true, 100), InjectWait::GiveUp);
-        // After settling, real UI means ready; no UI means wait.
-        assert_eq!(inject_ready(TAB_SETTLE_MS, false, true, 100), InjectWait::Ready);
-        assert_eq!(inject_ready(TAB_SETTLE_MS, false, false, 100), InjectWait::NotYet);
-        // Without real UI, a long quiet tab still counts ready.
-        assert_eq!(
-            inject_ready(READY_SILENCE_AFTER_MS + 1, false, false, READY_SILENCE_MS + 1),
-            InjectWait::Ready
-        );
-        assert_eq!(
-            inject_ready(READY_SILENCE_AFTER_MS + 1, false, false, READY_SILENCE_MS),
-            InjectWait::NotYet
-        );
-        // A tab that never shows a prompt is dropped after the limit.
-        assert_eq!(
-            inject_ready(READY_WAIT_MAX_MS + 1, false, false, 10),
-            InjectWait::GiveUp
-        );
-        assert_eq!(
-            inject_ready(READY_WAIT_MAX_MS + 1, false, true, 10),
-            InjectWait::Ready
-        );
-    }
-
-    #[test]
     fn reply_mapping() {
         let reply = msg_reply_from_response(
-            &value(r#"{"ok": true, "id": "m1", "target": "a2", "reply": "done", "from": "pc/Beta/a2", "auto": true}"#),
+            &value(
+                r#"{"ok": true, "id": "m1", "target": "a2", "reply": "done", "from": "pc/Beta/a2", "auto": true}"#,
+            ),
             "a2 Beta",
         );
         assert_eq!(reply.outcome, MsgOutcome::Reply);
@@ -2631,7 +6926,8 @@ mod tests {
         assert!(reply.auto);
         assert_eq!(reply.target_label, "a2 Beta");
 
-        let pending = msg_reply_from_response(&value(r#"{"ok": true, "pending": true}"#), "a2 Beta");
+        let pending =
+            msg_reply_from_response(&value(r#"{"ok": true, "pending": true}"#), "a2 Beta");
         assert_eq!(pending.outcome, MsgOutcome::NoReplyYet);
         assert!(pending.text.contains("still pending"));
 
@@ -2706,11 +7002,31 @@ mod tests {
                 acc(1, "Beta", false, false, false),
             ],
             peers: vec![
-                peer("10.0.0.6:8791", "PC-B", vec![acc(0, "Delta", true, false, false)]),
-                peer("10.0.0.7:8791", "work/desk", vec![acc(0, "Eps", true, true, false)]),
-                peer("10.0.0.8:8791", "pc-a", vec![acc(0, "Zeta", true, true, false)]),
-                peer("10.0.0.9:8791", "PC-C", vec![acc(0, "Eta", true, true, false)]),
-                peer("10.0.0.10:8791", "PC-C", vec![acc(0, "Theta", true, true, false)]),
+                peer(
+                    "10.0.0.6:8791",
+                    "PC-B",
+                    vec![acc(0, "Delta", true, false, false)],
+                ),
+                peer(
+                    "10.0.0.7:8791",
+                    "work/desk",
+                    vec![acc(0, "Eps", true, true, false)],
+                ),
+                peer(
+                    "10.0.0.8:8791",
+                    "pc-a",
+                    vec![acc(0, "Zeta", true, true, false)],
+                ),
+                peer(
+                    "10.0.0.9:8791",
+                    "PC-C",
+                    vec![acc(0, "Eta", true, true, false)],
+                ),
+                peer(
+                    "10.0.0.10:8791",
+                    "PC-C",
+                    vec![acc(0, "Theta", true, true, false)],
+                ),
             ],
             ..Default::default()
         };

@@ -1,0 +1,1274 @@
+//! Brain mode (v8): one connected CLI account coordinates the workspace.
+//!
+//! The brain is a reserved extra chat tab of one signed-in account. BuffDeck
+//! writes it a compact prompt (`[BuffDeck brain · user]` or
+//! `[BuffDeck brain · away tick #N]`) in its own folder (`<buffdeck-home>/brain`)
+//! with an `AGENTS.md` playbook. The brain acts through its own CLI tools and
+//! the `buffdeck-msg` helper on PATH (`list`, `ask`/`send`, `open-folder`,
+//! `new-project`, `projmap`, `send-to-pc`, `brain idle|wake|status`). No new
+//! LLM backend, key, daemon or network path is added: it is the same CLI login
+//! the user already has, in one extra chat tab that runs only when used.
+
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+use crate::app::{AppView, Nav};
+use crate::config::{
+    self, EXTRA_CHAT_TABS, MAX_CHAT_TABS, MAX_PROFILES, account_tabs, is_primary_tab, tab_account,
+};
+use crate::log::bd_log;
+use crate::theme::pal;
+use crate::util::now_ms;
+
+/// Longest user instruction or queued brain prompt (characters).
+pub const MAX_BRAIN_TEXT_CHARS: usize = 2000;
+
+/// What BuffDeck wakes the brain chat for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrainPrompt {
+    /// The user told the brain something.
+    User(String),
+    /// The user is away; BuffDeck asks for one useful next step.
+    AwayTick,
+}
+
+/// A queued prompt and the time it was queued.
+#[derive(Clone, Debug)]
+pub struct BrainQueued {
+    pub prompt: BrainPrompt,
+    pub at_ms: i64,
+}
+
+/// Compact workspace state included in each brain prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrainContext {
+    pub account_name: String,
+    /// Live chats other than the brain itself, one line each.
+    pub tabs: Vec<String>,
+    /// Recent projects, `name (path)`.
+    pub projects: Vec<String>,
+    pub away: bool,
+    pub sleeping: bool,
+}
+
+/// The extra chat tab reserved for the brain of `account` (its first extra
+/// chat). Primary tabs stay free for `ask` and normal work.
+pub fn brain_tab_for(account: usize) -> usize {
+    let account = account.min(MAX_PROFILES - 1);
+    (MAX_PROFILES + account * EXTRA_CHAT_TABS).min(MAX_CHAT_TABS - 1)
+}
+
+/// Folder that holds the brain chat's `AGENTS.md` playbook and work files.
+pub fn office_dir() -> PathBuf {
+    config::buffdeck_home().join("brain")
+}
+
+/// Playbook written to `<brain folder>/AGENTS.md`. The CLI reads AGENTS.md in
+/// its working folder as project instructions.
+pub fn playbook() -> &'static str {
+    "# BuffDeck Brain
+
+You are the BuffDeck brain on this Linux PC. You do not edit BuffDeck itself.
+You coordinate the user's projects and BuffDeck chat tabs.
+
+## What BuffDeck sends you
+
+- `[BuffDeck brain · user] ...`: the user asked you something. Do it, then
+  reply briefly with what you did and what is next.
+- `[BuffDeck brain · away tick #N] ...`: the user is away and BuffDeck woke
+  you for one check. Pick ONE most useful next step for the projects, or
+  dispatch it to another account. Do not repeat work that is already running.
+  If nothing useful can be done now, run `buffdeck-msg brain idle` to pause
+  your ticks, then stop. BuffDeck or the user can run `brain wake` later.
+- The user can also type directly in this chat at any time.
+
+## Tools (`buffdeck-msg` is on PATH)
+
+- `buffdeck-msg list` — show account chats and live state on this PC.
+- `buffdeck-msg ask aN \"task\" --timeout 120` — give work to another
+  account chat and wait for its answer.
+- `buffdeck-msg send aN \"task\"` — give work without waiting for the answer.
+- `buffdeck-msg ask @team \"task\"` — send to a saved team, if one exists.
+- `buffdeck-msg open-folder <folder>` — open a project folder in a free chat.
+- `buffdeck-msg new-project <name> --idea \"...\"` — create a simple project
+  folder and open it.
+- `buffdeck-msg projmap` — open or focus ProjMap.
+- `buffdeck-msg send-to-pc <path>` — put a folder on the Windows PC clipboard.
+- `buffdeck-msg brain status|idle|wake|away on|away off|ask \"text\"`.
+- You can also read and edit files inside project folders with your own tools.
+
+## Rules
+
+1. Keep answers short and concrete: what you did, what is running, what is next.
+2. One clear goal per message to another account; include the project folder.
+3. Check `buffdeck-msg list` first when you are unsure what is running. Never
+   stop or duplicate work that is already in progress.
+4. Away ticks: do one useful step, then finish. If there is nothing useful,
+   run `buffdeck-msg brain idle`. Never loop on new work you invented.
+5. Never print, copy or store secrets, tokens, cookies or credentials. Never
+   edit vendor folders (`~/.config/freebuff-desktop`, Freebuff Desktop data) or
+   BuffDeck's own config files.
+6. When a decision is risky or unclear, ask the user in this chat. In away
+   mode, leave a short note and pick the safe option.
+"
+}
+
+/// Create the brain folder and keep `AGENTS.md` up to date. Returns the folder.
+pub fn ensure_office() -> PathBuf {
+    let dir = office_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("AGENTS.md");
+    let want = playbook();
+    let same = std::fs::read_to_string(&path)
+        .map(|cur| cur == want)
+        .unwrap_or(false);
+    if !same {
+        let _ = std::fs::write(&path, want);
+    }
+    dir
+}
+
+/// Heartbeat interval in milliseconds. `BUFFDECK_BRAIN_TICK_MS` overrides it
+/// in debug builds for tests.
+pub fn interval_ms(settings: &config::Settings) -> i64 {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("BUFFDECK_BRAIN_TICK_MS")
+        && let Ok(ms) = v.trim().parse::<u64>()
+        && ms >= 50
+    {
+        return ms.min(60_000) as i64;
+    }
+    let secs = settings.brain_interval_secs.clamp(
+        config::MIN_BRAIN_INTERVAL_SECS,
+        config::MAX_BRAIN_INTERVAL_SECS,
+    );
+    secs as i64 * 1000
+}
+
+/// Parse `a1`..`a4`, `1`..`4` or `account 2` into a 0-based account slot.
+pub fn parse_account_token(token: &str) -> Option<usize> {
+    let t = token.trim().to_ascii_lowercase();
+    let t = t.strip_prefix("account").unwrap_or(&t).trim();
+    let t = t.strip_prefix('a').unwrap_or(t).trim();
+    let n: usize = t.parse().ok()?;
+    if (1..=MAX_PROFILES).contains(&n) {
+        Some(n - 1)
+    } else {
+        None
+    }
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Build the one-line prompt typed into the brain chat. It stays single-line so
+/// the CLI submits it as one turn even when bracketed paste is off.
+pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> String {
+    let tabs = if ctx.tabs.is_empty() {
+        "none".to_string()
+    } else {
+        ctx.tabs.join("; ")
+    };
+    let projects = if ctx.projects.is_empty() {
+        "none".to_string()
+    } else {
+        ctx.projects.join("; ")
+    };
+    let state = format!(
+        "State: account {}; away {}; sleeping {}; live chats: {}; projects: {}.",
+        collapse(&ctx.account_name),
+        if ctx.away { "on" } else { "off" },
+        if ctx.sleeping { "yes" } else { "no" },
+        collapse(&clip(&tabs, 420)),
+        collapse(&clip(&projects, 220)),
+    );
+    match prompt {
+        BrainPrompt::User(text) => {
+            let text = collapse(text);
+            format!(
+                "[BuffDeck brain · user] {} {} Do this now. Use buffdeck-msg (list, ask/send aN, open-folder, new-project, projmap, brain idle/wake/status) to coordinate work. Keep your reply short.",
+                // Keep room for the state block inside one compact line.
+                clip(&text, 900),
+                state
+            )
+        }
+        BrainPrompt::AwayTick => format!(
+            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {} Do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
+            tick.max(1),
+            state
+        ),
+    }
+}
+
+/// Pick the signed-in account with the most free usage (lowest prompt tokens
+/// used today). Ties go to the lowest account number. `candidates` holds
+/// `(account, tokens_today)` for signed-in accounts only.
+pub fn pick_auto_account(candidates: &[(usize, u64)]) -> Option<usize> {
+    candidates
+        .iter()
+        .min_by_key(|(slot, tokens)| (*tokens, *slot))
+        .map(|(slot, _)| *slot)
+}
+
+fn same_folder(a: &str, b: &str) -> bool {
+    let a = a.trim().trim_end_matches('/');
+    let b = b.trim().trim_end_matches('/');
+    (if a.is_empty() { "/" } else { a }) == (if b.is_empty() { "/" } else { b })
+}
+
+impl AppView {
+    /// Signed-in account with the lowest tokens used today, or None.
+    pub fn brain_auto_candidate(&self) -> Option<usize> {
+        let today = crate::stats::today_tokens_by_slot(&self.chats);
+        let candidates: Vec<(usize, u64)> = (0..MAX_PROFILES)
+            .filter(|a| self.profiles.get(*a).is_some_and(|p| p.logged_in))
+            .map(|a| (a, today.get(a).copied().unwrap_or(0)))
+            .collect();
+        pick_auto_account(&candidates)
+    }
+
+    /// Brain account index (always valid).
+    pub fn brain_account_index(&self) -> usize {
+        self.settings.brain_account.min(MAX_PROFILES - 1)
+    }
+
+    /// True when `tab` is the reserved brain chat of the enabled brain account.
+    pub fn is_brain_tab(&self, tab: usize) -> bool {
+        self.settings.brain_enabled && tab == brain_tab_for(self.brain_account_index())
+    }
+
+    fn brain_profile_name(&self, account: usize) -> String {
+        self.profiles
+            .get(account)
+            .map(|p| p.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("Account {}", account + 1))
+    }
+
+    /// Live workspace summary for the next brain prompt.
+    pub fn brain_context(&self) -> BrainContext {
+        let account = self.brain_account_index();
+        let brain_tab = brain_tab_for(account);
+        let mut tabs = Vec::new();
+        for tab in (0..MAX_PROFILES).flat_map(account_tabs) {
+            if self.settings.brain_enabled && tab == brain_tab {
+                continue;
+            }
+            let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) else {
+                continue;
+            };
+            let alive = live.session.alive();
+            let status = if !alive {
+                "ended"
+            } else if live.working {
+                "working"
+            } else {
+                "idle"
+            };
+            let whose = if tab_account(tab) == account && !is_primary_tab(tab) {
+                self.tab_name(tab)
+            } else if tab == account {
+                self.brain_profile_name(account)
+            } else {
+                self.tab_name(tab)
+            };
+            let title = live
+                .chat_title
+                .clone()
+                .or_else(|| live.chat.as_ref().map(|c| c.title.clone()))
+                .map(|t| clip(&collapse(&t), 26))
+                .filter(|t| !t.is_empty() && t != "New chat");
+            let folder = crate::stats::shorten_path(&live.cwd);
+            let mut line = format!("{} [{}] {}", whose, status, folder);
+            if let Some(t) = title {
+                line.push_str(&format!(" \"{}\"", t));
+            }
+            tabs.push(line);
+            if tabs.len() >= 10 {
+                break;
+            }
+        }
+        let mut projects = Vec::new();
+        for c in self.chats.iter() {
+            if c.is_desktop() {
+                continue;
+            }
+            let path = if c.project_root.is_empty() {
+                &c.project
+            } else {
+                &c.project_root
+            };
+            if path.trim().is_empty() {
+                continue;
+            }
+            let label = format!(
+                "{} ({})",
+                clip(&collapse(&c.project), 28),
+                crate::stats::shorten_path(path)
+            );
+            if !projects.contains(&label) {
+                projects.push(label);
+            }
+            if projects.len() >= 5 {
+                break;
+            }
+        }
+        BrainContext {
+            account_name: self.brain_profile_name(account),
+            tabs,
+            projects,
+            away: self.brain_away,
+            sleeping: self.brain_sleeping,
+        }
+    }
+
+    /// JSON snapshot used by `buffdeck-msg brain status`.
+    pub fn brain_status_json(&self) -> Value {
+        let account = self.brain_account_index();
+        let tab = brain_tab_for(account);
+        let live = self.live.get(tab).and_then(|l| l.as_ref());
+        let alive = live.is_some_and(|l| l.session.alive());
+        let working = live.is_some_and(|l| l.working && l.session.alive());
+        json!({
+            "ok": true,
+            "enabled": self.settings.brain_enabled,
+            "auto": self.settings.brain_auto,
+            "account": account,
+            "account_label": format!("a{}", account + 1),
+            "account_name": self.brain_profile_name(account),
+            "tab_index": tab,
+            "tab": self.tab_name(tab),
+            "alive": alive,
+            "working": working,
+            "away": self.brain_away,
+            "sleeping": self.brain_sleeping,
+            "pending": self.brain_pending.len(),
+            "ticks": self.brain_ticks,
+            "last_prompt_ms": self.brain_last_prompt_ms,
+            "note": self.brain_last_note,
+        })
+    }
+
+    pub(crate) fn publish_brain_status(&self) {
+        self.control.set_brain_status(self.brain_status_json());
+    }
+
+    pub fn open_brain_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.brain_open = true;
+        self.focus_input("braintell", window, cx);
+        cx.notify();
+    }
+
+    pub fn close_brain_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.brain_open = false;
+        self.clear_input("braintell");
+        window.focus(&self.focus_root, cx);
+        cx.notify();
+    }
+
+    /// Refuse a logged-out account with one clear toast and note.
+    fn brain_require_login(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
+        if self.profiles.get(account).is_some_and(|p| p.logged_in) {
+            return true;
+        }
+        let msg = format!(
+            "{} is not signed in. Sign in first, or pick another account.",
+            self.brain_profile_name(account)
+        );
+        self.toast(msg.clone(), pal().amber);
+        self.brain_last_note = msg.clone();
+        bd_log!(info, "brain", "blocked: {}", msg);
+        self.publish_brain_status();
+        cx.notify();
+        false
+    }
+
+    /// Replace a dead brain-tab session without turning away mode off or
+    /// dropping its queued prompts (hand closing the brain chat still turns
+    /// away mode off and clears the queue in `close_session`).
+    fn brain_clear_dead_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        let keep_away = self.brain_away;
+        let keep_sleeping = self.brain_sleeping;
+        let keep_ticks = self.brain_ticks;
+        let keep_auto = self.brain_auto_started;
+        self.close_session_keep_queue(tab, cx);
+        if self.settings.brain_enabled && self.is_brain_tab(tab) {
+            self.brain_away = keep_away;
+            self.brain_sleeping = keep_sleeping;
+            self.brain_ticks = keep_ticks;
+            self.brain_auto_started = keep_auto;
+        }
+    }
+
+    /// Enable the brain for `account` as a manual account choice.
+    pub fn brain_enable(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
+        self.brain_enable_mode(account, false, cx)
+    }
+
+    /// Enable the brain on the signed-in account with the most free usage today
+    /// (lowest prompt tokens used today). Auto stays set until a manual pick.
+    pub fn brain_enable_auto(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(account) = self.brain_auto_candidate() else {
+            let msg = "Sign in to at least one account before enabling the brain.".to_string();
+            self.toast(msg.clone(), pal().amber);
+            self.brain_last_note = msg;
+            self.publish_brain_status();
+            cx.notify();
+            return false;
+        };
+        if !self.brain_enable_mode(account, true, cx) {
+            return false;
+        }
+        let used = crate::stats::today_tokens_by_slot(&self.chats)
+            .get(account)
+            .copied()
+            .unwrap_or(0);
+        self.brain_last_note = format!(
+            "Brain enabled for {} (auto: lowest usage today, {} tokens)",
+            self.brain_profile_name(account),
+            crate::util::fmt_k(used)
+        );
+        self.publish_brain_status();
+        cx.notify();
+        true
+    }
+
+    /// Enable the brain for `account`. Refuses when the reserved chat tab
+    /// already runs another chat in a different folder (that work is kept).
+    fn brain_enable_mode(&mut self, account: usize, auto: bool, cx: &mut Context<Self>) -> bool {
+        let account = account.min(MAX_PROFILES - 1);
+        if !self.brain_require_login(account, cx) {
+            return false;
+        }
+        let tab = brain_tab_for(account);
+        let office = office_dir();
+        let office_s = office.to_string_lossy().to_string();
+        let same = self.settings.brain_enabled && self.settings.brain_account == account;
+        if !same
+            && let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+            && live.session.alive()
+            && !same_folder(&live.cwd, &office_s)
+        {
+            let msg = format!(
+                "{} has another chat running ({}). Close that chat first, or pick another account.",
+                self.tab_name(tab),
+                crate::stats::shorten_path(&live.cwd)
+            );
+            self.toast(msg.clone(), pal().amber);
+            self.brain_last_note = msg.clone();
+            bd_log!(info, "brain", "could not enable: {}", msg);
+            cx.notify();
+            return false;
+        }
+        let old_tab = brain_tab_for(self.brain_account_index());
+        if old_tab != tab {
+            self.brain_away = false;
+            self.brain_sleeping = false;
+            self.brain_pending.clear();
+            self.brain_ticks = 0;
+            self.brain_auto_started = false;
+            self.brain_next_tick_ms = 0;
+        }
+        // A dead brain chat is replaced on the next start.
+        if let Some(sess) = self.sessions.get(tab).and_then(|s| s.as_ref())
+            && !sess.alive()
+        {
+            self.brain_clear_dead_tab(tab, cx);
+        }
+        ensure_office();
+        self.settings.brain_enabled = true;
+        self.settings.brain_account = account;
+        self.settings.brain_auto = auto;
+        self.save_settings();
+        let name = self.brain_profile_name(account);
+        self.brain_last_note = format!("Brain enabled for {}", name);
+        bd_log!(
+            info,
+            "brain",
+            "enabled for a{} ({})",
+            account + 1,
+            self.tab_name(tab)
+        );
+        self.publish_brain_status();
+        cx.notify();
+        true
+    }
+
+    /// Turn the brain off. The brain chat tab stays open as a normal chat.
+    pub fn brain_disable(&mut self, cx: &mut Context<Self>) {
+        let was = self.settings.brain_enabled;
+        self.settings.brain_enabled = false;
+        self.settings.brain_auto = false;
+        self.save_settings();
+        self.brain_away = false;
+        self.brain_sleeping = false;
+        self.brain_pending.clear();
+        self.brain_ticks = 0;
+        self.brain_auto_started = false;
+        self.brain_next_tick_ms = 0;
+        self.brain_last_note = "Brain off".into();
+        if was {
+            bd_log!(info, "brain", "disabled");
+        }
+        self.publish_brain_status();
+        cx.notify();
+    }
+
+    /// Select the brain account from the dialog (switches a running brain).
+    pub fn brain_select_account(&mut self, account: usize, cx: &mut Context<Self>) {
+        let account = account.min(MAX_PROFILES - 1);
+        if !self.brain_require_login(account, cx) {
+            return;
+        }
+        self.settings.brain_auto = false;
+        if self.settings.brain_enabled {
+            let _ = self.brain_enable(account, cx);
+            return;
+        }
+        self.settings.brain_account = account;
+        self.save_settings();
+        self.brain_last_note = format!("Brain account: {}", self.brain_profile_name(account));
+        self.publish_brain_status();
+        cx.notify();
+    }
+
+    /// Make sure the brain chat runs in the brain folder, starting it when
+    /// needed. Returns false (with a toast) when the tab is busy with another chat.
+    pub fn brain_open_chat(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        let account = self.brain_account_index();
+        if !self.brain_require_login(account, cx) {
+            return false;
+        }
+        if !self.settings.brain_enabled && !self.brain_enable(account, cx) {
+            return false;
+        }
+        let tab = brain_tab_for(account);
+        let office = ensure_office();
+        let office_s = office.to_string_lossy().to_string();
+        if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) {
+            if live.session.alive() {
+                if !same_folder(&live.cwd, &office_s) {
+                    let msg = format!(
+                        "{} has another chat running ({}). Close that chat first, or pick another account.",
+                        self.tab_name(tab),
+                        crate::stats::shorten_path(&live.cwd)
+                    );
+                    self.toast(msg.clone(), pal().amber);
+                    self.brain_last_note = msg;
+                    self.publish_brain_status();
+                    cx.notify();
+                    return false;
+                }
+                self.brain_auto_started = true;
+                match window {
+                    Some(window) => {
+                        self.active_tab = Some(tab);
+                        self.account_last_tab[account] = tab;
+                        self.activate_tab(tab, window, cx);
+                    }
+                    None => {
+                        self.active_tab = Some(tab);
+                        self.account_last_tab[account] = tab;
+                        self.nav = Nav::Deck;
+                        cx.notify();
+                    }
+                }
+                return true;
+            }
+            self.brain_clear_dead_tab(tab, cx);
+        } else if self.sessions.get(tab).and_then(|s| s.as_ref()).is_some() {
+            self.brain_clear_dead_tab(tab, cx);
+        }
+        let focus = window.is_some();
+        let ok = self.spawn_session_in(tab, None, Some(&office_s), focus, window, cx);
+        if ok {
+            self.brain_auto_started = true;
+            self.brain_last_note = "Brain chat started".into();
+            bd_log!(
+                info,
+                "brain",
+                "started brain chat {} in {}",
+                self.tab_name(tab),
+                office_s
+            );
+        }
+        self.publish_brain_status();
+        cx.notify();
+        ok
+    }
+
+    /// Turn away mode on or off. Turning it on enables the brain first.
+    pub fn brain_set_away(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        if on {
+            let account = self.brain_account_index();
+            if !self.brain_require_login(account, cx) {
+                return false;
+            }
+            let was_enabled = self.settings.brain_enabled;
+            if !was_enabled && !self.brain_enable(account, cx) {
+                return false;
+            }
+            let tab = brain_tab_for(account);
+            let office_s = office_dir().to_string_lossy().to_string();
+            if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+                && live.session.alive()
+                && !same_folder(&live.cwd, &office_s)
+            {
+                let msg = format!(
+                    "{} has another chat running ({}). Close that chat first, or pick another account.",
+                    self.tab_name(tab),
+                    crate::stats::shorten_path(&live.cwd)
+                );
+                self.toast(msg.clone(), pal().amber);
+                self.brain_last_note = msg.clone();
+                bd_log!(info, "brain", "could not turn away mode on: {}", msg);
+                cx.notify();
+                return false;
+            }
+            self.brain_away = true;
+            self.brain_sleeping = false;
+            self.brain_ticks = 0;
+            self.brain_auto_started =
+                self.live
+                    .get(tab)
+                    .and_then(|l| l.as_ref())
+                    .is_some_and(|l| {
+                        l.session.alive() && same_folder(&l.cwd, &office_dir().to_string_lossy())
+                    });
+            self.brain_next_tick_ms = now_ms() + 700;
+            self.brain_pending
+                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+            self.brain_last_note = "Away mode on: the brain works while you are gone".into();
+            bd_log!(info, "brain", "away mode on");
+            self.toast("Away mode ON. The brain takes over.", pal().lime);
+        } else {
+            self.brain_away = false;
+            self.brain_sleeping = false;
+            self.brain_auto_started = false;
+            self.brain_next_tick_ms = 0;
+            self.brain_pending
+                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+            self.brain_last_note = "Away mode off".into();
+            if self.settings.brain_enabled {
+                bd_log!(info, "brain", "away mode off");
+            }
+        }
+        self.publish_brain_status();
+        cx.notify();
+        true
+    }
+
+    /// Pause away ticks (also called by the brain itself).
+    pub fn brain_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.brain_enabled {
+            return;
+        }
+        self.brain_sleeping = true;
+        self.brain_pending
+            .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+        self.brain_last_note = "Brain idle: away ticks paused until woken".into();
+        bd_log!(info, "brain", "sleeping (idle)");
+        self.publish_brain_status();
+        cx.notify();
+    }
+
+    /// Wake the brain and allow away ticks again.
+    pub fn brain_wake(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.brain_enabled {
+            return;
+        }
+        let was = self.brain_sleeping;
+        self.brain_sleeping = false;
+        if self.brain_away {
+            self.brain_next_tick_ms = now_ms() + 500;
+        }
+        if was {
+            self.brain_last_note = "Brain awake".into();
+            bd_log!(info, "brain", "woken");
+        }
+        self.publish_brain_status();
+        cx.notify();
+    }
+
+    /// Send one instruction to the brain chat. With `focus`, the dialog closes
+    /// on success and the brain chat is focused; without it the brain starts
+    /// quietly and the user stays where they are (CLI calls).
+    pub fn brain_ask(
+        &mut self,
+        raw: &str,
+        window: Option<&mut Window>,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = crate::control::truncate_chars(&text, MAX_BRAIN_TEXT_CHARS);
+        if text.is_empty() {
+            self.toast("Type an instruction for the brain first.", pal().amber);
+            cx.notify();
+            return false;
+        }
+        let account = self.brain_account_index();
+        if !self.brain_require_login(account, cx) {
+            return false;
+        }
+        if !self.settings.brain_enabled && !self.brain_enable(account, cx) {
+            return false;
+        }
+        let tab = brain_tab_for(account);
+        let office = ensure_office();
+        let office_s = office.to_string_lossy().to_string();
+        if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+            && live.session.alive()
+            && !same_folder(&live.cwd, &office_s)
+        {
+            let msg = format!(
+                "{} has another chat running ({}). Close that chat first, or pick another account.",
+                self.tab_name(tab),
+                crate::stats::shorten_path(&live.cwd)
+            );
+            self.toast(msg.clone(), pal().amber);
+            self.brain_last_note = msg;
+            self.publish_brain_status();
+            cx.notify();
+            return false;
+        }
+        let need_start = !self
+            .live
+            .get(tab)
+            .and_then(|l| l.as_ref())
+            .is_some_and(|l| l.session.alive());
+        if focus && window.is_some() {
+            if need_start {
+                if !self.brain_open_chat(window, cx) {
+                    return false;
+                }
+            } else {
+                self.brain_open_chat(None, cx);
+            }
+            self.brain_open = false;
+        } else if need_start && !self.brain_open_chat(None, cx) {
+            return false;
+        }
+        self.brain_sleeping = false;
+        self.brain_pending.push_back(BrainQueued {
+            prompt: BrainPrompt::User(text),
+            at_ms: now_ms(),
+        });
+        self.brain_last_note = format!(
+            "Instruction queued for {}",
+            self.brain_profile_name(account)
+        );
+        bd_log!(
+            info,
+            "brain",
+            "queued a user instruction (pending: {})",
+            self.brain_pending.len()
+        );
+        self.publish_brain_status();
+        cx.notify();
+        true
+    }
+
+    /// Dialog submit: read the brain box, tell the brain, close the dialog.
+    pub fn brain_tell_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input_text("braintell").trim().to_string();
+        if text.is_empty() {
+            self.toast("Type an instruction for the brain first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        if self.brain_ask(&text, Some(window), true, cx) {
+            self.clear_input("braintell");
+            self.brain_open = false;
+            let tab = brain_tab_for(self.brain_account_index());
+            self.focus_terminal(tab, window, cx);
+            self.toast(
+                format!(
+                    "Told the brain ({}). Watch it work in the brain chat.",
+                    self.brain_profile_name(self.brain_account_index())
+                ),
+                pal().cyan,
+            );
+            cx.notify();
+        }
+    }
+
+    /// Run brain commands sent by `buffdeck-msg brain ...` from the app tick.
+    pub fn handle_brain_commands(&mut self, cx: &mut Context<Self>) {
+        for cmd in self.control.take_brain_commands() {
+            let action = cmd
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match action.as_str() {
+                "on" | "enable" => {
+                    if cmd.get("account").and_then(|v| v.as_str()) == Some("auto") {
+                        if self.brain_enable_auto(cx) {
+                            let account = self.brain_account_index();
+                            self.toast(
+                                format!(
+                                    "Brain enabled on {} (auto: lowest usage today).",
+                                    self.brain_profile_name(account)
+                                ),
+                                pal().lime,
+                            );
+                        }
+                        continue;
+                    }
+                    let account = cmd
+                        .get("account")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or_else(|| self.brain_account_index());
+                    if account >= MAX_PROFILES {
+                        self.brain_last_note = "Brain account out of range".into();
+                        continue;
+                    }
+                    if self.brain_enable(account, cx) {
+                        self.toast(
+                            format!(
+                                "Brain enabled for {} ({}).",
+                                self.brain_profile_name(account),
+                                self.tab_name(brain_tab_for(account))
+                            ),
+                            pal().lime,
+                        );
+                    }
+                }
+                "off" | "disable" => {
+                    self.brain_disable(cx);
+                    self.toast("Brain off.", pal().muted);
+                }
+                "away" => {
+                    let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                    self.brain_set_away(on, cx);
+                    if !on {
+                        self.toast("Away mode OFF.", pal().muted);
+                    }
+                }
+                "ask" | "tell" => {
+                    let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if self.brain_ask(text, None, false, cx) {
+                        self.toast(
+                            format!(
+                                "Sent to the brain ({}).",
+                                self.brain_profile_name(self.brain_account_index())
+                            ),
+                            pal().cyan,
+                        );
+                    }
+                }
+                "start" | "open" => {
+                    if self.brain_open_chat(None, cx) {
+                        self.toast(
+                            format!(
+                                "Brain chat ready: {}.",
+                                self.tab_name(brain_tab_for(self.brain_account_index()))
+                            ),
+                            pal().cyan,
+                        );
+                    }
+                }
+                "idle" | "sleep" => self.brain_idle(cx),
+                "wake" => self.brain_wake(cx),
+                other => {
+                    self.brain_last_note = format!("Unknown brain command: {}", other);
+                    bd_log!(info, "brain", "unknown command '{}'", other);
+                }
+            }
+        }
+    }
+
+    /// Tick work for the brain: away ticks and prompt delivery. Cheap when the
+    /// brain is off (a few bool checks and a small status publish).
+    pub fn tick_brain(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if !self.settings.brain_enabled {
+            if self.brain_away || self.brain_sleeping || !self.brain_pending.is_empty() {
+                self.brain_away = false;
+                self.brain_sleeping = false;
+                self.brain_pending.clear();
+                changed = true;
+            }
+            return self.finish_brain_tick(now, changed, cx);
+        }
+        let account = self.brain_account_index();
+        let tab = brain_tab_for(account);
+        let interval = interval_ms(&self.settings);
+        let tab_alive = self
+            .live
+            .get(tab)
+            .and_then(|l| l.as_ref())
+            .is_some_and(|l| l.session.alive());
+        let tab_has_session = self.sessions.get(tab).and_then(|s| s.as_ref()).is_some();
+
+        // A brain chat that ends while away turns away mode off (no restart loop).
+        if self.brain_away && !tab_alive && self.brain_auto_started && tab_has_session {
+            self.brain_away = false;
+            self.brain_sleeping = false;
+            self.brain_auto_started = false;
+            self.brain_next_tick_ms = 0;
+            self.brain_pending
+                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+            self.brain_last_note = "Brain chat ended; away mode off".into();
+            bd_log!(info, "brain", "away mode off: brain chat ended");
+            changed = true;
+        }
+
+        // Away mode: start (or restart a dead) brain chat quietly once per away
+        // session. Never while the brain is sleeping.
+        if self.brain_away && !self.brain_sleeping && !tab_alive && !self.brain_auto_started {
+            let office = ensure_office();
+            let office_s = office.to_string_lossy().to_string();
+            if config::cli_installed() {
+                if tab_has_session {
+                    self.brain_clear_dead_tab(tab, cx);
+                }
+                self.brain_auto_started = true;
+                if self.spawn_session_in(tab, None, Some(&office_s), false, None, cx) {
+                    self.brain_last_note = "Brain chat started for away mode".into();
+                    bd_log!(
+                        info,
+                        "brain",
+                        "started brain chat {} for away mode",
+                        self.tab_name(tab)
+                    );
+                    changed = true;
+                } else {
+                    self.brain_last_note = "Could not start the brain chat".into();
+                }
+            } else {
+                self.brain_last_note = "Freebuff CLI not found; cannot start the brain chat".into();
+            }
+        }
+
+        // Away heartbeat: queue one tick when the brain is alive, idle and ready
+        // for a new turn, and no other prompt is waiting.
+        if self.brain_away
+            && !self.brain_sleeping
+            && self.brain_pending.is_empty()
+            && now >= self.brain_next_tick_ms
+        {
+            let office_s = office_dir().to_string_lossy().to_string();
+            let ready = self
+                .live
+                .get(tab)
+                .and_then(|l| l.as_ref())
+                .is_some_and(|l| {
+                    if !l.session.alive() || l.working || l.login_screen {
+                        return false;
+                    }
+                    if !same_folder(&l.cwd, &office_s) {
+                        return false;
+                    }
+                    l.model.is_some()
+                        || l.chat_title.is_some()
+                        || l.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false)
+                });
+            if ready {
+                self.brain_pending.push_back(BrainQueued {
+                    prompt: BrainPrompt::AwayTick,
+                    at_ms: now,
+                });
+                self.brain_next_tick_ms = now + interval;
+                changed = true;
+            }
+        }
+
+        // The tab's own prompt queue has priority over brain prompts. While a
+        // queued prompt is in flight, or ready queued prompts have not drained
+        // yet, do not type a brain instruction or away tick into the same tab.
+        if self.settings.queue_enabled
+            && self
+                .prompt_queues
+                .get(tab)
+                .is_some_and(crate::queue::PromptQueue::blocks_brain)
+        {
+            return self.finish_brain_tick(now, changed, cx);
+        }
+
+        // Deliver the oldest queued prompt when the CLI is ready and idle.
+        if !self.brain_pending.is_empty() {
+            let Some(front) = self.brain_pending.front().cloned() else {
+                return self.finish_brain_tick(now, changed, cx);
+            };
+            let Some(sess) = self.sessions.get(tab).and_then(|s| s.clone()) else {
+                if now - front.at_ms > 20_000 {
+                    self.brain_pending.pop_front();
+                    self.brain_last_note =
+                        "Brain prompt dropped: the brain chat did not start".into();
+                    bd_log!(info, "brain", "dropped prompt: no brain chat");
+                    changed = true;
+                }
+                return self.finish_brain_tick(now, changed, cx);
+            };
+            if !sess.alive() {
+                if now - sess.started_at > 5000 {
+                    self.brain_pending.pop_front();
+                    self.brain_last_note = "Brain prompt dropped: the brain chat ended".into();
+                    bd_log!(info, "brain", "dropped prompt: brain chat ended");
+                    changed = true;
+                }
+                return self.finish_brain_tick(now, changed, cx);
+            }
+            let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) else {
+                return self.finish_brain_tick(now, changed, cx);
+            };
+            if live.working {
+                return self.finish_brain_tick(now, changed, cx);
+            }
+            let office_s = office_dir().to_string_lossy().to_string();
+            if !same_folder(&live.cwd, &office_s) {
+                // The reserved tab shows another chat: never type into it.
+                self.brain_pending.pop_front();
+                self.brain_last_note =
+                    "Brain prompt dropped: the brain chat tab runs another chat".into();
+                bd_log!(info, "brain", "dropped prompt: brain tab has another chat");
+                changed = true;
+                return self.finish_brain_tick(now, changed, cx);
+            }
+            let has_ui = live.model.is_some()
+                || live.chat_title.is_some()
+                || live.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false);
+            let phase = crate::control::TabPhase::Live {
+                age_ms: now - sess.started_at,
+                login_screen: live.login_screen,
+                has_ui,
+                silent_for_ms: now - live.last_bytes_time,
+                since_last_inject_ms: now - live.last_inject_at,
+            };
+            match crate::control::delivery_action(phase) {
+                crate::control::InjectAction::Send => {
+                    let ctx = self.brain_context();
+                    let tick_no = self.brain_ticks + 1;
+                    let text = build_prompt(&front.prompt, &ctx, tick_no);
+                    sess.send_text(&text);
+                    sess.write_bytes(b"\r");
+                    if let Some(l) = self.live.get_mut(tab).and_then(|l| l.as_mut()) {
+                        l.last_activity_at = now;
+                        l.last_inject_at = now;
+                    }
+                    self.brain_last_prompt_ms = now;
+                    let is_away = matches!(front.prompt, BrainPrompt::AwayTick);
+                    if is_away {
+                        self.brain_ticks += 1;
+                        self.brain_last_note = format!("Away tick #{} sent", self.brain_ticks);
+                        bd_log!(
+                            info,
+                            "brain",
+                            "sent away tick #{} to {}",
+                            self.brain_ticks,
+                            self.tab_name(tab)
+                        );
+                    } else {
+                        // A user instruction always wakes the brain, even if a
+                        // stale `brain idle` command landed just after the ask.
+                        self.brain_sleeping = false;
+                        self.brain_last_note = "Instruction sent to the brain".into();
+                        self.brain_next_tick_ms = now + interval;
+                        bd_log!(
+                            info,
+                            "brain",
+                            "sent user instruction to {}",
+                            self.tab_name(tab)
+                        );
+                    }
+                    self.brain_pending.pop_front();
+                    changed = true;
+                }
+                crate::control::InjectAction::Wait => {}
+                crate::control::InjectAction::Drop(reason) => {
+                    self.brain_pending.pop_front();
+                    self.brain_last_note = format!("Brain prompt dropped: {}", reason);
+                    bd_log!(info, "brain", "dropped prompt: {}", reason);
+                    self.toast(format!("Brain prompt dropped: {}", reason), pal().amber);
+                    changed = true;
+                }
+            }
+        }
+        self.finish_brain_tick(now, changed, cx)
+    }
+
+    /// One status publish per tick at most 4 times a second, plus a redraw
+    /// only when something changed.
+    fn finish_brain_tick(&mut self, now: i64, changed: bool, cx: &mut Context<Self>) -> bool {
+        if changed || now - self.brain_status_ms >= 250 {
+            self.publish_brain_status();
+            self.brain_status_ms = now;
+        }
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BrainContext, BrainPrompt, brain_tab_for, build_prompt, ensure_office, interval_ms,
+        parse_account_token, pick_auto_account, playbook,
+    };
+    use crate::config::{EXTRA_CHAT_TABS, MAX_PROFILES, Settings};
+
+    fn ctx() -> BrainContext {
+        BrainContext {
+            account_name: "Alpha".into(),
+            tabs: vec![
+                "Alpha [working] ~/Projects/deck \"Fix tabs\"".into(),
+                "a2 chat 2 [idle] ~/Projects/notes".into(),
+            ],
+            projects: vec!["deck (~/Projects/deck)".into()],
+            away: true,
+            sleeping: false,
+        }
+    }
+
+    #[test]
+    fn brain_tab_is_first_extra_chat_of_the_account() {
+        assert_eq!(brain_tab_for(0), MAX_PROFILES);
+        assert_eq!(brain_tab_for(1), MAX_PROFILES + EXTRA_CHAT_TABS);
+        assert_eq!(brain_tab_for(3), MAX_PROFILES + 3 * EXTRA_CHAT_TABS);
+        assert_eq!(brain_tab_for(99), brain_tab_for(MAX_PROFILES - 1));
+        for account in 0..MAX_PROFILES {
+            let tab = brain_tab_for(account);
+            assert!(!crate::config::is_primary_tab(tab));
+            assert_eq!(crate::config::tab_account(tab), account);
+            assert_eq!(
+                crate::config::extra_chat_number(tab),
+                Some(2),
+                "brain uses the first extra chat slot"
+            );
+        }
+    }
+
+    #[test]
+    fn brain_prompts_are_single_line_and_carry_state() {
+        let c = ctx();
+        let user = build_prompt(&BrainPrompt::User("plan\n the next step".into()), &c, 0);
+        assert!(user.starts_with("[BuffDeck brain · user] plan the next step"));
+        assert!(!user.contains('\n'), "prompt must be one line");
+        assert!(user.contains("account Alpha"));
+        assert!(user.contains("away on"));
+        assert!(user.contains("Alpha [working]"));
+        assert!(user.contains("buffdeck-msg"));
+        assert!(user.len() < 1600, "prompt stays compact: {}", user.len());
+
+        let away = build_prompt(&BrainPrompt::AwayTick, &c, 3);
+        assert!(away.starts_with("[BuffDeck brain · away tick #3]"));
+        assert!(away.contains("buffdeck-msg brain idle"));
+        assert!(away.contains("Away mode is on"));
+        assert!(!away.contains('\n'));
+        assert!(
+            away.len() < 1400,
+            "away prompt stays compact: {}",
+            away.len()
+        );
+    }
+
+    #[test]
+    fn brain_prompt_clips_long_instructions_and_lists() {
+        let mut c = ctx();
+        c.tabs = (0..30)
+            .map(|i| format!("chat-{} with a long title", i))
+            .collect();
+        c.projects = (0..20)
+            .map(|i| format!("project-{} (~/Projects/project-{})", i, i))
+            .collect();
+        let long = "word ".repeat(900);
+        let p = build_prompt(&BrainPrompt::User(long), &c, 0);
+        assert!(p.len() < 2400, "clipped prompt: {}", p.len());
+        assert!(p.ends_with("Keep your reply short."));
+        // Empty state is clear, not blank.
+        let empty = BrainContext::default();
+        let p = build_prompt(&BrainPrompt::AwayTick, &empty, 0);
+        assert!(p.contains("live chats: none"));
+        assert!(p.contains("projects: none"));
+    }
+
+    #[test]
+    fn playbook_names_the_helper_commands_and_safety_rules() {
+        let text = playbook();
+        for needle in [
+            "buffdeck-msg list",
+            "buffdeck-msg ask aN",
+            "buffdeck-msg open-folder",
+            "buffdeck-msg new-project",
+            "buffdeck-msg brain idle",
+            "[BuffDeck brain · user]",
+            "[BuffDeck brain · away tick #N]",
+            "secrets",
+            "freebuff-desktop",
+        ] {
+            assert!(text.contains(needle), "playbook misses {needle}");
+        }
+    }
+
+    #[test]
+    fn auto_account_picks_lowest_usage_today() {
+        assert_eq!(pick_auto_account(&[(0, 900), (1, 120), (3, 450)]), Some(1));
+        // Ties go to the lowest account number; no signed-in account is None.
+        assert_eq!(pick_auto_account(&[(2, 0), (1, 0)]), Some(1));
+        assert_eq!(pick_auto_account(&[]), None);
+    }
+
+    #[test]
+    fn account_tokens_parse() {
+        assert_eq!(parse_account_token("a1"), Some(0));
+        assert_eq!(parse_account_token("A4"), Some(3));
+        assert_eq!(parse_account_token("2"), Some(1));
+        assert_eq!(parse_account_token("account 3"), Some(2));
+        assert_eq!(parse_account_token("a0"), None);
+        assert_eq!(parse_account_token("a5"), None);
+        assert_eq!(parse_account_token(""), None);
+        assert_eq!(parse_account_token("alpha"), None);
+    }
+
+    #[test]
+    fn interval_defaults_and_env_override() {
+        let mut s = Settings::default();
+        assert_eq!(interval_ms(&s), 45_000);
+        s.brain_interval_secs = 1;
+        assert_eq!(interval_ms(&s), 5_000, "clamped to the minimum");
+        s.brain_interval_secs = 999_999;
+        assert_eq!(interval_ms(&s), 3_600_000, "clamped to the maximum");
+        // SAFETY: single-threaded test setup; restored right after.
+        unsafe { std::env::set_var("BUFFDECK_BRAIN_TICK_MS", "300") };
+        s.brain_interval_secs = 45;
+        assert_eq!(interval_ms(&s), 300);
+        unsafe { std::env::remove_var("BUFFDECK_BRAIN_TICK_MS") };
+    }
+
+    #[test]
+    fn office_folder_has_the_playbook() {
+        let dir = std::env::temp_dir().join(format!("bd_brain_office_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: test-only env override, restored at the end.
+        let old = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &dir) };
+        let office = ensure_office();
+        assert!(office.join("AGENTS.md").is_file());
+        let text = std::fs::read_to_string(office.join("AGENTS.md")).unwrap();
+        assert!(text.contains("BuffDeck Brain"));
+        match old {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

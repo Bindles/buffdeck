@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BuffDeck
+GenericName=Agent Control Deck
+Comment=Native control deck for Freebuff CLI sessions and LAN fleets
+Exec=buffdeck
+Icon=buffdeck
+Terminal=false
+Categories=Development;
+Keywords=freebuff;agent;terminal;cli;lan;
+StartupNotify=true
+StartupWMClass=buffdeck

@@ -22,15 +22,27 @@ pub struct CellRun {
     pub cursor: bool,
 }
 
+/// Style fields shared by every cell in one terminal run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RunStyle {
+    fg: u32,
+    bg: Option<u32>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    dim: bool,
+    cursor: bool,
+}
+
 impl CellRun {
-    fn style_eq(&self, other: &CellRun) -> bool {
-        self.fg == other.fg
-            && self.bg == other.bg
-            && self.bold == other.bold
-            && self.italic == other.italic
-            && self.underline == other.underline
-            && self.dim == other.dim
-            && self.cursor == other.cursor
+    fn same_style(&self, s: RunStyle) -> bool {
+        self.fg == s.fg
+            && self.bg == s.bg
+            && self.bold == s.bold
+            && self.italic == s.italic
+            && self.underline == s.underline
+            && self.dim == s.dim
+            && self.cursor == s.cursor
     }
 }
 
@@ -38,6 +50,149 @@ impl CellRun {
 pub struct ScreenSnapshot {
     pub rows: Vec<Vec<CellRun>>,
     pub text: String,
+}
+
+/// Key that ties a cached snapshot to the parser state it was built from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SnapshotKey {
+    bytes: u64,
+    rows: u16,
+    cols: u16,
+    resize_seq: u64,
+    focused: bool,
+}
+
+struct SnapshotCache {
+    key: SnapshotKey,
+    snap: Arc<ScreenSnapshot>,
+}
+
+const PLAIN_STYLE: RunStyle = RunStyle {
+    fg: TERM_FG,
+    bg: None,
+    bold: false,
+    italic: false,
+    underline: false,
+    dim: false,
+    cursor: false,
+};
+
+/// Build a snapshot of the visible screen: one run per stretch of cells with the
+/// same style, plus the plain text (trailing whitespace trimmed, one line per row).
+///
+/// This is the hot path whenever a tab prints output, so it avoids per-cell heap
+/// allocations: cells extend the current run until their style changes, and empty
+/// default cells take a short fast path.
+fn build_snapshot(screen: &vt100::Screen, cursor_focused: bool) -> ScreenSnapshot {
+    let (rows_nz, cols_nz) = screen.size();
+    let rows_n = rows_nz.get();
+    let cols = cols_nz.get();
+    let cursor = screen.cursor_position();
+    let cursor_visible = !screen.hide_cursor();
+    let mut rows: Vec<Vec<CellRun>> = Vec::with_capacity(rows_n as usize);
+    let mut plain = String::with_capacity(rows_n as usize * (cols as usize + 1));
+    for r in 0..rows_n {
+        let mut runs: Vec<CellRun> = Vec::new();
+        let row_start = plain.len();
+        for c in 0..cols {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let content = cell.contents();
+            let fg_raw = cell.fgcolor();
+            let bg_raw = cell.bgcolor();
+            let at_cursor = cursor_visible && cursor == (r, c);
+            // Fast path: an empty cell with default colors and no attributes (most of
+            // the empty cells on a typical screen). It adds one space to the plain run.
+            if content.is_empty()
+                && !at_cursor
+                && matches!(fg_raw, Color::Default)
+                && matches!(bg_raw, Color::Default)
+                && !cell.inverse()
+                && !cell.bold()
+                && !cell.italic()
+                && !cell.underline()
+                && !cell.dim()
+            {
+                if let Some(last) = runs.last_mut()
+                    && last.same_style(PLAIN_STYLE)
+                {
+                    last.text.push(' ');
+                } else {
+                    runs.push(CellRun {
+                        text: String::from(" "),
+                        fg: PLAIN_STYLE.fg,
+                        bg: PLAIN_STYLE.bg,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        dim: false,
+                        cursor: false,
+                    });
+                }
+                continue;
+            }
+            let piece = if content.is_empty() { " " } else { content };
+            plain.push_str(content);
+            let mut fg = match fg_raw {
+                Color::Default => TERM_FG,
+                other => vt_color_rgb(other, TERM_FG),
+            };
+            let mut bg: Option<u32> = match bg_raw {
+                Color::Default => None,
+                other => Some(vt_color_rgb(other, TERM_BG)),
+            };
+            if cell.inverse() {
+                let new_fg = bg.unwrap_or(TERM_BG);
+                bg = Some(fg);
+                fg = new_fg;
+            }
+            let maybe_cursor = at_cursor;
+            if maybe_cursor {
+                if cursor_focused {
+                    fg = 0x05070F;
+                    bg = Some(0x22D3EE);
+                } else {
+                    bg = Some(0x1D4D5C);
+                }
+            }
+            let style = RunStyle {
+                fg,
+                bg,
+                bold: cell.bold() && !maybe_cursor,
+                italic: cell.italic(),
+                underline: cell.underline(),
+                dim: cell.dim(),
+                cursor: maybe_cursor,
+            };
+            if let Some(last) = runs.last_mut()
+                && last.same_style(style)
+            {
+                last.text.push_str(piece);
+                continue;
+            }
+            let mut text = String::with_capacity(piece.len().max(8));
+            text.push_str(piece);
+            runs.push(CellRun {
+                text,
+                fg: style.fg,
+                bg: style.bg,
+                bold: style.bold,
+                italic: style.italic,
+                underline: style.underline,
+                dim: style.dim,
+                cursor: style.cursor,
+            });
+        }
+        let trimmed = plain[row_start..].trim_end().len();
+        plain.truncate(row_start + trimmed);
+        plain.push('\n');
+        rows.push(runs);
+    }
+    ScreenSnapshot { rows, text: plain }
 }
 
 pub const TERM_FG: u32 = 0xD9E2F2;
@@ -64,10 +219,7 @@ pub fn vt_color_rgb(c: Color, default: u32) -> u32 {
                 let r = i / 36;
                 let g = (i % 36) / 6;
                 let b = i % 6;
-                let conv = |v: u8| -> u32 {
-                    let v = if v == 0 { 0 } else { 55 + v as u32 * 40 };
-                    v
-                };
+                let conv = |v: u8| -> u32 { if v == 0 { 0 } else { 55 + v as u32 * 40 } };
                 (conv(r) << 16) | (conv(g) << 8) | conv(b)
             } else {
                 let v = 8 + (i as u32 - 232) * 10;
@@ -76,6 +228,10 @@ pub fn vt_color_rgb(c: Color, default: u32) -> u32 {
         }
     }
 }
+
+/// Cache key and rows for [`PtySession::history`]: output bytes, resize counter,
+/// grid rows and columns, then the rows.
+type HistoryCache = (u64, u64, u16, u16, Arc<Vec<crate::terminal_buffer::Row>>);
 
 pub struct PtySession {
     pub cwd: String,
@@ -88,6 +244,11 @@ pub struct PtySession {
     pub alive: AtomicBool,
     pub exit_code: Mutex<Option<i32>>,
     pub size: Mutex<(u16, u16)>,
+    /// Bumped on every real resize so cached snapshots are invalidated.
+    resize_seq: AtomicU64,
+    snapshot_cache: Mutex<Option<SnapshotCache>>,
+    /// Cached full scrollback (history + visible rows) for the terminal view.
+    history_cache: Mutex<Option<HistoryCache>>,
     pub pid: Option<u32>,
     killer: Mutex<Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
 }
@@ -104,6 +265,53 @@ impl PtySession {
         cols: u16,
         wasm_path: Option<&Path>,
         slot: usize,
+        tab: usize,
+    ) -> Result<Arc<PtySession>, String> {
+        Self::spawn_mode(
+            cli_bin,
+            config_dir,
+            cwd,
+            continue_chat,
+            false,
+            rows,
+            cols,
+            wasm_path,
+            slot,
+            tab,
+        )
+    }
+
+    /// Plain `freebuff login` fallback: prints the full login URL as text and
+    /// exits after credentials are written. BuffDeck opens the URL and returns
+    /// to the normal CLI once the account is signed in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_plain_login(
+        cli_bin: &Path,
+        config_dir: &Path,
+        cwd: &str,
+        rows: u16,
+        cols: u16,
+        wasm_path: Option<&Path>,
+        slot: usize,
+        tab: usize,
+    ) -> Result<Arc<PtySession>, String> {
+        Self::spawn_mode(
+            cli_bin, config_dir, cwd, None, true, rows, cols, wasm_path, slot, tab,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_mode(
+        cli_bin: &Path,
+        config_dir: &Path,
+        cwd: &str,
+        continue_chat: Option<&str>,
+        login_command: bool,
+        rows: u16,
+        cols: u16,
+        wasm_path: Option<&Path>,
+        slot: usize,
+        tab: usize,
     ) -> Result<Arc<PtySession>, String> {
         let rows = rows.max(8);
         let cols = cols.max(20);
@@ -118,7 +326,9 @@ impl PtySession {
             .map_err(|e| format!("openpty failed: {}", e))?;
 
         let mut cmd = CommandBuilder::new(cli_bin);
-        if let Some(chat) = continue_chat {
+        if login_command {
+            cmd.arg("login");
+        } else if let Some(chat) = continue_chat {
             cmd.arg("--continue");
             cmd.arg(chat);
         }
@@ -129,6 +339,8 @@ impl PtySession {
         cmd.env("FREEBUFF_CONFIG_DIR", config_dir);
         // Agent messaging helper: `buffdeck-msg` is on PATH and knows which tab called it.
         cmd.env("BUFFDECK_SLOT", (slot + 1).to_string());
+        // Exact chat tab (0-based) so an extra chat gets its own replies.
+        cmd.env("BUFFDECK_TAB", tab.to_string());
         let bd_home = crate::config::buffdeck_home();
         cmd.env("BUFFDECK_HOME", bd_home.to_string_lossy().to_string());
         let helper_dir = bd_home.join("bin");
@@ -143,15 +355,15 @@ impl PtySession {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::create_dir_all(config_dir);
-        if let Some(w) = wasm_path {
-            if w.is_file() {
-                cmd.env("CODEBUFF_TREE_SITTER_WASM_PATH", w);
-            }
+        if let Some(w) = wasm_path
+            && w.is_file()
+        {
+            cmd.env("CODEBUFF_TREE_SITTER_WASM_PATH", w);
         }
-        if let Ok(lang) = std::env::var("LANG") {
-            if !lang.is_empty() {
-                cmd.env("LANG", lang);
-            }
+        if let Ok(lang) = std::env::var("LANG")
+            && !lang.is_empty()
+        {
+            cmd.env("LANG", lang);
         }
 
         let mut child = pair
@@ -175,7 +387,11 @@ impl PtySession {
         let session = Arc::new(PtySession {
             cwd: cwd.to_string(),
             started_at: now,
-            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 0)),
+            parser: Mutex::new(vt100::Parser::new(
+                nz(rows),
+                nz(cols),
+                crate::terminal_buffer::MAX_ROWS,
+            )),
             writer: Mutex::new(writer),
             master: Mutex::new(pair.master),
             last_output_ms: AtomicI64::new(now),
@@ -183,6 +399,9 @@ impl PtySession {
             alive: AtomicBool::new(true),
             exit_code: Mutex::new(None),
             size: Mutex::new((rows, cols)),
+            resize_seq: AtomicU64::new(0),
+            snapshot_cache: Mutex::new(None),
+            history_cache: Mutex::new(None),
             pid,
             killer: Mutex::new(Some(killer)),
         });
@@ -200,7 +419,7 @@ impl PtySession {
                             parser.process(&buf[..n]);
                         }
                         s_reader.last_output_ms.store(now_ms(), Ordering::Relaxed);
-                        s_reader.output_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                        s_reader.output_bytes.fetch_add(n as u64, Ordering::Release);
                     }
                     Err(_) => break,
                 }
@@ -242,7 +461,7 @@ impl PtySession {
     }
 
     pub fn bytes_since(&self) -> u64 {
-        self.output_bytes.load(Ordering::Relaxed)
+        self.output_bytes.load(Ordering::Acquire)
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {
@@ -287,6 +506,7 @@ impl PtySession {
                 *sz = (rows, cols);
             }
         }
+        self.resize_seq.fetch_add(1, Ordering::Release);
         if let Ok(mut parser) = self.parser.lock() {
             parser.set_size(nz(rows), nz(cols));
         }
@@ -301,10 +521,10 @@ impl PtySession {
     }
 
     pub fn terminate(&self) {
-        if let Ok(mut killer) = self.killer.lock() {
-            if let Some(k) = killer.as_mut() {
-                let _ = k.kill();
-            }
+        if let Ok(mut killer) = self.killer.lock()
+            && let Some(k) = killer.as_mut()
+        {
+            let _ = k.kill();
         }
         if let Some(pid) = self.pid {
             unsafe {
@@ -314,84 +534,167 @@ impl PtySession {
         self.alive.store(false, Ordering::Relaxed);
     }
 
-    pub fn snapshot(&self, cursor_focused: bool) -> ScreenSnapshot {
+    /// Force-kill the child process (SIGKILL) when a normal `terminate` did not
+    /// stop it. Used by the shutdown path to leave no CLI process behind.
+    pub fn force_kill(&self) {
+        if let Ok(mut killer) = self.killer.lock()
+            && let Some(k) = killer.as_mut()
+        {
+            let _ = k.kill();
+        }
+        if let Some(pid) = self.pid {
+            unsafe {
+                libc::kill(pid as i32, libc::SIGKILL);
+            }
+        }
+        self.alive.store(false, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self, cursor_focused: bool) -> Arc<ScreenSnapshot> {
+        let bytes = self.output_bytes.load(Ordering::Acquire);
+        let resize_seq = self.resize_seq.load(Ordering::Acquire);
+        let size = self.size.lock().map(|g| *g).unwrap_or((0, 0));
+        // Fast path: no output, resize, focus change, or grid change since the last build.
+        if let Ok(cache) = self.snapshot_cache.lock()
+            && let Some(c) = cache.as_ref()
+            && c.key.bytes == bytes
+            && c.key.resize_seq == resize_seq
+            && c.key.focused == cursor_focused
+            && c.key.rows == size.0
+            && c.key.cols == size.1
+        {
+            return c.snap.clone();
+        }
         let parser = match self.parser.lock() {
             Ok(p) => p,
-            Err(_) => return ScreenSnapshot::default(),
+            Err(_) => return Arc::new(ScreenSnapshot::default()),
         };
         let screen = parser.screen();
         let (rows_nz, cols_nz) = screen.size();
-        let rows_n = rows_nz.get();
-        let cols = cols_nz.get();
-        let cursor = screen.cursor_position();
-        let cursor_visible = !screen.hide_cursor();
-        let mut snap = ScreenSnapshot {
-            rows: Vec::with_capacity(rows_n as usize),
-            text: String::new(),
+        let snap = Arc::new(build_snapshot(screen, cursor_focused));
+        let key = SnapshotKey {
+            bytes,
+            rows: rows_nz.get(),
+            cols: cols_nz.get(),
+            resize_seq,
+            focused: cursor_focused,
         };
-        let mut plain = String::new();
-        for r in 0..rows_n {
-            let mut runs: Vec<CellRun> = Vec::new();
-            let mut line = String::new();
-            for c in 0..cols {
-                let Some(cell) = screen.cell(r, c) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let mut contents = cell.contents().to_string();
-                if contents.is_empty() {
-                    contents.push(' ');
-                }
-                line.push_str(cell.contents());
-                let mut fg = vt_color_rgb(cell.fgcolor(), TERM_FG);
-                let bg = cell.bgcolor();
-                let mut bg_rgb: Option<u32> = match bg {
-                    Color::Default => None,
-                    other => Some(vt_color_rgb(other, TERM_BG)),
-                };
-                if cell.inverse() {
-                    let new_fg = bg_rgb.unwrap_or(TERM_BG);
-                    bg_rgb = Some(fg);
-                    fg = new_fg;
-                    if bg_rgb == Some(TERM_BG) {
-                        bg_rgb = Some(TERM_BG);
-                    }
-                }
-                let maybe_cursor = cursor_visible && cursor == (r, c);
-                if maybe_cursor {
-                    if cursor_focused {
-                        fg = 0x05070F;
-                        bg_rgb = Some(0x22D3EE);
-                    } else {
-                        bg_rgb = Some(0x1D4D5C);
-                    }
-                }
-                let run = CellRun {
-                    text: contents,
-                    fg,
-                    bg: bg_rgb,
-                    bold: cell.bold() && !maybe_cursor,
-                    italic: cell.italic(),
-                    underline: cell.underline(),
-                    dim: cell.dim(),
-                    cursor: maybe_cursor,
-                };
-                if let Some(last) = runs.last_mut() {
-                    if last.style_eq(&run) {
-                        last.text.push_str(&run.text);
-                        continue;
-                    }
-                }
-                runs.push(run);
-            }
-            plain.push_str(line.trim_end());
-            plain.push('\n');
-            snap.rows.push(runs);
+        drop(parser);
+        if let Ok(mut cache) = self.snapshot_cache.lock() {
+            *cache = Some(SnapshotCache {
+                key,
+                snap: snap.clone(),
+            });
         }
-        snap.text = plain;
         snap
+    }
+
+    /// Full scrollback for this session: history rows plus the visible rows,
+    /// capped at [`crate::terminal_buffer::MAX_ROWS`], newest last. Rows hold
+    /// plain text and style only, so they survive resizes. The buffer lives in
+    /// memory for this session only and is never written to disk.
+    pub fn history(&self) -> Arc<Vec<crate::terminal_buffer::Row>> {
+        let bytes = self.output_bytes.load(Ordering::Acquire);
+        let resize_seq = self.resize_seq.load(Ordering::Acquire);
+        let size = self.size.lock().map(|g| *g).unwrap_or((0, 0));
+        if let Ok(cache) = self.history_cache.lock()
+            && let Some((b, r, rows, cols, hist)) = cache.as_ref()
+            && *b == bytes
+            && *r == resize_seq
+            && *rows == size.0
+            && *cols == size.1
+        {
+            return hist.clone();
+        }
+        let Ok(mut parser) = self.parser.lock() else {
+            return Arc::new(Vec::new());
+        };
+        let screen = parser.screen_mut();
+        let old_offset = screen.scrollback();
+        let (rows_nz, cols_nz) = screen.size();
+        let rows_n = rows_nz.get() as usize;
+        let cols_n = cols_nz.get();
+        let sb_len = screen.scrollback_len();
+        let total = sb_len + rows_n;
+        let max_rows = crate::terminal_buffer::MAX_ROWS;
+        let skip = total.saturating_sub(max_rows);
+        let mut out: Vec<crate::terminal_buffer::Row> = Vec::with_capacity(total.min(max_rows));
+        let step = rows_n.max(1);
+        let mut start = 0usize;
+        while start < sb_len {
+            let take = step.min(sb_len - start);
+            screen.set_scrollback(sb_len - start);
+            for r in 0..take {
+                if start + r >= skip {
+                    out.push(history_row(screen, r as u16, cols_n));
+                }
+            }
+            start += take;
+        }
+        screen.set_scrollback(0);
+        for r in 0..rows_n {
+            if sb_len + r >= skip {
+                out.push(history_row(screen, r as u16, cols_n));
+            }
+        }
+        screen.set_scrollback(old_offset);
+        let hist = Arc::new(out);
+        if let Ok(mut cache) = self.history_cache.lock() {
+            *cache = Some((bytes, resize_seq, size.0, size.1, hist.clone()));
+        }
+        hist
+    }
+}
+
+/// Convert one visible row of a screen into a plain styled scrollback row.
+fn history_row(screen: &vt100::Screen, r: u16, cols: u16) -> crate::terminal_buffer::Row {
+    let mut cells: Vec<(char, crate::terminal_buffer::CellStyle)> =
+        Vec::with_capacity(cols as usize);
+    for c in 0..cols {
+        let Some(cell) = screen.cell(r, c) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let content = cell.contents();
+        let Some(ch) = content.chars().next() else {
+            cells.push((' ', crate::terminal_buffer::CellStyle::default()));
+            continue;
+        };
+        let mut fg = match cell.fgcolor() {
+            Color::Default => None,
+            other => Some(vt_color_rgb(other, TERM_FG)),
+        };
+        let mut bg = match cell.bgcolor() {
+            Color::Default => None,
+            other => Some(vt_color_rgb(other, TERM_BG)),
+        };
+        if cell.inverse() {
+            let new_fg = bg.unwrap_or(TERM_BG);
+            bg = Some(fg.unwrap_or(TERM_FG));
+            fg = Some(new_fg);
+        }
+        cells.push((
+            ch,
+            crate::terminal_buffer::CellStyle {
+                fg,
+                bg,
+                bold: cell.bold(),
+                underline: cell.underline(),
+            },
+        ));
+    }
+    // Trailing default spaces add nothing to scrollback or copy.
+    while matches!(
+        cells.last(),
+        Some((' ', s)) if s.fg.is_none() && s.bg.is_none() && !s.bold && !s.underline
+    ) {
+        cells.pop();
+    }
+    crate::terminal_buffer::Row {
+        cells,
+        wrapped: false,
     }
 }
 
@@ -404,7 +707,8 @@ pub fn encode_key(
     shift: bool,
     app_cursor: bool,
 ) -> Option<Vec<u8>> {
-    let mods = 1 + (if shift { 1 } else { 0 }) + (if alt { 2 } else { 0 }) + (if ctrl { 4 } else { 0 });
+    let mods =
+        1 + (if shift { 1 } else { 0 }) + (if alt { 2 } else { 0 }) + (if ctrl { 4 } else { 0 });
     let arrow = |final_ch: &str| -> Vec<u8> {
         if mods > 1 {
             format!("\x1b[1;{}{}", mods, final_ch).into_bytes()
@@ -425,7 +729,11 @@ pub fn encode_key(
         "enter" => Some(b"\r".to_vec()),
         "escape" => Some(b"\x1b".to_vec()),
         "backspace" => Some(vec![if ctrl { 0x08 } else { 0x7f }]),
-        "tab" => Some(if shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() }),
+        "tab" => Some(if shift {
+            b"\x1b[Z".to_vec()
+        } else {
+            b"\t".to_vec()
+        }),
         "up" => Some(arrow("A")),
         "down" => Some(arrow("B")),
         "right" => Some(arrow("C")),
@@ -482,5 +790,265 @@ pub fn encode_key(
             }
             Some(text.into_bytes())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn spawn_test_shell(tag: &str, rows: u16, cols: u16) -> (Arc<PtySession>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bd_pty_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sess = PtySession::spawn(
+            Path::new("/bin/sh"),
+            &dir.join("cfg"),
+            "/tmp",
+            None,
+            rows,
+            cols,
+            None,
+            0,
+            0,
+        )
+        .expect("spawn /bin/sh");
+        (sess, dir)
+    }
+
+    fn stop_shell(sess: &Arc<PtySession>, dir: &std::path::Path) {
+        sess.terminate();
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn wait_quiet(sess: &PtySession, quiet_ms: u64) -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut last = sess.bytes_since();
+        let mut stable = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(30));
+            let b = sess.bytes_since();
+            if b != last {
+                last = b;
+                stable = Instant::now();
+            } else if b > 0 && stable.elapsed() >= Duration::from_millis(quiet_ms) {
+                return b;
+            }
+            if Instant::now() > deadline {
+                return b;
+            }
+        }
+    }
+
+    fn feed(sess: &PtySession, cmd: &str) {
+        sess.write_bytes(cmd.as_bytes());
+        wait_quiet(sess, 200);
+    }
+
+    /// Fill the visible grid with colored lines of text (like a busy agent turn).
+    fn fill_screen(sess: &PtySession) {
+        let cmd = b"for i in $(seq 1 400); do printf '\\033[38;2;%d;%d;%dmline %03d: the quick brown fox jumps over the lazy dog 0123456789 abcdefghij\\033[0m\\n' $((i % 255)) $(((i * 7) % 255)) $(((i * 13) % 255)) $i; done\n";
+        sess.write_bytes(cmd);
+        wait_quiet(sess, 250);
+    }
+
+    fn raw_snapshot(sess: &PtySession, focused: bool) -> ScreenSnapshot {
+        let parser = sess.parser.lock().unwrap();
+        build_snapshot(parser.screen(), focused)
+    }
+
+    fn assert_same(a: &ScreenSnapshot, b: &ScreenSnapshot) {
+        assert_eq!(a.text, b.text);
+        assert_eq!(a.rows.len(), b.rows.len());
+        for (ra, rb) in a.rows.iter().zip(b.rows.iter()) {
+            assert_eq!(ra.len(), rb.len());
+            for (x, y) in ra.iter().zip(rb.iter()) {
+                assert_eq!(x.text, y.text);
+                assert_eq!(x.fg, y.fg);
+                assert_eq!(x.bg, y.bg);
+                assert_eq!(x.bold, y.bold);
+                assert_eq!(x.italic, y.italic);
+                assert_eq!(x.underline, y.underline);
+                assert_eq!(x.dim, y.dim);
+                assert_eq!(x.cursor, y.cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_matches_uncached() {
+        let (sess, dir) = spawn_test_shell("match", 36, 112);
+        feed(&sess, "stty -echo 2>/dev/null; printf 'plain line\\n'\n");
+        feed(
+            &sess,
+            "printf '\\033[7minverse\\033[0m \\033[1;4;31mbold-red\\033[0m \\033[2mdim\\033[0m \\033[38;2;10;200;30mrgb\\033[0m \\033[48;5;24mbg\\033[0m 日本語テキスト\\n'\n",
+        );
+        for focused in [false, true] {
+            let cached = sess.snapshot(focused);
+            let raw = raw_snapshot(&sess, focused);
+            assert_same(&cached, &raw);
+            // Focus flips the cursor cell highlight.
+            let cursor_runs: Vec<&CellRun> = raw
+                .rows
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|r| r.cursor)
+                .collect();
+            assert_eq!(cursor_runs.len(), 1, "one cursor run");
+            if focused {
+                assert_eq!(cursor_runs[0].bg, Some(0x22D3EE));
+            } else {
+                assert_eq!(cursor_runs[0].bg, Some(0x1D4D5C));
+            }
+        }
+        let snap = raw_snapshot(&sess, false);
+        assert!(snap.text.contains("日本語テキスト"));
+        assert!(snap.text.contains("plain line"));
+        // Inverse video: default fg/bg swap (fg becomes TERM_BG, bg becomes TERM_FG).
+        let inv = snap
+            .rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .find(|r| r.text.contains("inverse"))
+            .expect("inverse run");
+        assert_eq!(inv.fg, TERM_BG);
+        assert_eq!(inv.bg, Some(TERM_FG));
+        let bold = snap
+            .rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .find(|r| r.text.contains("bold-red"))
+            .expect("bold run");
+        assert!(bold.bold && bold.underline);
+        assert_eq!(bold.fg, vt_color_rgb(Color::Idx(1), TERM_FG));
+        stop_shell(&sess, &dir);
+    }
+
+    #[test]
+    fn snapshot_cache_hits_and_invalidates() {
+        let (sess, dir) = spawn_test_shell("cache", 30, 100);
+        feed(&sess, "stty -echo 2>/dev/null; printf 'alpha\\n'\n");
+        let a = sess.snapshot(false);
+        let b = sess.snapshot(false);
+        assert!(Arc::ptr_eq(&a, &b), "unchanged screen must hit the cache");
+        assert_same(&a, &raw_snapshot(&sess, false));
+
+        // A focus change rebuilds and still matches an uncached build.
+        let f = sess.snapshot(true);
+        assert!(!Arc::ptr_eq(&a, &f));
+        assert_same(&f, &raw_snapshot(&sess, true));
+
+        // New output invalidates the cache.
+        feed(&sess, "printf 'beta\\n'\n");
+        let c = sess.snapshot(false);
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert!(c.text.contains("beta"));
+        assert_same(&c, &raw_snapshot(&sess, false));
+        let c2 = sess.snapshot(false);
+        assert!(Arc::ptr_eq(&c, &c2));
+
+        // A resize invalidates the cache and changes the row count.
+        sess.resize(20, 80);
+        let r = sess.snapshot(false);
+        assert_eq!(r.rows.len(), 20);
+        assert!(!Arc::ptr_eq(&c, &r));
+        assert_same(&r, &raw_snapshot(&sess, false));
+        let r2 = sess.snapshot(false);
+        assert!(Arc::ptr_eq(&r, &r2));
+        stop_shell(&sess, &dir);
+    }
+
+    #[test]
+    fn history_keeps_scrolled_lines() {
+        let (sess, dir) = spawn_test_shell("hist", 10, 80);
+        feed(
+            &sess,
+            "stty -echo 2>/dev/null; for i in $(seq 1 40); do echo hist-line-$i; done\n",
+        );
+        let h = sess.history();
+        let joined: String = h.iter().map(|r| r.text()).collect::<Vec<_>>().join("\n");
+        assert!(
+            joined.contains("hist-line-1"),
+            "history misses the first line: {}",
+            joined
+        );
+        assert!(
+            joined.contains("hist-line-40"),
+            "history misses the last line: {}",
+            joined
+        );
+        assert!(
+            h.len() > 10,
+            "history has only the visible rows: {}",
+            h.len()
+        );
+        // The visible snapshot is unchanged by reading history.
+        let snap = sess.snapshot(false);
+        assert!(snap.text.contains("hist-line-40"));
+        stop_shell(&sess, &dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn snapshot_bench() {
+        let (sess, dir) = spawn_test_shell("bench", 36, 112);
+        fill_screen(&sess);
+        let first = sess.snapshot(false);
+        assert_eq!(first.rows.len(), 36);
+        assert!(first.text.contains("line 399"), "last line visible");
+        let runs: usize = first.rows.iter().map(|r| r.len()).sum();
+        println!(
+            "grid 36x112, {} runs, {} text bytes",
+            runs,
+            first.text.len()
+        );
+        let n = 200u32;
+
+        // Rebuild cost: build_snapshot on the same screen, bypassing the cache.
+        let raw = raw_snapshot(&sess, false);
+        assert_same(&first, &raw);
+        let parser = sess.parser.lock().unwrap();
+        let screen = parser.screen();
+        let t = Instant::now();
+        for _ in 0..n {
+            let s = build_snapshot(screen, false);
+            std::hint::black_box(&s);
+        }
+        let rebuild = t.elapsed() / n;
+        drop(parser);
+        println!("rebuild (build_snapshot) x{}: per call {:?}", n, rebuild);
+
+        // Cache-hit cost: repeated snapshot() calls with no output change.
+        let warm = sess.snapshot(false);
+        let hits = 5000u32;
+        let t = Instant::now();
+        for _ in 0..hits {
+            let s = sess.snapshot(false);
+            std::hint::black_box(&s);
+        }
+        let hit = t.elapsed() / hits;
+        println!(
+            "cache hit snapshot() x{}: per call {:?} (ptr_eq={})",
+            hits,
+            hit,
+            Arc::ptr_eq(&warm, &sess.snapshot(false))
+        );
+
+        // Public API with alternating focus: two rebuilds per iteration.
+        let t = Instant::now();
+        for _ in 0..n {
+            let a = sess.snapshot(true);
+            std::hint::black_box(&a);
+            let b = sess.snapshot(false);
+            std::hint::black_box(&b);
+        }
+        println!(
+            "snapshot() with focus flips (rebuild each) x{}: per rebuild {:?}",
+            n * 2,
+            t.elapsed() / (n * 2)
+        );
+        stop_shell(&sess, &dir);
     }
 }

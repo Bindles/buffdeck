@@ -152,13 +152,23 @@ pub fn donut_card_body(
     let total: f64 = slices.iter().map(|s| s.value.max(0.0)).sum();
     let legend_data = slices.clone();
     let legend_rows = legend_data.iter().map(|s| {
-        let frac = if total > 0.0 { s.value / total * 100.0 } else { 0.0 };
+        let frac = if total > 0.0 {
+            s.value / total * 100.0
+        } else {
+            0.0
+        };
         div()
             .flex()
             .items_center()
             .gap_2()
             .w_full()
-            .child(div().size(px(8.)).rounded(px(3.)).bg(hx(s.color)).flex_none())
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded(px(3.))
+                    .bg(hx(s.color))
+                    .flex_none(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -205,7 +215,13 @@ pub fn donut_card_body(
 }
 
 /// Neon area/line chart with optional x labels.
-pub fn area_chart(values: Vec<f64>, labels: Vec<String>, color: u32, height: f32, with_fill: bool) -> impl IntoElement {
+pub fn area_chart(
+    values: Vec<f64>,
+    labels: Vec<String>,
+    color: u32,
+    height: f32,
+    with_fill: bool,
+) -> impl IntoElement {
     let p = pal();
     let vals = values.clone();
     let grid_color = hsa(p.border_hi, 0.35);
@@ -297,20 +313,15 @@ pub fn area_chart(values: Vec<f64>, labels: Vec<String>, color: u32, height: f32
 
     let mut el = div().w_full().flex().flex_col().gap_1().child(body);
     if !labels.is_empty() {
-        el = el.child(
-            div()
-                .w_full()
-                .flex()
-                .justify_between()
-                .px(px(2.))
-                .children(labels.into_iter().map(|l| {
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.))
-                        .text_color(hx(p.muted))
-                        .child(l)
-                })),
-        );
+        el = el.child(div().w_full().flex().justify_between().px(px(2.)).children(
+            labels.into_iter().map(|l| {
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.muted))
+                    .child(l)
+            }),
+        ));
     }
     el
 }
@@ -371,7 +382,13 @@ pub fn hbar_rows(rows: Vec<(String, f64, String, u32)>) -> impl IntoElement {
 }
 
 /// Vertical neon bars (sparkline style) with optional x labels.
-pub fn vbar_chart(values: Vec<f64>, labels: Vec<String>, color: u32, height: f32, gap: f32) -> impl IntoElement {
+pub fn vbar_chart(
+    values: Vec<f64>,
+    labels: Vec<String>,
+    color: u32,
+    height: f32,
+    gap: f32,
+) -> impl IntoElement {
     let p = pal();
     let max_v = values.iter().cloned().fold(0.0f64, f64::max).max(1.0);
     let n = values.len();
@@ -447,7 +464,11 @@ pub fn sparkline(values: Vec<f64>, color: u32, height: f32) -> impl IntoElement 
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
-                    let x = if n == 1 { ox + w / 2.0 } else { ox + w * i as f32 / (n - 1) as f32 };
+                    let x = if n == 1 {
+                        ox + w / 2.0
+                    } else {
+                        ox + w * i as f32 / (n - 1) as f32
+                    };
                     let y = oy + h - 2.0 - (*v / max_v).clamp(0.0, 1.0) as f32 * (h - 4.0);
                     point(px(x), px(y))
                 })
