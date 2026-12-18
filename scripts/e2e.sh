@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -28,6 +28,8 @@
 #            stale lock, and SIGTERM
 #   autonomy passive mail round trip, shared bus post/read/wait timeout,
 #            signed /pair/auto route present, night status
+#   autopilot shared memory notes add/read/search and autopilot task list
+#            add/list/next claim/done/fail/reopen/rm
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -2797,17 +2799,150 @@ PY
   return 0
 }
 
+suite_autopilot() {
+  local D="$WORK/autopilot"
+  mkdir -p "$D/work"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  local P1 P2
+  read -r P1 P2 <<< "$(free_ports)"
+  if [ -z "${P1:-}" ]; then
+    fail "could not pick a free loopback port"
+    return 1
+  fi
+  write_settings "$D/cfg" "{\"machine_name\":\"AUTOPILOT-PC\",\"share_fleet\":true,\"fleet_port\":$P1,\"last_cwd\":\"$D/work\"}"
+  local out rc id id2
+
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
+  wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+
+  # 1) Memory: add a note, read it by project, search it, and check another project is empty.
+  out="$(msg_cmd "$D/home" "$D/cfg" memory add decision "e2e memory note" --project e2e 2>&1)"
+  rc=$?
+  id="$(printf '%s\n' "$out" | sed -n 's/^memory saved \([^ ]*\) (.*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$id" ] \
+    || ! printf '%s\n' "$out" | grep -Eq '^memory saved [^ ]+ \(decision\)$'; then
+    fail "memory add failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" memory read --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "e2e memory note" \
+    || ! printf '%s\n' "$out" | grep -Fq "[$id] decision e2e:"; then
+    fail "memory read --project e2e did not show the note (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" memory search memory --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "e2e memory note"; then
+    fail "memory search memory did not find the note (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" memory read --project other 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || printf '%s\n' "$out" | grep -Fq "e2e memory note"; then
+    fail "memory read --project other leaked the e2e note (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 2) Tasks: add, list pending, next claims for a logged-in account, done.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "e2e task one" --detail "first" --project e2e 2>&1)"
+  rc=$?
+  id="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$id" ] || ! printf '%s\n' "$out" | grep -Fq "e2e task one"; then
+    fail "task add failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[$id] pending - e2e: e2e task one"; then
+    fail "task list did not show the pending task (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Eq "^claimed $id for a[1-4]: e2e task one$"; then
+    fail "task next did not claim the task for a logged-in account (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$id" "e2e done" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "task $id done"; then
+    fail "task done failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --status done --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[$id] done" \
+    || ! printf '%s\n' "$out" | grep -Fq "e2e task one"; then
+    fail "task list --status done did not show the task (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 3) Second task: fail, reopen, remove; then no pending tasks left.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "e2e task two" --project e2e 2>&1)"
+  rc=$?
+  id2="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$id2" ]; then
+    fail "second task add failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task fail "$id2" "e2e fail" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "task $id2 fail"; then
+    fail "task fail failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --status failed --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[$id2] failed"; then
+    fail "task list --status failed did not show the task (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task reopen "$id2" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "task reopened $id2"; then
+    fail "task reopen failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --status pending --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[$id2] pending"; then
+    fail "task reopen did not return the task to pending (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task rm "$id2" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "task removed $id2"; then
+    fail "task rm failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || printf '%s\n' "$out" | grep -Fq "[$id2]"; then
+    fail "task rm left the removed task in the list (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "No pending tasks."; then
+    fail "task next with no pending tasks was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  return 0
+}
+
 # ------------------------------------------------------------------ main
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all) ;;
   -h|--help|help)
-    sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all)" >&2
     exit 2
     ;;
 esac
@@ -2836,7 +2971,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot; do
     run_suite "$s"
   done
 else

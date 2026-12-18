@@ -195,6 +195,23 @@ release tags use semantic versioning (`vX.Y.Z`).
   `buffdeck-msg queue assist [--tab N] <text>` ask the brain to shape a rough
   prompt into up to 3 queued prompts; the button now says inline why it is off
   when no brain account is signed in.
+- Autopilot task list (`src/autopilot.rs`): `<buffdeck-home>/tasks.json` with
+  status values `pending`, `claimed`, `done`, `failed`. Commands:
+  `buffdeck-msg task add <title> [--detail <text>] [--project <name>]`,
+  `task list [--status S] [--project P]`, `task next` (claims the oldest
+  pending task for the idle signed-in account with the lowest tokens used
+  today), `task claim <id> <aN>`, `task done|fail <id> [result]`,
+  `task reopen <id>`, `task rm <id>`. Routes: `/ctl/task-*`. Limits: 500
+  tasks, 200-char title, 2000-char detail and result; local file, no tokens.
+- Shared memory store (`src/memory.rs`): `<buffdeck-home>/memory.json` for
+  decisions, status, handoffs, and notes. Commands:
+  `buffdeck-msg memory add <kind> <text> [--project P]`,
+  `memory read [--project P] [--kind K] [--limit N]`, `memory search <words>
+  [--project P]`. Routes: `/ctl/memory-*`. Limits: one line, 2000 chars, 1000
+  notes kept, kinds lowercase up to 24 chars; local file, no tokens.
+- `docs/AUTONOMY.md`: how Buffy uses tasks, memory, mail, and the bus to run
+  the command center with little or no human input, and how idle account
+  work is routed across signed-in accounts.
 - `docs/CROSS-PC.md`: LAN ports, Linux and Windows firewall commands,
   auto-pair and manual pairing, mail and bus, and the cross-PC build flow.
 
