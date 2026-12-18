@@ -510,7 +510,10 @@ impl AppView {
                 .bg(linear_gradient(
                     135.,
                     linear_color_stop(
-                        hsa(if is_sel { accent } else { p.panel }, if is_sel { 0.2 } else { 1.0 }),
+                        hsa(
+                            if is_sel { accent } else { p.panel },
+                            if is_sel { 0.2 } else { 1.0 },
+                        ),
                         0.,
                     ),
                     linear_color_stop(hsa(p.panel, 1.0), 1.),
@@ -536,10 +539,7 @@ impl AppView {
                         .rounded(px(999.))
                         .bg(linear_gradient(
                             180.,
-                            linear_color_stop(
-                                hsa(if is_sel { accent } else { p.border }, 1.0),
-                                0.,
-                            ),
+                            linear_color_stop(hsa(if is_sel { accent } else { p.border }, 1.0), 0.),
                             linear_color_stop(
                                 hsa(if is_sel { p.violet } else { p.border }, 1.0),
                                 1.,

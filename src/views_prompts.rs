@@ -471,20 +471,8 @@ impl AppView {
                     .cursor_pointer()
                     .bg(linear_gradient(
                         135.,
-                        linear_color_stop(
-                            hsa(
-                                if is_sel { p.cyan } else { p.panel },
-                                0.18,
-                            ),
-                            0.,
-                        ),
-                        linear_color_stop(
-                            hsa(
-                                if is_sel { p.panel_hi } else { p.panel },
-                                1.0,
-                            ),
-                            1.,
-                        ),
+                        linear_color_stop(hsa(if is_sel { p.cyan } else { p.panel }, 0.18), 0.),
+                        linear_color_stop(hsa(if is_sel { p.panel_hi } else { p.panel }, 1.0), 1.),
                     ))
                     .when(is_sel, |el| el.opacity(1.0))
                     .border_1()

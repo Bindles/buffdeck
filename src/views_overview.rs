@@ -260,7 +260,12 @@ impl AppView {
         let failed_n = tasks.iter().filter(|t| t.status == "failed").count();
         let active_tasks: Vec<crate::autopilot::Task> = tasks
             .iter()
-            .filter(|t| t.status == "pending" || t.status == "claimed")
+            .filter(|t| {
+                t.status == "pending"
+                    || t.status == "claimed"
+                    || t.status == "done"
+                    || t.status == "failed"
+            })
             .rev()
             .take(4)
             .cloned()
@@ -369,10 +374,50 @@ impl AppView {
                         .when(!t.account.trim().is_empty(), |el| {
                             el.child(pill(t.account.to_uppercase(), p.cyan, 0.1, p.cyan))
                         })
-                        .child(pill(task_status_word(&t.status), tcolor, 0.12, tcolor)),
+                        .child(pill(task_status_word(&t.status), tcolor, 0.12, tcolor))
+                        .when(t.status == "pending" || t.status == "claimed", |el| {
+                            let id = t.id.clone();
+                            el.child(
+                                button_base(format!("task-done-{}", t.id), "DONE", p.lime, false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.task_finish_ui(&id, cx)
+                                    })),
+                            )
+                        })
+                        .when(t.status == "done" || t.status == "failed", |el| {
+                            let id = t.id.clone();
+                            el.child(
+                                button_base(
+                                    format!("task-reopen-{}", t.id),
+                                    "REOPEN",
+                                    p.cyan,
+                                    false,
+                                )
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.task_reopen_ui(&id, cx)),
+                                ),
+                            )
+                        }),
                 );
             }
         }
+        work_col = work_col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w_0().child(self.input_box(
+                    "taskadd",
+                    "Add a task for Buffy…",
+                    window,
+                    cx,
+                )))
+                .child(
+                    button_base("task-add", "ADD", p.violet, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.task_add_from_input(cx))),
+                ),
+        );
 
         let mut mem_col = div()
             .flex()

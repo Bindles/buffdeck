@@ -337,11 +337,11 @@ impl AppView {
                 .border_1()
                 .when(t_sel, |el| {
                     el.bg(linear_gradient(
-                            120.,
-                            linear_color_stop(hsa(t_accent, 0.22), 0.),
-                            linear_color_stop(hsa(p.violet, 0.12), 1.),
-                        ))
-                        .border_color(hxa(t_accent, 0.65))
+                        120.,
+                        linear_color_stop(hsa(t_accent, 0.22), 0.),
+                        linear_color_stop(hsa(p.violet, 0.12), 1.),
+                    ))
+                    .border_color(hxa(t_accent, 0.65))
                 })
                 .when(!t_sel, |el| {
                     el.bg(hx(p.panel))

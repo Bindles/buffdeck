@@ -49,16 +49,14 @@ impl AppView {
                     .cursor_pointer()
                     .when(active, |el| {
                         el.bg(linear_gradient(
-                                135.,
-                                linear_color_stop(hsa(p.cyan, 0.32), 0.),
-                                linear_color_stop(hsa(p.violet, 0.28), 1.),
-                            ))
-                            .border_1()
-                            .border_color(hxa(p.cyan, 0.7))
+                            135.,
+                            linear_color_stop(hsa(p.cyan, 0.32), 0.),
+                            linear_color_stop(hsa(p.violet, 0.28), 1.),
+                        ))
+                        .border_1()
+                        .border_color(hxa(p.cyan, 0.7))
                     })
-                    .when(!active, |el| {
-                        el.hover(|s| s.bg(hxa(p.cyan, 0.10)))
-                    })
+                    .when(!active, |el| el.hover(|s| s.bg(hxa(p.cyan, 0.10))))
                     .on_click(_cx.listener(move |this, _, _, cx| {
                         if this.stats_days != d {
                             this.stats_days = d;

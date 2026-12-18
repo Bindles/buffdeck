@@ -5,7 +5,7 @@ use gpui_kit::*;
 use crate::app::{AppView, OUTER_PAD};
 use crate::config;
 use crate::control::ThreadRow;
-use crate::theme::{hx, hsa, hxa, pal};
+use crate::theme::{hsa, hx, hxa, pal};
 use crate::threads::{self, EntryKind, ThreadState};
 use crate::util::*;
 use crate::views_common::page_header;
@@ -82,20 +82,20 @@ fn thread_row(
         .cursor_pointer()
         .when(is_sel, |el| {
             el.bg(linear_gradient(
-                    120.,
-                    linear_color_stop(hsa(p.cyan, 0.18), 0.),
-                    linear_color_stop(hsa(p.violet, 0.12), 1.),
-                ))
-                .border_color(hxa(p.cyan, 0.6))
+                120.,
+                linear_color_stop(hsa(p.cyan, 0.18), 0.),
+                linear_color_stop(hsa(p.violet, 0.12), 1.),
+            ))
+            .border_color(hxa(p.cyan, 0.6))
         })
         .when(!is_sel, |el| {
             el.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(hsa(p.panel, 1.0), 0.),
-                    linear_color_stop(hsa(p.card, 1.0), 1.),
-                ))
-                .border_color(hx(p.border))
-                .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(p.cyan, 0.35)))
+                180.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.card, 1.0), 1.),
+            ))
+            .border_color(hx(p.border))
+            .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(p.cyan, 0.35)))
         })
         .border_1()
         .on_click(cx.listener(move |this, _, _, cx| {

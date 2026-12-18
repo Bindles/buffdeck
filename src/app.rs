@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 43] = [
+pub const INPUT_IDS: [&str; 44] = [
     "cwd",
     "search",
     "peer",
@@ -77,6 +77,7 @@ pub const INPUT_IDS: [&str; 43] = [
     "braintell",
     "chat",
     "promptsearch",
+    "taskadd",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2093,6 +2094,7 @@ impl AppView {
             "braintell" => self.brain_tell_submit(window, cx),
             "chat" => self.chat_submit(window, cx),
             "fleetprompt" => self.fleet_prompt_send(window, cx),
+            "taskadd" => self.task_add_from_input(cx),
             "search" | "promptsearch" => {}
             "peer" => {
                 let raw = self.input_text("peer").to_string();
@@ -2239,6 +2241,43 @@ impl AppView {
                 self.msg_target = Some(target);
             }
         }
+    }
+
+    /// Add a task from the VISUAL OVERVIEW task box.
+    pub fn task_add_from_input(&mut self, cx: &mut Context<Self>) {
+        let title = self.input_text("taskadd").trim().to_string();
+        if title.is_empty() {
+            self.toast("Type a task first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        match crate::autopilot::add(&title, "", "", "user", now_ms()) {
+            Ok(t) => {
+                self.clear_input("taskadd");
+                bd_log!(info, "autopilot", "task added from UI: {}", t.id);
+                self.toast(format!("Task added: {}", t.title), pal().lime);
+            }
+            Err(e) => self.toast(format!("Could not add task: {}", e), pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Mark a task done from the VISUAL OVERVIEW task list.
+    pub fn task_finish_ui(&mut self, id: &str, cx: &mut Context<Self>) {
+        match crate::autopilot::finish(id, "done from UI", true, now_ms()) {
+            Ok(_) => self.toast("Task marked done.", pal().lime),
+            Err(e) => self.toast(format!("Could not finish task: {}", e), pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Reopen a task from the VISUAL OVERVIEW task list.
+    pub fn task_reopen_ui(&mut self, id: &str, cx: &mut Context<Self>) {
+        match crate::autopilot::reopen(id, now_ms()) {
+            Ok(_) => self.toast("Task reopened.", pal().cyan),
+            Err(e) => self.toast(format!("Could not reopen task: {}", e), pal().rose),
+        }
+        cx.notify();
     }
 
     /// FLEET quick prompt: send the typed text to the selected chat on this PC

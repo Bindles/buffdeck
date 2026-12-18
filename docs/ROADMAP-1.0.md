@@ -95,7 +95,7 @@ L 1–2 weeks), and a check that can fail.
   arrives, `brain idle` wakes after the recheck, a killed brain chat restarts
   (up to 3x), `MORNING.md` is written, and off/expiry stops the inhibitor.
   Record in `docs/NIGHT-LOG.md`. Check: log lines pass.
-- [ ] **A2. Tasks and memory in the UI (M).** Show the autopilot task list and
+- [x] **A2. Tasks and memory in the UI (M).** Show the autopilot task list and
   recent memory notes in a simple card (Deck or a MORE screen) with add /
   done / reopen, so the user does not need the CLI. Files: `src/views_*.rs`,
   `src/app.rs`. Check: `cargo test`; screenshot; e2e `autopilot`.
