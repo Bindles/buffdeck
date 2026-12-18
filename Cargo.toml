@@ -1,6 +1,6 @@
 [package]
 name = "buffdeck"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "BuffDeck - a native dark-neon control deck for Freebuff CLI sessions"

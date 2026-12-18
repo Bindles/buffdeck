@@ -5,6 +5,35 @@ All notable changes to BuffDeck are listed in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 release tags use semantic versioning (`vX.Y.Z`).
 
+## [1.0.0] - 2026-12-18
+
+### Added
+
+- Windows port merged into main: platform layer (`src/platform.rs`), Win32
+tiler, `DESK 2`, and portable PTY, notify and instance shims. CI runs
+`cargo check` and `cargo test` on Windows.
+- Account guardrails: accounts 1–2 on by default, 3–4 opt-in (`TURN ON`), at
+most 2 on at once, optional `LOCK`, and `enforce_cli_in_on` holds off-account
+logins first.
+- Any-slot accounts: `HOLD` / `USE` / `SIGN IN` swap any slot under the count
+cap; the cap is on signed-in accounts, not slot numbers.
+- Night mode: auto-picks a signed-in lead agent, restarts a dead brain chat up
+to 3 times, writes `MORNING.md`, and stops away/night ticks after repeated
+quota or rate-limit errors. Deck shows a MORNING REPORT banner.
+- Autopilot task list and shared memory store with CLI (`buffdeck-msg task`,
+`memory`) and control routes; brain playbook and prompts use them.
+- Simpler layout: rail shows 4 main screens plus MORE; narrow windows hide
+secondary buttons and keep account tabs visible; CONFIG folds templates,
+budgets, rules, backup, checkup and shortcuts behind ADVANCED.
+- `link` e2e suite: LAN mail, shared bus and `/pair/auto` route between two
+paired loopback instances.
+
+### Changed
+
+- `scripts/e2e.sh` chats and brain suites run with the two default on accounts
+(a1, a2).
+- README limits, account guardrails docs and the 1.0 roadmap updated.
+
 ## [Unreleased]
 
 ### Added

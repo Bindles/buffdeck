@@ -3,11 +3,11 @@
 Plan to take BuffDeck from the current **0.2.0** build to a finished, polished
 **1.0.0** that the user can run every day on Linux and Windows.
 
-Baseline: main at `89fdb0a` (December 2026). 360 unit tests pass. `scripts/e2e.sh`
-has 15 suites (tabs, open-folder, chats, brain, queue, login, new-project,
-project-tools, ui, threads, restart, lan, lifecycle, autonomy, autopilot).
-The Windows port layer is tested on Windows in branch `win-port-on-main`
-(`53a112f` + `739c4ad`) and is not merged into main yet.
+Baseline: main at `b1865f4` (December 2026). 363 unit tests pass. `scripts/e2e.sh`
+has 16 suites (tabs, open-folder, chats, brain, queue, login, new-project,
+project-tools, ui, threads, restart, lan, lifecycle, autonomy, autopilot, link).
+The Windows port layer is merged into main (R1 done) and CI has Linux and
+Windows jobs (R2 done). Version is 1.0.0 (R3 done).
 
 This file replaces the old 0.2.0 plan in `ROADMAP.md`. It lists only what is
 left for 1.0. Each card has an owner area, a size (S ≤ 1 day, M 2–4 days,
@@ -51,7 +51,7 @@ L 1–2 weeks), and a check that can fail.
 
 ### R — Release and integration (must finish first)
 
-- [ ] **R1. Merge the Windows port into main (L).** Combine `win-port-on-main`
+- [x] **R1. Merge the Windows port into main (L).** Combine `win-port-on-main`
   (`53a112f`, `739c4ad`) with main (`89fdb0a` and later) into one linear branch.
   Keep both sides: `platform.rs`, Win32 tiler, `desk2`, guardrails
   (`enabled_accounts`, `locked_account`, `account_block_reason`) **and** the
@@ -60,21 +60,21 @@ L 1–2 weeks), and a check that can fail.
   on slots 1–2. Files: `src/app.rs`, `src/config.rs`, `src/account_limits.rs`,
   `src/views_settings.rs`, `src/views_deck.rs`, `src/brain.rs`, `src/night.rs`.
   Check: `cargo test` on Linux and Windows; `scripts/e2e.sh all`.
-- [ ] **R2. CI gates (M).** GitHub Actions on push and PR: Linux
+- [x] **R2. CI gates (M).** GitHub Actions on push and PR: Linux
   `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test`, `scripts/e2e.sh all`; Windows `cargo check` + `cargo test`.
   Check: a red PR fails; a green PR passes.
-- [ ] **R3. Version 1.0.0 and release (M).** Bump `Cargo.toml` to `1.0.0`,
+- [x] **R3. Version 1.0.0 and release (M).** Bump `Cargo.toml` to `1.0.0`,
   update `CHANGELOG.md`, build Linux release tarball with SHA-256, confirm
   `scripts/install.sh` installs it, tag `v1.0.0` after user OK. Check: install
   from the tarball on a clean home; `buffdeck --version` prints `1.0.0`.
-- [ ] **R4. Docs cleanup (S).** Remove or archive the old `ROADMAP.md` plan,
+- [x] **R4. Docs cleanup (S).** Remove or archive the old `ROADMAP.md` plan,
   update `README.md` test count and limits, add a docs index, make
   `docs/NIGHT-LOG.md` reflect real runs. Check: read-through; no stale claims.
 
 ### C — Cross-PC reliability
 
-- [ ] **C1. LAN e2e for the new link (M).** Extend `scripts/e2e.sh lan` (or add
+- [x] **C1. LAN e2e for the new link (M).** Extend `scripts/e2e.sh lan` (or add
   `link`) to cover auto-pair, mail send/read, bus post/read/wait, and Fleet
   quick prompt between two instances on loopback. Check: `scripts/e2e.sh lan`.
 - [ ] **C2. Real Linux ↔ Windows smoke (M).** On the pair `ASUS-TUF-Z790` ↔
@@ -84,7 +84,7 @@ L 1–2 weeks), and a check that can fail.
 - [ ] **C3. Pairing code UI flow (S).** With auto-pair off, show a code on one
   PC, enter name + code on the other, confirm PAIR enables only for a valid
   6-digit code and pairs. Check: manual test + screenshot.
-- [ ] **C4. Firewall and port check (S).** Confirm the LAN ports (TCP fleet
+- [x] **C4. Firewall and port check (S).** Confirm the LAN ports (TCP fleet
   port, UDP 8790) are open on both PCs; keep the allow commands in
   `docs/CROSS-PC.md` current. Check: Fleet shows paired after a fresh boot.
 
@@ -99,20 +99,20 @@ L 1–2 weeks), and a check that can fail.
   recent memory notes in a simple card (Deck or a MORE screen) with add /
   done / reopen, so the user does not need the CLI. Files: `src/views_*.rs`,
   `src/app.rs`. Check: `cargo test`; screenshot; e2e `autopilot`.
-- [ ] **A3. Brain cost and quota guardrails (M).** Stop or pause away/night
+- [x] **A3. Brain cost and quota guardrails (M).** Stop or pause away/night
   ticks on repeated quota or limit errors, respect budgets, and show why in
   the brain dialog. Check: unit test for the stop rule; no tick loop on error.
-- [ ] **A4. Morning report surface (S).** When night mode ends and
+- [x] **A4. Morning report surface (S).** When night mode ends and
   `MORNING.md` exists, show a short summary banner or button on Deck that
   opens the report. Check: screenshot; unit test for the report path.
-- [ ] **A5. Any-slot brain and guardrail merge (S).** After R1, confirm the
+- [x] **A5. Any-slot brain and guardrail merge (S).** After R1, confirm the
   brain can be any signed-in slot (A1–A4), held/locked slots are refused with
   a clear message, and night mode auto-picks a usable signed-in agent. Check:
   `cargo test brain night account_limits`.
 
 ### U — UI polish and simplicity
 
-- [ ] **U1. Config advanced fold (M).** Keep the top cards (CLI accounts,
+- [x] **U1. Config advanced fold (M).** Keep the top cards (CLI accounts,
   fleet, machine, theme) open; fold templates, budgets, rules, backup, checkup
   and shortcuts behind **ADVANCED**. Check: screenshot; settings e2e still
   finds the controls after opening ADVANCED.
@@ -122,7 +122,7 @@ L 1–2 weeks), and a check that can fail.
 - [ ] **U3. Click-driven e2e for key buttons (M).** Add checks for HOLD / USE,
   NIGHT MODE chip, MORE rail, FIND CURRENT CHAT, and brain dialog buttons
   (or document why a click cannot be simulated). Check: `scripts/e2e.sh ui`.
-- [ ] **U4. First-run flow (S).** A new user sees: install CLI → sign in any
+- [x] **U4. First-run flow (S).** A new user sees: install CLI → sign in any
   slot → start a chat → prompt from Fleet. The GET STARTED checklist should
   point to the next action only. Check: clean-home run + screenshot.
 - [ ] **U5. Readability pass (S).** Confirm fonts fall back cleanly, contrast
@@ -131,20 +131,20 @@ L 1–2 weeks), and a check that can fail.
 
 ### Q — Quality and safety
 
-- [ ] **Q1. Desktop cap wiring (M).** Wire `desktop_accounts_to_hold` into the
+- [x] **Q1. Desktop cap wiring (M).** Wire `desktop_accounts_to_hold` into the
   tick or document the manual step; confirm free plan never leaves 2 desktop
   accounts signed in. Check: unit test + real desktop state check.
-- [ ] **Q2. Secret and privacy audit (S).** Grep logs, mail, bus, tasks,
+- [x] **Q2. Secret and privacy audit (S).** Grep logs, mail, bus, tasks,
   memory, diagnostics and error toasts for tokens, cookies, credentials and
   pairing codes; confirm redaction tests cover the new stores. Check:
   `cargo test checks mail bus autopilot memory`.
-- [ ] **Q3. Crash and restart pass (S).** Kill the app mid-turn, restart, and
+- [x] **Q3. Crash and restart pass (S).** Kill the app mid-turn, restart, and
   confirm restore offer, dropped-message retry, queue persistence and stale
   lock handling. Check: `scripts/e2e.sh restart lifecycle`.
 - [ ] **Q4. Startup and scan speed (S).** Measure cold start and first history
   scan; fix any blocking work on the UI thread. Check: numbers recorded in
   `docs/NIGHT-LOG.md` or README.
-- [ ] **Q5. Test count and coverage (S).** Add tests for any card above that
+- [x] **Q5. Test count and coverage (S).** Add tests for any card above that
   adds logic; update the README test count. Check: `cargo test` green.
 
 ## Suggested order
