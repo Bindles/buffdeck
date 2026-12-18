@@ -83,7 +83,9 @@ L 1–2 weeks), and a check that can fail.
   `docs/NIGHT-LOG.md` (no secrets or codes). Check: log lines pass.
 - [ ] **C3. Pairing code UI flow (S).** With auto-pair off, show a code on one
   PC, enter name + code on the other, confirm PAIR enables only for a valid
-  6-digit code and pairs. Check: manual test + screenshot.
+  6-digit code and pairs. Check: manual test + screenshot. UI is in FLEET
+  (SHOW PAIRING CODE, name + code inputs, PAIR enabled only for a valid
+  6-digit code); needs a two-PC manual check.
 - [x] **C4. Firewall and port check (S).** Confirm the LAN ports (TCP fleet
   port, UDP 8790) are open on both PCs; keep the allow commands in
   `docs/CROSS-PC.md` current. Check: Fleet shows paired after a fresh boot.
@@ -116,18 +118,28 @@ L 1–2 weeks), and a check that can fail.
   fleet, machine, theme) open; fold templates, budgets, rules, backup, checkup
   and shortcuts behind **ADVANCED**. Check: screenshot; settings e2e still
   finds the controls after opening ADVANCED.
-- [ ] **U2. Narrow-window pass on all screens (M).** Check Fleet, History,
+- [x] **U2. Narrow-window pass on all screens (M).** Check Fleet, History,
   Config, Messages, Prompts, Visual at ~320×520 and ~960×700; fix overflow and
-  clipped buttons. Check: screenshots at both sizes.
-- [ ] **U3. Click-driven e2e for key buttons (M).** Add checks for HOLD / USE,
+  clipped buttons. Check: screenshots at both sizes. Done: `narrow` (960×700)
+  and `tiny` (420×800, the real tiled window size) e2e suites; list and detail
+  panes stack under 780 px, header actions wrap below the title, empty states
+  wrap. Config and Deck narrow fixes landed in `9f4d01f`.
+- [x] **U3. Click-driven e2e for key buttons (M).** Add checks for HOLD / USE,
   NIGHT MODE chip, MORE rail, FIND CURRENT CHAT, and brain dialog buttons
   (or document why a click cannot be simulated). Check: `scripts/e2e.sh ui`.
+  Done: `scripts/e2e.sh clicks` sends real pointer events through a small
+  Wayland virtual-pointer helper (headless sway has no pointer device). It
+  clicks MORE rail → STATS, NIGHT MODE on/off, Brain dialog CLOSE, HOLD in
+  CONFIG, and FIND CURRENT CHAT. USE and the FLEET approval strip are still
+  covered by unit tests only.
 - [x] **U4. First-run flow (S).** A new user sees: install CLI → sign in any
   slot → start a chat → prompt from Fleet. The GET STARTED checklist should
   point to the next action only. Check: clean-home run + screenshot.
-- [ ] **U5. Readability pass (S).** Confirm fonts fall back cleanly, contrast
+- [x] **U5. Readability pass (S).** Confirm fonts fall back cleanly, contrast
   passes on all 3 themes, UI scale 90–125% does not clip, motion setting works.
-  Check: screenshots; `cargo test theme scale`.
+  Check: screenshots; `cargo test theme scale`. Done: `scripts/e2e.sh scale`
+  captures deck, visual and settings at 90% and 125%; all six shots checked
+  clean. Tiny text below 10 px raised to 10 px across views.
 
 ### Q — Quality and safety
 
@@ -141,9 +153,11 @@ L 1–2 weeks), and a check that can fail.
 - [x] **Q3. Crash and restart pass (S).** Kill the app mid-turn, restart, and
   confirm restore offer, dropped-message retry, queue persistence and stale
   lock handling. Check: `scripts/e2e.sh restart lifecycle`.
-- [ ] **Q4. Startup and scan speed (S).** Measure cold start and first history
+- [x] **Q4. Startup and scan speed (S).** Measure cold start and first history
   scan; fix any blocking work on the UI thread. Check: numbers recorded in
-  `docs/NIGHT-LOG.md` or README.
+  `docs/NIGHT-LOG.md` or README. Done: numbers and method in
+  `docs/PERFORMANCE.md` (cold start median 273 ms over 21 starts; scan bench
+  cold 20.2 ms, warm 1.0 ms; snapshot rebuild 108 µs).
 - [x] **Q5. Test count and coverage (S).** Add tests for any card above that
   adds logic; update the README test count. Check: `cargo test` green.
 

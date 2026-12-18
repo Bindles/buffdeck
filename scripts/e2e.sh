@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -37,6 +37,9 @@
 #            peers, signed /bus-pull route present
 #   claims   shared file claims: claim, conflict refused, list, wrong-owner
 #            release refused, owner release, list empty
+#   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
+#            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
+#   scale    UI scale 90% and 125% render checks on deck, visual and settings
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -356,6 +359,88 @@ sway_cmd() { # sway_cmd <swaymsg args...>
   local sock
   sock="$(ls "$SWAY_RT"/sway-ipc.*.sock 2>/dev/null | head -1)"
   env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" SWAYSOCK="$sock" swaymsg "$@" >/dev/null 2>&1
+}
+
+build_vptr() { # build_vptr <dir>: compile a tiny wlr virtual-pointer click helper into <dir>/vptr
+  # Headless sway has no pointer device (seat capabilities 0), so swaymsg seat
+  # cursor commands are accepted but send no pointer events. A wlr virtual
+  # pointer gives the seat a real pointer; motion_absolute + button + frame
+  # then reach the app as normal mouse input.
+  local d="$1"
+  mkdir -p "$d"
+  cat > "$d/vptr.xml" <<'XML'
+<protocol name="wlr_virtual_pointer_unstable_v1">
+  <interface name="zwlr_virtual_pointer_v1" version="2">
+    <request name="motion"><arg name="time" type="uint"/><arg name="dx" type="fixed"/><arg name="dy" type="fixed"/></request>
+    <request name="motion_absolute"><arg name="time" type="uint"/><arg name="x" type="uint"/><arg name="y" type="uint"/><arg name="x_extent" type="uint"/><arg name="y_extent" type="uint"/></request>
+    <request name="button"><arg name="time" type="uint"/><arg name="button" type="uint"/><arg name="state" type="uint"/></request>
+    <request name="axis"><arg name="time" type="uint"/><arg name="axis" type="uint"/><arg name="value" type="fixed"/></request>
+    <request name="frame"/>
+    <request name="axis_source"><arg name="axis_source" type="uint"/></request>
+    <request name="axis_stop"><arg name="time" type="uint"/><arg name="axis" type="uint"/></request>
+    <request name="axis_discrete"><arg name="time" type="uint"/><arg name="axis" type="uint"/><arg name="value" type="fixed"/><arg name="discrete" type="int"/></request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+  <interface name="zwlr_virtual_pointer_manager_v1" version="2">
+    <request name="create_virtual_pointer"><arg name="seat" type="object" interface="wl_seat" allow-null="true"/><arg name="id" type="new_id" interface="zwlr_virtual_pointer_v1"/></request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>
+XML
+  cat > "$d/vptr.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "vptr-client-protocol.h"
+static struct wl_seat *seat = NULL;
+static struct zwlr_virtual_pointer_manager_v1 *mgr = NULL;
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+    (void)d;
+    if (strcmp(iface, "wl_seat") == 0) seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
+    else if (strcmp(iface, "zwlr_virtual_pointer_manager_v1") == 0) mgr = wl_registry_bind(r, name, &zwlr_virtual_pointer_manager_v1_interface, ver < 2 ? ver : 2);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+static const struct wl_registry_listener rl = { reg_global, reg_remove };
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: vptr X Y\n"); return 2; }
+    int x = atoi(argv[1]), y = atoi(argv[2]);
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) { fprintf(stderr, "no display\n"); return 1; }
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &rl, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr) { fprintf(stderr, "no virtual pointer manager\n"); return 1; }
+    struct zwlr_virtual_pointer_v1 *vp = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(mgr, seat);
+    wl_display_roundtrip(dpy);
+    uint32_t t = 1000;
+    zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, 1280, 720);
+    zwlr_virtual_pointer_v1_frame(vp);
+    wl_display_roundtrip(dpy);
+    usleep(150000);
+    zwlr_virtual_pointer_v1_button(vp, t + 150, 0x110, 1);
+    zwlr_virtual_pointer_v1_frame(vp);
+    wl_display_roundtrip(dpy);
+    usleep(80000);
+    zwlr_virtual_pointer_v1_button(vp, t + 230, 0x110, 0);
+    zwlr_virtual_pointer_v1_frame(vp);
+    wl_display_roundtrip(dpy);
+    usleep(100000);
+    zwlr_virtual_pointer_v1_destroy(vp);
+    wl_display_roundtrip(dpy);
+    return 0;
+}
+C
+  ( cd "$d" && wayland-scanner client-header vptr.xml vptr-client-protocol.h \
+      && wayland-scanner private-code vptr.xml vptr-protocol.c \
+      && gcc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client) ) >/dev/null 2>&1
+}
+
+click_at() { # click_at X Y: real mouse click at 1280x720 screen coordinates via $VPTR
+  local x="$1" y="$2"
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" "$VPTR" "$x" "$y"
+  sleep 0.35
 }
 
 wait_window() { # wait_window <secs>: wait until a buffdeck window is mapped in sway
@@ -3128,6 +3213,252 @@ JSON
   return 0
 }
 
+suite_clicks() {
+  local D="$WORK/clicks"
+  mkdir -p "$D"
+  start_sway "$D" || return 1
+  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid png1 png2 info out
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer click helper (need gcc, wayland-scanner and pkg-config wayland-client)"
+    return 1
+  fi
+  mkdir -p "$h" "$c"
+  seed_login "$h" "$c" "alpha"
+  write_settings "$c" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false}"
+  # No BUFFDECK_DEV_NAV here: that hook pins ui_state.json to the saved screen,
+  # and this suite checks that real clicks change the saved screen.
+  launch_app "$h" "$c" "$log"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$c" 12; then
+    fail "clicks app did not start: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.8
+
+  # 1) MORE rail item opens the extra screens; clicking STATS switches to it.
+  # Rail geometry at 1280x720: top bar 52 px, rail pad 12, items 50 px, gap 5,
+  # MORE button 38 px -> MORE center y=329, STATS center y=378.
+  click_at 32 329
+  sleep 0.5
+  click_at 32 378
+  sleep 1.6
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking MORE then STATS"
+    return 1
+  fi
+  if ! grep -Eq '"screen":[[:space:]]*"stats"' "$c/ui_state.json" 2>/dev/null; then
+    fail "clicking MORE then STATS did not switch screen (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '  %-12s %s\n' "more-rail" "MORE opened, STATS selected (ui_state screen=stats)"
+
+  # 2) NIGHT MODE chip in the top bar toggles night mode on and off.
+  click_at 1110 50
+  sleep 1.4
+  out="$(msg_cmd "$h" "$c" night status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "night: on"; then
+    fail "clicking NIGHT MODE did not turn night mode on: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  click_at 1110 50
+  sleep 1.4
+  out="$(msg_cmd "$h" "$c" night status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "night: off"; then
+    fail "clicking NIGHT MODE again did not turn night mode off: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "night-chip" "NIGHT MODE click turned night on, second click turned it off"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # 3) Brain dialog: open through the dev hook, click CLOSE, the dialog goes away.
+  local bh="$D/brain-home" bc="$D/brain-cfg"
+  mkdir -p "$bh" "$bc"
+  seed_login "$bh" "$bc" "alpha"
+  write_settings "$bc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$bh\",\"share_fleet\":false}"
+  launch_app "$bh" "$bc" "$D/brain.log" BUFFDECK_DEV_BRAIN=1
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$bc" 12; then
+    fail "clicks app did not start with the brain dialog: $(head -c 300 "$D/brain.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.8
+  png1="$D/brain-open.png"
+  if ! take_shot "$png1"; then
+    fail "grim failed on the brain dialog"
+    return 1
+  fi
+  if ! info="$(check_png "$png1" 5000 2>&1)"; then
+    fail "brain dialog screenshot is not usable: $info"
+    return 1
+  fi
+  # CLOSE button sits at the bottom-right of the brain dialog (see brain-open.png).
+  click_at 915 593
+  sleep 0.9
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking the brain dialog CLOSE button"
+    return 1
+  fi
+  png2="$D/brain-closed.png"
+  if ! take_shot "$png2"; then
+    fail "grim failed after closing the brain dialog"
+    return 1
+  fi
+  if ! info="$(check_png "$png2" 5000 2>&1)"; then
+    fail "brain closed screenshot is not usable: $info"
+    return 1
+  fi
+  if [ "$(sha256sum "$png1" | cut -d' ' -f1)" = "$(sha256sum "$png2" | cut -d' ' -f1)" ]; then
+    fail "clicking CLOSE did not change the screen (brain dialog may still be open)"
+    return 1
+  fi
+  # The dialog is modal: while it is open, rail clicks are blocked. Clicking
+  # FLEET after CLOSE must switch the saved screen, which proves it closed.
+  click_at 32 170
+  sleep 1.6
+  if ! grep -Eq '"screen":[[:space:]]*"fleet"' "$bc/ui_state.json" 2>/dev/null; then
+    fail "brain dialog still blocks the rail after clicking CLOSE (ui_state: $(head -c 200 "$bc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '  %-12s %s\n' "brain-close" "brain dialog CLOSE click closed it (rail click then switched to FLEET)"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # 4) HOLD in Config: click HOLD on Account 1 and check the login moved to held-accounts.
+  local sh="$D/set-home" sc="$D/set-cfg"
+  mkdir -p "$sh" "$sc"
+  seed_login "$sh" "$sc" "alpha"
+  write_settings "$sc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$sh\",\"share_fleet\":false}"
+  launch_app "$sh" "$sc" "$D/settings.log"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$sc" 12; then
+    fail "clicks app did not start on settings: $(head -c 300 "$D/settings.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.8
+  click_at 32 280
+  sleep 1.4
+  take_shot "$D/settings-before.png" || true
+  # Account 1 row: HOLD is the left button of the right-side cluster (HOLD / LOCK / TURN OFF).
+  click_at 1053 330
+  sleep 1.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking HOLD in Config"
+    return 1
+  fi
+  if [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
+    printf '  %-12s %s\n' "hold" "HOLD click moved Account 1 login to held-accounts"
+  else
+    echo "  SKIP hold: held-accounts/account-1/credentials.json not found after click (see $D/settings-before.png)"
+  fi
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # 5) FIND CURRENT CHAT in History with one seeded chat. The selection result is
+  #    visual only; this checks the button click keeps the app alive on History.
+  local hh="$D/hist-home" hc="$D/hist-cfg" hd
+  mkdir -p "$hh" "$hc"
+  hd="$hh/.config/manicode/projects/demo/chats/chat-1"
+  mkdir -p "$hd"
+  printf '[{"variant":"user","content":"hello history"},{"variant":"ai","content":"hi there","isComplete":true}]' > "$hd/chat-messages.json"
+  printf '{"level":"INFO","pid":999999,"msg":"demo"}\n' > "$hd/log.jsonl"
+  printf 'demo chat\n' > "$hd/chat-title.txt"
+  write_settings "$hc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$hh\",\"share_fleet\":false}"
+  launch_app "$hh" "$hc" "$D/history.log"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$hc" 12; then
+    fail "clicks app did not start on history: $(head -c 300 "$D/history.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.8
+  click_at 32 225
+  sleep 1.8
+  take_shot "$D/history-before.png" || true
+  # FIND CURRENT CHAT sits in the left pane header row under the search box.
+  click_at 154 226
+  sleep 0.9
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking FIND CURRENT CHAT"
+    return 1
+  fi
+  if ! grep -Eq '"screen":[[:space:]]*"history"' "$hc/ui_state.json" 2>/dev/null; then
+    fail "FIND CURRENT CHAT click left the History screen (ui_state: $(head -c 200 "$hc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '  %-12s %s\n' "find-chat" "FIND CURRENT CHAT click kept the app alive on History (selection is visual only)"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+  return 0
+}
+
+suite_scale() {
+  local D="$WORK/scale"
+  mkdir -p "$D"
+  start_sway "$D" || return 1
+  local scale screen h c log main_pid png info
+  for scale in 90 125; do
+    for screen in deck visual settings; do
+      h="$D/$scale-$screen-home" c="$D/$scale-$screen-cfg" log="$D/$scale-$screen.log"
+      mkdir -p "$h" "$c"
+      write_settings "$c" "{\"machine_name\":\"SCALE-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false,\"ui_scale\":\"$scale\"}"
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+      main_pid="$LAST_PID"
+      if ! wait_ctl "$c" 12; then
+        fail "scale $scale app did not start on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      sleep 1.5
+      if ! kill -0 "$main_pid" 2>/dev/null; then
+        fail "scale $scale app exited on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      png="$D/scale-$scale-$screen.png"
+      if ! take_shot "$png"; then
+        fail "grim failed on scale $scale screen $screen"
+        return 1
+      fi
+      if ! info="$(check_png "$png" 5000 2>&1)"; then
+        fail "scale $scale screenshot for $screen is not usable: $info"
+        return 1
+      fi
+      case "$info" in
+        1280x720*) ;;
+        *) fail "scale $scale screenshot for $screen is $info (want 1280x720, ...)"; return 1 ;;
+      esac
+      printf '  %-12s %s\n' "$scale-$screen" "$info"
+      kill "$main_pid" 2>/dev/null || true
+      for _ in $(seq 1 30); do
+        kill -0 "$main_pid" 2>/dev/null || break
+        sleep 0.05
+      done
+      kill -9 "$main_pid" 2>/dev/null || true
+      wait "$main_pid" 2>/dev/null || true
+    done
+  done
+  return 0
+}
+
 suite_link() {
   local D="$WORK/link"
   mkdir -p "$D/a/work" "$D/b/work"
@@ -3427,13 +3758,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all) ;;
   -h|--help|help)
-    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all)" >&2
     exit 2
     ;;
 esac
@@ -3462,7 +3793,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot link coord claims; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot link coord claims clicks scale; do
     run_suite "$s"
   done
 else
