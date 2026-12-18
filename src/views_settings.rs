@@ -27,6 +27,7 @@ fn more_accounts_control(paid: bool, more_on: bool) -> (&'static str, bool, &'st
 impl AppView {
     pub fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let compact = f32::from(window.viewport_size().width) < 900.0;
         let cli_ok = config::cli_installed();
         let cli_path = config::cli_bin();
         let install_msg = self.cli_install_msg.lock().ok().and_then(|g| g.clone());
@@ -101,8 +102,10 @@ impl AppView {
             let accent = theme::accent_for_slot(slot);
             let on = self.settings.account_on(slot);
             let locked = self.settings.account_locked(slot);
+            let logout_armed = self.account_logout_armed == Some(slot);
             let mut row = div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .w_full()
@@ -116,7 +119,14 @@ impl AppView {
                     hx(p.border)
                 } else {
                     hxa(p.border, 0.45)
-                })
+                });
+            let left = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .when(compact, |el| el.w_full())
+                .when(!compact, |el| el.flex_1())
                 .child(dot(
                     if !on {
                         p.faint
@@ -139,6 +149,7 @@ impl AppView {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap_2()
                                 .child(
@@ -188,9 +199,16 @@ impl AppView {
                                 )),
                         ),
                 );
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .min_w_0()
+                .when(compact, |el| el.w_full());
             if on {
                 if pr.logged_in {
-                    row = row.child(
+                    actions = actions.child(
                         button_base(format!("acct-hold-{}", slot), "HOLD", p.muted, false)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.hold_cli_slot(slot, cx);
@@ -198,7 +216,7 @@ impl AppView {
                     );
                 } else {
                     let label = if pr.held { "USE" } else { "SIGN IN" };
-                    row = row.child(
+                    actions = actions.child(
                         button_base(format!("acct-use-{}", slot), label, accent, true).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.use_cli_slot(slot, window, cx);
@@ -206,7 +224,7 @@ impl AppView {
                         ),
                     );
                 }
-                row = row.child(
+                actions = actions.child(
                     button_base(
                         format!("acct-lock-{}", slot),
                         if locked { "UNLOCK" } else { "LOCK" },
@@ -217,25 +235,57 @@ impl AppView {
                         cx.listener(move |this, _, _, cx| this.toggle_account_lock(slot, cx)),
                     ),
                 );
-                row = row.child(
+                actions = actions.child(
                     button_base(format!("acct-off-{}", slot), "TURN OFF", p.muted, false).on_click(
                         cx.listener(move |this, _, _, cx| this.set_account_on(slot, false, cx)),
                     ),
                 );
             } else {
-                row = row.child(
+                actions = actions.child(
                     button_base(format!("acct-on-{}", slot), "TURN ON", p.cyan, true).on_click(
                         cx.listener(move |this, _, _, cx| this.set_account_on(slot, true, cx)),
                     ),
                 );
             }
+            if pr.logged_in || pr.held {
+                actions = actions.child(
+                    button_base(
+                        format!("acct-logout-{}", slot),
+                        if logout_armed {
+                            "CONFIRM LOG OUT"
+                        } else {
+                            "LOG OUT"
+                        },
+                        p.rose,
+                        logout_armed,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.account_logout_armed == Some(slot) {
+                            this.logout_cli_slot(slot, cx);
+                        } else {
+                            this.account_logout_armed = Some(slot);
+                            this.accounts_logout_all_armed = false;
+                            this.toast(
+                                "Click CONFIRM LOG OUT to delete this saved login.",
+                                pal().amber,
+                            );
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            row = row.child(left).child(actions);
             cli_body = cli_body.child(row);
         }
         let limits = crate::account_limits::effective_limits(&self.settings);
         let paid = crate::account_limits::paid_plan_active();
         let more_on = self.settings.more_accounts && paid;
         let cli_signed = self.profiles.iter().filter(|pr| pr.logged_in).count();
+        let held_any = self.profiles.iter().any(|pr| pr.held);
+        let has_any_cli_login = cli_signed > 0 || held_any;
+        let logout_all_armed = self.accounts_logout_all_armed;
         let desktop_signed = crate::account_limits::desktop_signed_in();
+        let desktop_emails = crate::account_limits::desktop_signed_in_emails();
         let cli_color = if cli_signed < limits.cli {
             p.lime
         } else {
@@ -251,7 +301,9 @@ impl AppView {
             div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap_2()
+                .when(compact, |el| el.w_full())
                 .child(
                     button_base(
                         "more-accounts-toggle",
@@ -276,8 +328,10 @@ impl AppView {
                 .items_center()
                 .flex_wrap()
                 .gap_1()
-                .h(px(28.))
+                .min_h(px(28.))
+                .py(px(4.))
                 .px(px(12.))
+                .when(compact, |el| el.w_full())
                 .rounded(px(7.))
                 .border_1()
                 .border_color(hxa(p.muted, 0.3))
@@ -324,10 +378,8 @@ impl AppView {
             }
         } else {
             format!(
-                "Free plan: up to {} CLI and {} desktop accounts signed in at once ({} total, never 4). Extra CLI logins are signed out and held safe in ~/.config/buffdeck/held-accounts. More accounts need a paid plan.",
-                limits.cli,
-                limits.desktop,
-                limits.cli + limits.desktop
+                "Free plan: up to {} CLI and {} desktop accounts signed in at once. Extra CLI logins are signed out and held safe in ~/.config/buffdeck/held-accounts. More accounts need a paid plan.",
+                limits.cli, limits.desktop
             )
         };
         cli_body = cli_body.child(
@@ -375,7 +427,52 @@ impl AppView {
                         .text_color(hx(p.muted))
                         .whitespace_normal()
                         .child(limit_note),
-                ),
+                )
+                .when(has_any_cli_login, |el| {
+                    let mut row = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .pt(px(2.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.))
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.muted))
+                                .whitespace_normal()
+                                .child("HOLD signs the slot out and keeps its login for later. LOG OUT deletes that saved login. LOG OUT ALL clears every CLI slot and held login."),
+                        );
+                    row = row.child(
+                        button_base(
+                            "accounts-logout-all",
+                            if logout_all_armed {
+                                "CONFIRM LOG OUT ALL"
+                            } else {
+                                "LOG OUT ALL"
+                            },
+                            p.rose,
+                            logout_all_armed,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.accounts_logout_all_armed {
+                                this.logout_all_cli(cx);
+                            } else {
+                                this.accounts_logout_all_armed = true;
+                                this.account_logout_armed = None;
+                                this.toast(
+                                    "Click CONFIRM LOG OUT ALL to delete every CLI saved login.",
+                                    pal().amber,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                    );
+                    el.child(row)
+                }),
         );
         cli_body = cli_body.child(
             div()
@@ -384,29 +481,54 @@ impl AppView {
                 .text_color(hx(p.muted))
                 .whitespace_normal()
                 .child(format!(
-                    "Any slot 1–{} can be on. At most {} accounts on at once (free plan: 2 CLI + 1 desktop signed in). HOLD signs a slot out and keeps its login safe; USE or SIGN IN swaps it in and holds the lowest idle slot. LOCK keeps an account from starting or getting messages until you UNLOCK it. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR.",
+                    "Any slot 1–{} can be on. At most {} accounts on at once. USE or SIGN IN swaps a slot in and holds the lowest idle slot. LOCK keeps an account from starting or getting messages until you UNLOCK it. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR.",
                     MAX_PROFILES, config::MAX_ENABLED_ACCOUNTS
                 )),
         );
-        if desktop_signed > limits.desktop {
+        if desktop_signed > 0 {
+            let over = desktop_signed > limits.desktop;
+            let color = if over { p.amber } else { p.muted };
+            let emails = if desktop_emails.is_empty() {
+                "emails unavailable".to_string()
+            } else {
+                desktop_emails.join(", ")
+            };
+            let head = if over {
+                format!(
+                    "Freebuff Desktop has {} accounts signed in (limit {}): {}",
+                    desktop_signed, limits.desktop, emails
+                )
+            } else {
+                format!("Freebuff Desktop sign-ins ({}): {}", desktop_signed, emails)
+            };
             cli_body = cli_body.child(
                 div()
                     .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .p(px(10.))
                     .rounded(px(9.))
-                    .bg(hxa(p.amber, 0.08))
+                    .when(over, |el| {
+                        el.bg(hxa(p.amber, 0.08)).border_color(hxa(p.amber, 0.35))
+                    })
+                    .when(!over, |el| el.bg(hx(p.bg_deep)).border_color(hx(p.border)))
                     .border_1()
-                    .border_color(hxa(p.amber, 0.35))
                     .child(
                         div()
                             .font_family(FONT_MONO)
                             .text_size(px(9.5))
-                            .text_color(hx(p.amber))
+                            .text_color(hx(color))
                             .whitespace_normal()
-                            .child(format!(
-                                "Freebuff Desktop has {} accounts signed in (limit {}). Sign out extra accounts in Freebuff Desktop (Settings → Account) to stay within the plan.",
-                                desktop_signed, limits.desktop
-                            )),
+                            .child(head),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("Sign out in Freebuff Desktop → Settings → Account. BuffDeck never changes desktop sign-in files."),
                     ),
             );
         }
@@ -690,7 +812,7 @@ impl AppView {
                     .text_size(px(9.5))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
-                    .child("BuffDeck reads the desktop app's project list and thread info from this folder. Its projects and chats are merged into HISTORY, STATS and FLEET with a DESKTOP badge. Full messages stay in the Freebuff desktop app."),
+                    .child("BuffDeck reads the desktop app's project list and thread info from this folder. Its threads are merged into DECK, HISTORY, STATS and FLEET with a blue DESKTOP badge. New, working, finished or failed desktop threads also add a bell event and notification. Full chat text stays in the Freebuff desktop app; open its window only if you want it."),
             );
         } else {
             desk_body = desk_body
@@ -702,7 +824,7 @@ impl AppView {
                         .text_size(px(9.5))
                         .text_color(hx(p.muted))
                         .whitespace_normal()
-                        .child("When the Freebuff desktop app runs on this PC, its projects and chats appear in HISTORY, STATS and FLEET automatically."),
+                        .child("When the Freebuff desktop app runs on this PC, its projects and chats appear in DECK, HISTORY, STATS and FLEET automatically, marked DESKTOP."),
                 );
         }
         scroll = scroll.child(card(
@@ -1307,6 +1429,13 @@ impl AppView {
                 EventKind::PeerOffline,
                 self.settings.notify_peer,
             ),
+            (
+                "notify-desktop",
+                "DESKTOP ACTIVITY",
+                "a Freebuff Desktop thread is new, starts working, or finishes",
+                EventKind::Desktop,
+                self.settings.notify_desktop,
+            ),
         ];
         let mut notify_body = div()
             .flex()
@@ -1371,10 +1500,6 @@ impl AppView {
             p.violet,
             notify_body.into_any_element(),
         ));
-        if self.settings_advanced {
-            scroll = scroll.child(self.checkup_card(window, cx));
-        }
-
         // ---------------------------------------------------------------- Themes
         let mut theme_row = div().flex().gap_3().w_full().flex_wrap();
         for (id, label) in THEMES {
@@ -1567,7 +1692,7 @@ impl AppView {
                                 .font_family(FONT_MONO)
                                 .text_size(px(9.5))
                                 .text_color(hx(p.muted))
-                                .child("Stops pulsing dots, blinking carets, and chart animation."),
+                                .child("Freezes the sample motion dot below. BuffDeck has no other live animations yet."),
                         ),
                 )
                 .child(reduce_btn),
@@ -1762,6 +1887,7 @@ impl AppView {
             scroll = scroll.child(self.budgets_card(window, cx));
             scroll = scroll.child(self.rules_card(window, cx));
             scroll = scroll.child(self.backup_card(window, cx));
+            scroll = scroll.child(self.checkup_card(window, cx));
         }
 
         // ---------------------------------------------------------------- About
@@ -3818,6 +3944,7 @@ impl AppView {
             dropped: self.settings.notify_dropped,
             turn_ended: self.settings.notify_turn,
             peer_offline: self.settings.notify_peer,
+            desktop: self.settings.notify_desktop,
             ..Default::default()
         };
         self.save_settings();
@@ -3847,6 +3974,7 @@ impl AppView {
                     dropped: self.settings.notify_dropped,
                     turn_ended: self.settings.notify_turn,
                     peer_offline: self.settings.notify_peer,
+                    desktop: self.settings.notify_desktop,
                     ..Default::default()
                 };
                 self.settings_ui = SettingsUi::default();

@@ -421,6 +421,7 @@ fn worker_loop(
     let mut kept_desktop = DesktopData::default();
     let mut stats_out: Arc<StatsSummary> = Arc::new(StatsSummary::default());
     let mut chats_rev: u64 = 0;
+    let mut cli_rev: u64 = 0;
     let mut desktop_rev: u64 = 0;
     let mut generation: u64 = 0;
     let mut live_state: [(u64, i64, Option<ChatSummary>); MAX_CHAT_TABS] =
@@ -447,16 +448,24 @@ fn worker_loop(
         };
         if req.full {
             let fresh = desktop::scan_cached(&mut desktop_cache).keep_failed_from(&kept_desktop);
-            if fresh != kept_desktop {
+            let desktop_changed = fresh != kept_desktop;
+            if desktop_changed {
                 kept_desktop = fresh.clone();
                 desktop = Arc::new(fresh);
                 desktop_rev += 1;
             }
             let new_chats = chat_cache.scan_arc(&req.profiles);
-            if chat_cache.revision != chats_rev {
-                chats_rev = chat_cache.revision;
-                chats = new_chats;
+            let cli_changed = chat_cache.revision != cli_rev;
+            if cli_changed {
+                cli_rev = chat_cache.revision;
+            }
+            if cli_changed || desktop_changed {
+                // Desktop threads live in the desktop app's SQLite files, not in
+                // the CLI chat folders, so merge them here. History, STATS and
+                // Visual read the merged list.
+                chats = Arc::new(desktop::merge_chats(new_chats.as_ref().clone(), &desktop));
                 stats_out = Arc::new(stats::compute_stats(&chats, 14));
+                chats_rev += 1;
             }
         }
         for q in &req.live {

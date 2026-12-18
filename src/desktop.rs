@@ -2,7 +2,7 @@ use crate::config::{DESKTOP_SLOT, Profile};
 use crate::fleet::DesktopSnapshot;
 use crate::history::{self, ChatSummary};
 use crate::scan::FileSig;
-use crate::util::{day_key, local_today_key};
+use crate::util::{day_key, local_today_key, one_line};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -84,6 +84,114 @@ impl DesktopThread {
             &self.project_path
         }
     }
+}
+
+/// What changed in a desktop thread between two scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopActivityKind {
+    New,
+    Started,
+    Finished,
+    Failed,
+    Stopped,
+    Ended,
+}
+
+impl DesktopActivityKind {
+    /// Short label for pills and feed rows.
+    pub fn pill(self) -> &'static str {
+        match self {
+            DesktopActivityKind::New => "NEW",
+            DesktopActivityKind::Started => "STARTED",
+            DesktopActivityKind::Finished => "FINISHED",
+            DesktopActivityKind::Failed => "FAILED",
+            DesktopActivityKind::Stopped => "STOPPED",
+            DesktopActivityKind::Ended => "ENDED",
+        }
+    }
+
+    /// Human phrase for alerts and logs.
+    pub fn label(self) -> &'static str {
+        match self {
+            DesktopActivityKind::New => "New thread",
+            DesktopActivityKind::Started => "Started working",
+            DesktopActivityKind::Finished => "Finished",
+            DesktopActivityKind::Failed => "Failed",
+            DesktopActivityKind::Stopped => "Stopped",
+            DesktopActivityKind::Ended => "Turn ended",
+        }
+    }
+}
+
+/// One desktop thread change worth showing in Deck, the bell, or a notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesktopActivity {
+    pub thread_id: String,
+    pub title: String,
+    pub project: String,
+    pub kind: DesktopActivityKind,
+    pub at: i64,
+}
+
+impl DesktopActivity {
+    /// One-line alert text, for example `Finished · Fix login flow`.
+    pub fn line(&self) -> String {
+        format!("{} · {}", self.kind.label(), one_line(&self.title, 72))
+    }
+}
+
+fn kind_from_status(status: &str) -> Option<DesktopActivityKind> {
+    match status {
+        "working" => Some(DesktopActivityKind::Started),
+        "finished" => Some(DesktopActivityKind::Finished),
+        "failed" => Some(DesktopActivityKind::Failed),
+        "stopped" => Some(DesktopActivityKind::Stopped),
+        "idle" => Some(DesktopActivityKind::Ended),
+        _ => None,
+    }
+}
+
+/// Compare two desktop scans and return thread events in time order (oldest
+/// first). New threads, working start, and working end / outcome changes are
+/// events; timestamp-only updates while a thread works are ignored.
+pub fn activity_between(prev: &[DesktopThread], next: &[DesktopThread]) -> Vec<DesktopActivity> {
+    let mut before: HashMap<&str, &DesktopThread> = HashMap::new();
+    for t in prev {
+        before.insert(t.thread_id.as_str(), t);
+    }
+    let mut out = Vec::new();
+    for t in next {
+        if t.archived {
+            continue;
+        }
+        let kind = match before.get(t.thread_id.as_str()) {
+            None => Some(DesktopActivityKind::New),
+            Some(p) => {
+                let was = p.working();
+                let now = t.working();
+                if !was && now {
+                    Some(DesktopActivityKind::Started)
+                } else if was && !now {
+                    Some(kind_from_status(t.status()).unwrap_or(DesktopActivityKind::Ended))
+                } else if !now && p.status() != t.status() {
+                    kind_from_status(t.status())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(kind) = kind {
+            out.push(DesktopActivity {
+                thread_id: t.thread_id.clone(),
+                title: t.display_title(),
+                project: t.project.clone(),
+                kind,
+                at: t.updated_at.max(t.created_at),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.at.cmp(&b.at).then(a.thread_id.cmp(&b.thread_id)));
+    out
 }
 
 /// One project of the Freebuff desktop app (local folder or cloud project).
@@ -573,16 +681,20 @@ pub fn threads_as_chats(data: &DesktopData) -> Vec<ChatSummary> {
         .collect()
 }
 
-/// CLI chats plus Freebuff desktop threads, newest first.
-pub fn merged_chats(profiles: &[Profile], desktop: &DesktopData) -> Vec<ChatSummary> {
-    let mut chats = history::scan_history(profiles);
-    chats.extend(threads_as_chats(desktop));
-    chats.sort_by(|a, b| {
+/// Combine scanned CLI chats with desktop threads, newest first.
+pub fn merge_chats(mut cli: Vec<ChatSummary>, desktop: &DesktopData) -> Vec<ChatSummary> {
+    cli.extend(threads_as_chats(desktop));
+    cli.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
             .then(b.created_at.cmp(&a.created_at))
     });
-    chats
+    cli
+}
+
+/// CLI chats plus Freebuff desktop threads, newest first.
+pub fn merged_chats(profiles: &[Profile], desktop: &DesktopData) -> Vec<ChatSummary> {
+    merge_chats(history::scan_history(profiles), desktop)
 }
 
 /// Compact live status of the desktop app for the fleet snapshot.
@@ -651,6 +763,59 @@ mod tests {
         fs::write(visible.join("state.json"), "{}").unwrap();
         assert_eq!(desktop_home_in(&base), visible);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn activity_between_tracks_new_working_and_finished_threads() {
+        let t = |id: &str, title: &str, state: &str, outcome: &str, at: i64| DesktopThread {
+            thread_id: id.into(),
+            title: title.into(),
+            project: "App".into(),
+            turn_state: state.into(),
+            outcome: outcome.into(),
+            created_at: at,
+            updated_at: at,
+            ..Default::default()
+        };
+        let prev = vec![
+            t("a", "Alpha", "idle", "finished", 1000),
+            t("b", "Beta", "running", "", 2000),
+            t("e", "Epsilon", "running", "", 4000),
+        ];
+        let next = vec![
+            t("a", "Alpha", "running", "", 3000),
+            t("b", "Beta", "idle", "failed", 4000),
+            t("e", "Epsilon", "idle", "finished", 4500),
+            t("c", "Gamma", "running", "", 5000),
+        ];
+        let acts = activity_between(&prev, &next);
+        let kinds: Vec<_> = acts
+            .iter()
+            .map(|a| (a.thread_id.as_str(), a.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("a", DesktopActivityKind::Started),
+                ("b", DesktopActivityKind::Failed),
+                ("e", DesktopActivityKind::Finished),
+                ("c", DesktopActivityKind::New),
+            ]
+        );
+        assert_eq!(acts[0].line(), "Started working · Alpha");
+        assert_eq!(acts[2].line(), "Finished · Epsilon");
+        // A timestamp-only update while a thread works is not a new event.
+        let mut same = next.clone();
+        same[3].updated_at = 9000;
+        assert!(activity_between(&next, &same).is_empty());
+        // Archived threads do not produce events.
+        let mut archived = next.clone();
+        archived[0].archived = true;
+        assert!(
+            activity_between(&next, &archived)
+                .iter()
+                .all(|a| a.thread_id != "a")
+        );
     }
 
     #[test]

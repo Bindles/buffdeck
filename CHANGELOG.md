@@ -9,6 +9,82 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- Build Loop (software that builds itself): `buffdeck-msg build create <title>
+  --goal <text> --folder <path> [--verify <cmd>]` creates a build in
+  `builds.json` with a `plan` task; the planner adds ordered build tasks with
+  `task add --build <id> --folder <dir> --verify <cmd> --after <task-id>`.
+  Auto-dispatch sends only ready tasks (all `--after` dependencies done and
+  verified). When a worker closes a task with `--verify`, the task becomes
+  `verifying`; BuffDeck runs the command inside its folder with a 60 s timeout
+  and redacted output, closes it on pass, or returns it to `pending` with
+  `check_state=failed` and the error for the next try (after 3 tries it becomes
+  `failed`). A capped `review` task (or `Recover` when tasks failed) can fix
+  gaps or add follow-up tasks (`--rounds`, default 2, max 5; `--no-review`).
+  Completed builds write a `status` memory note and a `builds` bus line.
+  VISUAL OVERVIEW has a **BUILD LOOP** card with progress, **STEP**,
+  **PAUSE**/**RESUME**, two-click **CANCEL**, and **NEW BUILD** (title +
+  folder). The AGENTS screen has **IMPORT TO TASKS** for open a2a asks/tasks
+  (deduped by `source = a2a:<id>`, marked **IN TASKS** in the thread) and task
+  results reply in the a2a thread with a `done` receipt (failed tasks send the
+  failure reply and stay open). New control endpoints: `/ctl/build-create`,
+  `/ctl/build-list`, `/ctl/build-status`, `/ctl/build-set`, `/ctl/build-step`,
+  `/ctl/a2a-import`, `/ctl/a2a-publish`; extended `/ctl/task-add` fields
+  (`build_id`, `stage`, `folder`, `verify`, `after`, `source`). Brain prompts
+  and away ticks include active builds and run one build step per tick while
+  away/night mode and **AUTO-DISPATCH** are on. New `scripts/e2e.sh build`
+  suite covers the pass and failed-verify paths plus 1280x720 and 420x800
+  VISUAL OVERVIEW screenshots. See `docs/BUILD-LOOP.md`.
+- Freebuff Desktop activity in DECK: a blue **DESKTOP** card shows the desktop
+  status (`N WORKING` / `IDLE`), signed-in email, thread counts, and recent
+  desktop thread events (up to 3 rows, 2 on narrow windows) with a **DESKTOP**
+  pill, event pill (**NEW**, **STARTED**, **FINISHED**, **FAILED**, **STOPPED**,
+  **ENDED**), project, age, and **NEW** mark. Activity arrives in the bell as
+  blue **DESKTOP ACTIVITY** events (`DESKTOP · <project>` source) with a blue
+  toast, and as desktop notifications when the window is not focused.
+  **CONFIG → NOTIFICATIONS** has a **DESKTOP ACTIVITY** switch. Clicking a
+  row, bell entry, or **HISTORY** opens History filtered to **DESKTOP** with
+  the thread selected; desktop rows show **NEW** until opened, and the detail
+  pane has **OPEN DESKTOP WINDOW** for when you prefer the desktop app. The
+  first scan sets a baseline so old threads do not notify. The scan timer runs
+  faster while desktop threads work (2.2 s) or exist (3.5 s). The background
+  scan now merges desktop threads into History, Stats, and Visual instead of
+  dropping them after the first scan, and Visual Overview uses the same blue
+  desktop accent. Full desktop chat text stays cloud-only and is not local.
+- Agents screen (`Ctrl+9`, primary rail): native viewer and composer for the
+  shared `agent2agent` (`a2a`) git mailbox. Reads hub messages, receipts, state,
+  and notes directly on a background thread; shows threads oldest-first with
+  reply, ACK, and DONE; composes messages, asks, and tasks with kind and
+  priority; shows open-for-me work, shared notes, agent activity, runs
+  **MARK ALL READ** (`a2a inbox`), and syncs through the `a2a` CLI. Missing
+  hubs show setup steps instead of errors. The compose card has clickable
+  **TO** agent chips plus **ALL** to fill the target. Message parsing accepts
+  CRLF checkouts, and future queue/recovery file versions (even with a changed
+  schema) are never overwritten or deleted.
+- Account logout and clear: CONFIG → CLI ENGINE & ACCOUNTS has per-slot
+  **LOG OUT** / **CONFIRM LOG OUT** for logged-in or held slots (deletes the
+  live and held credentials files, turns the slot off), **LOG OUT ALL** /
+  **CONFIRM LOG OUT ALL** in LOGIN LIMITS (refuses live chats, clears every
+  CLI login and held copy, resets enabled slots), and the DECK launcher has
+  **USE THIS SLOT** and **LOG OUT** for held slots and **LOG OUT** for
+  logged-in slots. Any armed logout resets when an account is held, used,
+  turned on or off, or locked; a partial file-removal failure refreshes the
+  real state and reports it instead of claiming success. LOGIN LIMITS lists
+  signed-in Freebuff Desktop emails with the Settings → Account sign-out step;
+  BuffDeck never changes desktop sign-in files. Account help copy now explains
+  HOLD versus LOG OUT without the old "never 4" wording.
+- Discoverability: the top bar has a **COMMAND** chip that opens the `Ctrl+K`
+  palette (Search icon only on narrow windows). The top-bar toast now shrinks
+  in the middle slot so it never pushes COMMAND, NIGHT, bell, or the clock off
+  the bar. CONFIG account rows stack their buttons under the account info on
+  windows narrower than 900 px. The old 0.2 plan moved to
+  `docs/archive/ROADMAP-0.2.md`; `docs/ROADMAP-1.0.md` and
+  `docs/ACCOUNT-GUARDRAILS.md` now match the app.
+- UI polish: the MORE rail stays collapsed once closed while keeping the active
+  extra screen visible; VISUAL OVERVIEW lists pending and claimed tasks before
+  finished ones and asks for a second click before forgetting a note; CHECKUP
+  moved to CONFIG → ADVANCED and REDUCE MOTION copy now matches the sample dot;
+  overlays and dialogs fit narrow windows and scroll on small heights; future
+  queue and recovery file versions are never overwritten.
 - Usage-aware task routing: `RouteAccount.tokens_today` is filled from today's
   real token use, so `task next` and `task dispatch` pick the worker with the
   lowest use instead of always the lowest slot. The enabled brain account is
@@ -80,8 +156,6 @@ paired loopback instances.
 - `scripts/e2e.sh` chats and brain suites run with the two default on accounts
 (a1, a2).
 - README limits, account guardrails docs and the 1.0 roadmap updated.
-
-## [Unreleased]
 
 ### Added
 

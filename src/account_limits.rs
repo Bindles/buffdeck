@@ -1,15 +1,14 @@
 //! Account login limits.
 //!
 //! The free plan allows at most 2 CLI accounts and 1 Freebuff Desktop account
-//! signed in at once (3 total, never 4). A paid plan can opt in to more
-//! accounts: up to 4 CLI accounts and 2 desktop accounts.
+//! signed in at once. A paid plan can opt in to more accounts: up to 4 CLI
+//! accounts and 2 desktop accounts.
 //!
 //! CLI logins that do not fit under the cap are signed out by moving their
 //! `credentials.json` into `<buffdeck-home>/held-accounts/account-N/` (0600).
 //! The file is kept safe and moved back when "more accounts" is enabled.
 
 use crate::config::{self, MAX_PROFILES, Settings};
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -253,11 +252,12 @@ pub fn cli_cap_reached(settings: &Settings) -> bool {
     signed_in_cli_count() >= effective_limits(settings).cli
 }
 
-/// Distinct signed-in accounts in a Freebuff Desktop data folder.
-pub fn desktop_signed_in_in(desktop_home: &Path) -> usize {
+/// Distinct non-empty signed-in desktop emails, sorted case-insensitively.
+pub fn desktop_signed_in_emails_in(desktop_home: &Path) -> Vec<String> {
     let raw = fs::read_to_string(desktop_home.join("state.json")).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
-    let mut emails: BTreeSet<String> = BTreeSet::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut emails: Vec<String> = Vec::new();
     if let Some(sessions) = v.get("authSessions").and_then(|s| s.as_object()) {
         for s in sessions.values() {
             if let Some(email) = s
@@ -267,11 +267,26 @@ pub fn desktop_signed_in_in(desktop_home: &Path) -> usize {
                 .map(str::trim)
                 .filter(|e| !e.is_empty())
             {
-                emails.insert(email.to_ascii_lowercase());
+                let lower = email.to_ascii_lowercase();
+                if !seen.contains(&lower) {
+                    seen.push(lower);
+                    emails.push(email.to_string());
+                }
             }
         }
     }
-    emails.len()
+    emails.sort_by_key(|e| e.to_ascii_lowercase());
+    emails
+}
+
+/// Signed-in desktop account emails on this PC.
+pub fn desktop_signed_in_emails() -> Vec<String> {
+    desktop_signed_in_emails_in(&crate::desktop::desktop_home())
+}
+
+/// Distinct signed-in accounts in a Freebuff Desktop data folder.
+pub fn desktop_signed_in_in(desktop_home: &Path) -> usize {
+    desktop_signed_in_emails_in(desktop_home).len()
 }
 
 /// Distinct signed-in accounts in the Freebuff Desktop app on this PC.
@@ -356,6 +371,63 @@ pub fn hold_slot_in(home: &Path, deck_home: &Path, slot: usize) -> bool {
 
 pub fn hold_cli_slot(slot: usize) -> bool {
     hold_slot_in(&config::home_dir(), &config::buffdeck_home(), slot)
+}
+
+/// Permanently log out one CLI slot. Removes both the live login file and
+/// any held copy. Returns true when at least one existed and both are gone.
+pub fn logout_slot_in(home: &Path, deck_home: &Path, slot: usize) -> bool {
+    if slot >= MAX_PROFILES {
+        return false;
+    }
+    let live = credentials_path(home, deck_home, slot);
+    let held = held_path(deck_home, slot);
+    let had_live = live.is_file();
+    let had_held = held.is_file();
+    if !had_live && !had_held {
+        return false;
+    }
+    if had_live && fs::remove_file(&live).is_err() {
+        return false;
+    }
+    if had_held && fs::remove_file(&held).is_err() {
+        return false;
+    }
+    !live.exists() && !held.exists()
+}
+
+pub fn logout_slot(slot: usize) -> bool {
+    logout_slot_in(&config::home_dir(), &config::buffdeck_home(), slot)
+}
+
+/// Permanently log out every CLI slot, including held copies.
+/// Returns the cleared slot numbers in ascending order.
+pub fn clear_all_logins_in(home: &Path, deck_home: &Path) -> Vec<usize> {
+    let mut cleared = Vec::new();
+    for slot in 0..MAX_PROFILES {
+        if logout_slot_in(home, deck_home, slot) {
+            cleared.push(slot);
+        }
+    }
+    cleared
+}
+
+pub fn clear_all_logins() -> Vec<usize> {
+    clear_all_logins_in(&config::home_dir(), &config::buffdeck_home())
+}
+
+/// Slots that still have a live or held `credentials.json`.
+pub fn slots_with_credentials_in(home: &Path, deck_home: &Path) -> Vec<usize> {
+    (0..MAX_PROFILES)
+        .filter(|slot| {
+            credentials_path(home, deck_home, *slot).is_file()
+                || held_path(deck_home, *slot).is_file()
+        })
+        .collect()
+}
+
+/// Slots that still have a live or held `credentials.json` on this PC.
+pub fn slots_with_credentials() -> Vec<usize> {
+    slots_with_credentials_in(&config::home_dir(), &config::buffdeck_home())
 }
 
 /// Move a held login back into its slot. True when the slot is signed in
@@ -796,6 +868,98 @@ mod tests {
             Some(&[true, true, false, false]),
         );
         assert_eq!(again, EnforceResult::default());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn logout_slot_removes_live_and_held_credentials_only() {
+        let base = std::env::temp_dir().join(format!("bd_limits_logout_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        // Slot 1 is logged in live with an extra profile file that must stay.
+        write_creds(&home, &deck, 0);
+        let keep = credentials_path(&home, &deck, 0)
+            .parent()
+            .unwrap()
+            .join("notes.txt");
+        fs::write(&keep, "keep me").unwrap();
+        // Slot 2 is held, and slot 3 has both pieces (fresh login replaced hold).
+        let held2 = held_path(&deck, 1);
+        fs::create_dir_all(held2.parent().unwrap()).unwrap();
+        fs::write(&held2, "{\"email\":\"held2@test\"}").unwrap();
+        write_creds(&home, &deck, 2);
+        let held3 = held_path(&deck, 2);
+        fs::create_dir_all(held3.parent().unwrap()).unwrap();
+        fs::write(&held3, "old").unwrap();
+
+        assert!(logout_slot_in(&home, &deck, 0));
+        assert!(!credentials_path(&home, &deck, 0).exists());
+        assert!(keep.is_file());
+        assert!(logout_slot_in(&home, &deck, 1));
+        assert!(!held2.exists());
+        assert!(logout_slot_in(&home, &deck, 2));
+        assert!(!credentials_path(&home, &deck, 2).exists());
+        assert!(!held3.exists());
+        // Nothing left to log out.
+        assert!(slots_with_credentials_in(&home, &deck).is_empty());
+        assert!(!logout_slot_in(&home, &deck, 0));
+        assert!(!logout_slot_in(&home, &deck, 1));
+        assert!(!logout_slot_in(&home, &deck, 4));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clear_all_logins_clears_mixed_live_and_held_slots() {
+        let base = std::env::temp_dir().join(format!("bd_limits_clear_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        write_creds(&home, &deck, 0);
+        write_creds(&home, &deck, 2);
+        let held1 = held_path(&deck, 1);
+        fs::create_dir_all(held1.parent().unwrap()).unwrap();
+        fs::write(&held1, "{\"email\":\"a2@test\"}").unwrap();
+        let held3 = held_path(&deck, 3);
+        fs::create_dir_all(held3.parent().unwrap()).unwrap();
+        fs::write(&held3, "{\"email\":\"a4@test\"}").unwrap();
+        let keep = deck.join("settings.json");
+        fs::write(&keep, "{}").unwrap();
+        assert_eq!(slots_with_credentials_in(&home, &deck), vec![0, 1, 2, 3]);
+
+        assert_eq!(clear_all_logins_in(&home, &deck), vec![0, 1, 2, 3]);
+        assert!(slots_with_credentials_in(&home, &deck).is_empty());
+        assert!(signed_in_cli_slots_in(&home, &deck).is_empty());
+        for slot in 0..MAX_PROFILES {
+            assert!(!held_path(&deck, slot).exists());
+        }
+        assert!(keep.is_file());
+        assert!(clear_all_logins_in(&home, &deck).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_emails_are_unique_sorted_and_skip_blanks() {
+        let base = std::env::temp_dir().join(format!("bd_limits_emails_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("state.json"),
+            r#"{"authSessions":{
+                "h1":{"user":{"email":"Zed@Test"}},
+                "h2":{"user":{"email":" zed@test "}},
+                "h3":{"user":{"email":""}},
+                "h4":{"user":{}},
+                "h5":{"user":{"email":"alpha@test"}}
+            }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_signed_in_emails_in(&base),
+            vec!["alpha@test".to_string(), "Zed@Test".to_string()]
+        );
+        fs::write(base.join("state.json"), "{not json").unwrap();
+        assert!(desktop_signed_in_emails_in(&base).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 

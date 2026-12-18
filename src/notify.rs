@@ -20,6 +20,7 @@ pub enum EventKind {
     Dropped,
     TurnEnded,
     PeerOffline,
+    Desktop,
     Rule,
     Budget,
     Info,
@@ -89,6 +90,7 @@ pub struct NotifyPrefs {
     pub dropped: bool,
     pub turn_ended: bool,
     pub peer_offline: bool,
+    pub desktop: bool,
     pub rule: bool,
     pub budget: bool,
 }
@@ -100,6 +102,7 @@ impl Default for NotifyPrefs {
             dropped: true,
             turn_ended: true,
             peer_offline: true,
+            desktop: true,
             rule: true,
             budget: true,
         }
@@ -113,6 +116,7 @@ impl NotifyPrefs {
             EventKind::Dropped => self.dropped,
             EventKind::TurnEnded => self.turn_ended,
             EventKind::PeerOffline => self.peer_offline,
+            EventKind::Desktop => self.desktop,
             EventKind::Rule => self.rule,
             EventKind::Budget => self.budget,
             EventKind::Info => true,
@@ -303,6 +307,16 @@ mod tests {
             EventTarget::history("chat-1").chat_id.as_deref(),
             Some("chat-1")
         );
+        // Desktop activity is a separate kind and is allowed by default.
+        assert!(NotifyPrefs::default().allows(EventKind::Desktop));
+        assert!(log.push_event(
+            EventKind::Desktop,
+            "DESKTOP · App",
+            "Finished · Fix login flow",
+            EventTarget::history("desk-1"),
+            &prefs
+        ));
+        assert_eq!(log.entries()[0].kind, EventKind::Desktop);
     }
 
     #[test]

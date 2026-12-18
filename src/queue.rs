@@ -384,8 +384,31 @@ pub fn load_recovery(path: &Path) -> Vec<RemovedPrompt> {
     items
 }
 
+/// True when the file on disk declares a format version newer than this
+/// build. Only the version number is read, so an incompatible future schema
+/// (missing or changed fields) is still protected from overwrite or delete.
+fn file_version_is_newer(path: &Path, current: u32) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    value
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .is_some_and(|v| v > current as u64)
+}
+
+fn recovery_file_is_newer(path: &Path) -> bool {
+    file_version_is_newer(path, RECOVERY_FILE_VERSION)
+}
+
 /// Save removed prompts atomically. An empty list removes the file.
 pub fn save_recovery(path: &Path, items: &[RemovedPrompt]) -> io::Result<()> {
+    if recovery_file_is_newer(path) {
+        return Ok(());
+    }
     let kept: Vec<RemovedPrompt> = items
         .iter()
         .filter(|item| !item.text.trim().is_empty())
@@ -458,8 +481,15 @@ pub fn load(path: &Path, tabs: usize) -> Vec<PromptQueue> {
     out
 }
 
+fn queue_file_is_newer(path: &Path) -> bool {
+    file_version_is_newer(path, QUEUE_FILE_VERSION)
+}
+
 /// Save non-empty queues atomically to `path`.
 pub fn save(path: &Path, queues: &[PromptQueue]) -> io::Result<()> {
+    if queue_file_is_newer(path) {
+        return Ok(());
+    }
     let stored: Vec<StoredTab> = queues
         .iter()
         .enumerate()
@@ -657,6 +687,21 @@ mod tests {
         .unwrap();
         let loaded = load(&path, 3);
         assert!(loaded.iter().all(|q| q.is_empty() && !q.paused));
+        // Saving must also leave the newer file intact, even an empty save.
+        let future = r#"{"version": 99, "queues":[{"tab":0,"paused":true,"items":[{"id":1,"text":"newer"}]}]}"#;
+        let mut q = vec![PromptQueue::default(); 3];
+        q[0].add("older data").unwrap();
+        save(&path, &q).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
+        save(&path, &vec![PromptQueue::default(); 3]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
+        // An incompatible future schema (changed or missing fields) is kept too.
+        let future_bad =
+            r#"{"version": 99, "queues":[{"tab":0,"new_shape":{"x":1}}],"extra":true}"#;
+        fs::write(&path, future_bad).unwrap();
+        save(&path, &q).unwrap();
+        save(&path, &vec![PromptQueue::default(); 3]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future_bad);
         let _ = fs::remove_file(&path);
     }
 
@@ -682,6 +727,21 @@ mod tests {
         save_recovery(&path, &stored).unwrap();
         let loaded = load_recovery(&path);
         assert_eq!(loaded, stored);
+        // Future-format recovery data is never overwritten or deleted.
+        let future = r#"{"version": 99, "items":[{"text":"newer"}]}"#;
+        fs::write(&path, future).unwrap();
+        save_recovery(&path, &stored).unwrap();
+        save_recovery(&path, &[]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
+        save_recovery(&path, &[]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future);
+        let future_bad = r#"{"version": 99, "items":[{"text":123}], "new_field":true}"#;
+        fs::write(&path, future_bad).unwrap();
+        save_recovery(&path, &stored).unwrap();
+        save_recovery(&path, &[]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), future_bad);
+        let _ = fs::remove_file(&path);
+        save_recovery(&path, &stored).unwrap();
         // Empty and blank-only lists remove the file.
         save_recovery(&path, &[]).unwrap();
         assert!(!path.exists());
@@ -691,6 +751,7 @@ mod tests {
         // A future-format file is ignored instead of being overwritten.
         fs::write(&path, r#"{"version": 99, "items":[{"text":"newer"}]}"#).unwrap();
         assert!(load_recovery(&path).is_empty());
+        let _ = fs::remove_file(&path);
         // The list keeps at most MAX_RECOVERY_ITEMS rows.
         let many: Vec<RemovedPrompt> = (0..MAX_RECOVERY_ITEMS + 5)
             .map(|i| RemovedPrompt {

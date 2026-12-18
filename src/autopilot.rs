@@ -56,6 +56,60 @@ pub struct Task {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    /// Optional build loop id when this task belongs to a build.
+    #[serde(default)]
+    pub build_id: String,
+    /// Stage in a build: empty for normal work, or `plan`, `build`, `review`.
+    #[serde(default)]
+    pub stage: String,
+    /// Working folder for this task (used by the verify command and prompt).
+    #[serde(default)]
+    pub folder: String,
+    /// Shell command BuffDeck runs in `folder` after the worker closes the task.
+    #[serde(default)]
+    pub verify: String,
+    /// Task ids that must be done and verified before this task can start.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// External origin key, for example `a2a:<message id>`. Used for dedupe.
+    #[serde(default)]
+    pub source: String,
+    /// Verify state: "", "pending", "passed" or "failed".
+    #[serde(default)]
+    pub check_state: String,
+    /// One-line output from the last verify run.
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub verified_at: i64,
+}
+
+/// Longest verify command.
+pub const MAX_VERIFY_CMD_CHARS: usize = 300;
+/// Longest task folder path.
+pub const MAX_FOLDER_CHARS: usize = 500;
+/// Longest source key.
+pub const MAX_SOURCE_CHARS: usize = 120;
+/// Most dependencies one task may have.
+pub const MAX_DEPENDS_ON: usize = 20;
+/// Longest stored verify output.
+pub const MAX_CHECK_CHARS: usize = 1200;
+
+/// Fields for creating a task. `Default` gives a normal task; build loop and
+/// a2a bridge callers fill the extra fields.
+#[derive(Clone, Debug, Default)]
+pub struct NewTask {
+    pub title: String,
+    pub detail: String,
+    pub project: String,
+    pub from: String,
+    pub priority: String,
+    pub build_id: String,
+    pub stage: String,
+    pub folder: String,
+    pub verify: String,
+    pub depends_on: Vec<String>,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -140,15 +194,58 @@ pub fn add_with_priority(
     priority: &str,
     at: i64,
 ) -> Result<Task, String> {
-    let title = one_line(title, MAX_TITLE_CHARS);
+    add_full(
+        &NewTask {
+            title: title.into(),
+            detail: detail.into(),
+            project: project.into(),
+            from: from.into(),
+            priority: priority.into(),
+            ..NewTask::default()
+        },
+        at,
+    )
+}
+
+/// Add a pending task with build, folder, dependencies, or source fields.
+pub fn add_full(spec: &NewTask, at: i64) -> Result<Task, String> {
+    let title = one_line(&spec.title, MAX_TITLE_CHARS);
     if title.is_empty() {
         return Err("empty task title".into());
     }
-    let detail = one_line(detail, MAX_DETAIL_CHARS);
-    let project: String = project.trim().chars().take(200).collect();
-    let from: String = from.trim().chars().take(80).collect();
+    let detail = one_line(&spec.detail, MAX_DETAIL_CHARS);
+    let project: String = spec.project.trim().chars().take(200).collect();
+    let from: String = spec.from.trim().chars().take(80).collect();
+    let build_id: String = spec.build_id.trim().chars().take(64).collect();
+    let stage: String = spec
+        .stage
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(24)
+        .collect();
+    let stage = if stage.is_empty() && !build_id.is_empty() {
+        "build".to_string()
+    } else {
+        stage
+    };
+    let folder: String = spec.folder.trim().chars().take(MAX_FOLDER_CHARS).collect();
+    let verify = one_line(&spec.verify, MAX_VERIFY_CMD_CHARS);
+    let source: String = spec.source.trim().chars().take(MAX_SOURCE_CHARS).collect();
+    let mut depends_on: Vec<String> = Vec::new();
+    for dep in &spec.depends_on {
+        let d = dep.trim();
+        if !d.is_empty() && !depends_on.iter().any(|x| x == d) {
+            depends_on.push(d.chars().take(64).collect());
+        }
+    }
+    depends_on.truncate(MAX_DEPENDS_ON);
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load_file();
+    if !source.is_empty() && f.tasks.iter().any(|t| t.source == source) {
+        return Err(format!("duplicate task source {}", source));
+    }
     f.next = f.next.max(f.tasks.len() as u64).saturating_add(1);
     let r = crate::peers::random_bytes(4);
     let hex: String = r.iter().map(|b| format!("{:02x}", b)).collect();
@@ -163,10 +260,19 @@ pub fn add_with_priority(
         why: String::new(),
         result: String::new(),
         from,
-        priority: clean_priority(priority),
+        priority: clean_priority(&spec.priority),
         tries: 0,
         created_at: at,
         updated_at: at,
+        build_id,
+        stage,
+        folder,
+        verify,
+        depends_on,
+        source,
+        check_state: String::new(),
+        check: String::new(),
+        verified_at: 0,
     };
     f.tasks.push(task.clone());
     while f.tasks.len() > MAX_TASKS {
@@ -222,27 +328,102 @@ pub fn list(status: Option<&str>, project: Option<&str>) -> Vec<Task> {
         .collect()
 }
 
-/// Next pending task: high priority first, then normal, then low; oldest
-/// first inside the same priority.
-pub fn next_pending() -> Option<Task> {
-    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    load_file()
-        .tasks
-        .into_iter()
-        .filter(|t| t.status == "pending")
-        .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
+/// True when a task is closed and (if it has a verify command) passed it.
+pub fn is_verified_done(t: &Task) -> bool {
+    t.status == "done" && t.check_state != "pending" && t.check_state != "failed"
 }
 
-/// Next pending task that can still be dispatched: skips tasks that already
-/// used all their tries (`MAX_TASK_TRIES`). Same priority order as
-/// `next_pending`.
-pub fn next_dispatchable() -> Option<Task> {
+/// Ids of dependencies that are not done and verified yet. Missing dependency
+/// ids count as unmet so a task never starts on a stale chain.
+pub fn unmet_deps(task: &Task, all: &[Task]) -> Vec<String> {
+    task.depends_on
+        .iter()
+        .filter(|dep| !all.iter().any(|t| &t.id == *dep && is_verified_done(t)))
+        .cloned()
+        .collect()
+}
+
+/// True when every dependency is done and verified.
+pub fn deps_ready(task: &Task, all: &[Task]) -> bool {
+    unmet_deps(task, all).is_empty()
+}
+
+/// True when a pending task has all dependencies done and verified.
+pub fn is_ready(task: &Task, all: &[Task]) -> bool {
+    task.status == "pending" && deps_ready(task, all)
+}
+
+/// Find a task by its external source key (`a2a:<id>`, for example).
+pub fn find_by_source(source: &str) -> Option<Task> {
+    let source = source.trim();
+    if source.is_empty() {
+        return None;
+    }
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    load_file()
-        .tasks
-        .into_iter()
-        .filter(|t| t.status == "pending" && t.tries < MAX_TASK_TRIES)
+    load_file().tasks.into_iter().find(|t| t.source == source)
+}
+
+/// Next ready pending task: high priority first, then normal, then low; oldest
+/// first inside the same priority. Tasks with unmet dependencies are skipped.
+pub fn next_pending() -> Option<Task> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let all = load_file().tasks;
+    all.iter()
+        .filter(|t| is_ready(t, &all))
         .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
+        .cloned()
+}
+
+/// Next ready pending task that can still be dispatched: skips tasks that
+/// already used all their tries (`MAX_TASK_TRIES`), wait on dependencies, or
+/// belong to a build id in `excluded_builds` (paused builds).
+pub fn next_dispatchable_excluding_builds(excluded_builds: &[String]) -> Option<Task> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let all = load_file().tasks;
+    all.iter()
+        .filter(|t| {
+            is_ready(t, &all)
+                && t.tries < MAX_TASK_TRIES
+                && (t.build_id.is_empty() || !excluded_builds.iter().any(|b| b == &t.build_id))
+        })
+        .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
+        .cloned()
+}
+
+/// Next ready pending task that can still be dispatched (`MAX_TASK_TRIES`).
+#[cfg(test)]
+pub fn next_dispatchable() -> Option<Task> {
+    next_dispatchable_excluding_builds(&[])
+}
+
+/// Close every open task of a cancelled build as failed. Returns the count.
+pub fn fail_open_for_build(build_id: &str, reason: &str, now: i64) -> usize {
+    let build_id = build_id.trim();
+    if build_id.is_empty() {
+        return 0;
+    }
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let reason = one_line(reason, MAX_RESULT_CHARS);
+    let mut n = 0usize;
+    for t in f.tasks.iter_mut() {
+        if t.build_id == build_id
+            && matches!(t.status.as_str(), "pending" | "claimed" | "verifying")
+        {
+            t.status = "failed".into();
+            t.result = reason.clone();
+            if t.check_state == "pending" {
+                t.check_state = "failed".into();
+            }
+            t.claimed_at = 0;
+            t.updated_at = now;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        let _ = save_file(&f);
+    }
+    n
 }
 
 /// Should BuffDeck dispatch the next task on its own this tick? `active` is
@@ -265,19 +446,93 @@ pub fn task_prompt(t: &Task) -> String {
 }
 
 /// Like `task_prompt`, with up to three recent memory lines for context.
+/// Build tasks also carry their folder, verify command, last verify failure,
+/// and (for plan and review steps) the exact `buffdeck-msg` commands to use.
 pub fn task_prompt_with_memory(t: &Task, memory: &[String]) -> String {
     let mut s = format!("Task {}: {}", t.id, t.title);
     if !t.detail.trim().is_empty() {
         s.push_str(&format!(". {}", t.detail.trim()));
     }
+    if !t.folder.trim().is_empty() {
+        s.push_str(&format!(". Work in folder: {}", t.folder.trim()));
+    }
+    if t.check_state == "failed" && !t.check.trim().is_empty() {
+        s.push_str(&format!(
+            ". The last verify run failed: {}",
+            one_line(&t.check, 260)
+        ));
+    }
     if !memory.is_empty() {
         let ctx: Vec<String> = memory.iter().take(3).map(|m| one_line(m, 90)).collect();
         s.push_str(&format!(". Context from memory: {}", ctx.join(" | ")));
     }
-    s.push_str(&format!(
-        ". Do this task now. When done, run: buffdeck-msg task done {} \"<one-line result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
-        t.id, t.id
-    ));
+    let verify_flag = if t.verify.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" --verify \"{}\"", one_line(&t.verify, 140))
+    };
+    match t.stage.as_str() {
+        "plan" => {
+            let build = if t.build_id.is_empty() {
+                "this build".to_string()
+            } else {
+                format!("build {}", t.build_id)
+            };
+            s.push_str(&format!(
+                ". This is the planning step for {}. Inspect the folder, make a short plan, and add 1-5 concrete tasks with: buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project \"{}\" --build {} --stage build --folder \"{}\"{} --after <task-id> (use --after to order dependent tasks; comma-separated task ids are allowed). Do not edit outside the folder. Then run: buffdeck-msg task done {} \"<one-line plan summary>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
+                build,
+                t.project,
+                if t.build_id.is_empty() {
+                    "<build-id>"
+                } else {
+                    &t.build_id
+                },
+                t.folder,
+                verify_flag,
+                t.id,
+                t.id
+            ));
+        }
+        "review" => {
+            let build = if t.build_id.is_empty() {
+                "this build".to_string()
+            } else {
+                format!("build {}", t.build_id)
+            };
+            s.push_str(&format!(
+                ". This is the review step for {}. Inspect the result against the goal, run the verify command yourself ({}), and fix small gaps. If more work is needed, add follow-up tasks with: buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project \"{}\" --build {} --stage build --folder \"{}\"{} --after <task-id>. Then run: buffdeck-msg task done {} \"<one-line review result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
+                build,
+                if t.verify.trim().is_empty() {
+                    "if one is set"
+                } else {
+                    &t.verify
+                },
+                t.project,
+                if t.build_id.is_empty() {
+                    "<build-id>"
+                } else {
+                    &t.build_id
+                },
+                t.folder,
+                verify_flag,
+                t.id,
+                t.id
+            ));
+        }
+        _ => {
+            s.push_str(". Do this task now. When done, run: buffdeck-msg task done ");
+            s.push_str(&t.id);
+            s.push_str(" \"<one-line result>\". If blocked, run: buffdeck-msg task fail ");
+            s.push_str(&t.id);
+            s.push_str(" \"<why>\".");
+            if !t.verify.trim().is_empty() {
+                s.push_str(&format!(
+                    " BuffDeck runs this verify command automatically after you finish: {}.",
+                    t.verify.trim()
+                ));
+            }
+        }
+    }
     s
 }
 
@@ -285,12 +540,18 @@ pub fn task_prompt_with_memory(t: &Task, memory: &[String]) -> String {
 pub fn claim(id: &str, account: &str, now: i64) -> Result<Task, String> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load_file();
+    let Some(existing) = f.tasks.iter().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if existing.status != "pending" {
+        return Err("task not pending".into());
+    }
+    if !deps_ready(existing, &f.tasks) {
+        return Err("task dependencies are not done".into());
+    }
     let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
         return Err("task not found".into());
     };
-    if t.status != "pending" {
-        return Err("task not pending".into());
-    }
     t.status = "claimed".into();
     t.account = account.trim().chars().take(64).collect();
     t.claimed_at = now;
@@ -313,7 +574,17 @@ pub fn finish(id: &str, result: &str, ok: bool, now: i64) -> Result<Task, String
         return Err("task is already finished".into());
     }
     t.result = one_line(result, MAX_RESULT_CHARS);
-    t.status = if ok { "done".into() } else { "failed".into() };
+    t.status = if ok {
+        if t.verify.trim().is_empty() {
+            "done".into()
+        } else {
+            t.check_state = "pending".into();
+            t.check.clear();
+            "verifying".into()
+        }
+    } else {
+        "failed".into()
+    };
     t.claimed_at = 0;
     t.updated_at = now;
     let out = t.clone();
@@ -345,9 +616,95 @@ pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
     t.claimed_at = 0;
     t.why.clear();
     t.result.clear();
+    t.check_state.clear();
+    t.check.clear();
+    t.verified_at = 0;
+    // A reopened task starts with a fresh retry budget; otherwise a failed
+    // task with MAX_TASK_TRIES would stay pending but never dispatch again.
+    t.tries = 0;
     t.updated_at = now;
     let out = t.clone();
     save_file(&f)?;
+    Ok(out)
+}
+
+/// Mark a task's verify command as passed and close it as done.
+pub fn verify_pass(id: &str, output: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if t.status != "verifying" {
+        return Err("task is not waiting for verify".into());
+    }
+    t.status = "done".into();
+    t.check_state = "passed".into();
+    t.check = one_line(output, MAX_CHECK_CHARS);
+    t.verified_at = now;
+    t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    let from = if out.account.is_empty() {
+        "buffdeck".to_string()
+    } else {
+        out.account.clone()
+    };
+    let mut text = format!("task {} verified: {}", out.id, out.title);
+    if !out.check.is_empty() {
+        text.push_str(&format!(" — {}", one_line(&out.check, 160)));
+    }
+    let _ = crate::memory::add("status", &out.project, &from, &text, now);
+    Ok(out)
+}
+
+/// Record a failed verify run. With tries left the task goes back to pending
+/// with the failure text in `check`; at MAX_TASK_TRIES it becomes failed.
+pub fn verify_fail(id: &str, output: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if t.status != "verifying" {
+        return Err("task is not waiting for verify".into());
+    }
+    t.check = one_line(output, MAX_CHECK_CHARS);
+    t.check_state = "failed".into();
+    t.verified_at = now;
+    t.updated_at = now;
+    if t.tries >= MAX_TASK_TRIES {
+        t.status = "failed".into();
+        t.claimed_at = 0;
+        let tail = one_line(&t.check, 300);
+        t.result = if tail.is_empty() {
+            "verify failed".into()
+        } else {
+            format!("verify failed: {}", tail)
+        };
+    } else {
+        t.status = "pending".into();
+        t.account.clear();
+        t.claimed_at = 0;
+        t.why.clear();
+        t.result.clear();
+    }
+    let out = t.clone();
+    save_file(&f)?;
+    let from = if out.account.is_empty() {
+        "buffdeck".to_string()
+    } else {
+        out.account.clone()
+    };
+    let text = format!(
+        "task {} verify {} (try {}): {} — {}",
+        out.id,
+        out.status,
+        out.tries,
+        out.title,
+        one_line(&out.check, 200)
+    );
+    let _ = crate::memory::add("status", &out.project, &from, &text, now);
     Ok(out)
 }
 
@@ -547,12 +904,12 @@ mod tests {
             assert_eq!(done.status, "done");
             assert_eq!(done.result, "all good and clean");
             assert!(finish(&a.id, "x", true, now + 4).is_err());
-            // Reopen clears account and result and makes it pending again.
+            // Reopen clears account, result, and tries and makes it pending again.
             let re = reopen(&a.id, now + 5).unwrap();
             assert_eq!(re.status, "pending");
             assert!(re.account.is_empty());
             assert!(re.result.is_empty());
-            assert_eq!(re.tries, 1);
+            assert_eq!(re.tries, 0);
             let failed = finish(&re.id, "boom", false, now + 6).unwrap();
             assert_eq!(failed.status, "failed");
             assert_eq!(list(Some("failed"), None).len(), 1);
@@ -646,13 +1003,23 @@ mod tests {
         with_home("dispatch", || {
             let now = 1_700_000_000_000i64;
             let a = add_with_priority("retry me", "", "proj-x", "pc/a1", "normal", now).unwrap();
-            for i in 0..MAX_TASK_TRIES {
-                claim(&a.id, "a1", now + i as i64).unwrap();
-                reopen(&a.id, now + i as i64).unwrap();
+            // Exhaust the retry budget directly: dispatch skips it, it stays pending.
+            {
+                let mut f = load_file();
+                f.tasks.iter_mut().find(|t| t.id == a.id).unwrap().tries = MAX_TASK_TRIES;
+                save_file(&f).unwrap();
             }
-            // tries is now MAX_TASK_TRIES: dispatch skips it, it stays pending.
             assert!(next_dispatchable().is_none());
             assert!(next_pending().is_some());
+            // Reopening a task resets its tries so it can dispatch again.
+            assert_eq!(reopen(&a.id, now + 5).unwrap().tries, 0);
+            assert_eq!(next_dispatchable().unwrap().id, a.id);
+            // Exhaust it again so the next fresh task is selected below.
+            {
+                let mut f = load_file();
+                f.tasks.iter_mut().find(|t| t.id == a.id).unwrap().tries = MAX_TASK_TRIES;
+                save_file(&f).unwrap();
+            }
             let b = add_with_priority("fresh", "", "proj-x", "pc/a1", "low", now + 10).unwrap();
             assert_eq!(next_dispatchable().unwrap().id, b.id);
             // Finishing a task writes a status note to shared memory.

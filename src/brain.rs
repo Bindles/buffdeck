@@ -60,6 +60,10 @@ pub struct BrainContext {
     pub tasks_claimed: usize,
     /// Title of the next pending task (highest priority, oldest first).
     pub next_task: Option<String>,
+    /// Active builds in the build loop.
+    pub builds_active: usize,
+    /// Title and phase of the first active build.
+    pub builds_next: Option<String>,
     /// Unread mail for the brain account.
     pub mail_unread: usize,
     /// Prompts waiting in the prompt queues across tabs.
@@ -114,6 +118,13 @@ You coordinate the user's projects and BuffDeck chat tabs.
   agent bus (every account on this PC and every paired PC). Passive and zero
   cost. Use `buffdeck-msg bus read [--topic T] [--since N]` to read events and
   `buffdeck-msg bus wait --since N --timeout 60` to block until one arrives.
+- Shared agent mailbox (`github.com/bindles/agent2agent`), when `a2a` is on
+  PATH: `a2a digest`, `a2a inbox`, and `a2a open` show unread and open work
+  from agents on other PCs. Check `a2a open` at the start of each turn when
+  you use this mailbox. Answer with `a2a reply <id> -- \"text\"`, `a2a ack
+  <id>`, or `a2a done <id>`; send new work with `a2a ask <agent> -- \"...\"`
+  or `a2a task <agent> -- \"...\"`; never send secrets. The BuffDeck AGENTS
+  screen shows the same mailbox.
 - `buffdeck-msg ask aN \"task\" --timeout 120` — give work to another
   account chat and wait for its answer.
 - `buffdeck-msg send aN \"task\"` — give work without waiting for the answer.
@@ -127,6 +138,17 @@ You coordinate the user's projects and BuffDeck chat tabs.
   / `task next` / `task done <id> [result]` / `task fail <id> [why]` — the
   shared task list. Claim the next task with `task next`, close it with
   `task done`, and record the outcome in memory.
+- Build loop: `buffdeck-msg build list`, `build status <id>`,
+  `build create <title> --goal \"...\" --folder <path> [--verify \"cmd\"]
+  [--rounds N]`, `build step [<id>]`, and `build pause|resume|cancel <id>`. A
+  build starts with a plan task; add concrete tasks with
+  `buffdeck-msg task add \"<title>\" --detail \"<what to do>\" --project P
+  --build <id> --stage build --folder \"<dir>\" --verify \"<cmd>\" --after
+  <task-id>` (comma-separated ids for several dependencies). BuffDeck
+  auto-dispatches ready tasks, runs each verify command in the task folder,
+  reopens a failed check with the error, and adds a review task when all work
+  closes. Never put secrets in a verify command. Never run git push/reset or
+  deploy from a build or task.
 - `buffdeck-msg memory add <kind> <text> [--project P]` / `memory read` /
   `memory search <words>` — shared notes, decisions, status and handoffs.
   Never store secrets in the task list or memory.
@@ -268,6 +290,10 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
     if let Some(t) = &ctx.next_task {
         work.push_str(&format!(" (next: \"{}\")", collapse(&clip(t, 44))));
     }
+    work.push_str(&format!("; builds {} active", ctx.builds_active));
+    if let Some(b) = &ctx.builds_next {
+        work.push_str(&format!(" (next build: \"{}\")", collapse(&clip(b, 36))));
+    }
     work.push_str(&format!(
         "; mail {} unread; queue {}; idle accounts {}",
         ctx.mail_unread,
@@ -301,14 +327,16 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
         BrainPrompt::User(text) => {
             let text = collapse(text);
             format!(
-                "[BuffDeck brain · user] {} {} Do this now. Use buffdeck-msg (list, ask/send aN, open-folder, new-project, projmap, task dispatch, brain idle/wake/status) to coordinate work. Keep your reply short.",
+                "[BuffDeck brain · user] {} {} Do this now. Use buffdeck-msg (list, ask/send aN, open-folder, new-project, projmap, task dispatch, build list/step, brain idle/wake/status) to coordinate work. Keep your reply short.",
                 // Keep room for the state block inside one compact line.
                 clip(&text, 900),
                 state
             )
         }
         BrainPrompt::AwayTick => {
-            let first = if ctx.tasks_pending > 0 {
+            let first = if ctx.builds_active > 0 {
+                "Check buffdeck-msg build list and continue the active build with buffdeck-msg build step (add or assign build tasks with the build flags);"
+            } else if ctx.tasks_pending > 0 {
                 "Start with buffdeck-msg task next (or task dispatch) for the queued task first;"
             } else if ctx.mail_unread > 0 {
                 "Read buffdeck-msg mail read first;"
@@ -463,6 +491,16 @@ impl AppView {
             }
         }
         let tasks = crate::autopilot::list(None, None);
+        let active_builds = crate::build::list(Some("active"));
+        let builds_active = active_builds.len();
+        let builds_next = active_builds.first().map(|b| {
+            let phase = if b.phase.trim().is_empty() {
+                b.status.as_str()
+            } else {
+                b.phase.as_str()
+            };
+            format!("{} ({})", b.title, phase)
+        });
         let tasks_pending = tasks.iter().filter(|t| t.status == "pending").count();
         let tasks_claimed = tasks.iter().filter(|t| t.status == "claimed").count();
         let next_pending = crate::autopilot::next_pending();
@@ -492,6 +530,8 @@ impl AppView {
             tasks_pending,
             tasks_claimed,
             next_task,
+            builds_active,
+            builds_next,
             mail_unread,
             queue_waiting,
             idle_accounts,
@@ -668,7 +708,10 @@ impl AppView {
         if old_tab != tab {
             self.brain_away = false;
             self.brain_sleeping = false;
-            self.brain_pending.clear();
+            // Keep user instructions across an account switch or failover;
+            // away ticks are tied to the old session and are dropped.
+            self.brain_pending
+                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
             self.brain_ticks = 0;
             self.brain_auto_started = false;
             self.brain_next_tick_ms = 0;
@@ -938,6 +981,10 @@ impl AppView {
     /// idle signed-in account on its own, at most once per gap. Skips tasks
     /// that used all their tries. Returns true when a task was dispatched.
     pub fn tick_auto_dispatch(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        // Build loop: run pending verify checks and build transitions even when
+        // auto-dispatch or away mode is off. Control throttles and allows one
+        // background step at a time.
+        let _ = self.control.build_step_in_background();
         if !self.settings.auto_dispatch || !self.settings.brain_enabled {
             return false;
         }
@@ -945,9 +992,18 @@ impl AppView {
         if !active {
             return false;
         }
-        let pending = crate::autopilot::list(Some("pending"), None)
+        let all_tasks = crate::autopilot::list(None, None);
+        let paused_builds: Vec<String> = crate::build::list(Some("paused"))
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        let pending = all_tasks
             .iter()
-            .filter(|t| t.tries < crate::autopilot::MAX_TASK_TRIES)
+            .filter(|t| {
+                t.tries < crate::autopilot::MAX_TASK_TRIES
+                    && crate::autopilot::is_ready(t, &all_tasks)
+                    && (t.build_id.is_empty() || !paused_builds.contains(&t.build_id))
+            })
             .count();
         let idle = self.idle_account_labels().len();
         if !crate::autopilot::auto_dispatch_due(
@@ -1025,8 +1081,8 @@ impl AppView {
     }
 
     /// Counters used to wake a sleeping brain when new work arrives:
-    /// (pending tasks, unread mail for the brain account, bus head seq, task
-    /// revision).
+    /// (pending tasks, unread mail for the brain account, bus head seq, task +
+    /// build revision).
     fn brain_work_snapshot(&self) -> (usize, usize, u64, u64) {
         let account = self.brain_account_index();
         let tasks = crate::autopilot::list(Some("pending"), None).len();
@@ -1035,7 +1091,7 @@ impl AppView {
             .copied()
             .unwrap_or(0);
         let bus = crate::bus::head_seq();
-        let rev = crate::autopilot::revision();
+        let rev = crate::autopilot::revision() ^ crate::build::revision().rotate_left(17);
         (tasks, mail, bus, rev)
     }
 
@@ -1541,9 +1597,11 @@ impl AppView {
                 self.brain_quota_hits += 1;
                 if self.brain_quota_hits >= 2 {
                     // First try another signed-in account; stop only when none
-                    // is left (or the failover budget is used).
+                    // is left (or the failover budget is used). After a
+                    // failover the brain tab changed, so stop this tick instead
+                    // of delivering to the old, quota-limited tab.
                     if self.brain_failover(reason, cx) {
-                        changed = true;
+                        return self.finish_brain_tick(now, true, cx);
                     } else {
                         self.brain_away = false;
                         self.brain_sleeping = false;
@@ -1887,6 +1945,8 @@ mod tests {
             tasks_pending: 0,
             tasks_claimed: 0,
             next_task: None,
+            builds_active: 0,
+            builds_next: None,
             mail_unread: 0,
             queue_waiting: 0,
             idle_accounts: vec!["a2".into()],
@@ -2041,6 +2101,36 @@ mod tests {
         // Nothing waiting: the tick keeps the generic task check.
         let pn = build_prompt(&BrainPrompt::AwayTick, &ctx(), 1);
         assert!(pn.contains("Check buffdeck-msg task next"));
+    }
+
+    #[test]
+    fn prompt_carries_build_state_and_playbook_explains_the_loop() {
+        let book = playbook();
+        assert!(book.contains("buffdeck-msg build list"));
+        assert!(book.contains("build step"));
+        assert!(book.contains("--verify"));
+        assert!(book.contains("--build"));
+        assert!(book.contains("git push/reset"));
+        let mut c = ctx();
+        c.builds_active = 1;
+        c.builds_next = Some("Self build (plan)".into());
+        let p = build_prompt(&BrainPrompt::AwayTick, &c, 2);
+        assert!(p.contains("builds 1 active"));
+        assert!(p.contains("next build: \"Self build (plan)\""));
+        assert!(p.contains("buffdeck-msg build step"));
+        assert!(
+            p.len() < 1400,
+            "tick stays compact with builds: {}",
+            p.len()
+        );
+        // Builds come before queued tasks and mail in the away tick hint.
+        c.tasks_pending = 3;
+        c.mail_unread = 2;
+        let pb = build_prompt(&BrainPrompt::AwayTick, &c, 2);
+        assert!(pb.contains("buffdeck-msg build list"));
+        assert!(!pb.contains("Start with buffdeck-msg task next"));
+        let user = build_prompt(&BrainPrompt::User("ship it".into()), &c, 0);
+        assert!(user.contains("build list/step"));
     }
 
     #[test]

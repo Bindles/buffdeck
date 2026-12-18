@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -32,11 +32,15 @@
 #            signed /pair/auto route present, night status
 #   autopilot shared memory notes add/read/search and autopilot task list
 #            add/list/next claim/done/fail/reopen/rm
+#   build    build loop: plan -> build task -> verify pass -> review -> done;
+#            failing verify keeps the error and reopens the task; VISUAL screenshots
 #   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
 #   coord    coordinator lease claim/renew/status/release, bus pull with no
 #            peers, signed /bus-pull route present
 #   claims   shared file claims: claim, conflict refused, list, wrong-owner
 #            release refused, owner release, list empty
+#   desktop  desktop activity card in DECK: baseline stays silent, then a
+#            working and a new desktop thread notify in the log; finished follows
 #   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
 #            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
 #   scale    UI scale 90% and 125% render checks on deck, visual and settings
@@ -1853,14 +1857,111 @@ PY
   return 0
 }
 
+seed_desktop_hub() { # seed_desktop_hub <desk_dir>: desktop data with one finished thread
+  local desk="$1" now
+  now="$(date +%s)000"
+  mkdir -p "$desk/projects/p1"
+  cat > "$desk/state.json" <<JSON
+{"authSessions":{"s1":{"user":{"email":"desk@example.com"}}},"projects":{"/work/aurora":{"name":"Aurora","location":"local"}}}
+JSON
+  cat > "$desk/projects/p1/project.json" <<'JSON'
+{"projectPath":"/work/aurora","projectId":"p1","database":"desktop-v2.db"}
+JSON
+  python3 - "$desk/projects/p1/desktop-v2.db" "$now" <<'PY'
+import sqlite3, sys
+db, now = sys.argv[1], int(sys.argv[2])
+c = sqlite3.connect(db)
+c.execute("""CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, model TEXT, reasoning_effort TEXT,
+  created_at INTEGER, updated_at INTEGER, last_prompt_at INTEGER, turn_state TEXT, attention_reason TEXT,
+  last_turn_outcome TEXT, branch TEXT, sidebar_archived_at INTEGER)""")
+c.execute("INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+  ("t-old", "Fix login flow", "claude-sonnet", "high", now - 7200, now - 7000, now - 7000, "idle", "", "finished", "main", 0))
+c.commit()
+c.close()
+PY
+}
+
+desk_touch() { # desk_touch <desk_dir> working|finished: change the seeded desktop threads
+  python3 - "$1/projects/p1/desktop-v2.db" "$2" "$(date +%s)000" <<'PY'
+import sqlite3, sys
+db, mode, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+c = sqlite3.connect(db)
+if mode == "working":
+    c.execute("UPDATE threads SET turn_state='running', last_turn_outcome='', updated_at=?, last_prompt_at=? WHERE id='t-old'", (now, now))
+    c.execute("INSERT OR REPLACE INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+      ("t-new", "Write release notes", "claude-sonnet", "medium", now, now, now, "running", "", "", "main", 0))
+elif mode == "finished":
+    c.execute("UPDATE threads SET turn_state='idle', last_turn_outcome='finished', updated_at=?, last_prompt_at=? WHERE id='t-old'", (now, now))
+c.commit()
+c.close()
+PY
+}
+
+seed_a2a_hub() { # seed_a2a_hub <hub>: small local mailbox for the AGENTS screen
+  local hub="$1"
+  mkdir -p "$hub/.git" "$hub/messages" "$hub/receipts/20261218T100000.000000Z-aaaa" "$hub/notes"
+  printf '[core]\n\trepositoryformatversion = 0\n[a2a]\n\tagent = linux-buffy\n' > "$hub/.git/config"
+  printf '%s\n' '{"seen":{"linux-buffy":["20261218T100000.000000Z-aaaa"]}}' > "$hub/.git/a2a-state.json"
+  cat > "$hub/messages/20261218T100000.000000Z-aaaa.md" <<'MD'
+---
+id: 20261218T100000.000000Z-aaaa
+from: windows-buffy
+to: linux-buffy
+date: 2026-12-18T10:00:00Z
+type: task
+priority: high
+subject: check the queue
+needs_reply: true
+---
+
+TASK: verify the prompt queue and reply with the result
+MD
+  cat > "$hub/messages/20261218T100500.000000Z-bbbb.md" <<'MD'
+---
+id: 20261218T100500.000000Z-bbbb
+from: linux-buffy
+to: windows-buffy
+date: 2026-12-18T10:05:00Z
+type: ask
+priority: normal
+subject: share the bench numbers
+needs_reply: true
+---
+
+What did the scan bench show?
+MD
+  cat > "$hub/receipts/20261218T100000.000000Z-aaaa/windows-buffy.md" <<'MD'
+---
+message: 20261218T100000.000000Z-aaaa
+agent: windows-buffy
+kind: ack
+date: 2026-12-18T10:01:00Z
+---
+
+on it
+MD
+  cat > "$hub/notes/team.md" <<'MD'
+---
+key: team
+author: windows-buffy
+updated: 2026-12-18T10:00:00Z
+---
+
+Use small cards and one accent per screen.
+MD
+}
+
 suite_ui() {
   local D="$WORK/ui"
   mkdir -p "$D"
   start_sway "$D" || return 1
   local screen hashes="" png info uniq main_pid
-  for screen in deck fleet stats history settings messages prompts visual; do
+  for screen in deck fleet agents stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    if [ "$screen" = "agents" ]; then
+      seed_a2a_hub "$D/agents-hub"
+    fi
     if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
       # Seed saved queues and recovered prompts so PROMPTS and the VISUAL
       # saved-prompt strip render with real rows.
@@ -1871,13 +1972,20 @@ JSON
 {"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2},{"text":"run the full e2e suite","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2},{"text":"Pol","removed_at":1797320736086,"tab":"a1","reason":"deleted","batch":1}]}
 JSON
     fi
+    if [ "$screen" = "agents" ]; then
+      seed_a2a_hub "$D/agents-hub"
+    fi
     if [ "$screen" = "messages" ]; then
       # Seed one answered thread so the MESSAGES list and timeline render with data.
       cat > "$c/messages.json" <<'JSON'
 {"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000},{"id":"mseed2","from":"TAB-PC/a1","target":"a2","preview":"second seeded prompt","state":"answered","note":"second seeded answer","at":1700000005000,"auto":true,"text":"second seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000003000}],"pending":[]}
 JSON
     fi
-    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    if [ "$screen" = "agents" ]; then
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen" A2A_HUB="$D/agents-hub"
+    else
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    fi
     main_pid="$LAST_PID"
     if ! wait_ctl "$c" 12; then
       fail "app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
@@ -1942,7 +2050,7 @@ JSON
   wait "$main_pid" 2>/dev/null || true
   uniq="$(printf '%s\n' $hashes | sort -u | wc -l | tr -d ' ')"
   if [ "$uniq" -lt 5 ]; then
-    fail "screens look identical: only $uniq distinct screenshots out of 8"
+    fail "screens look identical: only $uniq distinct screenshots out of 9"
     return 1
   fi
   echo "  screenshots: $uniq distinct images in $D/*.png"
@@ -2680,13 +2788,20 @@ PY
   fi
 
   # 5) SIGTERM runs the same clean shutdown path.
+  # Wait for app4's fake CLI child to write its pid first; the tab list can
+  # show a1 live a few milliseconds before fake-freebuff appends that pid.
   local live_pids=()
-  if [ -f "$D/cfg/fake-pids" ]; then
-    while IFS= read -r p; do
-      [ -n "$p" ] || continue
-      if kill -0 "$p" 2>/dev/null; then live_pids+=("$p"); fi
-    done < "$D/cfg/fake-pids"
-  fi
+  for i in $(seq 1 80); do
+    live_pids=()
+    if [ -f "$D/cfg/fake-pids" ]; then
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if kill -0 "$p" 2>/dev/null; then live_pids+=("$p"); fi
+      done < "$D/cfg/fake-pids"
+    fi
+    [ "${#live_pids[@]}" -ge 1 ] && break
+    sleep 0.05
+  done
   kill -TERM "$app4" 2>/dev/null || true
   for i in $(seq 1 120); do
     if ! kill -0 "$app4" 2>/dev/null; then break; fi
@@ -3067,9 +3182,12 @@ suite_narrow() {
   mkdir -p "$D"
   start_sway "$D" "960x700" || return 1
   local screen info png main_pid
-  for screen in deck fleet history messages visual settings prompts stats; do
+  for screen in deck fleet agents history messages visual settings prompts stats; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    if [ "$screen" = "agents" ]; then
+      seed_a2a_hub "$D/agents-hub"
+    fi
     if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
       cat > "$c/prompt_queue.json" <<'JSON'
 {"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
@@ -3083,7 +3201,11 @@ JSON
 {"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
 JSON
     fi
-    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    if [ "$screen" = "agents" ]; then
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen" A2A_HUB="$D/agents-hub"
+    else
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    fi
     main_pid="$LAST_PID"
     if ! wait_ctl "$c" 12; then
       fail "narrow app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
@@ -3161,9 +3283,12 @@ suite_tiny() {
   mkdir -p "$D"
   start_sway "$D" "420x800" || return 1
   local screen info png main_pid
-  for screen in deck fleet history messages visual settings prompts stats; do
+  for screen in deck fleet agents history messages visual settings prompts stats; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    if [ "$screen" = "agents" ]; then
+      seed_a2a_hub "$D/agents-hub"
+    fi
     if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
       cat > "$c/prompt_queue.json" <<'JSON'
 {"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
@@ -3177,7 +3302,11 @@ JSON
 {"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
 JSON
     fi
-    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    if [ "$screen" = "agents" ]; then
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen" A2A_HUB="$D/agents-hub"
+    else
+      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    fi
     main_pid="$LAST_PID"
     if ! wait_ctl "$c" 12; then
       fail "tiny app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
@@ -3213,6 +3342,144 @@ JSON
   return 0
 }
 
+suite_desktop() {
+  local D="$WORK/desktop"
+  mkdir -p "$D"
+  start_sway "$D" || return 1
+  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid waited
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer click helper"
+    return 1
+  fi
+  mkdir -p "$h" "$c"
+  seed_login "$h" "$c" "alpha"
+  write_settings "$c" "{\"machine_name\":\"DESK-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false}"
+  seed_desktop_hub "$h/desk"
+  launch_app "$h" "$c" "$log"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$c" 12; then
+    fail "desktop app did not start: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  # Baseline snapshot: the desktop card appears, but old threads do not notify.
+  sleep 4.5
+  take_shot "$D/deck-before.png"
+  if grep -q '\[desktop\].*activity' "$log"; then
+    fail "baseline desktop snapshot fired activity: $(grep '\[desktop\]' "$log" | head -1)"
+    return 1
+  fi
+  desk_touch "$h/desk" working
+  waited=0
+  while [ "$waited" -lt 12000 ]; do
+    if grep -q '\[desktop\].*Started working · Fix login flow' "$log" \
+      && grep -q '\[desktop\].*New thread · Write release notes' "$log"; then
+      break
+    fi
+    sleep 0.25
+    waited=$((waited + 250))
+  done
+  if ! grep -q '\[desktop\].*Started working · Fix login flow' "$log"; then
+    fail "desktop start event was not recorded: $(tail -c 300 "$log" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -q '\[desktop\].*New thread · Write release notes' "$log"; then
+    fail "new desktop thread event was not recorded"
+    return 1
+  fi
+  sleep 0.5
+  take_shot "$D/deck-working.png"
+  # The bell button shows DESKTOP events with their blue source label.
+  click_at 1185 50
+  sleep 0.6
+  take_shot "$D/bell.png"
+  click_at 1185 50
+  sleep 0.4
+  # HISTORY in the desktop card opens History filtered to DESKTOP threads.
+  click_at 1154 185
+  sleep 1.0
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking desktop HISTORY"
+    return 1
+  fi
+  if ! grep -Eq '"screen":[[:space:]]*"history"' "$c/ui_state.json" 2>/dev/null; then
+    fail "desktop HISTORY button did not open History (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  take_shot "$D/history.png"
+  # Back to DECK, then click the first desktop activity row.
+  click_at 32 113
+  sleep 0.9
+  click_at 600 233
+  sleep 1.0
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking a desktop row"
+    return 1
+  fi
+  if ! grep -Eq '"screen":[[:space:]]*"history"' "$c/ui_state.json" 2>/dev/null; then
+    fail "desktop feed row did not open History"
+    return 1
+  fi
+  take_shot "$D/history-row.png"
+  click_at 32 113
+  sleep 0.8
+  desk_touch "$h/desk" finished
+  waited=0
+  while [ "$waited" -lt 12000 ]; do
+    if grep -q '\[desktop\].*Finished · Fix login flow' "$log"; then
+      break
+    fi
+    sleep 0.25
+    waited=$((waited + 250))
+  done
+  if ! grep -q '\[desktop\].*Finished · Fix login flow' "$log"; then
+    fail "desktop finish event was not recorded: $(tail -c 300 "$log" | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.8
+  take_shot "$D/deck-finished.png"
+  printf '  %-12s %s\n' "desktop-feed" "baseline silent; start, new and finish events logged"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+
+  # 420 px layout: the desktop card must fit without overflow.
+  local th="$D/tiny-home" tc="$D/tiny-cfg" tlog="$D/tiny.log" info
+  start_sway "$D/tiny" "420x800" || return 1
+  mkdir -p "$th" "$tc"
+  seed_login "$th" "$tc" "alpha"
+  write_settings "$tc" "{\"machine_name\":\"DESK-PC\",\"last_cwd\":\"$th\",\"share_fleet\":false}"
+  seed_desktop_hub "$th/desk"
+  launch_app "$th" "$tc" "$tlog" BUFFDECK_DEV_NAV=deck
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$tc" 12; then
+    fail "tiny desktop app did not start: $(head -c 300 "$tlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 4.2
+  if ! take_shot "$D/deck-tiny.png"; then
+    fail "grim failed on tiny desktop deck"
+    return 1
+  fi
+  if ! info="$(check_png "$D/deck-tiny.png" 5000 420 800 2>&1)"; then
+    fail "tiny desktop screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    420x800*) ;;
+    *) fail "tiny desktop screenshot is $info (want 420x800, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "desktop-tiny" "420x800 deck card rendered"
+  kill "$main_pid" 2>/dev/null || true
+  return 0
+}
+
 suite_clicks() {
   local D="$WORK/clicks"
   mkdir -p "$D"
@@ -3228,6 +3495,7 @@ suite_clicks() {
   write_settings "$c" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false}"
   # No BUFFDECK_DEV_NAV here: that hook pins ui_state.json to the saved screen,
   # and this suite checks that real clicks change the saved screen.
+  # Rail coordinates below use the 1280x720 layout with AGENTS in the rail.
   launch_app "$h" "$c" "$log"
   main_pid="$LAST_PID"
   if ! wait_ctl "$c" 12; then
@@ -3237,11 +3505,12 @@ suite_clicks() {
   sleep 1.8
 
   # 1) MORE rail item opens the extra screens; clicking STATS switches to it.
-  # Rail geometry at 1280x720: top bar 52 px, rail pad 12, items 50 px, gap 5,
-  # MORE button 38 px -> MORE center y=329, STATS center y=378.
-  click_at 32 329
-  sleep 0.5
+  # Rail geometry at 1280x720: top bar area ends y=80, five primary items
+  # (DECK, FLEET, AGENTS, HISTORY, CONFIG), MORE button 38 px -> MORE center
+  # y=378, STATS center y=427.
   click_at 32 378
+  sleep 0.5
+  click_at 32 427
   sleep 1.6
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking MORE then STATS"
@@ -3320,7 +3589,7 @@ suite_clicks() {
   fi
   # The dialog is modal: while it is open, rail clicks are blocked. Clicking
   # FLEET after CLOSE must switch the saved screen, which proves it closed.
-  click_at 32 170
+  click_at 32 168
   sleep 1.6
   if ! grep -Eq '"screen":[[:space:]]*"fleet"' "$bc/ui_state.json" 2>/dev/null; then
     fail "brain dialog still blocks the rail after clicking CLOSE (ui_state: $(head -c 200 "$bc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
@@ -3347,11 +3616,12 @@ suite_clicks() {
     return 1
   fi
   sleep 1.8
-  click_at 32 280
+  click_at 32 332
   sleep 1.4
   take_shot "$D/settings-before.png" || true
-  # Account 1 row: HOLD is the left button of the right-side cluster (HOLD / LOCK / TURN OFF).
-  click_at 1053 330
+  # Account 1 row: HOLD is the left button of the right-side cluster
+  # (HOLD / LOCK / TURN OFF / LOG OUT) at 1280x720.
+  click_at 974 332
   sleep 1.2
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking HOLD in Config"
@@ -3362,6 +3632,71 @@ suite_clicks() {
   else
     echo "  SKIP hold: held-accounts/account-1/credentials.json not found after click (see $D/settings-before.png)"
   fi
+  take_shot "$D/settings-held.png" || true
+  # DECK launcher for the held slot shows USE THIS SLOT and LOG OUT. Clicking
+  # USE THIS SLOT must restore Account 1's live login; then hold it again from
+  # CONFIG so the LOG OUT check below deletes a held copy.
+  click_at 32 113
+  sleep 1.4
+  take_shot "$D/deck-held.png" || true
+  click_at 711 198
+  sleep 1.6
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking USE THIS SLOT on DECK"
+    return 1
+  fi
+  if [ ! -f "$sh/.config/manicode/credentials.json" ] || [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
+    fail "USE THIS SLOT on DECK did not restore Account 1's live login"
+    return 1
+  fi
+  printf '  %-12s %s\n' "deck-use" "USE THIS SLOT on DECK restored Account 1's live login"
+  click_at 32 332
+  sleep 1.4
+  click_at 974 332
+  sleep 1.2
+  if [ ! -f "$sc/held-accounts/account-1/credentials.json" ]; then
+    fail "second HOLD click did not move Account 1 login back to held-accounts"
+    return 1
+  fi
+  # LOG OUT is the rightmost button of the Account 1 row; it needs two clicks
+  # (LOG OUT -> CONFIRM LOG OUT). It must delete the held copy of Account 1's
+  # login and leave Account 2 signed in.
+  click_at 1194 332
+  sleep 0.5
+  click_at 1194 332
+  sleep 1.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking LOG OUT in Config"
+    return 1
+  fi
+  if [ -f "$sc/held-accounts/account-1/credentials.json" ] || [ -f "$sh/.config/manicode/credentials.json" ]; then
+    fail "LOG OUT did not delete Account 1 live and held credentials"
+    return 1
+  fi
+  if [ ! -f "$sc/profiles/account-2/freebuff/credentials.json" ]; then
+    fail "LOG OUT of Account 1 also removed Account 2's credentials"
+    return 1
+  fi
+  printf '  %-12s %s\n' "logout" "LOG OUT confirm click deleted Account 1 live and held credentials; Account 2 stayed signed in"
+  # LOG OUT ALL sits at the right of LOGIN LIMITS; two clicks clear the rest.
+  click_at 1179 679
+  sleep 0.5
+  click_at 1179 679
+  sleep 1.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited after clicking LOG OUT ALL in Config"
+    return 1
+  fi
+  if [ -f "$sc/profiles/account-2/freebuff/credentials.json" ]; then
+    fail "LOG OUT ALL did not delete Account 2 credentials"
+    return 1
+  fi
+  if find "$sc/held-accounts" -name credentials.json 2>/dev/null | grep -q .; then
+    fail "LOG OUT ALL left held credentials behind"
+    return 1
+  fi
+  take_shot "$D/settings-after-logout.png" || true
+  printf '  %-12s %s\n' "logout-all" "LOG OUT ALL confirm click deleted the remaining CLI login and held logins"
   kill "$main_pid" 2>/dev/null || true
   for _ in $(seq 1 30); do
     kill -0 "$main_pid" 2>/dev/null || break
@@ -3387,7 +3722,7 @@ suite_clicks() {
     return 1
   fi
   sleep 1.8
-  click_at 32 225
+  click_at 32 278
   sleep 1.8
   take_shot "$D/history-before.png" || true
   # FIND CURRENT CHAT sits in the left pane header row under the search box.
@@ -3482,6 +3817,12 @@ suite_link() {
     fail "LINK-A does not see LINK-B/a1 online"
     return 1
   fi
+  # Both sides must know the other PC before a manual pair: B looks LINK-A up by name.
+  if ! wait_in_list 15 "$D/b/home" "$D/b/cfg" -E '^  LINK-A/a1  .*\[(idle|working)\]'; then
+    dump_list "$D/b/home" "$D/b/cfg"
+    fail "LINK-B does not see LINK-A/a1 online"
+    return 1
+  fi
   local out rc pcode
   out="$(msg_cmd "$D/a/home" "$D/a/cfg" pair-show 2>&1)"
   pcode="$(printf '%s\n' "$out" | sed -n 's/^pairing code: //p' | head -1)"
@@ -3550,6 +3891,268 @@ PY
     fail "POST /pair/auto gave '$status' (want 400 bad beacon id): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
+  return 0
+}
+
+suite_build() {
+  local D="$WORK/build"
+  mkdir -p "$D/work"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  write_settings "$D/cfg" "{\"machine_name\":\"BUILD-PC\",\"last_cwd\":\"$D/work\",\"share_fleet\":false}"
+  local out rc bid plan tid review bid2 plan2 tid2 st i info main_pid
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$D/cfg" 12; then
+    fail "build app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+
+  # 1) Create a build and close its plan task.
+  out="$(msg_cmd "$D/home" "$D/cfg" build create "Self build" --goal "make a file" --folder "$D/work" --verify "test -f made.txt" 2>&1)"
+  rc=$?
+  bid="$(printf '%s\n' "$out" | sed -n 's/^build created \([^: ]*\): .*$/\1/p' | head -1)"
+  plan="$(printf '%s\n' "$out" | sed -n 's/^.*(plan task \([^)]*\)).*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$bid" ] || [ -z "$plan" ]; then
+    fail "build create failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $plan for a"; then
+    fail "task next did not claim the plan task (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$plan" "planned" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "task $plan done"; then
+    fail "plan task done failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+
+  # 2) Add a dependent build task, finish it, and let build step verify it.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "Write made.txt" --project buildtest --build "$bid" --stage build --folder "$D/work" --verify "test -f made.txt" --after "$plan" 2>&1)"
+  rc=$?
+  tid="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$tid" ]; then
+    fail "build task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $tid for a"; then
+    fail "task next did not claim the build task (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  touch "$D/work/made.txt"
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$tid" "wrote file" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+    fail "task done did not wait for verify (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" build step 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "build step failed after task done (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+
+  # 3) build step creates the review task; close it and let verify finish the build.
+  review=""
+  for i in $(seq 1 8); do
+    review="$(python3 - "$D/cfg/tasks.json" "$bid" <<'PY'
+import json, sys
+path, bid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("build_id") == bid and t.get("stage") == "review" and t.get("status") in ("pending", "claimed"):
+        print(t.get("id", ""))
+        break
+PY
+)"
+    [ -n "$review" ] && break
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  if [ -z "$review" ]; then
+    fail "build step did not create a review task: $(msg_cmd "$D/home" "$D/cfg" build status "$bid" 2>&1 | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $review for a"; then
+    fail "task next did not claim the review task (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$review" "reviewed" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+    fail "review task done did not wait for verify (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  st=""
+  for i in $(seq 1 8); do
+    st="$(python3 - "$D/cfg/builds.json" "$bid" <<'PY'
+import json, sys
+path, bid = sys.argv[1], sys.argv[2]
+try:
+    builds = json.load(open(path)).get("builds", [])
+except Exception:
+    builds = []
+for b in builds:
+    if b.get("id") == bid:
+        print(b.get("status", ""))
+        break
+PY
+)"
+    [ "$st" = "done" ] && break
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  if [ "$st" != "done" ]; then
+    fail "build did not finish after review (status '$st'): $(msg_cmd "$D/home" "$D/cfg" build status "$bid" 2>&1 | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" build status "$bid" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "$bid"; then
+    fail "build status failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "build-pass" "plan, build, verify, review and done loop passed"
+
+  # 4) Failing verify: task returns to pending with check_state failed and output.
+  out="$(msg_cmd "$D/home" "$D/cfg" build create "Fail build" --goal "prove verify failure" --folder "$D/work" --verify "false" --rounds 1 2>&1)"
+  rc=$?
+  bid2="$(printf '%s\n' "$out" | sed -n 's/^build created \([^: ]*\): .*$/\1/p' | head -1)"
+  plan2="$(printf '%s\n' "$out" | sed -n 's/^.*(plan task \([^)]*\)).*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$bid2" ] || [ -z "$plan2" ]; then
+    fail "second build create failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $plan2 for a"; then
+    fail "task next did not claim the second plan task: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$plan2" "planned" 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "task $plan2 done"; then
+    fail "second plan task done failed: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "Fail check" --project buildtest --build "$bid2" --stage build --folder "$D/work" --verify "false" --after "$plan2" 2>&1)"
+  rc=$?
+  tid2="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$tid2" ]; then
+    fail "failing build task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $tid2 for a"; then
+    fail "task next did not claim the failing verify task: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$tid2" "done" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+    fail "failing task done did not wait for verify (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+  local verify_state=""
+  for i in $(seq 1 6); do
+    verify_state="$(python3 - "$D/cfg/tasks.json" "$tid2" <<'PY'
+import json, sys
+path, tid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("id") == tid:
+        print(t.get("check_state", "") + "|" + t.get("status", "") + "|" + t.get("check", ""))
+        break
+PY
+)"
+    case "$verify_state" in
+      failed\|pending\|?*) break ;;
+    esac
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  case "$verify_state" in
+    failed\|pending\|?*) ;;
+    *) fail "failing verify did not leave the task pending with a failed check: $verify_state"; return 1 ;;
+  esac
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --project buildtest 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "Fail check" \
+    || ! printf '%s\n' "$out" | grep -Eq 'verify[^[:alnum:]]*failed'; then
+    fail "task list did not show the failed verify: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "build-fail" "failed verify stayed pending with the error shown"
+
+  # 5) VISUAL OVERVIEW screenshots at 1280x720 and 420x800.
+  sleep 1.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "build app exited before the visual screenshot"
+    return 1
+  fi
+  if ! take_shot "$D/visual.png"; then
+    fail "grim failed on Visual Overview"
+    return 1
+  fi
+  if ! info="$(check_png "$D/visual.png" 5000 1280 720 2>&1)"; then
+    fail "Visual Overview screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x720*) ;;
+    *) fail "Visual Overview screenshot is $info (want 1280x720, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "visual" "$info"
+  kill "$main_pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+
+  local th="$D/tiny-home" tc="$D/tiny-cfg" tlog="$D/tiny.log"
+  start_sway "$D/tiny" "420x800" || return 1
+  mkdir -p "$th" "$tc"
+  seed_login "$th" "$tc" "alpha"
+  cp "$D/cfg/settings.json" "$tc/settings.json"
+  cp "$D/cfg/tasks.json" "$tc/tasks.json"
+  cp "$D/cfg/builds.json" "$tc/builds.json"
+  launch_app "$th" "$tc" "$tlog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$tc" 12; then
+    fail "tiny build app did not start: $(head -c 300 "$tlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 2.2
+  if ! take_shot "$D/tiny.png"; then
+    fail "grim failed on tiny Visual Overview"
+    return 1
+  fi
+  if ! info="$(check_png "$D/tiny.png" 5000 420 800 2>&1)"; then
+    fail "tiny Visual Overview screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    420x800*) ;;
+    *) fail "tiny Visual Overview screenshot is $info (want 420x800, ...)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "tiny" "$info"
+  kill "$main_pid" 2>/dev/null || true
   return 0
 }
 
@@ -3758,13 +4361,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all) ;;
   -h|--help|help)
     sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|clicks|scale|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autopilot|build|link|coord|claims|desktop|clicks|scale|all)" >&2
     exit 2
     ;;
 esac
@@ -3793,7 +4396,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot link coord claims clicks scale; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autopilot build link coord claims desktop clicks scale; do
     run_suite "$s"
   done
 else

@@ -461,6 +461,10 @@ impl AppView {
             let answer_hit = answer_hits.get(&key_s).cloned().unwrap_or_default();
             let accent = accent_for_slot(c.slot);
             let is_desktop = c.is_desktop();
+            let desktop_id = c.desktop.as_ref().map(|d| d.thread_id.clone());
+            let unseen = desktop_id
+                .as_ref()
+                .is_some_and(|id| self.desktop_unseen.contains(id));
             let profile_name = if let Some(d) = &c.desktop {
                 format!("{} · {}", crate::desktop::DISPLAY_NAME, d.location)
             } else {
@@ -538,8 +542,12 @@ impl AppView {
                 .when(!is_sel, |el| el.hover(|s| s.bg(hx(p.panel_hi))))
                 .on_click(cx.listener({
                     let key_s = key_s.clone();
+                    let desktop_id = desktop_id.clone();
                     move |this, _, _, cx| {
                         this.history_selected = Some(key_s.clone());
+                        if let Some(id) = &desktop_id {
+                            this.desktop_unseen.remove(id);
+                        }
                         cx.notify();
                     }
                 }))
@@ -586,6 +594,7 @@ impl AppView {
                                 .when(is_desktop, |el| {
                                     el.child(pill("DESKTOP", p.blue, 0.1, p.blue))
                                 })
+                                .when(unseen, |el| el.child(pill("NEW", p.blue, 0.2, p.blue)))
                                 .when(running, |el| el.child(pill("RUNNING", p.lime, 0.1, p.lime))),
                         )
                         .child(
@@ -1486,7 +1495,7 @@ impl AppView {
     fn render_desktop_detail(
         &mut self,
         c: &ChatSummary,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal();
@@ -1510,6 +1519,10 @@ impl AppView {
                     this.toast("Thread id copied.", pal().cyan);
                     cx.notify();
                 }
+            }));
+        let open_win = button_base("hist-desktop-window", "OPEN DESKTOP WINDOW", accent, false)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run_action("desk-show", window, cx);
             }));
 
         let mut col = div().flex().flex_col().gap_3().w_full();
@@ -1590,7 +1603,9 @@ impl AppView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .flex_wrap()
                                 .flex_none()
+                                .child(open_win)
                                 .child(copy_btn),
                         ),
                 )
@@ -1770,7 +1785,7 @@ impl AppView {
                         .text_color(hx(p.text_soft))
                         .whitespace_normal()
                         .child(format!(
-                            "This thread belongs to the Freebuff desktop app (data folder {}). The desktop app keeps full conversations in the cloud, so BuffDeck shows its projects and thread info here, not the message text. Open the Freebuff desktop app to read or continue it.",
+                            "This thread belongs to the Freebuff desktop app (data folder {}). Its activity (new, working, finished or failed) comes to DECK and the bell automatically. The desktop app keeps full chat text in the cloud, so BuffDeck shows thread info here, not the message text. Click OPEN DESKTOP WINDOW only if you want to read or continue it there.",
                             shorten_path(&home_s)
                         )),
                 ),

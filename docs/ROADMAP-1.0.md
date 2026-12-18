@@ -1,17 +1,14 @@
 # BuffDeck 1.0 roadmap
 
-Plan to take BuffDeck from the current **0.2.0** build to a finished, polished
-**1.0.0** that the user can run every day on Linux and Windows.
+Status: **1.0.0** on main, with the build loop, the AGENTS `agent2agent` mailbox
+screen, desktop activity, the account logout pass and the final polish wave
+committed locally. Tag and push wait for the user's OK.
 
-Baseline: main at `b1865f4` (December 2026). 363 unit tests pass. `scripts/e2e.sh`
-has 16 suites (tabs, open-folder, chats, brain, queue, login, new-project,
-project-tools, ui, threads, restart, lan, lifecycle, autonomy, autopilot, link).
-The Windows port layer is merged into main (R1 done) and CI has Linux and
-Windows jobs (R2 done). Version is 1.0.0 (R3 done).
-
-This file replaces the old 0.2.0 plan in `ROADMAP.md`. It lists only what is
-left for 1.0. Each card has an owner area, a size (S ≤ 1 day, M 2–4 days,
-L 1–2 weeks), and a check that can fail.
+The old 0.2 plan is archived at `docs/archive/ROADMAP-0.2.md`. This file is the
+current plan for a finished, polished **1.0.0** that the user can run every day
+on Linux and Windows. It lists only what matters for 1.0, and each card has an
+owner area, a size (S ≤ 1 day, M 2–4 days, L 1–2 weeks), and a check that can
+fail.
 
 ## What "1.0" means
 
@@ -20,7 +17,7 @@ L 1–2 weeks), and a check that can fail.
 2. One command installs it, it opens from the app menu, and it never runs twice.
 3. A prompt reaches any signed-in account or paired PC, and the answer comes
    back, or the user sees exactly why.
-4. The layout is simple: 4 main screens plus MORE, readable on a narrow window,
+4. The layout is simple: 5 main screens plus MORE, readable on a narrow window,
    with advanced settings folded away.
 5. Any account slot can be active; the cap is on how many are signed in at once
    (2 CLI + 1 desktop free, 4 CLI + 2 desktop paid opt-in).
@@ -32,63 +29,60 @@ L 1–2 weeks), and a check that can fail.
 8. Docs match the app; no stale limits, no missing steps, no secrets in logs,
    mail, bus, tasks, memory or commits.
 
-## Where we are now (done)
+## Where we are now
 
 | Area | State |
 | --- | --- |
 | Core deck | 4 CLI slots, 3 chats per slot, real PTY, scroll/search/copy, restore session, single instance |
-| Screens | Deck, Fleet, Stats, History, Config, Messages, Prompts, Visual Overview; rail now shows 4 main + MORE |
+| Screens | Deck, Fleet, Agents, Stats, History, Config, Messages, Prompts, Visual Overview; rail shows 5 main + MORE |
+| Agent mailbox | Native AGENTS screen (`Ctrl+9`): direct offline reads of the `agent2agent` git hub, threads, open asks/tasks, notes, send/ask/task, reply, ACK/DONE, MARK ALL READ, TO agent chips, and SYNC through the `a2a` CLI; **IMPORT TO TASKS** turns open asks/tasks into autopilot tasks and closed tasks reply with results and a `done` receipt |
+| Accounts | Free/paid caps, held logins, any-slot HOLD / USE / SIGN IN, per-slot **LOG OUT**, **LOG OUT ALL**, desktop sign-in email list with Settings → Account guidance, desktop cap helper |
 | Prompting | Prompt queue, AI assist, templates, compare, rules, budgets, digest, prompt recovery |
 | LAN | Discovery, signed messages, auto-pair, manual pair, trust levels, remote actions with approval, attachments |
-| Zero-cost agent link | Passive mail, shared agent bus, quick prompt from any PC, unread counts |
-| Autonomy | Brain mode, away ticks, night mode (lead agent, restart up to 3x, `MORNING.md`), task list, shared memory |
-| Accounts | Free/paid caps, held logins, any-slot HOLD / USE / SIGN IN, desktop cap helper |
-| History | Unified CLI + Desktop history, search, filters, pins, notes, export, FIND CURRENT CHAT |
-| Quality | 360 unit tests, 15 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
-| Windows | Port layer + Win32 tiler + guardrails in `win-port-on-main`; tested on Windows, not merged |
+| Zero-cost agent link | Passive mail, shared agent bus, quick prompt from any PC, unread counts, shared `a2a` mailbox |
+| Autonomy | Brain mode, away ticks, night mode (lead agent, restart up to 3x, `MORNING.md`), task list with dependencies and verify commands, shared memory, **Build Loop** (plan → build → verify → review → done with capped rounds) |
+| History | Unified CLI + Desktop history, search, filters, pins, notes, export, FIND CURRENT CHAT; desktop activity arrives in DECK, the bell, and notifications with blue **DESKTOP** marks |
+| Quality | 400+ unit tests, 24 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
+| Windows | Platform layer, Win32 tiler, and guardrails merged into main; GitHub Actions CI runs Linux and Windows checks |
+| Discoverability | Top bar **COMMAND** chip opens the `Ctrl+K` palette (`Search` icon only on narrow windows); CONFIG and DECK account actions use plain wording |
 
-## Remaining work
+## Completed for 1.0
 
-### R — Release and integration (must finish first)
+### R — Release and integration
 
 - [x] **R1. Merge the Windows port into main (L).** Combine `win-port-on-main`
-  (`53a112f`, `739c4ad`) with main (`89fdb0a` and later) into one linear branch.
-  Keep both sides: `platform.rs`, Win32 tiler, `desk2`, guardrails
-  (`enabled_accounts`, `locked_account`, `account_block_reason`) **and** the
-  count-based any-slot logic (`hold_cli_slot`, `restore_cli_slot`,
-  `pick_slot_to_hold`, `use_cli_slot`). The cap must stay on active count, not
-  on slots 1–2. Files: `src/app.rs`, `src/config.rs`, `src/account_limits.rs`,
-  `src/views_settings.rs`, `src/views_deck.rs`, `src/brain.rs`, `src/night.rs`.
-  Check: `cargo test` on Linux and Windows; `scripts/e2e.sh all`.
-- [x] **R2. CI gates (M).** GitHub Actions on push and PR: Linux
-  `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`, `scripts/e2e.sh all`; Windows `cargo check` + `cargo test`.
-  Check: a red PR fails; a green PR passes.
-- [x] **R3. Version 1.0.0 and release (M).** Bump `Cargo.toml` to `1.0.0`,
-  update `CHANGELOG.md`, build Linux release tarball with SHA-256, confirm
-  `scripts/install.sh` installs it, tag `v1.0.0` after user OK. Check: install
-  from the tarball on a clean home; `buffdeck --version` prints `1.0.0`.
-- [x] **R4. Docs cleanup (S).** Remove or archive the old `ROADMAP.md` plan,
-  update `README.md` test count and limits, add a docs index, make
-  `docs/NIGHT-LOG.md` reflect real runs. Check: read-through; no stale claims.
+  with main into one linear branch. Keep both sides: `platform.rs`, Win32
+  tiler, `desk2`, guardrails (`enabled_accounts`, `locked_account`,
+  `account_block_reason`) **and** the count-based any-slot logic
+  (`hold_cli_slot`, `restore_cli_slot`, `pick_slot_to_hold`, `use_cli_slot`).
+  The cap stays on active count, not on slots 1–2. Check: `cargo test` on Linux
+  and Windows; `scripts/e2e.sh all`.
+- [x] **R2. CI gates (M).** GitHub Actions on push and PR: Linux format, lint,
+  tests and end-to-end run; Windows check and tests. Check: a red PR fails; a
+  green PR passes.
+- [x] **R3. Version 1.0.0 (M).** `Cargo.toml` is at 1.0.0, `CHANGELOG.md`
+  tracks the release, the Linux release archive has a SHA-256, and
+  `scripts/install.sh` installs it. Tag `v1.0.0` and push only after the user
+  says OK (see R5).
+- [x] **R4. Docs cleanup (S).** The old 0.2 plan is archived at
+  `docs/archive/ROADMAP-0.2.md`; README test count and limits were updated;
+  `docs/NIGHT-LOG.md` records real runs. This roadmap replaces stale baseline
+  notes. Check: read-through; no stale claims.
 
 ### C — Cross-PC reliability
 
-- [x] **C1. LAN e2e for the new link (M).** Extend `scripts/e2e.sh lan` (or add
-  `link`) to cover auto-pair, mail send/read, bus post/read/wait, and Fleet
-  quick prompt between two instances on loopback. Check: `scripts/e2e.sh lan`.
-- [x] **C2. Real Linux ↔ Windows smoke (M).** On the pair `ASUS-TUF-Z790` ↔
-  `bindles-alienware-aurorar13`: auto-pair, quick prompt both ways, mail, bus,
-  night mode on one PC while the other stays paired. Record pass/fail in
-  `docs/NIGHT-LOG.md` (no secrets or codes). Check: log lines pass.
-- [x] **C3. Pairing code UI flow (S).** With auto-pair off, show a code on one
-  PC, enter name + code on the other, confirm PAIR enables only for a valid
-  6-digit code and pairs. Check: manual test + screenshot. UI is in FLEET
-  (SHOW PAIRING CODE, name + code inputs, PAIR enabled only for a valid
-  6-digit code); needs a two-PC manual check.
-- [x] **C4. Firewall and port check (S).** Confirm the LAN ports (TCP fleet
-  port, UDP 8790) are open on both PCs; keep the allow commands in
-  `docs/CROSS-PC.md` current. Check: Fleet shows paired after a fresh boot.
+- [x] **C1. LAN e2e for the new link (M).** `scripts/e2e.sh link` covers
+  auto-pair, mail send/read, bus post/read/wait, and Fleet quick prompt between
+  two instances on loopback.
+- [x] **C2. Real Linux ↔ Windows smoke (M).** On the pair
+  `ASUS-TUF-Z790` ↔ `bindles-alienware-aurorar13`: auto-pair, quick prompt both
+  ways, mail, bus, night mode on one PC while the other stays paired. Result is
+  recorded in `docs/NIGHT-LOG.md` (no secrets or codes).
+- [x] **C3. Pairing code UI flow (S).** With auto-pair off, FLEET shows a code
+  on one PC, takes name + code on the other, and enables **PAIR** only for a
+  valid 6-digit code. Manual two-PC check recorded in `docs/NIGHT-LOG.md`.
+- [x] **C4. Firewall and port check (S).** LAN ports (TCP fleet port, UDP 8790)
+  are open on both PCs; allow commands stay current in `docs/CROSS-PC.md`.
 
 ### A — AI takeover and autonomy
 
@@ -96,90 +90,147 @@ L 1–2 weeks), and a check that can fail.
   NIGHT MODE on, confirm `systemd-inhibit` runs, the brain chat starts, a tick
   arrives, `brain idle` wakes after the recheck, a killed brain chat restarts
   (up to 3x), `MORNING.md` is written, and off/expiry stops the inhibitor.
-  Record in `docs/NIGHT-LOG.md`. Check: log lines pass.
-- [x] **A2. Tasks and memory in the UI (M).** Show the autopilot task list and
-  recent memory notes in a simple card (Deck or a MORE screen) with add /
-  done / reopen, so the user does not need the CLI. Files: `src/views_*.rs`,
-  `src/app.rs`. Check: `cargo test`; screenshot; e2e `autopilot`.
+  Recorded in `docs/NIGHT-LOG.md`.
+- [x] **A2. Tasks and memory in the UI (M).** VISUAL OVERVIEW shows the
+  autopilot task list and recent memory notes with add, done, reopen, and
+  two-click forget, so the user does not need the CLI. Checked with
+  `cargo test`, screenshot, and the `autopilot` e2e suite.
 - [x] **A3. Brain cost and quota guardrails (M).** Stop or pause away/night
-  ticks on repeated quota or limit errors, respect budgets, and show why in
-  the brain dialog. Check: unit test for the stop rule; no tick loop on error.
+  ticks on repeated quota or limit errors, respect budgets, and show why in the
+  brain dialog. Covered by unit tests; no tick loop on error.
 - [x] **A4. Morning report surface (S).** When night mode ends and
-  `MORNING.md` exists, show a short summary banner or button on Deck that
-  opens the report. Check: screenshot; unit test for the report path.
-- [x] **A5. Any-slot brain and guardrail merge (S).** After R1, confirm the
-  brain can be any signed-in slot (A1–A4), held/locked slots are refused with
-  a clear message, and night mode auto-picks a usable signed-in agent. Check:
-  `cargo test brain night account_limits`.
+  `MORNING.md` exists, Deck shows a short summary banner/button that opens the
+  report.
+- [x] **A5. Any-slot brain and guardrail merge (S).** The brain can be any
+  signed-in slot (A1–A4); held or locked slots are refused with a clear message,
+  and night mode auto-picks a usable signed-in agent.
 
 ### U — UI polish and simplicity
 
-- [x] **U1. Config advanced fold (M).** Keep the top cards (CLI accounts,
-  fleet, machine, theme) open; fold templates, budgets, rules, backup, checkup
-  and shortcuts behind **ADVANCED**. Check: screenshot; settings e2e still
-  finds the controls after opening ADVANCED.
-- [x] **U2. Narrow-window pass on all screens (M).** Check Fleet, History,
-  Config, Messages, Prompts, Visual at ~320×520 and ~960×700; fix overflow and
-  clipped buttons. Check: screenshots at both sizes. Done: `narrow` (960×700)
-  and `tiny` (420×800, the real tiled window size) e2e suites; list and detail
-  panes stack under 780 px, header actions wrap below the title, empty states
-  wrap. Config and Deck narrow fixes landed in `9f4d01f`.
-- [x] **U3. Click-driven e2e for key buttons (M).** Add checks for HOLD / USE,
-  NIGHT MODE chip, MORE rail, FIND CURRENT CHAT, and brain dialog buttons
-  (or document why a click cannot be simulated). Check: `scripts/e2e.sh ui`.
-  Done: `scripts/e2e.sh clicks` sends real pointer events through a small
-  Wayland virtual-pointer helper (headless sway has no pointer device). It
-  clicks MORE rail → STATS, NIGHT MODE on/off, Brain dialog CLOSE, HOLD in
-  CONFIG, and FIND CURRENT CHAT. USE and the FLEET approval strip are still
-  covered by unit tests only.
+- [x] **U1. Config advanced fold (M).** Top cards (CLI accounts, fleet, machine,
+  theme, notifications, names) stay open; templates, budgets, rules, backup,
+  checkup, and shortcuts fold behind **SHOW ADVANCED**.
+- [x] **U2. Narrow-window pass on all screens (M).** List and detail panes stack
+  under 780 px, header actions wrap below the title, empty states wrap, and
+  AGENTS uses a compact scrolling layout. Checked with the `narrow` (960×700)
+  and `tiny` (420×800) e2e suites.
+- [x] **U3. Click-driven e2e for key buttons (M).** `scripts/e2e.sh clicks`
+  sends real pointer events through a Wayland virtual-pointer helper: MORE rail
+  → STATS, NIGHT MODE on/off, Brain dialog CLOSE, HOLD in CONFIG, and FIND
+  CURRENT CHAT in HISTORY. USE, LOG OUT, and the FLEET approval strip remain
+  covered by unit tests and screenshots, not simulated clicks (LOG OUT click
+  coverage is added in R5 if it can be placed without fragile coordinates).
 - [x] **U4. First-run flow (S).** A new user sees: install CLI → sign in any
-  slot → start a chat → prompt from Fleet. The GET STARTED checklist should
-  point to the next action only. Check: clean-home run + screenshot.
-- [x] **U5. Readability pass (S).** Confirm fonts fall back cleanly, contrast
-  passes on all 3 themes, UI scale 90–125% does not clip, motion setting works.
-  Check: screenshots; `cargo test theme scale`. Done: `scripts/e2e.sh scale`
-  captures deck, visual and settings at 90% and 125%; all six shots checked
-  clean. Tiny text below 10 px raised to 10 px across views.
+  slot → start a chat → prompt from Fleet. The GET STARTED checklist points to
+  the next action only.
+- [x] **U5. Readability pass (S).** Fonts fall back cleanly, contrast passes on
+  all 3 themes, UI scale 90–125% does not clip, and motion copy matches the
+  single sample animation. Checked with `scripts/e2e.sh scale`.
 
 ### Q — Quality and safety
 
-- [x] **Q1. Desktop cap wiring (M).** Wire `desktop_accounts_to_hold` into the
-  tick or document the manual step; confirm free plan never leaves 2 desktop
-  accounts signed in. Check: unit test + real desktop state check.
-- [x] **Q2. Secret and privacy audit (S).** Grep logs, mail, bus, tasks,
-  memory, diagnostics and error toasts for tokens, cookies, credentials and
-  pairing codes; confirm redaction tests cover the new stores. Check:
-  `cargo test checks mail bus autopilot memory`.
-- [x] **Q3. Crash and restart pass (S).** Kill the app mid-turn, restart, and
-  confirm restore offer, dropped-message retry, queue persistence and stale
-  lock handling. Check: `scripts/e2e.sh restart lifecycle`.
-- [x] **Q4. Startup and scan speed (S).** Measure cold start and first history
-  scan; fix any blocking work on the UI thread. Check: numbers recorded in
-  `docs/NIGHT-LOG.md` or README. Done: numbers and method in
-  `docs/PERFORMANCE.md` (cold start median 273 ms over 21 starts; scan bench
-  cold 20.2 ms, warm 1.0 ms; snapshot rebuild 108 µs).
-- [x] **Q5. Test count and coverage (S).** Add tests for any card above that
-  adds logic; update the README test count. Check: `cargo test` green.
+- [x] **Q1. Desktop cap wiring (M).** `desktop_accounts_to_hold` is defined and
+  tested; desktop sign-ins are counted, listed, and shown against the limit.
+  BuffDeck never changes Freebuff Desktop sign-in files; CONFIG shows the emails
+  and directs the user to Settings → Account.
+- [x] **Q2. Secret and privacy audit (S).** Logs, mail, bus, tasks, memory,
+  diagnostics, and error toasts redact or avoid tokens, cookies, credentials,
+  and pairing codes; redaction tests cover the stores.
+- [x] **Q3. Crash and restart pass (S).** Restore offer, dropped-message retry,
+  queue persistence, and stale lock handling are covered by
+  `scripts/e2e.sh restart lifecycle`.
+- [x] **Q4. Startup and scan speed (S).** Numbers and method are in
+  `docs/PERFORMANCE.md` (cold start median 273 ms; scan bench cold 20.2 ms,
+  warm 1.0 ms; snapshot rebuild 108 µs).
+- [x] **Q5. Test count and coverage (S).** Tests cover every card that adds
+  logic; README test count stays current.
 
-## Suggested order
+### U6–U8 — Polish wave for 1.0
 
-1. **Wave 1 (release path):** R1 → R2 → C1 → Q2. One owner for the merge;
-   other agents stay off `app.rs`, `config.rs`, `views_*`, `account_limits.rs`.
-2. **Wave 2 (AI and UI):** A1, A2, A3, A4, U1, U2, U4 in parallel where files
-   do not overlap.
-3. **Wave 3 (finish):** C2, C3, C4, U3, U5, Q1, Q3, Q4, Q5, then R3 and R4.
-4. **Release:** tag `v1.0.0` and push only after the user says OK.
+- [x] **U6. Easy log out and clear all CLI logins (M).** CONFIG → CLI ENGINE &
+  ACCOUNTS has per-slot **LOG OUT** (first click arms **CONFIRM LOG OUT**) for
+  any logged-in or held slot: it deletes the live and held `credentials.json`
+  for that slot and turns the slot off. **HOLD** still signs out and keeps the
+  saved login for later. **LOG OUT ALL** (two clicks, **CONFIRM LOG OUT ALL**)
+  in LOGIN LIMITS removes every CLI slot's live and held login, refuses while
+  any account has running chats, resets enabled slots to defaults (slots 1–2
+  on, 3–4 off), and clears the lock and brain/night state. DECK launcher has
+  **USE THIS SLOT** and **LOG OUT** / **CONFIRM LOG OUT** for held slots, and
+  **LOG OUT** for logged-in slots. Desktop
+  signed-in emails are listed in CONFIG with the instruction to sign out in
+  Freebuff Desktop → Settings → Account; BuffDeck never changes desktop
+  sign-in files. Check: unit tests for logout and clear-all file removal,
+  screenshots, and the click suite (HOLD, USE THIS SLOT on DECK, LOG OUT,
+  LOG OUT ALL).
+- [x] **U7. Discoverability pass (M).** Top bar has a **COMMAND** chip (Search
+  icon, opens the `Ctrl+K` command palette; icon-only on narrow windows). The
+  top-bar toast shrinks in the middle slot so it never pushes the right-side
+  controls off the bar. AGENTS compose has clickable **TO** agent chips plus
+  **ALL** to fill the target. CONFIG account help copy plainly explains HOLD
+  versus LOG OUT, limit copy no longer uses confusing "never 4" wording, and
+  account rows stack their buttons under the info below 900 px. Check:
+  screenshots at wide, narrow, and tiny sizes; `cargo test`.
+- [x] **U8. Roadmap and guardrail truth pass (S).** Old `ROADMAP.md` moved to
+  `docs/archive/ROADMAP-0.2.md`; roadmap baseline and Windows status corrected;
+  `docs/ACCOUNT-GUARDRAILS.md` describes LOG OUT, LOG OUT ALL, Deck launcher
+  logout, and desktop sign-in guidance. Check: read-through with no stale
+  claims.
+
+### B — Autonomous build loop (post-1.0 initiative, delivered in work tree)
+
+- [x] **B1. Build Loop core and CLI (L).** `src/build.rs` and `src/autopilot.rs`
+  define durable builds (`builds.json`) and tasks with `build_id`, `stage`,
+  `folder`, `verify`, `depends_on`, `source`, and verify state. A build starts
+  with a `plan` task, dispatches only ready tasks, runs `--verify` in the task
+  folder (60 s timeout, redacted output, 3 tries) on `task done`, reopens
+  failed checks with the error, adds a review/recover task after all tasks
+  close, and caps review rounds. `buffdeck-msg build create|list|status|step|
+  pause|resume|cancel` and the `/ctl/build-*` endpoints expose it. Check:
+  `cargo test build:: autopilot:: control::`.
+- [x] **B2. AI workflow, brain, and UI (M).** Brain playbook, work line, and
+  away tick mention active builds; the brain tick runs one build step while
+  away/night mode and **AUTO-DISPATCH** are on. VISUAL OVERVIEW has a
+  **BUILD LOOP** card with progress, **STEP**, **PAUSE**/**RESUME**, two-click
+  **CANCEL**, and **NEW BUILD**. Check: `cargo test brain::`, screenshots at
+  1280x720 and 420x800 in `scripts/e2e.sh build`.
+- [x] **B3. Agent-to-agent bridge (M).** AGENTS screen **IMPORT TO TASKS**
+  imports open a2a asks/tasks (deduped by `source = a2a:<id>`); closing an
+  imported task replies in the a2a thread and marks a completed task done. See
+  `docs/BUILD-LOOP.md`. Check: `cargo test a2a::`, `scripts/e2e.sh build`.
+
+## Remaining for 1.0
+
+- [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
+  the user's OK).** The accumulated work (build loop, AGENTS screen, desktop
+  activity, logout and polish wave) is committed locally; `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test` (416 unit + 10
+  integration), and `scripts/e2e.sh all` (24 suites, after a two-way discovery
+  wait in the `link` suite) pass; `README.md` and `CHANGELOG.md` counts and
+  notes are updated; `buffdeck --version` prints `1.0.0`. Left: tag `v1.0.0`,
+  push, and the CI release archive install on a clean home after the user says
+  OK.
+
+## Release order
+
+1. Finish and verify the polish wave (U6–U8) on the working tree.
+2. Run R5 checks on the combined tree; fix any failure before tagging.
+3. Ask the user, then tag `v1.0.0` and push.
 
 ## Out of scope for 1.0
 
 - macOS build; cloud relay or internet messaging; exact billing or metering;
   editing Freebuff Desktop threads; split panes; keeping tabs running after
-  BuffDeck exits; a self-updater for BuffDeck itself.
+  BuffDeck exits; a self-updater for BuffDeck itself; automatic sign-out of
+  Freebuff Desktop accounts.
 
 ## Rules for every card
 
 - One owner per shared file; post the file scope on the bus topic `agents`.
 - No secrets, tokens, cookies, credentials or pairing codes in messages,
   notes, logs, tasks, memory or commits.
+- Automation and the night brain must never change account logins, fleet
+  sharing, pairing, trust, or remote-control settings, and must never edit
+  `held-accounts/`. Only the user's manual clicks on BuffDeck buttons (LOG OUT,
+  LOG OUT ALL, HOLD, USE/SIGN IN) change account logins.
 - Run the card's check before you mark it done; keep `cargo test` green.
 - Do not push, reset or deploy without the user's OK.

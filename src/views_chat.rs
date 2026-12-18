@@ -940,7 +940,7 @@ impl AppView {
                         .text_color(hx(p.muted))
                         .whitespace_normal()
                         .child(if queue_on {
-                            "BuffDeck queue is ON: SEND holds the prompt here and sends it after the current turn ends. BYPASS types it into the CLI now (Alt+Enter) and skips the queue."
+                            "BuffDeck queue is ON: ADD TO QUEUE holds the prompt here and sends it after the current turn ends. BYPASS types it into the CLI now (Alt+Enter) and skips the queue."
                         } else {
                             "Enter sends straight to the CLI. If a task is mid-turn, the CLI queues it natively; Alt+Enter (BYPASS) sends the prompt to run right away."
                         }),

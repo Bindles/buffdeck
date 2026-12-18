@@ -135,6 +135,8 @@ pub struct Settings {
     pub notify_dropped: bool,
     pub notify_turn: bool,
     pub notify_peer: bool,
+    /// Freebuff Desktop thread activity (new, working, finished, failed).
+    pub notify_desktop: bool,
     /// Named teams for `@name` targets (`buffdeck-msg team`).
     #[serde(default)]
     pub teams: Vec<crate::teams::Team>,
@@ -223,6 +225,7 @@ impl Default for Settings {
             notify_dropped: true,
             notify_turn: true,
             notify_peer: true,
+            notify_desktop: true,
             teams: Vec::new(),
             budgets: Default::default(),
             ui_scale: Default::default(),

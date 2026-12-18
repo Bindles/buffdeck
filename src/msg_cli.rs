@@ -186,7 +186,10 @@ fn print_help() {
         "  buffdeck-msg memory rm <id> | prune [--kind K] [--keep N]   delete one note or drop old notes"
     );
     println!(
-        "  buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low]   add an autopilot task"
+        "  buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID]"
+    );
+    println!(
+        "                                             add an autopilot task (build flags attach it to a build loop)"
     );
     println!("  buffdeck-msg task list [--status S] [--project P]   list autopilot tasks");
     println!(
@@ -197,6 +200,15 @@ fn print_help() {
     );
     println!(
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+    );
+    println!(
+        "  buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify <cmd>] [--rounds N] [--no-review]"
+    );
+    println!(
+        "                                             create a build loop: plan -> build -> verify -> review; agents add tasks with task add --build/--after/--verify"
+    );
+    println!(
+        "  buffdeck-msg build list [--status S] | status <id> | step [<id>] | pause|resume|cancel <id>"
     );
     println!(
         "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
@@ -1718,11 +1730,12 @@ pub fn cli(args: &[String]) -> i32 {
         }
         "night" => night_cli(&env, rest),
         "bus" => bus_cli(&env, rest, from_slot),
-        "coord" => coord_cli(&env, rest),
-        "claim" => claims_cli(&env, rest, "claim"),
-        "claims" => claims_cli(&env, rest, "claims"),
-        "unclaim" => claims_cli(&env, rest, "unclaim"),
+        "coord" => coord_cli(&env, rest, from_slot),
+        "claim" => claims_cli(&env, rest, "claim", from_slot),
+        "claims" => claims_cli(&env, rest, "claims", from_slot),
+        "unclaim" => claims_cli(&env, rest, "unclaim", from_slot),
         "memory" => memory_cli(&env, rest, from_slot),
+        "build" => build_cli(&env, rest, from_slot),
         "task" => task_cli(&env, rest, from_slot),
         "mail" => mail_cli(&env, rest, from_slot),
         other => {
@@ -1802,18 +1815,65 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         }
     };
     let requested_on = matches!(sub.as_str(), "on" | "enable" | "start");
-    match ctl_request(env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
-        Ok(resp) => {
-            let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
-            for line in night_status_lines(&v, is_status, requested_on) {
-                println!("{}", line);
-            }
-            0
-        }
+    let first = match ctl_request(env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
+        Ok(resp) => serde_json::from_str::<Value>(&resp).unwrap_or(Value::Null),
         Err(e) => {
             eprintln!("buffdeck-msg: {}", e);
-            1
+            return 1;
         }
+    };
+    if is_status {
+        for line in night_status_lines(&first, true, false) {
+            println!("{}", line);
+        }
+        return 0;
+    }
+    // on/off commands are applied on the next app tick. Wait briefly for the
+    // published state so a refused change (for example, no signed-in account)
+    // prints the real state and exits nonzero instead of claiming success.
+    let mut state = first;
+    let mut matched = state.get("night").and_then(|x| x.as_bool()) == Some(requested_on);
+    for _ in 0..20 {
+        if matched {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        if let Ok(resp) = ctl_request(
+            env,
+            "POST",
+            "/ctl/brain",
+            Some(r#"{"action":"status"}"#),
+            2000,
+        ) && let Ok(v) = serde_json::from_str::<Value>(&resp)
+        {
+            state = v;
+            matched = state.get("night").and_then(|x| x.as_bool()) == Some(requested_on);
+        }
+    }
+    for line in night_status_lines(&state, false, requested_on) {
+        println!("{}", line);
+    }
+    if matched {
+        0
+    } else {
+        let note = state
+            .get("note")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim();
+        if note.is_empty() {
+            eprintln!(
+                "buffdeck-msg: night mode did not turn {}.",
+                if requested_on { "on" } else { "off" }
+            );
+        } else {
+            eprintln!(
+                "buffdeck-msg: night mode did not turn {}: {}",
+                if requested_on { "on" } else { "off" },
+                note
+            );
+        }
+        1
     }
 }
 
@@ -2106,7 +2166,7 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
 
 /// `buffdeck-msg coord claim|renew|status|release [--ttl N]`:
 /// the cross-PC coordinator lease (one PC/brain in control at a time).
-fn coord_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+fn coord_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
     let sub = rest
         .first()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -2124,7 +2184,7 @@ fn coord_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         );
         return 1;
     }
-    let mut body = json!({"action": action});
+    let mut body = json!({"action": action, "from_slot": from_slot});
     if is_claim
         && let Some(ttl) = rest
             .iter()
@@ -2190,7 +2250,7 @@ fn coord_cli(env: &CtlEnv, rest: &[String]) -> i32 {
 
 /// `buffdeck-msg claim ...`: shared file claims with expiry so two agents do
 /// not edit the same file. `claim` / `claims` (list) / `unclaim` aliases.
-fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str) -> i32 {
+fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str, from_slot: Option<usize>) -> i32 {
     let flag_val = |name: &str| -> Option<String> {
         rest.iter()
             .position(|w| w == name)
@@ -2266,7 +2326,7 @@ fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str) -> i32 {
             eprintln!("buffdeck-msg: usage: buffdeck-msg claim release <path> [--owner NAME]");
             return 1;
         };
-        let mut body = json!({"path": path});
+        let mut body = json!({"path": path, "from_slot": from_slot});
         if let Some(o) = flag_val("--owner") {
             body["owner"] = json!(o);
         }
@@ -2319,7 +2379,7 @@ fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str) -> i32 {
             note.push_str(w);
         }
     }
-    let mut body = json!({"path": path, "note": note});
+    let mut body = json!({"path": path, "note": note, "from_slot": from_slot});
     if let Some(ttl) = flag_val("--ttl").and_then(|s| s.parse::<u64>().ok()) {
         body["ttl_ms"] = json!(ttl.saturating_mul(1000));
     }
@@ -2604,6 +2664,10 @@ fn print_task_row(t: &Value) {
         .get("priority")
         .and_then(|x| x.as_str())
         .unwrap_or("normal");
+    let build_id = t.get("build_id").and_then(|x| x.as_str()).unwrap_or("");
+    let stage = t.get("stage").and_then(|x| x.as_str()).unwrap_or("");
+    let verify = t.get("verify").and_then(|x| x.as_str()).unwrap_or("");
+    let check_state = t.get("check_state").and_then(|x| x.as_str()).unwrap_or("");
     let acct = if account.is_empty() { "-" } else { account };
     let proj = if project.is_empty() { "-" } else { project };
     let pri = if priority == "normal" {
@@ -2611,7 +2675,30 @@ fn print_task_row(t: &Value) {
     } else {
         format!(" [{}]", priority)
     };
-    println!("[{}] {}{} {} {}: {}", id, status, pri, acct, proj, title);
+    let mut extra = String::new();
+    if !build_id.is_empty() {
+        extra.push_str(&format!(" [build {}/{}]", build_id, stage));
+    }
+    let deps: Vec<&str> = t
+        .get("depends_on")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    if !deps.is_empty() {
+        extra.push_str(&format!(" [after: {}]", deps.join(",")));
+    }
+    if !verify.is_empty() {
+        let state = if check_state.is_empty() {
+            "pending"
+        } else {
+            check_state
+        };
+        extra.push_str(&format!(" [verify: {}]", state));
+    }
+    println!(
+        "[{}] {}{}{} {} {}: {}",
+        id, status, pri, extra, acct, proj, title
+    );
 }
 
 /// `buffdeck-msg task ...`: autopilot task list. Zero cost: file-only.
@@ -2647,10 +2734,15 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             let (detail, words) = take_flag(&rest[1..], "--detail");
             let (project, words) = take_flag(&words, "--project");
             let (priority, words) = take_flag(&words, "--priority");
+            let (build_id, words) = take_flag(&words, "--build");
+            let (stage, words) = take_flag(&words, "--stage");
+            let (folder, words) = take_flag(&words, "--folder");
+            let (verify, words) = take_flag(&words, "--verify");
+            let (after, words) = take_flag(&words, "--after");
             let title = words.join(" ");
             if title.trim().is_empty() {
                 eprintln!(
-                    "buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low]"
+                    "buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID]"
                 );
                 return 1;
             }
@@ -2659,6 +2751,11 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 "detail": detail.unwrap_or_default(),
                 "project": project.unwrap_or_default(),
                 "priority": priority.unwrap_or_else(|| "normal".into()),
+                "build_id": build_id.unwrap_or_default(),
+                "stage": stage.unwrap_or_default(),
+                "folder": folder.unwrap_or_default(),
+                "verify": verify.unwrap_or_default(),
+                "after": after.unwrap_or_default(),
                 "from_slot": from_slot
             });
             match call("/ctl/task-add", &body) {
@@ -2702,7 +2799,11 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             match call("/ctl/task-next", &json!({})) {
                 Ok(v) if raw => {
                     println!("{}", v);
-                    0
+                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        0
+                    } else {
+                        fail(&v, "task next failed")
+                    }
                 }
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                     let task = &v["task"];
@@ -2777,7 +2878,13 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             let body = json!({"id": id, "result": result, "from_slot": from_slot});
             match call(path, &body) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
-                    println!("task {} {}", id, sub);
+                    let pending = v.get("verify_pending").and_then(|b| b.as_bool()) == Some(true)
+                        || v["task"].get("status").and_then(|x| x.as_str()) == Some("verifying");
+                    if pending {
+                        println!("task {} done (verify pending)", id);
+                    } else {
+                        println!("task {} {}", id, sub);
+                    }
                     0
                 }
                 Ok(v) => fail(&v, "task update failed"),
@@ -2815,8 +2922,250 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] | list [--status S] [--project P] | next | dispatch [--to aN] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
             );
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg build ...`: build loop control (plan -> build -> verify -> review).
+fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let call = |path: &str, body: &Value, timeout_ms: u64| -> Result<Value, i32> {
+        match ctl_request(env, "POST", path, Some(&body.to_string()), timeout_ms) {
+            Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                Ok(v) => Ok(v),
+                Err(_) => {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    Err(1)
+                }
+            },
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                Err(1)
+            }
+        }
+    };
+    let fail = |v: &Value, fallback: &str| -> i32 {
+        eprintln!(
+            "buffdeck-msg: {}",
+            v.get("error").and_then(|x| x.as_str()).unwrap_or(fallback)
+        );
+        1
+    };
+    let usage = || {
+        eprintln!(
+            "buffdeck-msg: usage: buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify CMD] [--rounds N] [--no-review] | list [--status S] | status <id> | step [<id>] | pause|resume|cancel <id>"
+        );
+    };
+    match sub.as_str() {
+        "create" | "new" | "add" => {
+            let no_review = rest.iter().any(|w| w == "--no-review");
+            let words: Vec<String> = rest[1..]
+                .iter()
+                .filter(|w| w.as_str() != "--no-review")
+                .cloned()
+                .collect();
+            let (goal, words) = take_flag(&words, "--goal");
+            let (folder, words) = take_flag(&words, "--folder");
+            let (project, words) = take_flag(&words, "--project");
+            let (verify, words) = take_flag(&words, "--verify");
+            let (rounds_raw, words) = take_flag(&words, "--rounds");
+            let title = words.join(" ");
+            if title.trim().is_empty() {
+                usage();
+                return 1;
+            }
+            let rounds = match rounds_raw {
+                Some(raw) => match raw.trim().parse::<u32>() {
+                    Ok(n) => n,
+                    Err(_) => {
+                        eprintln!("buffdeck-msg: bad --rounds '{}' (use a number 1..5)", raw);
+                        return 1;
+                    }
+                },
+                None => 0,
+            };
+            let body = json!({
+                "title": title,
+                "goal": goal.unwrap_or_default(),
+                "folder": folder.unwrap_or_default(),
+                "project": project.unwrap_or_default(),
+                "verify": verify.unwrap_or_default(),
+                "rounds": rounds,
+                "review": !no_review,
+                "from_slot": from_slot
+            });
+            match call("/ctl/build-create", &body, 5000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let id = v["build"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = v["build"]
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    let plan = v["task"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    println!("build created {}: {} (plan task {})", id, title, plan);
+                    0
+                }
+                Ok(v) => fail(&v, "build create failed"),
+                Err(c) => c,
+            }
+        }
+        "" | "list" | "ls" => {
+            let (status, _) = take_flag(&rest[1..], "--status");
+            match call("/ctl/build-list", &json!({"status": status}), 5000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let builds = v
+                        .get("builds")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if builds.is_empty() {
+                        println!("No builds.");
+                    }
+                    for b in &builds {
+                        let id = b.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                        let title = b.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                        let status = b.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+                        let phase = b.get("phase").and_then(|x| x.as_str()).unwrap_or("?");
+                        let p = b.get("progress").cloned().unwrap_or(Value::Null);
+                        let num = |k: &str| p.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                        println!(
+                            "build {} [{}/{}] {} — {}/{} done, {} in hand, {} verifying, {} failed",
+                            id,
+                            status,
+                            phase,
+                            title,
+                            num("done"),
+                            num("total"),
+                            num("claimed"),
+                            num("verifying"),
+                            num("failed")
+                        );
+                    }
+                    0
+                }
+                Ok(v) => fail(&v, "build list failed"),
+                Err(c) => c,
+            }
+        }
+        "status" | "show" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                usage();
+                return 1;
+            };
+            match call("/ctl/build-status", &json!({"id": id}), 5000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let b = &v["build"];
+                    let get = |k: &str| b.get(k).and_then(|x| x.as_str()).unwrap_or("");
+                    let p = &v["progress"];
+                    let num = |k: &str| p.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    println!("build {}: {}", get("id"), get("title"));
+                    println!(
+                        "  status: {}/{}  round {}/{}",
+                        get("status"),
+                        get("phase"),
+                        b.get("round").and_then(|x| x.as_u64()).unwrap_or(0),
+                        b.get("max_rounds").and_then(|x| x.as_u64()).unwrap_or(0)
+                    );
+                    println!("  folder: {}", get("folder"));
+                    if !get("goal").is_empty() {
+                        println!("  goal: {}", get("goal"));
+                    }
+                    if !get("verify").is_empty() {
+                        println!("  verify: {}", get("verify"));
+                    }
+                    println!(
+                        "  progress: {}/{} done, {} waiting, {} in hand, {} verifying, {} failed",
+                        num("done"),
+                        num("total"),
+                        num("pending"),
+                        num("claimed"),
+                        num("verifying"),
+                        num("failed")
+                    );
+                    if !get("result").is_empty() {
+                        println!("  result: {}", get("result"));
+                    }
+                    let tasks = v
+                        .get("tasks")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if tasks.is_empty() {
+                        println!("  No tasks.");
+                    }
+                    for t in &tasks {
+                        print_task_row(t);
+                    }
+                    0
+                }
+                Ok(v) => fail(&v, "build status failed"),
+                Err(c) => c,
+            }
+        }
+        "step" | "tick" => {
+            let id = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let body = match id {
+                Some(id) => json!({"id": id}),
+                None => json!({}),
+            };
+            match call("/ctl/build-step", &body, 75_000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let events = v
+                        .get("events")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if events.is_empty() {
+                        println!(
+                            "build step: {}",
+                            v.get("action").and_then(|x| x.as_str()).unwrap_or("idle")
+                        );
+                    } else {
+                        for e in &events {
+                            if let Some(line) = e.as_str() {
+                                println!("{}", line);
+                            }
+                        }
+                        if let Some(out) = v.get("output").and_then(|x| x.as_str())
+                            && !out.trim().is_empty()
+                        {
+                            println!("  output: {}", out);
+                        }
+                    }
+                    0
+                }
+                Ok(v) => fail(&v, "build step failed"),
+                Err(c) => c,
+            }
+        }
+        "pause" | "resume" | "cancel" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                usage();
+                return 1;
+            };
+            let body = json!({"id": id, "action": sub});
+            match call("/ctl/build-set", &body, 5000) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let status = v["build"]
+                        .get("status")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    println!("build {} {}", id, status);
+                    0
+                }
+                Ok(v) => fail(&v, "build update failed"),
+                Err(c) => c,
+            }
+        }
+        _ => {
+            eprintln!("buffdeck-msg: unknown build command '{}'", sub);
+            usage();
             1
         }
     }

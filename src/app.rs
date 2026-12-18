@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 44] = [
+pub const INPUT_IDS: [&str; 48] = [
     "cwd",
     "search",
     "peer",
@@ -78,12 +78,17 @@ pub const INPUT_IDS: [&str; 44] = [
     "chat",
     "promptsearch",
     "taskadd",
+    "a2ato",
+    "a2asubject",
+    "a2atext",
+    "a2areply",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Nav {
     Deck,
     Fleet,
+    A2a,
     Stats,
     History,
     Settings,
@@ -94,7 +99,7 @@ pub enum Nav {
 
 impl Nav {
     /// Main rail items. The other screens live under MORE so the rail stays simple.
-    pub const PRIMARY: [Nav; 4] = [Nav::Deck, Nav::Fleet, Nav::History, Nav::Settings];
+    pub const PRIMARY: [Nav; 5] = [Nav::Deck, Nav::Fleet, Nav::A2a, Nav::History, Nav::Settings];
     /// Extra screens collapsed behind MORE.
     pub const MORE: [Nav; 4] = [Nav::Stats, Nav::Messages, Nav::Prompts, Nav::Visual];
     pub fn is_primary(self) -> bool {
@@ -104,6 +109,7 @@ impl Nav {
         match self {
             Nav::Deck => "DECK",
             Nav::Fleet => "FLEET",
+            Nav::A2a => "AGENTS",
             Nav::Stats => "STATS",
             Nav::History => "HISTORY",
             Nav::Settings => "CONFIG",
@@ -116,6 +122,7 @@ impl Nav {
         match self {
             Nav::Deck => IconName::Terminal,
             Nav::Fleet => IconName::Monitor,
+            Nav::A2a => IconName::Network,
             Nav::Stats => IconName::ChartPie,
             Nav::History => IconName::Clock,
             Nav::Settings => IconName::Settings,
@@ -128,6 +135,7 @@ impl Nav {
         match self {
             Nav::Deck => 0,
             Nav::Fleet => 1,
+            Nav::A2a => 8,
             Nav::Stats => 2,
             Nav::History => 3,
             Nav::Settings => 4,
@@ -141,6 +149,7 @@ impl Nav {
         match self {
             Nav::Deck => "deck",
             Nav::Fleet => "fleet",
+            Nav::A2a => "a2a",
             Nav::Stats => "stats",
             Nav::History => "history",
             Nav::Settings => "settings",
@@ -153,6 +162,7 @@ impl Nav {
         match key {
             "deck" => Some(Nav::Deck),
             "fleet" => Some(Nav::Fleet),
+            "a2a" | "agents" => Some(Nav::A2a),
             "stats" => Some(Nav::Stats),
             "history" => Some(Nav::History),
             "settings" => Some(Nav::Settings),
@@ -184,6 +194,7 @@ fn notify_prefs_from_settings(s: &Settings) -> NotifyPrefs {
         dropped: s.notify_dropped,
         turn_ended: s.notify_turn,
         peer_offline: s.notify_peer,
+        desktop: s.notify_desktop,
         ..NotifyPrefs::default()
     }
 }
@@ -223,6 +234,7 @@ fn event_kind_label(kind: EventKind) -> &'static str {
         EventKind::Dropped => "dropped",
         EventKind::TurnEnded => "turn ended",
         EventKind::PeerOffline => "peer offline",
+        EventKind::Desktop => "desktop activity",
         EventKind::Rule => "rule",
         EventKind::Budget => "budget",
         EventKind::Info => "info",
@@ -240,6 +252,14 @@ pub struct MsgTarget {
     pub remote: bool,
     pub live: bool,
     pub working: bool,
+}
+
+/// Result of one background a2a CLI action. Inputs named in `clear` are
+/// cleared only after the action succeeds, so a failed send keeps the draft.
+#[derive(Clone, Debug)]
+pub struct A2aDone {
+    pub result: Result<String, String>,
+    pub clear: Vec<&'static str>,
 }
 
 /// An `ask` sent from the INSPECT agent message box while it waits for a reply.
@@ -373,6 +393,14 @@ pub struct AppView {
     pub scan: ScanEngine,
     pub scan_chats_rev: u64,
     pub scan_desktop_rev: u64,
+    /// False until the first desktop scan seeds the activity baseline.
+    pub desktop_primed: bool,
+    /// Recent Freebuff Desktop thread activity, newest first.
+    pub desktop_feed: VecDeque<crate::desktop::DesktopActivity>,
+    /// Desktop thread ids with activity the user has not opened yet.
+    pub desktop_unseen: HashSet<String>,
+    /// True while the DECK desktop activity card is expanded.
+    pub deck_desktop_open: bool,
     pub scan_live_ticket: u64,
     /// Per-tab ticket of the live refresh request in flight (0 = none).
     pub live_inflight: [u64; MAX_CHAT_TABS],
@@ -420,6 +448,10 @@ pub struct AppView {
     pub morning_dismissed: bool,
     /// True while CONFIG shows the advanced cards (templates, budgets, rules, backup, checkup, shortcuts).
     pub settings_advanced: bool,
+    /// CONFIG / Deck: slot waiting for a second click to log out permanently.
+    pub account_logout_armed: Option<usize>,
+    /// CONFIG: true after the first click on LOG OUT ALL.
+    pub accounts_logout_all_armed: bool,
     /// Away mode: the brain gets a heartbeat when idle (runtime only).
     pub brain_away: bool,
     /// The brain called `buffdeck-msg brain idle`; away ticks pause.
@@ -498,6 +530,8 @@ pub struct AppView {
     pub messages_broadcast: Option<String>,
     pub messages_state: String,
     pub messages_clear_armed: bool,
+    /// VISUAL OVERVIEW memory list: the note waiting for a second click.
+    pub memory_forget_armed: Option<String>,
     /// Latest window bounds reported by the window (saved in `ui_state.json`).
     pub window_rect: Option<WindowRect>,
     /// Last screen/tab/window state known to be written to `ui_state.json`.
@@ -546,6 +580,15 @@ pub struct AppView {
     pub settings_ui: crate::views_settings::SettingsUi,
     pub fleet_ui: crate::views_fleet::FleetUi,
     pub msg_ui: crate::views_messages::MessagesUi,
+    /// AGENTS screen: snapshot of the shared agent2agent mailbox.
+    pub a2a: Arc<crate::a2a::Snapshot>,
+    pub a2a_ui: crate::views_a2a::A2aUi,
+    /// One background a2a action at a time (send, reply, receipt, sync).
+    pub a2a_busy: bool,
+    pub a2a_result: Arc<Mutex<Option<A2aDone>>>,
+    pub a2a_refresh: Arc<Mutex<Option<Arc<crate::a2a::Snapshot>>>>,
+    pub a2a_inflight: bool,
+    pub a2a_next_refresh_ms: i64,
     /// Stats chart range in days (7, 14, or 30).
     pub stats_days: u32,
     /// Background desk layout job result (Hyprland moves run off the UI thread).
@@ -832,6 +875,7 @@ impl AppView {
             .unwrap_or(0)
             .saturating_add(1)
             .max(1);
+        let a2a_first = Arc::new(crate::a2a::load());
         let mut app = Self {
             settings,
             profiles,
@@ -842,6 +886,10 @@ impl AppView {
             scan,
             scan_chats_rev: 0,
             scan_desktop_rev: 0,
+            desktop_primed: false,
+            desktop_feed: VecDeque::new(),
+            desktop_unseen: HashSet::new(),
+            deck_desktop_open: true,
             scan_live_ticket: 0,
             live_inflight: [0; MAX_CHAT_TABS],
             nav: start_nav,
@@ -874,6 +922,8 @@ impl AppView {
             nav_more_open: false,
             morning_dismissed: false,
             settings_advanced: false,
+            account_logout_armed: None,
+            accounts_logout_all_armed: false,
             brain_away: false,
             brain_sleeping: false,
             brain_ticks: 0,
@@ -945,6 +995,7 @@ impl AppView {
             messages_broadcast: None,
             messages_state: "all".into(),
             messages_clear_armed: false,
+            memory_forget_armed: None,
             window_rect: None,
             ui_saved: saved_ui,
             ui_pending: None,
@@ -976,6 +1027,13 @@ impl AppView {
             settings_ui: Default::default(),
             fleet_ui: Default::default(),
             msg_ui: Default::default(),
+            a2a: a2a_first,
+            a2a_ui: Default::default(),
+            a2a_busy: false,
+            a2a_result: Arc::new(Mutex::new(None)),
+            a2a_refresh: Arc::new(Mutex::new(None)),
+            a2a_inflight: false,
+            a2a_next_refresh_ms: now_ms() + 4000,
             stats_days: 14,
             desk_result: Arc::new(Mutex::new(None)),
             desk_inflight: false,
@@ -1044,6 +1102,7 @@ impl AppView {
             if let Ok(v) = std::env::var("BUFFDECK_DEV_NAV") {
                 app.nav = match v.as_str() {
                     "fleet" => Nav::Fleet,
+                    "a2a" | "agents" => Nav::A2a,
                     "stats" => Nav::Stats,
                     "history" => Nav::History,
                     "settings" => Nav::Settings,
@@ -1496,10 +1555,157 @@ impl AppView {
         })
     }
 
+    /// Permanently log out one CLI slot and delete its saved login.
+    /// Unlike HOLD, this removes both the live and held credentials files.
+    pub fn logout_cli_slot(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
+        let account = account.min(MAX_PROFILES - 1);
+        self.account_logout_armed = None;
+        self.accounts_logout_all_armed = false;
+        let name = self.profiles[account].name.clone();
+        if self.account_has_live(account) {
+            self.toast(
+                format!("Stop {}'s chats before you log it out.", name),
+                pal().amber,
+            );
+            cx.notify();
+            return false;
+        }
+        if !self.profiles[account].logged_in && !self.profiles[account].held {
+            self.toast(format!("{} is not signed in.", name), pal().muted);
+            cx.notify();
+            return false;
+        }
+        if !crate::account_limits::logout_slot(account) {
+            // Part of the removal may have worked (for example the live file
+            // was deleted but the held file could not be). Refresh so the UI
+            // shows the real state, and say what to do next.
+            self.refresh_profiles(cx);
+            self.update_routes();
+            let leftover = crate::account_limits::slots_with_credentials().contains(&account);
+            self.toast(
+                if leftover {
+                    format!(
+                        "Could not remove all saved login files for {}. Check folder permissions and try again.",
+                        name
+                    )
+                } else {
+                    format!("Could not log out {}.", name)
+                },
+                pal().rose,
+            );
+            cx.notify();
+            return false;
+        }
+        self.settings.enabled_accounts[account] = false;
+        if self.settings.locked_account == Some(account) {
+            self.settings.locked_account = None;
+        }
+        let was_brain = self.settings.brain_enabled && self.brain_account_index() == account;
+        if was_brain {
+            self.brain_disable(cx);
+        }
+        if was_brain && self.night_on {
+            self.night_stop("brain account logged out", cx);
+        }
+        self.save_settings();
+        self.refresh_profiles(cx);
+        self.update_routes();
+        bd_log!(
+            info,
+            "accounts",
+            "logged out {} (slot {})",
+            name,
+            account + 1
+        );
+        self.toast(
+            format!("{} is logged out. Saved login removed.", name),
+            pal().cyan,
+        );
+        cx.notify();
+        true
+    }
+
+    /// Permanently log out every CLI slot and delete all held logins.
+    /// Refuses while any chat is live so work is never cut off by a click.
+    pub fn logout_all_cli(&mut self, cx: &mut Context<Self>) -> bool {
+        self.accounts_logout_all_armed = false;
+        self.account_logout_armed = None;
+        let live_names: Vec<String> = (0..MAX_PROFILES)
+            .filter(|a| self.account_has_live(*a))
+            .map(|a| self.profiles[a].name.clone())
+            .collect();
+        if !live_names.is_empty() {
+            self.toast(
+                format!(
+                    "Stop running chats before you log out all accounts: {}.",
+                    live_names.join(", ")
+                ),
+                pal().amber,
+            );
+            cx.notify();
+            return false;
+        }
+        let cleared = crate::account_limits::clear_all_logins();
+        let leftovers = crate::account_limits::slots_with_credentials();
+        if !leftovers.is_empty() {
+            self.refresh_profiles(cx);
+            self.update_routes();
+            let names = leftovers
+                .iter()
+                .map(|s| self.profiles[*s].name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.toast(
+                format!(
+                    "Could not remove all saved logins ({}). Check folder permissions and try again.",
+                    names
+                ),
+                pal().rose,
+            );
+            cx.notify();
+            return false;
+        }
+        if cleared.is_empty() {
+            self.toast("No CLI logins to clear.", pal().muted);
+            cx.notify();
+            return false;
+        }
+        self.settings.enabled_accounts = [true, true, false, false];
+        self.settings.locked_account = None;
+        if self.settings.brain_enabled {
+            self.brain_disable(cx);
+        }
+        if self.night_on {
+            self.night_stop("all accounts logged out", cx);
+        }
+        self.save_settings();
+        self.refresh_profiles(cx);
+        self.update_routes();
+        let n = cleared.len();
+        bd_log!(
+            info,
+            "accounts",
+            "logged out all CLI accounts ({} removed)",
+            n
+        );
+        self.toast(
+            format!(
+                "{} CLI login{} removed. All CLI accounts are logged out.",
+                n,
+                if n == 1 { "" } else { "s" }
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+        true
+    }
+
     /// Sign out a CLI account slot and keep its login safe in held-accounts.
     /// Any slot can be held; the cap is on how many are signed in at once.
     pub fn hold_cli_slot(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
         let account = account.min(MAX_PROFILES - 1);
+        self.account_logout_armed = None;
+        self.accounts_logout_all_armed = false;
         let name = self.profiles[account].name.clone();
         if !self.profiles[account].logged_in {
             self.toast(format!("{} is not signed in.", name), pal().muted);
@@ -1555,6 +1761,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         let account = account.min(MAX_PROFILES - 1);
+        self.account_logout_armed = None;
+        self.accounts_logout_all_armed = false;
         let name = self.profiles[account].name.clone();
         if self.settings.account_locked(account) {
             self.toast(
@@ -1716,6 +1924,8 @@ impl AppView {
     /// accounts 3 and 4 are opt-in. At most `MAX_ENABLED_ACCOUNTS` are on.
     pub fn set_account_on(&mut self, account: usize, on: bool, cx: &mut Context<Self>) {
         let account = account.min(MAX_PROFILES - 1);
+        self.account_logout_armed = None;
+        self.accounts_logout_all_armed = false;
         let name = self.profiles[account].name.clone();
         if on {
             if self.settings.account_on(account) {
@@ -1822,6 +2032,8 @@ impl AppView {
     /// Lock or unlock an account slot so it cannot start by accident.
     pub fn toggle_account_lock(&mut self, account: usize, cx: &mut Context<Self>) {
         let account = account.min(MAX_PROFILES - 1);
+        self.account_logout_armed = None;
+        self.accounts_logout_all_armed = false;
         let name = self.profiles[account].name.clone();
         if !self.settings.account_on(account) {
             self.toast(
@@ -2120,6 +2332,8 @@ impl AppView {
             "chat" => self.chat_submit(window, cx),
             "fleetprompt" => self.fleet_prompt_send(window, cx),
             "taskadd" => self.task_add_from_input(cx),
+            "a2ato" | "a2asubject" | "a2atext" => self.a2a_send_ui(cx),
+            "a2areply" => self.a2a_reply_ui(cx),
             "search" | "promptsearch" => {}
             "peer" => {
                 let raw = self.input_text("peer").to_string();
@@ -2305,8 +2519,16 @@ impl AppView {
         cx.notify();
     }
 
-    /// Delete one memory note from the VISUAL OVERVIEW memory list.
+    /// Delete one memory note from the VISUAL OVERVIEW memory list. The first
+    /// click arms that row; a second click removes it.
     pub fn memory_forget_ui(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.memory_forget_armed.as_deref() != Some(id) {
+            self.memory_forget_armed = Some(id.to_string());
+            self.toast("Click CONFIRM FORGET to remove this note.", pal().amber);
+            cx.notify();
+            return;
+        }
+        self.memory_forget_armed = None;
         match crate::memory::remove(id) {
             Ok(_) => {
                 self.toast("Forgotten.", pal().cyan);
@@ -5085,8 +5307,32 @@ impl AppView {
             changed = true;
         }
         if out.desktop_rev != self.scan_desktop_rev {
-            self.desktop = out.desktop.clone();
+            let prev = self.desktop.clone();
+            let next = out.desktop.clone();
+            self.desktop = next.clone();
             self.scan_desktop_rev = out.desktop_rev;
+            if !self.desktop_primed {
+                // The first snapshot sets the baseline; old threads do not notify.
+                self.desktop_primed = true;
+            } else {
+                for act in crate::desktop::activity_between(&prev.threads, &next.threads) {
+                    self.record_desktop_activity(act);
+                }
+                let live_ids: HashSet<&str> = next
+                    .threads
+                    .iter()
+                    .filter(|t| !t.archived)
+                    .map(|t| t.thread_id.as_str())
+                    .collect();
+                self.desktop_unseen
+                    .retain(|id| live_ids.contains(id.as_str()));
+            }
+            if !next.found {
+                // Treat a later return as a fresh baseline, not as many new threads.
+                self.desktop_primed = false;
+                self.desktop_feed.clear();
+                self.desktop_unseen.clear();
+            }
             if !self.desktop.failed.is_empty() {
                 bd_log!(
                     error,
@@ -5196,6 +5442,29 @@ impl AppView {
         }
     }
 
+    /// Record one desktop thread change: mark it new in Deck, add a bell event
+    /// with a DESKTOP source, send a desktop notification when unfocused, and
+    /// show a blue toast so it is visible without opening the desktop window.
+    fn record_desktop_activity(&mut self, act: crate::desktop::DesktopActivity) {
+        self.desktop_unseen.insert(act.thread_id.clone());
+        let line = act.line();
+        let source = if act.project.trim().is_empty() {
+            "DESKTOP".to_string()
+        } else {
+            format!("DESKTOP · {}", one_line(&act.project, 14))
+        };
+        bd_log!(info, "desktop", "activity: {} ({})", line, act.thread_id);
+        self.notify_event(
+            EventKind::Desktop,
+            &source,
+            &line,
+            EventTarget::history(&act.thread_id),
+        );
+        self.toast(format!("DESKTOP · {}", line), pal().blue);
+        self.desktop_feed.push_front(act);
+        self.desktop_feed.truncate(12);
+    }
+
     /// Remember the rows already in the message log, so a start does not replay
     /// old answers and drops as new events.
     fn seed_notify_seen(&mut self) {
@@ -5248,6 +5517,7 @@ impl AppView {
             EventKind::Dropped => self.settings.notify_dropped = on,
             EventKind::TurnEnded => self.settings.notify_turn = on,
             EventKind::PeerOffline => self.settings.notify_peer = on,
+            EventKind::Desktop => self.settings.notify_desktop = on,
             _ => return,
         }
         self.notify_prefs = notify_prefs_from_settings(&self.settings);
@@ -5283,13 +5553,52 @@ impl AppView {
                         .chats
                         .iter()
                         .find(|c| &c.chat_id == chat_id || &c.key() == chat_id)
+                        .cloned()
                 {
+                    if c.is_desktop() {
+                        self.clear_input("search");
+                        self.history_selected_tools_only = false;
+                        self.history_ui.account = Some(crate::config::DESKTOP_SLOT);
+                        self.history_ui.range = "all".into();
+                        self.history_ui.show_current = false;
+                        self.desktop_unseen.remove(&c.chat_id);
+                    }
                     self.history_selected = Some(c.key());
                 }
             }
             "settings" => self.nav = Nav::Settings,
             _ => self.nav = Nav::Deck,
         }
+        window.focus(&self.focus_root, cx);
+        self.focused_term = None;
+        cx.notify();
+    }
+
+    /// Open History filtered to Freebuff Desktop threads, optionally on one
+    /// thread. Opening a thread clears its NEW mark.
+    pub fn open_desktop_history(
+        &mut self,
+        thread_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_input("search");
+        self.history_selected_tools_only = false;
+        self.history_ui.account = Some(crate::config::DESKTOP_SLOT);
+        self.history_ui.range = "all".into();
+        self.history_ui.show_current = false;
+        if let Some(id) = thread_id {
+            self.desktop_unseen.remove(id);
+            self.history_selected = Some(format!("desktop:{}", id));
+        } else if let Some(c) = self
+            .chats
+            .iter()
+            .filter(|c| c.is_desktop())
+            .max_by_key(|c| c.updated_at)
+        {
+            self.history_selected = Some(c.key());
+        }
+        self.nav = Nav::History;
         window.focus(&self.focus_root, cx);
         self.focused_term = None;
         cx.notify();
@@ -5764,6 +6073,26 @@ impl AppView {
         self.open_desk_run(false, cx);
     }
 
+    /// Show the Freebuff Desktop window (beside BuffDeck on Hyprland, or as a
+    /// normal window elsewhere). Used by OPEN WINDOW in DECK and HISTORY.
+    pub fn show_desktop_action(&mut self, cx: &mut Context<Self>) {
+        if self.desk_inflight {
+            self.toast("Opening Freebuff Desktop…", pal().muted);
+            cx.notify();
+            return;
+        }
+        self.desk_inflight = true;
+        let slot = self.desk_result.clone();
+        std::thread::spawn(move || {
+            let st = crate::desktop_pane::show();
+            if let Ok(mut g) = slot.lock() {
+                *g = Some(st);
+            }
+        });
+        self.toast("Opening Freebuff Desktop…", pal().muted);
+        cx.notify();
+    }
+
     /// Opt-in: the desk layout plus a second Freebuff Desktop window with its
     /// own profile folder (DESK 2 button / `desk-two-open`). Not the default.
     pub fn open_desk_two_action(&mut self, cx: &mut Context<Self>) {
@@ -6003,6 +6332,7 @@ impl AppView {
             self.nav = match screen {
                 ActionScreen::Deck => Nav::Deck,
                 ActionScreen::Fleet => Nav::Fleet,
+                ActionScreen::A2a => Nav::A2a,
                 ActionScreen::Stats => Nav::Stats,
                 ActionScreen::History => Nav::History,
                 ActionScreen::Config => Nav::Settings,
@@ -6177,6 +6507,7 @@ impl AppView {
                 None => self.toast("No chat selected.", pal().muted),
             },
             "desk-open" => self.open_desk_action(cx),
+            "desk-show" => self.show_desktop_action(cx),
             "desk-two-open" => self.open_desk_two_action(cx),
             "import-latest-chat" => {
                 self.import_latest_chat(window, cx);
@@ -6320,8 +6651,15 @@ impl AppView {
         {
             self.desk_inflight = false;
             let partial = st.message.starts_with("Layout is partial");
+            let show_info = st
+                .message
+                .starts_with("Freebuff Desktop is already running")
+                || st.message.starts_with("Freebuff Desktop is starting")
+                || st.message.starts_with("Freebuff Desktop started");
             let color = if partial {
                 pal().amber
+            } else if show_info {
+                pal().cyan
             } else {
                 match st.state {
                     crate::desktop_pane::PaneState::Beside => pal().lime,
@@ -6831,9 +7169,21 @@ impl AppView {
         }
 
         // History + desktop rescan: ask the worker; results arrive on a later tick.
-        // Events that reset `last_history_scan_ms` to 0 scan at once.
-        let any_working = self.any_working();
-        let scan_every = if any_working { 2200 } else { 6000 };
+        // Events that reset `last_history_scan_ms` to 0 scan at once. A working
+        // desktop thread gets the same fast cadence as a working CLI chat.
+        let cli_working = self.any_working();
+        let desktop_working = self
+            .desktop
+            .threads
+            .iter()
+            .any(|t| !t.archived && t.working());
+        let scan_every = if cli_working || desktop_working {
+            2200
+        } else if self.desktop.found {
+            3500
+        } else {
+            6000
+        };
         let mut full_due = false;
         if self.last_history_scan_ms == 0 || now - self.last_history_scan_ms > scan_every {
             self.last_history_scan_ms = now;
@@ -6915,6 +7265,10 @@ impl AppView {
             self.toast(msg, pal().lime);
             dirty = true;
         }
+
+        // Agent2agent mailbox: apply a background refresh or action result,
+        // then refresh the file snapshot every few seconds.
+        self.a2a_tick(cx, now, &mut dirty);
 
         // Unread mail counts for the local accounts (FLEET cards).
         if now - self.last_mail_counts_ms > 2000 {
@@ -7170,6 +7524,7 @@ impl AppView {
                 EventKind::Dropped => p.rose,
                 EventKind::TurnEnded => p.cyan,
                 EventKind::PeerOffline => p.amber,
+                EventKind::Desktop => p.blue,
                 EventKind::Rule => p.violet,
                 EventKind::Budget => p.pink,
                 EventKind::Info => p.muted,
@@ -7231,7 +7586,8 @@ impl AppView {
         }
         let panel = div()
             .id("bell-panel")
-            .w(px(410.))
+            .w(relative(0.9))
+            .max_w(px(410.))
             .flex()
             .flex_col()
             .gap_2()
@@ -7410,7 +7766,8 @@ impl AppView {
             });
         let panel = div()
             .id("palette-panel")
-            .w(px(560.))
+            .w(relative(0.92))
+            .max_w(px(560.))
             .flex()
             .flex_col()
             .gap_2()
@@ -7450,7 +7807,14 @@ impl AppView {
 
     fn render_shortcuts_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let mut body = div().flex().flex_col().gap_1().w_full();
+        let mut body = div()
+            .id("shortcuts-body")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .max_h(px(470.))
+            .overflow_y_scroll();
         let mut last_group = "";
         for a in actions::actions() {
             let Some(k) = a.key else { continue };
@@ -7516,7 +7880,8 @@ impl AppView {
         ));
         let panel = div()
             .id("shortcuts-panel")
-            .w(px(430.))
+            .w(relative(0.92))
+            .max_w(px(430.))
             .flex()
             .flex_col()
             .gap_3()
@@ -7726,7 +8091,80 @@ impl AppView {
             );
         }
 
-        bar = bar.child(div().flex_1());
+        // Flexible middle slot: the toast lives here and shrinks or clips so
+        // it never pushes COMMAND, NIGHT, bell, or the clock off the bar.
+        let toast_el: Option<Div> = match &self.toast {
+            Some((msg, color, ts)) if now - ts < 7000 => Some(
+                div()
+                    .max_w(px(if tiny {
+                        120.
+                    } else if compact {
+                        200.
+                    } else {
+                        460.
+                    }))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .h(px(30.))
+                    .px(px(12.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .bg(hxa(*color, 0.1))
+                    .border_1()
+                    .border_color(hxa(*color, 0.4))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(hx(*color))
+                            .truncate()
+                            .child(msg.clone()),
+                    ),
+            ),
+            _ => None,
+        };
+        let mut toast_slot = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_end();
+        if let Some(el) = toast_el {
+            toast_slot = toast_slot.child(el);
+        }
+        bar = bar.child(toast_slot);
+
+        // Command palette chip: a visible way to find every screen and action.
+        bar = bar.child(
+            div()
+                .id("top-palette")
+                .h(px(28.))
+                .px(if compact { px(8.) } else { px(10.) })
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .border_color(hx(p.border))
+                .bg(hx(p.bg_deep))
+                .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(p.cyan, 0.4)))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(9.5))
+                .text_color(hx(p.muted))
+                .child(icon(IconName::Search, p.cyan, 13.))
+                .when(!compact, |el| {
+                    el.child("COMMAND")
+                        .child(pill("Ctrl+K", p.muted, 0.08, p.border_hi))
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_palette(window, cx);
+                })),
+        );
 
         // Brain chip: one quiet status light for the autonomous brain, shown on
         // every screen while the brain is on or night mode is active. Click
@@ -7810,39 +8248,6 @@ impl AppView {
             bar = bar.child(chip);
         }
 
-        let toast_el: Option<Div> = match &self.toast {
-            Some((msg, color, ts)) if now - ts < 7000 => Some(
-                div()
-                    .max_w(if tiny {
-                        px(120.)
-                    } else if compact {
-                        px(200.)
-                    } else {
-                        px(460.)
-                    })
-                    .h(px(30.))
-                    .px(px(12.))
-                    .rounded(px(8.))
-                    .flex()
-                    .items_center()
-                    .bg(hxa(*color, 0.1))
-                    .border_1()
-                    .border_color(hxa(*color, 0.4))
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.5))
-                            .text_color(hx(*color))
-                            .truncate()
-                            .child(msg.clone()),
-                    ),
-            ),
-            _ => None,
-        };
-        if let Some(el) = toast_el {
-            bar = bar.child(el);
-        }
-
         let night_on = self.night_on;
         let night_label = if night_on {
             if compact {
@@ -7921,7 +8326,21 @@ impl AppView {
         let accent = p.cyan;
         // Small count badge on FLEET while messages wait or were dropped, or
         // while a remote action request waits for approval.
-        let msg_badge = if nav == Nav::Fleet {
+        let msg_badge = if nav == Nav::A2a {
+            let n = self.a2a.unread_ids.len() + self.a2a.open_count;
+            if n > 0 {
+                Some((
+                    n,
+                    if !self.a2a.unread_ids.is_empty() {
+                        p.amber
+                    } else {
+                        p.violet
+                    },
+                ))
+            } else {
+                None
+            }
+        } else if nav == Nav::Fleet {
             let (pending, dropped) = self.control.message_rows();
             let reqs = self.control.pending_remote_requests().len();
             let n = pending.len() + dropped.len() + reqs;
@@ -8011,7 +8430,7 @@ impl AppView {
             .border_color(hx(p.border))
             .children(Nav::PRIMARY.iter().map(|n| self.rail_item(*n, cx)))
             .child({
-                let show_more = self.nav_more_open || !self.nav.is_primary();
+                let expanded = self.nav_more_open;
                 let queued: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
                 let extra_badge = queued + self.queue_recovery.len();
                 let mut more = div()
@@ -8032,7 +8451,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .child(icon(
-                        if show_more {
+                        if expanded {
                             IconName::ChevronUp
                         } else {
                             IconName::ChevronDown
@@ -8046,9 +8465,9 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(7.5))
                             .text_color(hx(p.muted))
-                            .child(if show_more { "LESS" } else { "MORE" }),
+                            .child(if expanded { "LESS" } else { "MORE" }),
                     );
-                if !show_more && extra_badge > 0 {
+                if !expanded && extra_badge > 0 {
                     more = more.child(
                         div()
                             .absolute()
@@ -8071,8 +8490,11 @@ impl AppView {
                 }
                 more
             })
-            .when(self.nav_more_open || !self.nav.is_primary(), |el| {
+            .when(self.nav_more_open, |el| {
                 el.children(Nav::MORE.iter().map(|n| self.rail_item(*n, cx)))
+            })
+            .when(!self.nav_more_open && !self.nav.is_primary(), |el| {
+                el.child(self.rail_item(self.nav, cx))
             })
             .child(div().flex_1())
             .child(
@@ -8281,6 +8703,7 @@ impl Render for AppView {
         let content = match self.nav {
             Nav::Deck => self.render_deck(window, cx).into_any_element(),
             Nav::Fleet => self.render_fleet(window, cx).into_any_element(),
+            Nav::A2a => self.render_a2a(window, cx).into_any_element(),
             Nav::Stats => self.render_stats(window, cx).into_any_element(),
             Nav::History => self.render_history(window, cx).into_any_element(),
             Nav::Settings => self.render_settings(window, cx).into_any_element(),

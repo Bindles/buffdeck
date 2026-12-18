@@ -19,6 +19,9 @@ the account the user already signed in, using `buffdeck-msg` on PATH.
 - Record what was decided or done in shared memory (`buffdeck-msg memory ...`).
 - Queue prompts for a tab (`buffdeck-msg queue add ...`) and shape a rough
   prompt with `buffdeck-msg queue assist`.
+- Start and drive builds (`buffdeck-msg build create|list|status|step|pause|
+  resume|cancel`), and import open a2a asks/tasks as autopilot tasks from the
+  AGENTS screen. See [BUILD-LOOP.md](BUILD-LOOP.md).
 - Go quiet with `buffdeck-msg brain idle`, and wake on the next ask or tick.
 
 The brain needs a human for: adding new goals to the task list, answering
@@ -32,13 +35,20 @@ Buffy works one step per turn (away tick, night tick, or a direct ask):
 1. Read mail: `buffdeck-msg mail read` (and `bus read` for new bus events).
 2. Read memory for the project: `buffdeck-msg memory read --project <name>`
    or `memory search <words>`.
-3. Claim the next task: `buffdeck-msg task next` (or pick one from
-   `task list --status pending`).
-4. Do the task, or dispatch it to an idle account with `ask` / `send`, and
+3. Check builds: `buffdeck-msg build list` and `buffdeck-msg build step` run
+   one verify, review creation, or completion step. Builds add their own plan
+   and review tasks; do not duplicate them.
+4. Claim the next ready task: `buffdeck-msg task next` (or pick one from
+   `task list --status pending`). Tasks waiting on `--after` dependencies are
+   skipped until every dependency is done and verified.
+5. Do the task, or dispatch it to an idle account with `ask` / `send`, and
    wait for the answer when needed.
-5. Record the outcome: `task done <id> <result>` or `task fail <id> <why>`,
+6. Record the outcome: `task done <id> <result>` or `task fail <id> <why>`,
    then `memory add <kind> <text> --project <name>` for what others need.
-6. When nothing useful is left, run `buffdeck-msg brain idle`.
+   With a `--verify` command, `task done` moves the task to `verifying`;
+   BuffDeck runs the check and either closes the task or reopens it with the
+   failure output for another try.
+7. When nothing useful is left, run `buffdeck-msg brain idle`.
 
 Away mode sends a tick while the brain is idle. Night mode keeps the PC awake
 and rechecks after `brain idle`. See [NIGHT-MODE.md](NIGHT-MODE.md).
@@ -71,16 +81,67 @@ Closing or reclaiming a task (`task done`, `task fail`, lease reclaim) writes
 a `status` note to shared memory on its own, so the brain and other accounts
 see the outcome without a separate `memory add`. The task list also has a
 revision counter: when it changes (for example a task closes), a sleeping
-brain wakes with the reason `task update`.
+brain wakes with the reason `task update`. Build changes also count as work,
+and the awake work line shows active builds and the next build title.
 
-## 3. Tasks: one line from the human, closed by Buffy
+## 3. Build loop: software that builds itself
+
+The build loop is a small autonomous software team inside BuffDeck. One goal
+becomes a task graph with verify checks and a capped review pass:
+
+1. **PLAN** — `buffdeck-msg build create <title> --goal <text> --folder <path>
+   [--verify <cmd>]` creates a build and a `plan` task. The planner agent reads
+   the goal and folder, then adds 1–5 build tasks with `--build <id>`,
+   `--folder <dir>`, optional `--verify "<command>"`, and optional `--after
+   <task-id>` ordering. Then it closes the plan task.
+2. **BUILD** — only ready tasks (all `--after` dependencies done and verified)
+   dispatch to idle signed-in worker accounts. Each prompt names the folder,
+   the verify command, up to 3 memory notes, the last verify failure (if any),
+   and the exact `task done` / `task fail` commands. The build stays in sync
+   with `builds.json`; every task keeps its `build_id` and `stage`.
+3. **VERIFY** — when a worker runs `task done` on a task with `--verify`, the
+   task becomes `verifying`. BuffDeck runs the command inside `--folder` with a
+   60 s timeout and redacted output. Exit 0 closes the task (`done`, check
+   `passed`). A failure stores the output, sets `check_state=failed`, and puts
+   the task back to `pending` so the next worker sees the error; after 3 tries
+   the task becomes `failed`.
+4. **REVIEW** — when all build tasks are closed (or failed), BuffDeck creates a
+   `review` task (or `Recover` if some failed). The reviewer checks the goal
+   and verify command, fixes small gaps, or adds follow-up tasks. Review rounds
+   are capped (`--rounds`, default 2, max 5; `--no-review` turns it off). With
+   no follow-up work left, the build becomes `done` or `failed`, writes a
+   `status` memory note, and posts a line on the shared `builds` bus topic.
+
+Auto-dispatch runs one build step on each brain tick while away or night mode
+is on and **AUTO-DISPATCH** is on. A human or agent can also run one step by
+hand with `buffdeck-msg build step [<id>]`, or use **STEP** on the **BUILD LOOP**
+card in VISUAL OVERVIEW. The card also shows progress and has **PAUSE** /
+**RESUME**, **CANCEL** (two clicks), and **NEW BUILD** (title + folder).
+
+A2A bridge: open `ask` / `task` messages addressed to this agent on the
+AGENTS screen can be imported with **IMPORT TO TASKS** (`POST /ctl/a2a-import`).
+Each imported task has `source = a2a:<message id>`, so the same ask never makes
+duplicates. When the task closes, BuffDeck replies in the a2a thread with the
+result and adds a `done` receipt for a completed task; a failed task sends the
+failure reply and stays open. If the `a2a` CLI or hub is missing, the local
+result is still saved and the publish error is logged.
+
+Safety: verify commands are optional, run only inside the task's existing
+folder, have a 60 s timeout, cap output at 1200 chars, and redact secrets
+before saving or returning it. One verify runs at a time. A build never changes
+account login, fleet sharing, pairing, trust, or remote-control settings, and
+never runs `git push`, `git reset`, or a deploy.
+
+## 4. Tasks: one line from the human, closed by Buffy
 
 File: `<buffdeck_home>/tasks.json`. Status values: `pending`, `claimed`,
-`done`, `failed`.
+`verifying`, `done`, `failed`.
 
 ```text
 buffdeck-msg task add <title> [--detail <text>] [--project <name>] [--priority high|normal|low]
-buffdeck-msg task list [--status pending|claimed|done|failed] [--project P]
+        [--build <id>] [--stage plan|build|review] [--folder <path>]
+        [--verify <command>] [--after <id,id>]
+buffdeck-msg task list [--status pending|claimed|verifying|done|failed] [--project P]
 buffdeck-msg task next
 buffdeck-msg task dispatch [--to aN]
 buffdeck-msg task done <id> [result]
@@ -95,7 +156,7 @@ buffdeck-msg task rm <id>
   dispatch` pick high first, then normal, then low; oldest first inside the
   same priority. `task list` marks non-normal tasks with `[high]` or `[low]`.
 - `task next` claims the next pending task for an idle signed-in account
-  and prints it. See section 5 for how the account is picked.
+  and prints it. See section 6 for how the account is picked.
 - `task dispatch [--to aN]` claims the next pending task and sends it to the
   best idle signed-in account (or `aN`) as a prompt that names the task and
   the `task done` / `task fail` commands. If the send fails, the task goes
@@ -120,7 +181,7 @@ buffdeck-msg task rm <id>
 - Limits: 500 tasks kept (oldest finished tasks drop first), title up to 200
   characters, detail and result up to 2000 characters, one line each.
 
-## 4. Memory: what humans and agents forget
+## 5. Memory: what humans and agents forget
 
 File: `<buffdeck_home>/memory.json`. Kinds: `note`, `decision`, `status`,
 `handoff`, or any lowercase token (`a-z`, `0-9`, `-`, up to 24 chars; anything
@@ -156,7 +217,7 @@ Never store: passwords, tokens, cookies, credentials, pairing codes, or
 personal data. Memory is not encrypted and can be read by any account on
 this PC.
 
-## 5. Multi-account abstraction
+## 6. Multi-account abstraction
 
 The human does not need to track which of the four accounts is free. Buffy
 asks BuffDeck to choose:
@@ -187,7 +248,7 @@ The brain itself uses the reserved chat tab of its account, so its primary
 chat stays free for messages and routing. Free plan caps are 2 signed-in CLI
 accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
 
-## 6. Safety limits and hard stops
+## 7. Safety limits and hard stops
 
 - No secrets in prompts, mail, bus events, memory notes, logs, messages, or
   commits. Never print or copy tokens, credentials, cookies, or pairing codes.
@@ -203,8 +264,11 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
 - Passive mail, the bus, memory, and tasks never start a chat, type a prompt,
   or spend tokens on another account.
 - Never send a pairing code in a message, mail, bus event, note, or log.
+- Verify commands from tasks run inside the task folder only, with a 60 s
+  timeout and redacted output. Do not put secrets in task details, verify
+  commands, or memory notes.
 
-## 7. Quick examples
+## 8. Quick examples
 
 Add work in one line:
 
@@ -228,6 +292,7 @@ Check status as a human:
 
 ```bash
 buffdeck-msg task list
+buffdeck-msg build list
 buffdeck-msg memory search login
 buffdeck-msg mail status
 buffdeck-msg bus status
@@ -235,6 +300,7 @@ buffdeck-msg bus status
 
 ## Related docs
 
+- [BUILD-LOOP.md](BUILD-LOOP.md) — build loop contract, CLI, control API, and UI.
 - [NIGHT-MODE.md](NIGHT-MODE.md) — opt-in night mode for the brain.
 - [NIGHT-TASKS.md](NIGHT-TASKS.md) — the night task list.
 - [CROSS-PC.md](CROSS-PC.md) — LAN pairing, mail, and bus across PCs.

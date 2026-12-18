@@ -18,6 +18,7 @@ pub enum Screen {
     Messages,
     Prompts,
     Visual,
+    A2a,
 }
 
 impl Screen {
@@ -31,6 +32,7 @@ impl Screen {
             Screen::Messages => "messages",
             Screen::Prompts => "prompts",
             Screen::Visual => "visual",
+            Screen::A2a => "a2a",
         }
     }
 
@@ -44,11 +46,12 @@ impl Screen {
             Screen::Messages => "Messages",
             Screen::Prompts => "Prompts",
             Screen::Visual => "Visual Overview",
+            Screen::A2a => "Agents",
         }
     }
 }
 
-static SCREENS: [Screen; 8] = [
+static SCREENS: [Screen; 9] = [
     Screen::Deck,
     Screen::Fleet,
     Screen::Stats,
@@ -57,6 +60,7 @@ static SCREENS: [Screen; 8] = [
     Screen::Messages,
     Screen::Prompts,
     Screen::Visual,
+    Screen::A2a,
 ];
 
 /// The screens in rail order.
@@ -79,7 +83,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 36] = [
+static ACTIONS: [Action; 38] = [
     Action {
         id: "go-deck",
         title: "Go to Deck",
@@ -135,6 +139,13 @@ static ACTIONS: [Action; 36] = [
         group: "Screens",
         key: Some("ctrl-8"),
         screen: Some(Screen::Visual),
+    },
+    Action {
+        id: "go-a2a",
+        title: "Go to Agents (a2a shared mailbox)",
+        group: "Screens",
+        key: Some("ctrl-9"),
+        screen: Some(Screen::A2a),
     },
     Action {
         id: "tab-1",
@@ -286,6 +297,13 @@ static ACTIONS: [Action; 36] = [
     Action {
         id: "desk-open",
         title: "Open desk: Freebuff Desktop + terminal beside BuffDeck",
+        group: "Desktop",
+        key: None,
+        screen: Some(Screen::Deck),
+    },
+    Action {
+        id: "desk-show",
+        title: "Show Freebuff Desktop window",
         group: "Desktop",
         key: None,
         screen: Some(Screen::Deck),
@@ -448,7 +466,7 @@ mod tests {
                 Some(id.as_str())
             );
         }
-        assert_eq!(screens().len(), 8);
+        assert_eq!(screens().len(), 9);
         assert_eq!(Screen::Deck.label(), "Deck");
         assert_eq!(Screen::Config.id(), "config");
         assert_eq!(Screen::Messages.id(), "messages");
@@ -459,6 +477,9 @@ mod tests {
         assert_eq!(Screen::Visual.label(), "Visual Overview");
         assert_eq!(by_key("ctrl-7").map(|a| a.id), Some("go-prompts"));
         assert_eq!(by_key("ctrl-8").map(|a| a.id), Some("go-visual"));
+        assert_eq!(Screen::A2a.id(), "a2a");
+        assert_eq!(Screen::A2a.label(), "Agents");
+        assert_eq!(by_key("ctrl-9").map(|a| a.id), Some("go-a2a"));
     }
 
     #[test]
@@ -491,7 +512,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 36);
+        assert_eq!(actions().len(), 38);
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");

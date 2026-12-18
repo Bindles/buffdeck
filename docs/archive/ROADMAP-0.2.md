@@ -1,7 +1,7 @@
 # BuffDeck Roadmap: from working tool to finished product
 
 > Historical plan from the 0.2.0 baseline. Most items below are done. For the
-> current plan to a finished 1.0, see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md).
+> current plan to a finished 1.0, see [docs/ROADMAP-1.0.md](../ROADMAP-1.0.md).
 
 Baseline: **BuffDeck 0.2.0** (December 2026). Four CLI account tabs with real PTY sessions, Fleet LAN view, agent messages with a saved log, History, Stats, and Config. 9 unit tests. No CI, no installer, Linux only.
 

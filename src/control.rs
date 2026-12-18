@@ -20,6 +20,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -1080,6 +1081,9 @@ pub struct Control {
     pairing: Mutex<Option<peers::Pairing>>,
     /// Nonces seen in signed peer requests (2-minute replay window).
     nonces: Mutex<peers::NonceCache>,
+    /// Build loop background step: one run at a time, throttled.
+    build_inflight: AtomicBool,
+    build_last_ms: AtomicI64,
 }
 
 // ------------------------------------------------------------------ setup
@@ -1201,6 +1205,8 @@ impl Control {
             outbound_retry: Mutex::new(Vec::new()),
             pairing: Mutex::new(None),
             nonces: Mutex::new(peers::NonceCache::new()),
+            build_inflight: AtomicBool::new(false),
+            build_last_ms: AtomicI64::new(0),
         });
         {
             let ctl = ctl.clone();
@@ -2952,7 +2958,7 @@ impl Control {
                 let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
             }
         } else {
-            self.record_remote_claim(text, now);
+            self.record_remote_claim(peer, text, now);
         }
     }
 
@@ -3032,11 +3038,23 @@ impl Control {
     }
 
     /// `POST /ctl/coord`: coordinator lease (claim, renew, status, release).
-    pub fn handle_coord(&self, action: &str, owner: Option<&str>, ttl_ms: Option<u64>) -> Value {
-        let owner = owner
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.local_actor_label(None));
+    /// When the caller names a slot, the owner label is derived from it and a
+    /// client-supplied owner is ignored.
+    pub fn handle_coord(
+        &self,
+        action: &str,
+        owner: Option<&str>,
+        ttl_ms: Option<u64>,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let owner = if from_slot.is_some() {
+            self.local_actor_label(from_slot)
+        } else {
+            owner
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.local_actor_label(None))
+        };
         let ttl = ttl_ms
             .unwrap_or(crate::xpc::LEASE_TTL_MS as u64)
             .clamp(1_000, 3_600_000) as i64;
@@ -3238,7 +3256,9 @@ impl Control {
     }
 
     /// Remember (or drop) a claim mirror from a paired PC (bus topic `claims`).
-    fn record_remote_claim(&self, text: &str, now: i64) {
+    /// The owner label must belong to the authenticated peer, and the expiry is
+    /// clamped so a peer cannot pin a path forever.
+    fn record_remote_claim(&self, peer: &str, text: &str, now: i64) {
         #[derive(Deserialize)]
         struct ClaimIn {
             #[serde(default)]
@@ -3253,20 +3273,26 @@ impl Control {
         };
         let path = crate::claims::clean_path(&c.path);
         let owner: String = c.owner.trim().chars().take(80).collect();
-        if path.is_empty() || owner.is_empty() {
+        if path.is_empty()
+            || owner.is_empty()
+            || !crate::xpc::lease_owner_matches_peer(peer, &owner)
+        {
             return;
         }
+        let max_until =
+            now.saturating_add(crate::claims::MAX_CLAIM_TTL_MS + crate::xpc::REMOTE_LEASE_SKEW_MS);
+        let until_ms = c.until_ms.clamp(0, max_until);
         if let Ok(mut g) = self.inner.lock() {
             g.remote_claims.retain(|x| {
                 x.until_ms > now && !(x.path == path && x.owner.eq_ignore_ascii_case(&owner))
             });
-            if c.until_ms > now {
+            if until_ms > now {
                 g.remote_claims.push(crate::claims::Claim {
                     path,
                     owner,
                     note: String::new(),
                     since_ms: now,
-                    until_ms: c.until_ms,
+                    until_ms,
                 });
             }
         }
@@ -3387,6 +3413,7 @@ impl Control {
     }
 
     /// `POST /ctl/task-add` with a priority (`high`, `normal` or `low`).
+    #[cfg(test)]
     pub fn handle_task_add_priority(
         &self,
         title: &str,
@@ -3395,18 +3422,69 @@ impl Control {
         from_slot: Option<usize>,
         priority: &str,
     ) -> Value {
+        self.handle_task_add_full(
+            title, detail, project, from_slot, priority, "", "", "", "", "", "",
+        )
+    }
+
+    /// `POST /ctl/task-add` with build loop and dependency fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_task_add_full(
+        &self,
+        title: &str,
+        detail: &str,
+        project: &str,
+        from_slot: Option<usize>,
+        priority: &str,
+        build_id: &str,
+        stage: &str,
+        folder: &str,
+        verify: &str,
+        after: &str,
+        source: &str,
+    ) -> Value {
         let label = self.local_actor_label(from_slot);
         let title = redact_secrets(title);
         let detail = redact_secrets(detail);
-        match crate::autopilot::add_with_priority(
-            &title,
-            &detail,
+        let project = redact_secrets(project);
+        let folder = redact_secrets(folder.trim());
+        let source = redact_secrets(source.trim());
+        let build_id = build_id.trim();
+        if !build_id.is_empty() && crate::build::get(build_id).is_none() {
+            return err_json("build not found");
+        }
+        let mut depends_on: Vec<String> = Vec::new();
+        for dep in after.split(',') {
+            let d = dep.trim();
+            if !d.is_empty() && !depends_on.iter().any(|x| x == d) {
+                depends_on.push(d.chars().take(64).collect());
+            }
+        }
+        let verify: String = verify
+            .trim()
+            .chars()
+            .take(crate::autopilot::MAX_VERIFY_CMD_CHARS)
+            .collect();
+        let spec = crate::autopilot::NewTask {
+            title,
+            detail,
             project,
-            &label,
-            priority,
-            now_ms(),
-        ) {
+            from: label,
+            priority: priority.to_string(),
+            build_id: build_id.to_string(),
+            stage: stage.to_string(),
+            folder,
+            verify,
+            depends_on,
+            source,
+        };
+        match crate::autopilot::add_full(&spec, now_ms()) {
             Ok(task) => {
+                let build_bit = if task.build_id.is_empty() {
+                    String::new()
+                } else {
+                    format!("build {}/{}", task.build_id, task.stage)
+                };
                 self.mirror_bus(
                     "tasks",
                     &Self::mirror_line(&[
@@ -3414,6 +3492,7 @@ impl Control {
                         &task.priority,
                         &task.title,
                         &task.project,
+                        &build_bit,
                     ]),
                 );
                 json!({"ok": true, "task": task})
@@ -3530,7 +3609,19 @@ impl Control {
     /// task prompt. The account closes the task with `buffdeck-msg task done|fail`.
     /// If the send fails, the task goes back to pending without using a try.
     pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
-        let Some(task) = crate::autopilot::next_dispatchable() else {
+        let paused_builds: Vec<String> = crate::build::list(Some("paused"))
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        let Some(task) = crate::autopilot::next_dispatchable_excluding_builds(&paused_builds)
+        else {
+            if !crate::autopilot::list(Some("pending"), None).is_empty() {
+                return json!({
+                    "ok": false,
+                    "error": "no ready pending task (dependencies waiting, paused build, or retries used)",
+                    "task": Value::Null
+                });
+            }
             return json!({"ok": true, "task": Value::Null});
         };
         let accounts = self
@@ -3542,6 +3633,12 @@ impl Control {
             let Some(slot) = crate::mail::parse_slot(raw) else {
                 return json!({"ok": false, "error": "bad account (use a1..a4)", "task": task});
             };
+            let bs = self.brain_status();
+            if bs.get("enabled").and_then(|b| b.as_bool()) == Some(true)
+                && bs.get("account").and_then(|n| n.as_u64()) == Some(slot as u64)
+            {
+                return json!({"ok": false, "error": "that account is the brain; pick a worker account", "task": task});
+            }
             let row = accounts.iter().find(|a| a.slot == slot);
             let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
             let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(slot);
@@ -3633,6 +3730,19 @@ impl Control {
         {
             return err_json("that account is the brain; pick a worker account");
         }
+        if let Some(t) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+            && !t.build_id.is_empty()
+            && let Some(b) = crate::build::get(&t.build_id)
+        {
+            if b.status == "paused" {
+                return err_json("build is paused; resume it first");
+            }
+            if b.status == "cancelled" {
+                return err_json("build is cancelled");
+            }
+        }
         let tag = crate::mail::slot_tag(slot);
         match crate::autopilot::claim(id, &tag, now_ms()) {
             Ok(task) => {
@@ -3661,15 +3771,26 @@ impl Control {
         let result = redact_secrets(result);
         match crate::autopilot::finish(id, &result, true, now_ms()) {
             Ok(task) => {
+                let verb = if task.status == "verifying" {
+                    "verifying"
+                } else {
+                    "done"
+                };
                 self.mirror_bus(
                     "tasks",
                     &Self::mirror_line(&[
-                        &format!("task {} done", task.id),
+                        &format!("task {} {}", task.id, verb),
                         &task.title,
                         &task.result,
                     ]),
                 );
-                json!({"ok": true, "task": task})
+                let verify_pending = task.status == "verifying";
+                if matches!(task.status.as_str(), "done" | "failed")
+                    && task.source.starts_with("a2a:")
+                {
+                    crate::a2a::publish_task_result_async(task.clone());
+                }
+                json!({"ok": true, "verify_pending": verify_pending, "task": task})
             }
             Err(e) => err_json(&e),
         }
@@ -3691,7 +3812,10 @@ impl Control {
                         &task.result,
                     ]),
                 );
-                json!({"ok": true, "task": task})
+                if task.source.starts_with("a2a:") {
+                    crate::a2a::publish_task_result_async(task.clone());
+                }
+                json!({"ok": true, "verify_pending": false, "task": task})
             }
             Err(e) => err_json(&e),
         }
@@ -4223,7 +4347,8 @@ impl Control {
             m.from.trim().chars().take(64).collect()
         };
         let from = format!("{}/{}", peer.trim(), from_tail);
-        match crate::mail::deliver(&from, m.slot, &m.text, now_ms()) {
+        let text = redact_secrets(&m.text);
+        match crate::mail::deliver(&from, m.slot, &text, now_ms()) {
             Ok(msg) => json!({"ok": true, "id": msg.id}),
             Err(e) => err_json(&e),
         }
@@ -4275,7 +4400,7 @@ impl Control {
                                 let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
                             }
                         } else {
-                            self.record_remote_claim(&ev.text, now);
+                            self.record_remote_claim(peer, &ev.text, now);
                         }
                     }
                 }
@@ -7393,6 +7518,380 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
     Ok(Some(cmd))
 }
 
+impl Control {
+    /// `POST /ctl/build-create`: create a build plus its first plan task.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_build_create(
+        &self,
+        title: &str,
+        goal: &str,
+        folder: &str,
+        project: &str,
+        verify: &str,
+        rounds: u32,
+        review: bool,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let label = self.local_actor_label(from_slot);
+        let title = redact_secrets(title);
+        let goal = redact_secrets(goal);
+        let project = redact_secrets(project);
+        match crate::build::create(
+            &title,
+            &goal,
+            folder,
+            &project,
+            verify,
+            rounds,
+            review,
+            &label,
+            now_ms(),
+        ) {
+            Ok((build, task)) => {
+                self.mirror_bus(
+                    "builds",
+                    &Self::mirror_line(&[
+                        &format!("build {} created", build.id),
+                        &build.title,
+                        &build.folder,
+                    ]),
+                );
+                json!({"ok": true, "build": build, "task": task})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/build-list`: builds newest first with progress.
+    pub fn handle_build_list(&self, status: Option<&str>) -> Value {
+        let builds = crate::build::list_views(status);
+        json!({"ok": true, "builds": builds})
+    }
+
+    /// `POST /ctl/build-status`: one build, its progress, and its tasks.
+    pub fn handle_build_status(&self, id: &str) -> Value {
+        let Some(build) = crate::build::get(id) else {
+            return err_json("build not found");
+        };
+        let all = crate::autopilot::list(None, None);
+        let tasks: Vec<crate::autopilot::Task> = all
+            .iter()
+            .filter(|t| t.build_id == build.id)
+            .cloned()
+            .collect();
+        let progress = crate::build::progress(&build, &all);
+        json!({"ok": true, "build": build, "progress": progress, "tasks": tasks})
+    }
+
+    /// `POST /ctl/build-set`: pause, resume, or cancel a build.
+    pub fn handle_build_set(&self, id: &str, action: &str) -> Value {
+        match crate::build::set_status(id, action, now_ms()) {
+            Ok(build) => {
+                self.mirror_bus(
+                    "builds",
+                    &Self::mirror_line(&[
+                        &format!("build {} {}", build.id, action.trim()),
+                        &build.title,
+                    ]),
+                );
+                json!({"ok": true, "build": build})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/build-step`: advance build state machines, then run one
+    /// pending verify command. Returns the primary action and event lines.
+    pub fn handle_build_step(&self) -> Value {
+        self.handle_build_step_for(None)
+    }
+
+    fn handle_build_step_for(&self, only: Option<&str>) -> Value {
+        let now = now_ms();
+        let only = only.map(str::trim).filter(|s| !s.is_empty());
+        let mut events: Vec<String> = Vec::new();
+        let mut last_build: Option<crate::build::Build> = None;
+        let mut last_task: Option<crate::autopilot::Task> = None;
+        let mut closed: Option<(crate::build::Build, &'static str)> = None;
+        let mut reviewed: Option<(crate::build::Build, crate::autopilot::Task)> = None;
+        let mut verify_action: Option<&'static str> = None;
+        let mut output = String::new();
+
+        for b in crate::build::list(Some("active")) {
+            if let Some(want) = only
+                && b.id != want
+            {
+                continue;
+            }
+            match crate::build::tick(&b.id, now) {
+                Ok(t) => {
+                    if let Some(task) = &t.created_task {
+                        let line = format!("build {} review task {} created", t.build.id, task.id);
+                        events.push(line);
+                        self.mirror_bus(
+                            "builds",
+                            &Self::mirror_line(&[
+                                &format!("build {} review task created", t.build.id),
+                                &t.build.title,
+                                &task.title,
+                            ]),
+                        );
+                        reviewed = Some((t.build.clone(), task.clone()));
+                    } else if t.changed
+                        && t.build.phase != b.phase
+                        && !matches!(t.build.status.as_str(), "done" | "failed")
+                    {
+                        events.push(format!("build {} phase {}", t.build.id, t.build.phase));
+                    }
+                    if t.build.status != b.status
+                        && matches!(t.build.status.as_str(), "done" | "failed")
+                    {
+                        let status = if t.build.status == "done" {
+                            "done"
+                        } else {
+                            "failed"
+                        };
+                        let line = format!("build {} {}", t.build.id, status);
+                        events.push(line);
+                        self.mirror_bus(
+                            "builds",
+                            &Self::mirror_line(&[
+                                &format!("build {} {}", t.build.id, status),
+                                &t.build.title,
+                                &t.build.result,
+                            ]),
+                        );
+                        closed = Some((t.build.clone(), status));
+                    }
+                    if t.created_task.is_none() && !t.note.is_empty() && !events.contains(&t.note) {
+                        events.push(t.note.clone());
+                    }
+                    if t.changed || t.created_task.is_some() {
+                        last_build = Some(t.build);
+                    }
+                }
+                Err(e) => events.push(format!("build {} tick error: {}", b.id, e)),
+            }
+        }
+
+        // Run at most one verify command for an active build (or a normal task
+        // with no build). The build must still be active.
+        let candidates = crate::autopilot::list(Some("verifying"), None);
+        for task in candidates {
+            if task.check_state != "pending" || task.verify.trim().is_empty() {
+                continue;
+            }
+            let build = if task.build_id.is_empty() {
+                None
+            } else {
+                match crate::build::get(&task.build_id) {
+                    Some(b) if b.status == "active" => Some(b),
+                    _ => continue,
+                }
+            };
+            if let Some(want) = only
+                && let Some(b) = &build
+                && b.id != want
+            {
+                continue;
+            }
+            let outcome = crate::build::run_verify(
+                &task.verify,
+                &task.folder,
+                crate::build::VERIFY_TIMEOUT_MS,
+            );
+            let updated = if outcome.ok {
+                crate::autopilot::verify_pass(&task.id, &outcome.output, now)
+            } else {
+                crate::autopilot::verify_fail(&task.id, &outcome.output, now)
+            };
+            match updated {
+                Ok(done_task) => {
+                    let label = if outcome.ok {
+                        "verified"
+                    } else {
+                        "verify failed"
+                    };
+                    let action = if outcome.ok {
+                        "verified"
+                    } else {
+                        "verify_failed"
+                    };
+                    events.push(format!("task {} {}", done_task.id, label));
+                    self.mirror_bus(
+                        "tasks",
+                        &Self::mirror_line(&[
+                            &format!("task {} {}", done_task.id, label),
+                            &done_task.title,
+                            &done_task.check,
+                        ]),
+                    );
+                    bd_log!(
+                        info,
+                        "build",
+                        "task {} {} ({}): {}",
+                        done_task.id,
+                        label,
+                        done_task.title,
+                        crate::control::truncate_chars(&outcome.output, 120)
+                    );
+                    verify_action = Some(action);
+                    output = truncate_chars(&outcome.output, 300);
+                    last_task = Some(done_task.clone());
+                    if matches!(done_task.status.as_str(), "done" | "failed")
+                        && done_task.source.starts_with("a2a:")
+                    {
+                        crate::a2a::publish_task_result_async(done_task.clone());
+                    }
+                    if let Some(b) = build {
+                        match crate::build::tick(&b.id, now) {
+                            Ok(t) => {
+                                if let Some(rt) = &t.created_task {
+                                    events.push(format!(
+                                        "build {} review task {} created",
+                                        t.build.id, rt.id
+                                    ));
+                                    self.mirror_bus(
+                                        "builds",
+                                        &Self::mirror_line(&[
+                                            &format!("build {} review task created", t.build.id),
+                                            &t.build.title,
+                                            &rt.title,
+                                        ]),
+                                    );
+                                    reviewed = Some((t.build.clone(), rt.clone()));
+                                }
+                                if t.build.status != b.status
+                                    && matches!(t.build.status.as_str(), "done" | "failed")
+                                {
+                                    let status = if t.build.status == "done" {
+                                        "done"
+                                    } else {
+                                        "failed"
+                                    };
+                                    events.push(format!("build {} {}", t.build.id, status));
+                                    self.mirror_bus(
+                                        "builds",
+                                        &Self::mirror_line(&[
+                                            &format!("build {} {}", t.build.id, status),
+                                            &t.build.title,
+                                            &t.build.result,
+                                        ]),
+                                    );
+                                    closed = Some((t.build.clone(), status));
+                                }
+                                if t.created_task.is_none()
+                                    && !t.note.is_empty()
+                                    && !events.contains(&t.note)
+                                {
+                                    events.push(t.note.clone());
+                                }
+                                last_build = Some(t.build);
+                            }
+                            Err(e) => {
+                                events.push(format!("build {} tick error: {}", b.id, e));
+                            }
+                        }
+                    }
+                    break;
+                }
+                Err(e) => events.push(format!("task {} verify update failed: {}", task.id, e)),
+            }
+        }
+
+        let action: &str = if let Some(a) = verify_action {
+            a
+        } else if let Some((b, a)) = &closed {
+            last_build = Some(b.clone());
+            a
+        } else if let Some((b, t)) = &reviewed {
+            last_build = Some(b.clone());
+            last_task = Some(t.clone());
+            "review"
+        } else {
+            "idle"
+        };
+        let mut out = json!({"ok": true, "action": action, "events": events});
+        if let Some(b) = last_build {
+            out["build"] = json!(b);
+        }
+        if let Some(t) = last_task {
+            out["task"] = json!(t);
+        }
+        if !output.is_empty() {
+            out["output"] = json!(output);
+        }
+        out
+    }
+
+    /// Run one build step on a background thread. Throttled to about one run
+    /// per 1.2 s, and only one thread at a time. Returns true when spawned.
+    pub fn build_step_in_background(self: &Arc<Self>) -> bool {
+        let now = now_ms();
+        if now.saturating_sub(self.build_last_ms.load(Ordering::Relaxed)) < 1200 {
+            return false;
+        }
+        if self.build_inflight.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.build_last_ms.store(now, Ordering::Relaxed);
+        let ctl = self.clone();
+        thread::spawn(move || {
+            let out = ctl.handle_build_step();
+            let action = out.get("action").and_then(|x| x.as_str()).unwrap_or("idle");
+            if action != "idle" {
+                let events = out
+                    .get("events")
+                    .and_then(|x| x.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })
+                    .unwrap_or_default();
+                bd_log!(info, "build", "step {}: {}", action, events);
+            }
+            ctl.build_inflight.store(false, Ordering::Release);
+        });
+        true
+    }
+
+    /// `POST /ctl/a2a-import`: import open asks/tasks as autopilot tasks.
+    pub fn handle_a2a_import(&self) -> Value {
+        match crate::a2a::import_open_work(now_ms()) {
+            Ok(tasks) => {
+                for task in &tasks {
+                    self.mirror_bus(
+                        "tasks",
+                        &Self::mirror_line(&[
+                            &format!("task {} added", task.id),
+                            "a2a",
+                            &task.title,
+                        ]),
+                    );
+                }
+                json!({"ok": true, "imported": tasks.len(), "tasks": tasks})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/a2a-publish`: publish one task result to its a2a thread.
+    pub fn handle_a2a_publish(&self, id: &str) -> Value {
+        let Some(task) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+        else {
+            return err_json("task not found");
+        };
+        match crate::a2a::publish_task_result(&task) {
+            Ok(result) => json!({"ok": true, "result": result}),
+            Err(e) => err_json(&e),
+        }
+    }
+}
+
 fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
@@ -7921,7 +8420,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("status");
             let owner = v.get("owner").and_then(|x| x.as_str());
             let ttl_ms = v.get("ttl_ms").and_then(|x| x.as_u64());
-            let out = ctl.handle_coord(action, owner, ttl_ms);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize);
+            let out = ctl.handle_coord(action, owner, ttl_ms, from_slot);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -8084,7 +8587,16 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 .get("priority")
                 .and_then(|x| x.as_str())
                 .unwrap_or("normal");
-            let out = ctl.handle_task_add_priority(title, detail, project, from_slot, priority);
+            let build_id = v.get("build_id").and_then(|x| x.as_str()).unwrap_or("");
+            let stage = v.get("stage").and_then(|x| x.as_str()).unwrap_or("");
+            let folder = v.get("folder").and_then(|x| x.as_str()).unwrap_or("");
+            let verify = v.get("verify").and_then(|x| x.as_str()).unwrap_or("");
+            let after = v.get("after").and_then(|x| x.as_str()).unwrap_or("");
+            let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_add_full(
+                title, detail, project, from_slot, priority, build_id, stage, folder, verify,
+                after, source,
+            );
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -8226,6 +8738,117 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let out = ctl.handle_task_remove(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/build-create") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
+            let goal = v.get("goal").and_then(|x| x.as_str()).unwrap_or("");
+            let folder = v.get("folder").and_then(|x| x.as_str()).unwrap_or("");
+            let project = v.get("project").and_then(|x| x.as_str()).unwrap_or("");
+            let verify = v.get("verify").and_then(|x| x.as_str()).unwrap_or("");
+            let rounds = v.get("rounds").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let review = v.get("review").and_then(|x| x.as_bool()).unwrap_or(true);
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_build_create(
+                title, goal, folder, project, verify, rounds, review, from_slot,
+            );
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/build-list") => {
+            let v: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let status_filter = v.get("status").and_then(|x| x.as_str());
+            let out = ctl.handle_build_list(status_filter);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/build-status") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_build_status(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/build-set") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_build_set(id, action);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/build-step") => {
+            let v: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let id = v.get("id").and_then(|x| x.as_str());
+            let out = ctl.handle_build_step_for(id);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/a2a-import") => {
+            let out = ctl.handle_a2a_import();
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/a2a-publish") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_a2a_publish(id);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -11692,10 +12315,10 @@ mod tests {
         let r = ctl.handle_remote_bus_pull("PC-B", "{\"since\":1}");
         assert_eq!(r["events"].as_array().unwrap().len(), 1);
         // Coord: claim, conflict, status, release.
-        let r = ctl.handle_coord("claim", Some("linux/a1"), Some(60_000));
+        let r = ctl.handle_coord("claim", Some("linux/a1"), Some(60_000), None);
         assert_eq!(r["ok"], true, "resp is {}", r);
         assert_eq!(r["lease"]["owner"], "linux/a1");
-        let r = ctl.handle_coord("claim", Some("windows/a2"), Some(60_000));
+        let r = ctl.handle_coord("claim", Some("windows/a2"), Some(60_000), None);
         assert_eq!(r["ok"], false, "resp is {}", r);
         assert!(
             r["error"]
@@ -11705,13 +12328,13 @@ mod tests {
             "resp is {}",
             r
         );
-        let r = ctl.handle_coord("status", None, None);
+        let r = ctl.handle_coord("status", None, None, None);
         assert_eq!(r["ok"], true);
         assert_eq!(r["active"], true);
         assert_eq!(r["lease"]["owner"], "linux/a1");
-        let r = ctl.handle_coord("release", Some("linux/a1"), None);
+        let r = ctl.handle_coord("release", Some("linux/a1"), None, None);
         assert_eq!(r["released"], true, "resp is {}", r);
-        let r = ctl.handle_coord("status", None, None);
+        let r = ctl.handle_coord("status", None, None, None);
         assert_eq!(r["active"], false);
         // A remote /bus event on topic coordinator with a later expiry moves the lease.
         save_test_peer("PC-B", &TEST_PEER_KEY);
@@ -11737,7 +12360,7 @@ mod tests {
         );
         let (st, out) = ctl.handle_fleet_post("/bus", &headers, &body);
         assert_eq!(st, 200, "resp is {}", out);
-        let r = ctl.handle_coord("status", None, None);
+        let r = ctl.handle_coord("status", None, None, None);
         assert_eq!(r["active"], true, "resp is {}", r);
         assert_eq!(r["lease"]["owner"], "PC-B/a1");
         let _ = fs::remove_dir_all(&home);
@@ -11820,5 +12443,243 @@ mod tests {
         assert!(!human_request("{}"));
         assert!(!human_request(""));
         assert!(!human_request("not json"));
+    }
+
+    #[test]
+    fn build_flow_create_dependency_verify_review_done() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_build_{}", std::process::id());
+        let work = format!("{}/work", home);
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&work).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+
+        let r = ctl.handle_build_create(
+            "Loop",
+            "build a thing",
+            &work,
+            "proj",
+            "true",
+            2,
+            true,
+            Some(0),
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let bid = r["build"]["id"].as_str().unwrap().to_string();
+        let plan = r["task"]["id"].as_str().unwrap().to_string();
+        assert_eq!(r["build"]["phase"], "plan");
+        assert_eq!(r["task"]["stage"], "plan");
+        // Finish the plan task.
+        let r = ctl.handle_task_done(&plan, "planned");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["task"]["status"], "done");
+        // Add two build tasks; B waits for A.
+        let r = ctl.handle_task_add_full(
+            "A",
+            "first",
+            "proj",
+            Some(0),
+            "normal",
+            &bid,
+            "build",
+            &work,
+            "true",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let a = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_add_full(
+            "B",
+            "second",
+            "proj",
+            Some(0),
+            "normal",
+            &bid,
+            "build",
+            &work,
+            "true",
+            &a,
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let b = r["task"]["id"].as_str().unwrap().to_string();
+        assert_eq!(r["task"]["depends_on"][0], a);
+        assert_eq!(r["task"]["check_state"], "");
+        // B cannot be claimed while A is open.
+        let r = ctl.handle_task_claim(&b, "a1");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("dependencies"));
+        // task-next claims A for a1.
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["task"]["id"], a);
+        // A closes with verify pending.
+        let r = ctl.handle_task_done_from(&a, "built A", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["verify_pending"], true);
+        assert_eq!(r["task"]["status"], "verifying");
+        let r = ctl.handle_build_step();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["action"], "verified", "resp is {}", r);
+        let r = ctl.handle_build_status(&bid);
+        assert_eq!(r["progress"]["done"], 2, "resp is {}", r);
+        assert_eq!(r["progress"]["pending"], 1, "resp is {}", r);
+        assert_eq!(r["build"]["phase"], "work");
+        // B is ready now.
+        let r = ctl.handle_task_claim(&b, "a1");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_done_from(&b, "built B", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_build_step();
+        assert_eq!(r["action"], "verified", "resp is {}", r);
+        assert!(
+            r["events"].to_string().contains("review task"),
+            "resp is {}",
+            r
+        );
+        let review = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.build_id == bid && t.stage == "review")
+            .expect("review task");
+        let r = ctl.handle_task_claim(&review.id, "a2");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_done_from(&review.id, "looks good", Some(1));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["verify_pending"], true);
+        let r = ctl.handle_build_step();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["action"], "verified", "resp is {}", r);
+        let r = ctl.handle_build_status(&bid);
+        assert_eq!(r["build"]["status"], "done", "resp is {}", r);
+        assert_eq!(r["build"]["phase"], "done");
+        assert_eq!(r["build"]["result"], "looks good");
+        let r = ctl.handle_build_list(None);
+        assert_eq!(r["builds"].as_array().unwrap().len(), 1);
+        assert_eq!(r["builds"][0]["status"], "done");
+        // Pause, resume, cancel on a second build.
+        let r = ctl.handle_build_create("Two", "goal", &work, "proj", "", 1, false, Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let bid2 = r["build"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_build_set(&bid2, "pause");
+        assert_eq!(r["build"]["status"], "paused", "resp is {}", r);
+        let r = ctl.handle_build_set(&bid2, "resume");
+        assert_eq!(r["build"]["status"], "active", "resp is {}", r);
+        let r = ctl.handle_build_set(&bid2, "cancel");
+        assert_eq!(r["build"]["status"], "cancelled", "resp is {}", r);
+        let r = ctl.handle_build_set("b-missing", "pause");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn build_step_verify_failure_reopens_task_with_output() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_build_fail_{}", std::process::id());
+        let work = format!("{}/work", home);
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&work).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let r = ctl.handle_build_create(
+            "Fail",
+            "goal",
+            &work,
+            "proj",
+            "echo bad-marker && false",
+            1,
+            false,
+            Some(0),
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let bid = r["build"]["id"].as_str().unwrap().to_string();
+        let plan = r["task"]["id"].as_str().unwrap().to_string();
+        assert_eq!(ctl.handle_task_done(&plan, "planned")["ok"], true);
+        let r = ctl.handle_task_add_full(
+            "Broken",
+            "fix it",
+            "proj",
+            Some(0),
+            "normal",
+            &bid,
+            "build",
+            &work,
+            "echo bad-marker && false",
+            "",
+            "",
+        );
+        let tid = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_claim(&tid, "a1");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_done_from(&tid, "done", Some(0));
+        assert_eq!(r["verify_pending"], true, "resp is {}", r);
+        let r = ctl.handle_build_step();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["action"], "verify_failed", "resp is {}", r);
+        assert!(
+            r["output"].as_str().unwrap().contains("bad-marker"),
+            "resp is {}",
+            r
+        );
+        let t = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == tid)
+            .unwrap();
+        assert_eq!(t.status, "pending");
+        assert_eq!(t.check_state, "failed");
+        assert!(t.check.contains("bad-marker"));
+        assert_eq!(t.tries, 1);
+        // Remove the failed check task so only a blocked task is pending.
+        assert_eq!(ctl.handle_task_remove(&tid)["ok"], true);
+        // A build task waiting on a missing task blocks dispatch with a clear error.
+        let r = ctl.handle_task_add_full(
+            "Blocked",
+            "",
+            "proj",
+            Some(0),
+            "normal",
+            &bid,
+            "build",
+            &work,
+            "",
+            "t999missing",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_dispatch(None);
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("no ready pending task"),
+            "resp is {}",
+            r
+        );
+        // Unknown build and a2a handlers report clean errors.
+        let r = ctl.handle_task_add_full(
+            "Nope",
+            "",
+            "",
+            None,
+            "normal",
+            "b-missing",
+            "build",
+            &work,
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("build not found"));
+        let r = ctl.handle_a2a_import();
+        assert!(r.get("ok").is_some(), "resp is {}", r);
+        let r = ctl.handle_a2a_publish("t-missing");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(r["error"].as_str().unwrap().contains("task not found"));
+        let _ = fs::remove_dir_all(&home);
     }
 }
