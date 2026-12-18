@@ -86,8 +86,10 @@ Commands: `cargo test --release -- --ignored --nocapture bench_unread_counts_cac
 The same cache now covers `mail::load`, `peers::load_peers_from`,
 `autopilot::load_file` and `memory::load_file`.
 
-Idle CPU of the installed app before this change (pid 425320, 450 ms tick, no
-live chat): 1.07% over a 15 s sample. Re-measure after the next release build.
+Idle CPU of the installed app, 450 ms tick, no live chat, measured from
+`/proc/<pid>/stat` over 20 s: 1.07% before (pid 425320), 0.75% after the release
+built from `e8471c2` (pid 484402), about 30% lower. RSS at that idle sample:
+219 MB. These are single samples on one PC, not a benchmark average.
 
 Tests: `cargo test util::text_cache` (4) and
 `config::tests::load_settings_sees_external_same_length_rewrite` prove cached
