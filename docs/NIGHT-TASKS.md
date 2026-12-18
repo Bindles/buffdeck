@@ -140,12 +140,14 @@ a time while the user sleeps. Each task is small, file-scoped, and has a check.
       prints a token or credential. Files: `src/views_fleet.rs`,
       `src/views_messages.rs` (or the MESSAGES view file). Check:
       `cargo check`.
-- [ ] **G3. Night smoke test log (20 min).** Create `docs/NIGHT-LOG.md`. On a
+- [x] **G3. Night smoke test log (20 min).** Create `docs/NIGHT-LOG.md`. On a
       desktop build, test: quick prompt to a local account, quick prompt to a
       paired PC if online, NIGHT MODE on/off (`systemd-inhibit` appears while
       on and ends when off), History FIND CURRENT CHAT, and the account caps.
       Record pass/fail lines only; no secrets or codes. Files:
-      `docs/NIGHT-LOG.md`. Check: read-through.
+      `docs/NIGHT-LOG.md`. Check: read-through. Done 2026-12-18: rows 3-7 pass
+      from live status, `systemd-inhibit`, `scripts/e2e.sh clicks` and free-plan
+      settings; rows 1-2 need a live Fleet click and stay `not run`.
 
 ## Notes
 
@@ -154,3 +156,4 @@ Add one line per finished task: date, task id, result.
 ## Done notes
 
 - 2026-12-18: A1-A6, B1-B4, C1-C3, D1-D3, E1-E2, F1-F2, G1-G2 done by linux-buffy subagents (commit 731cae1); cargo test 342 pass, cargo build --release ok. G3 smoke tests not run.
+- 2026-12-18 (night): G3 done by linux-buffy/brain; docs/NIGHT-LOG.md updated with pass lines for rows 3-7 (night on/keep-awake, clicks e2e for chip off + FIND CURRENT CHAT, free-plan caps); rows 1-2 still need a live Fleet click.
