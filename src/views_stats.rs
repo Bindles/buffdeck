@@ -234,10 +234,7 @@ impl AppView {
                     ))
                     .child(digest_cell(
                         "MESSAGES",
-                        format!(
-                            "{} answered · {} waiting · {} dropped",
-                            digest.answered, digest.waiting, digest.dropped
-                        ),
+                        format!("{} answered", digest.answered),
                         p.blue,
                     )),
             )
@@ -248,17 +245,10 @@ impl AppView {
                     .gap_2()
                     .w_full()
                     .child(copy_btn)
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.faint))
-                            .whitespace_normal()
-                            .child(format!(
-                                "Local day {} · answered and dropped count today; waiting counts all pending messages.",
-                                today
-                            )),
-                    ),
+                    .child(hint_line(&format!(
+                        "Today ({}) counts answered and dropped messages. {} waiting now.",
+                        today, digest.waiting
+                    ))),
             )
             .into_any_element();
 
@@ -320,7 +310,7 @@ impl AppView {
 
         scroll = scroll.child(card(
             "TODAY DIGEST",
-            &format!("local day {} · {}-day window", today, days),
+            &format!("today · last {} days", days),
             p.lime,
             digest_card,
         ));

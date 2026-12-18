@@ -268,6 +268,18 @@ pub fn kpi(
     el
 }
 
+/// Small muted hint line under a control or empty state. Wraps on narrow windows.
+pub fn hint_line(text: &str) -> Div {
+    let p = pal();
+    div()
+        .font_family(FONT_MONO)
+        .text_size(px(10.))
+        .text_color(hx(p.muted))
+        .whitespace_normal()
+        .min_w_0()
+        .child(text.to_string())
+}
+
 pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
     let p = pal();
     div()

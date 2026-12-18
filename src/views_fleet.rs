@@ -2290,7 +2290,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_color(hx(p.muted))
-                                    .child("read with: buffdeck-msg mail read [--all] [--peek]"),
+                                    .child("They wait for you — no tokens are spent."),
                             ),
                     )
                 })

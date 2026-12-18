@@ -1291,7 +1291,7 @@ impl AppView {
                             .text_size(px(10.))
                             .text_color(hx(p.cyan))
                             .child(if query.is_empty() {
-                                "Tip: buffdeck-msg queue assist shapes a rough prompt for you."
+                                "Tip: ask Buffy to shape a rough prompt for you."
                             } else {
                                 "Tip: search looks in saved queues, recovered prompts, and tab names."
                             }),

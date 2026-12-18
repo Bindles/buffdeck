@@ -353,14 +353,9 @@ impl AppView {
                             .text_color(hx(p.text))
                             .child("All quiet."),
                     )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.muted))
-                            .whitespace_normal()
-                            .child("Add work in one line and Buffy spreads it across idle accounts: buffdeck-msg task add \"your task\""),
-                    ),
+                    .child(hint_line(
+                        "Type a task below and press ADD. Buffy spreads it across idle accounts.",
+                    )),
             );
         } else {
             for t in &active_tasks {
@@ -468,14 +463,9 @@ impl AppView {
                             .whitespace_normal()
                             .child("Decisions, status and handoffs live here, so nobody has to remember them."),
                     )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.muted))
-                            .whitespace_normal()
-                            .child("Save one with: buffdeck-msg memory add decision \"what we chose\""),
-                    ),
+                    .child(hint_line(
+                        "Buffy saves decisions, status and handoffs here as it works.",
+                    )),
             );
         } else {
             for n in &recent_notes {

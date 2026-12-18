@@ -352,7 +352,7 @@ impl AppView {
         );
         let header = page_header(
             "MESSAGES",
-            "one thread per conversation · follow-ups stay in the thread · @team sends a broadcast",
+            "every conversation in one place — replies stay in their thread",
             p.cyan,
             if compact {
                 None
@@ -461,14 +461,9 @@ impl AppView {
             }
             compose = compose.child(chips);
         }
-        compose = compose.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.))
-                .text_color(hx(p.faint))
-                .whitespace_normal()
-                .child("Targets: a1..a4, an account label, PC/aN, @team, or a comma list like a2,a3. A team or comma list sends one broadcast (max 12 targets) with one thread per target."),
-        );
+        compose = compose.child(hint_line(
+            "Send to one account, a PC, or a team. Use @name for a team.",
+        ));
         left = left.child(compose);
 
         left = left.child(
@@ -1010,14 +1005,7 @@ impl AppView {
             .child(timeline)
             .when_some(files_block, |el, fb| el.child(fb))
             .child(reply_row)
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(10.))
-                    .text_color(hx(p.faint))
-                    .whitespace_normal()
-                    .child("SEND adds a follow-up in this thread to the same target, or answers the latest incoming message. Enter in the box also sends."),
-            )
+            .child(hint_line("Enter sends. SEND replies to the same target."))
             .into_any_element()
     }
 
