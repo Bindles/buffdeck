@@ -77,7 +77,7 @@ L 1–2 weeks), and a check that can fail.
 - [x] **C1. LAN e2e for the new link (M).** Extend `scripts/e2e.sh lan` (or add
   `link`) to cover auto-pair, mail send/read, bus post/read/wait, and Fleet
   quick prompt between two instances on loopback. Check: `scripts/e2e.sh lan`.
-- [ ] **C2. Real Linux ↔ Windows smoke (M).** On the pair `ASUS-TUF-Z790` ↔
+- [x] **C2. Real Linux ↔ Windows smoke (M).** On the pair `ASUS-TUF-Z790` ↔
   `bindles-alienware-aurorar13`: auto-pair, quick prompt both ways, mail, bus,
   night mode on one PC while the other stays paired. Record pass/fail in
   `docs/NIGHT-LOG.md` (no secrets or codes). Check: log lines pass.
