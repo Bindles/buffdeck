@@ -207,11 +207,7 @@ impl AppView {
                     .items_end()
                     .gap_4()
                     .w_full()
-                    .child(digest_cell(
-                        "SESSIONS",
-                        digest.sessions.to_string(),
-                        p.lime,
-                    ))
+                    .child(digest_cell("SESSIONS", digest.sessions.to_string(), p.lime))
                     .child(digest_cell(
                         "PROMPT TOKENS",
                         format!("{} (estimate)", fmt_k(digest.prompt_tokens)),

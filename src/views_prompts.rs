@@ -370,9 +370,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .when(compact, |el| {
-                el.w_full().max_w(px(9999.)).h(relative(0.42))
-            });
+            .when(compact, |el| el.w_full().max_w(px(9999.)).h(relative(0.42)));
         left = left.child(self.input_box(
             "promptsearch",
             "Search saved queues and recovered prompts…",
@@ -652,9 +650,7 @@ impl AppView {
             ))
             .border_1()
             .border_color(hxa(p.amber, 0.22))
-            .when(compact, |el| {
-                el.w_full().h(relative(0.55)).flex_none()
-            });
+            .when(compact, |el| el.w_full().h(relative(0.55)).flex_none());
 
         let selected_tab = selected_key
             .as_deref()

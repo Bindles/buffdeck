@@ -175,9 +175,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .when(compact, |el| {
-                el.w_full().max_w(px(9999.)).h(relative(0.42))
-            });
+            .when(compact, |el| el.w_full().max_w(px(9999.)).h(relative(0.42)));
 
         // Search + filter row.
         left = left.child(

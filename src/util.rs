@@ -207,3 +207,192 @@ pub fn local_today_key() -> String {
 /// Serializes tests that change `BUFFDECK_HOME` across modules.
 #[cfg(test)]
 pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Content-checked cache for one parsed file (settings, mail, peers, tasks,
+/// memory).
+///
+/// `get` reads the file text and compares it with the cached text for the same
+/// key. A change on disk — from this app, the CLI, or another process — is seen
+/// at once, and the parse runs only when the bytes differ. Missing files are
+/// cached as absent. The cache keeps one entry, so switching paths (tests,
+/// another `BUFFDECK_HOME`) simply replaces it.
+pub struct TextCache<T> {
+    slot: std::sync::Mutex<Option<(String, Option<String>, T)>>,
+}
+
+impl<T: Clone> TextCache<T> {
+    pub const fn new() -> Self {
+        Self {
+            slot: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Return the parsed value for `path`; `parse` gets the file text (or
+    /// `None` when the file is missing or unreadable).
+    pub fn get<F: FnOnce(Option<&str>) -> T>(&self, path: &std::path::Path, parse: F) -> T {
+        let key = path.to_string_lossy().into_owned();
+        self.get_keyed(&key, path, parse)
+    }
+
+    /// Like [`get`](Self::get) with an explicit cache key, for callers whose
+    /// result also depends on environment values (for example the host name).
+    pub fn get_keyed<F: FnOnce(Option<&str>) -> T>(
+        &self,
+        key: &str,
+        path: &std::path::Path,
+        parse: F,
+    ) -> T {
+        let text = std::fs::read_to_string(path).ok();
+        {
+            let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((k, t, v)) = guard.as_ref()
+                && k == key
+                && *t == text
+            {
+                return v.clone();
+            }
+        }
+        let value = parse(text.as_deref());
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((key.to_string(), text, value.clone()));
+        value
+    }
+}
+
+#[cfg(test)]
+mod text_cache_tests {
+    use super::TextCache;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "bd_textcache_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn parses_once_and_sees_same_length_rewrites_at_once() {
+        let d = temp_dir("rewrite");
+        let p = d.join("f.json");
+        std::fs::write(&p, "100").unwrap();
+        let cache: TextCache<u32> = TextCache::new();
+        let calls = AtomicUsize::new(0);
+        let parse = |t: Option<&str>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            t.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0)
+        };
+        assert_eq!(cache.get(&p, parse), 100);
+        assert_eq!(cache.get(&p, parse), 100);
+        assert_eq!(cache.get(&p, parse), 100);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "cached reads must not re-parse"
+        );
+        // Same length, same inode, written straight away: content compare sees it.
+        std::fs::write(&p, "777").unwrap();
+        assert_eq!(cache.get(&p, parse), 777);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn missing_file_is_cached_and_reappears_when_created() {
+        let d = temp_dir("missing");
+        let p = d.join("gone.json");
+        let cache: TextCache<String> = TextCache::new();
+        let calls = AtomicUsize::new(0);
+        let parse = |t: Option<&str>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            t.unwrap_or("none").to_string()
+        };
+        assert_eq!(cache.get(&p, parse), "none");
+        assert_eq!(cache.get(&p, parse), "none");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        std::fs::write(&p, "hello").unwrap();
+        assert_eq!(cache.get(&p, parse), "hello");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(cache.get(&p, parse), "none");
+    }
+
+    #[test]
+    fn separate_keys_do_not_share_an_entry() {
+        let d = temp_dir("keys");
+        let a = d.join("a.json");
+        let b = d.join("b.json");
+        std::fs::write(&a, "1").unwrap();
+        std::fs::write(&b, "2").unwrap();
+        let cache: TextCache<String> = TextCache::new();
+        let parse = |t: Option<&str>| t.unwrap_or("none").to_string();
+        assert_eq!(cache.get(&a, parse), "1");
+        assert_eq!(cache.get(&b, parse), "2");
+        assert_eq!(cache.get(&a, parse), "1");
+        // Same file text but a different environment key must re-parse.
+        let calls = AtomicUsize::new(0);
+        let parse_key = |t: Option<&str>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            t.unwrap_or("none").to_string()
+        };
+        assert_eq!(cache.get_keyed("k1", &a, parse_key), "1");
+        assert_eq!(cache.get_keyed("k1", &a, parse_key), "1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.get_keyed("k2", &a, parse_key), "1");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn concurrent_reads_stay_consistent() {
+        use std::sync::Arc;
+        let d = temp_dir("conc");
+        let p = d.join("c.json");
+        std::fs::write(&p, "5").unwrap();
+        let cache: Arc<TextCache<u32>> = Arc::new(TextCache::new());
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let cache = cache.clone();
+            let p = p.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50 {
+                    if i % 10 == 0 {
+                        // Same atomic tmp + rename pattern the app uses, so a
+                        // reader never sees a half-written file.
+                        let v = (t as u32) * 100 + i as u32 + 10;
+                        let tmp = p.with_extension(format!("tmp{}{}", t, i));
+                        std::fs::write(&tmp, v.to_string()).unwrap();
+                        std::fs::rename(&tmp, &p).unwrap();
+                    }
+                    let got = cache.get(&p, |s| {
+                        s.and_then(|x| x.trim().parse::<u32>().ok()).unwrap_or(0)
+                    });
+                    // Never zero and never a torn value: every write is >= 10.
+                    assert!(got >= 5, "unexpected cached value {got}");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let final_disk = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        assert_eq!(
+            cache.get(&p, |s| s
+                .and_then(|x| x.trim().parse::<u32>().ok())
+                .unwrap_or(0)),
+            final_disk,
+            "after writers stop, the cache must match the file"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

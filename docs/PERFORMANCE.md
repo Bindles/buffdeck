@@ -62,6 +62,38 @@ This is one sample at idle with no live chat tabs. It is higher than the
 older 141 MB baseline noted in the workspace spec, likely because more
 screens and features are loaded; that baseline was not re-measured here.
 
+## Tick and render file reads
+
+Measured 2026-12-18 after commit `92bca43`.
+
+The background tick runs every 80 ms while a session works, 200 ms with a
+live session, and 450 ms at idle. It called `config::load_settings()` on every
+tick, and renders read settings, mail, peers, tasks and memory each frame.
+`util::TextCache` now compares the file bytes with the last parsed text, so the
+JSON parse runs only when the file changes and an external rewrite (CLI or
+another process) is still seen at once.
+
+Commands: `cargo test --release -- --ignored --nocapture bench_unread_counts_cache`
+(exit 0) and `cargo test --release -- --ignored --nocapture bench_load_settings_cache`
+(exit 0).
+
+| Path | Before | After |
+| --- | --- | --- |
+| DECK unread counts, 400-message mail log (86 KB) | 112.8 µs/call (parse + count + clone) | 7.4 µs/call (cached counts) |
+| `config::load_settings`, 1.3 KB settings | 3.9 µs/call for raw serde parse alone (old path also parsed a JSON `Value`, sanitized and migrated) | 2.0 µs/call end to end |
+
+`unread_counts` also stops cloning the whole message list on every frame.
+The same cache now covers `mail::load`, `peers::load_peers_from`,
+`autopilot::load_file` and `memory::load_file`.
+
+Idle CPU of the installed app before this change (pid 425320, 450 ms tick, no
+live chat): 1.07% over a 15 s sample. Re-measure after the next release build.
+
+Tests: `cargo test util::text_cache` (4) and
+`config::tests::load_settings_sees_external_same_length_rewrite` prove cached
+reads do not re-parse, same-length rewrites and deletions are seen at once,
+concurrent readers never see a torn value, and keys do not share entries.
+
 ## What was not measured
 
 - First history scan time against the full real profile (only the 200-chat

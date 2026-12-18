@@ -419,14 +419,18 @@ pub fn peers_path() -> PathBuf {
     crate::config::buffdeck_home().join("peers.json")
 }
 
+/// Parsed peers cache, keyed by the file text so a change on disk is seen at
+/// once and the FLEET screen (which reads peers several times per frame) does
+/// not re-parse the file each time.
+static PEERS_CACHE: crate::util::TextCache<Vec<Peer>> = crate::util::TextCache::new();
+
 /// Load peers from `path`. A missing or corrupt file gives an empty list.
 pub fn load_peers_from(path: &Path) -> Vec<Peer> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<PeersFile>(&text)
-        .map(|f| f.peers)
-        .unwrap_or_default()
+    PEERS_CACHE.get(path, |text| {
+        text.and_then(|t| serde_json::from_str::<PeersFile>(t).ok())
+            .map(|f| f.peers)
+            .unwrap_or_default()
+    })
 }
 
 /// Save peers to `path` (atomic temp + rename, mode 0600).

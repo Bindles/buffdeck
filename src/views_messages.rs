@@ -371,9 +371,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .when(compact, |el| {
-                el.w_full().max_w(px(9999.)).h(relative(0.45))
-            });
+            .when(compact, |el| el.w_full().max_w(px(9999.)).h(relative(0.45)));
 
         let teams_now = config::load_settings().teams;
         let mut compose = div()
@@ -966,21 +964,16 @@ impl AppView {
             .flex_none()
             .pt(px(2.))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                div().flex_1().min_w_0().w_full().overflow_hidden().child(
+                    self.input_box(
+                        "msgreply",
+                        "Reply or follow up in this thread… Enter sends",
+                        window,
+                        cx,
+                    )
                     .w_full()
-                    .overflow_hidden()
-                    .child(
-                        self.input_box(
-                            "msgreply",
-                            "Reply or follow up in this thread… Enter sends",
-                            window,
-                            cx,
-                        )
-                        .w_full()
-                        .min_w_0(),
-                    ),
+                    .min_w_0(),
+                ),
             )
             .child(reply_send);
 

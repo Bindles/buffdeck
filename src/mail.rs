@@ -55,13 +55,17 @@ pub fn mail_path() -> PathBuf {
     crate::config::buffdeck_home().join("mail.json")
 }
 
+/// Parsed mail cache, keyed by the file text so a change on disk is seen at
+/// once and repeated renders do not re-parse the log.
+static MAIL_CACHE: crate::util::TextCache<Vec<MailMessage>> = crate::util::TextCache::new();
+
 pub fn load() -> Vec<MailMessage> {
-    let Ok(text) = fs::read_to_string(mail_path()) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<MailFile>(&text)
-        .map(|f| f.messages)
-        .unwrap_or_default()
+    let path = mail_path();
+    MAIL_CACHE.get(&path, |text| {
+        text.and_then(|t| serde_json::from_str::<MailFile>(t).ok())
+            .map(|f| f.messages)
+            .unwrap_or_default()
+    })
 }
 
 fn save(list: &[MailMessage]) -> Result<(), String> {
@@ -190,16 +194,27 @@ pub fn mark_read(ids: &[String], now: i64) -> usize {
 }
 
 /// Unread count per slot (index = slot).
+/// Cached unread counts per account slot. The DECK header calls this on every
+/// frame, so it parses the log only when the file bytes change and never
+/// clones the message list.
+static UNREAD_CACHE: crate::util::TextCache<Vec<usize>> = crate::util::TextCache::new();
+
 pub fn unread_counts() -> Vec<usize> {
-    let list = load();
-    (0..crate::config::MAX_PROFILES)
-        .map(|s| {
-            let tag = slot_tag(s);
-            list.iter()
-                .filter(|m| m.to == tag && m.read_at == 0)
-                .count()
-        })
-        .collect()
+    let path = mail_path();
+    UNREAD_CACHE.get(&path, |text| {
+        let file = text
+            .and_then(|t| serde_json::from_str::<MailFile>(t).ok())
+            .unwrap_or_default();
+        (0..crate::config::MAX_PROFILES)
+            .map(|s| {
+                let tag = slot_tag(s);
+                file.messages
+                    .iter()
+                    .filter(|m| m.to == tag && m.read_at == 0)
+                    .count()
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -350,5 +365,54 @@ mod tests {
             None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
         }
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_unread_counts_cache() {
+        with_home("bench", || {
+            let msgs: Vec<MailMessage> = (0..400)
+                .map(|i| MailMessage {
+                    id: format!("m{i}"),
+                    from: format!("pc-a/a{}", (i % 4) + 1),
+                    to: slot_tag(i % 4),
+                    text: format!(
+                        "please review the layout and the release notes for build {} before tomorrow",
+                        i
+                    ),
+                    at: 1_700_000_000_000 + i as i64,
+                    read_at: if i % 3 == 0 { 1 } else { 0 },
+                })
+                .collect();
+            save(&msgs).unwrap();
+            let text = fs::read_to_string(mail_path()).unwrap();
+            let raw = |n: usize| {
+                let t = std::time::Instant::now();
+                for _ in 0..n {
+                    let f: MailFile = serde_json::from_str(&text).unwrap();
+                    let _c: Vec<usize> = (0..crate::config::MAX_PROFILES)
+                        .map(|s| {
+                            let tag = slot_tag(s);
+                            f.messages
+                                .iter()
+                                .filter(|m| m.to == tag && m.read_at == 0)
+                                .count()
+                        })
+                        .collect();
+                }
+                t.elapsed().as_secs_f64() * 1e6 / n as f64
+            };
+            let cached = |n: usize| {
+                let _ = unread_counts();
+                let t = std::time::Instant::now();
+                for _ in 0..n {
+                    let _ = unread_counts();
+                }
+                t.elapsed().as_secs_f64() * 1e6 / n as f64
+            };
+            println!("mail.json {} bytes, {} messages", text.len(), msgs.len());
+            println!("old path (parse + count)  : {:.1} µs/call", raw(2000));
+            println!("unread_counts (cached)    : {:.1} µs/call", cached(2000));
+        });
     }
 }

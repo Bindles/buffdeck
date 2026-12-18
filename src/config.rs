@@ -270,30 +270,42 @@ pub fn settings_path() -> PathBuf {
     buffdeck_home().join("settings.json")
 }
 
+/// Parsed settings cache: the tick and every screen call `load_settings`
+/// often, and the JSON parse plus sanitize step only needs to run when the
+/// file bytes change.
+static SETTINGS_CACHE: crate::util::TextCache<Settings> = crate::util::TextCache::new();
+
 pub fn load_settings() -> Settings {
     let path = settings_path();
-    let raw = fs::read_to_string(&path).ok();
-    // Old settings files have no `layout.version` key; serde would fill it with the
-    // default (1), so check the raw JSON to know whether the layout was ever migrated.
-    let had_layout_version = raw
-        .as_deref()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-        .map(|v| v.get("layout").and_then(|l| l.get("version")).is_some())
-        .unwrap_or(false);
-    let mut s: Settings = raw
-        .as_deref()
-        .and_then(|t| serde_json::from_str(t).ok())
-        .unwrap_or_default();
-    if s.machine_name.trim().is_empty() {
-        s.machine_name = hostname();
-    }
-    if s.fleet_port == 0 {
-        s.fleet_port = DEFAULT_FLEET_PORT;
-    }
-    sanitize_brain_settings(&mut s);
-    sanitize_account_settings(&mut s);
-    migrate_layout(&mut s, had_layout_version);
-    s
+    // `hostname()` fills an empty machine_name and reads these env vars, so a
+    // changed env must not reuse a cached result for the same file bytes.
+    let key = format!(
+        "{}\0{:?}\0{:?}",
+        path.to_string_lossy(),
+        std::env::var("BUFFDECK_MACHINE_NAME").ok(),
+        std::env::var("COMPUTERNAME").ok()
+    );
+    SETTINGS_CACHE.get_keyed(&key, &path, |raw| {
+        // Old settings files have no `layout.version` key; serde would fill it with the
+        // default (1), so check the raw JSON to know whether the layout was ever migrated.
+        let had_layout_version = raw
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+            .map(|v| v.get("layout").and_then(|l| l.get("version")).is_some())
+            .unwrap_or(false);
+        let mut s: Settings = raw
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default();
+        if s.machine_name.trim().is_empty() {
+            s.machine_name = hostname();
+        }
+        if s.fleet_port == 0 {
+            s.fleet_port = DEFAULT_FLEET_PORT;
+        }
+        sanitize_brain_settings(&mut s);
+        sanitize_account_settings(&mut s);
+        migrate_layout(&mut s, had_layout_version);
+        s
+    })
 }
 
 /// Keep the brain account and heartbeat interval in range.
@@ -668,6 +680,103 @@ mod tests {
 
     fn settings_from(json: &str) -> Settings {
         serde_json::from_str::<Settings>(json).unwrap()
+    }
+
+    #[test]
+    fn load_settings_sees_external_same_length_rewrite() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "bd_settings_cache_test_{}_{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe { std::env::set_var("BUFFDECK_HOME", &dir) };
+        let write = |name: &str| {
+            fs::write(
+                dir.join("settings.json"),
+                format!("{{\"machine_name\":\"{}\",\"last_cwd\":\"/tmp/x\"}}", name),
+            )
+            .unwrap();
+        };
+        write("AAA");
+        assert_eq!(load_settings().machine_name, "AAA");
+        assert_eq!(load_settings().machine_name, "AAA");
+        write("BBB");
+        assert_eq!(
+            load_settings().machine_name,
+            "BBB",
+            "a same-length external rewrite must be seen at once"
+        );
+        let _ = fs::remove_file(dir.join("settings.json"));
+        assert!(
+            !load_settings().machine_name.is_empty(),
+            "missing file falls back to host name"
+        );
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_load_settings_cache() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "bd_settings_bench_{}_{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &dir) };
+        let mut s = Settings {
+            machine_name: "BENCH-PC".into(),
+            last_cwd: "/home/user/projects/buffdeck".into(),
+            ..Settings::default()
+        };
+        s.teams.push(crate::teams::Team {
+            name: "core".into(),
+            targets: vec!["a1".into(), "a2".into(), "PC-B/a1".into()],
+        });
+        let text = serde_json::to_string_pretty(&s).unwrap();
+        fs::write(dir.join("settings.json"), &text).unwrap();
+        let raw_json_parse = |n: usize| {
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                let _: Settings = serde_json::from_str(&text).unwrap();
+            }
+            t.elapsed().as_secs_f64() * 1e6 / n as f64
+        };
+        let cached = |n: usize| {
+            let _ = load_settings();
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                let _ = load_settings();
+            }
+            t.elapsed().as_secs_f64() * 1e6 / n as f64
+        };
+        println!("settings.json {} bytes", text.len());
+        println!(
+            "raw serde parse          : {:.1} µs/call",
+            raw_json_parse(2000)
+        );
+        println!("load_settings (cached)   : {:.1} µs/call", cached(2000));
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
