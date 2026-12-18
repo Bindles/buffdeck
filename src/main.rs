@@ -61,6 +61,7 @@ mod views_prompts;
 mod views_settings;
 mod views_stats;
 mod widgets;
+mod xpc;
 
 use gpui_kit::*;
 

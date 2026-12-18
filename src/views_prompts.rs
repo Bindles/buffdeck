@@ -360,7 +360,9 @@ impl AppView {
             .into_any_element();
 
         let mut left = div()
-            .w(px(390.))
+            .w(relative(0.42))
+            .min_w(px(240.))
+            .max_w(px(390.))
             .flex_none()
             .h_full()
             .min_h_0()
@@ -497,7 +499,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(8.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .child(format!(
                                 "{} · {} prompt{}",
@@ -611,7 +613,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(8.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .child(format!(
                                 "{} prompt{} · {}",
@@ -872,7 +874,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(8.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.faint))
                                 .child(if is_next {
                                     "next to send".to_string()
@@ -988,7 +990,7 @@ impl AppView {
                     controls = controls.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(8.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .child(if idx == 0 {
                                 "NEXT TO SEND".to_string()
@@ -1160,7 +1162,7 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .font_family(FONT_MONO)
-                            .text_size(px(8.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.faint))
                             .child(meta),
                     )

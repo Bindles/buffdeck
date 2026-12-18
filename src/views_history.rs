@@ -166,7 +166,9 @@ impl AppView {
         }
 
         let mut left = div()
-            .w(px(410.))
+            .w(relative(0.42))
+            .min_w(px(260.))
+            .max_w(px(410.))
             .flex_none()
             .h_full()
             .flex()
@@ -295,7 +297,7 @@ impl AppView {
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(9.))
+                        .text_size(px(10.))
                         .whitespace_nowrap()
                         .child(label),
                 )
@@ -619,7 +621,7 @@ impl AppView {
                                 .gap_2()
                                 .w_full()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .child(dot(accent, false))
                                 .child(format!("{} · {}", profile_name, project))
@@ -1110,7 +1112,7 @@ impl AppView {
                                             el.child(
                                                 div()
                                                     .font_family(FONT_MONO)
-                                                    .text_size(px(9.))
+                                                    .text_size(px(10.))
                                                     .text_color(hx(p.faint))
                                                     .child(when),
                                             )
@@ -1332,7 +1334,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .truncate()
                                 .child(tools_s),
@@ -1340,7 +1342,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.))
+                                .text_size(px(10.))
                                 .text_color(hx(row_color))
                                 .child(format!(
                                     "{} · {}",
@@ -1862,7 +1864,7 @@ impl AppView {
             tag_row = tag_row.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .child("no tags"),
             );
@@ -1903,7 +1905,7 @@ impl AppView {
                         div()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.violet))
                             .child(tag_s.clone()),
                     )
@@ -1974,7 +1976,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .whitespace_normal()
                     .child("Pinned chats sort first and show on DECK. Tags and notes are saved in history_meta.json. EXPORT MD writes the chat as Markdown and copies it."),

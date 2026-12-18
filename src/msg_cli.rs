@@ -124,6 +124,9 @@ fn print_help() {
     );
     println!("  buffdeck-msg brain ask <text>              send an instruction to the brain chat");
     println!(
+        "  buffdeck-msg brain auto-dispatch on|off   let away/night mode send tasks to idle accounts on its own"
+    );
+    println!(
         "  buffdeck-msg brain away on | off           let the brain work by itself while you are away"
     );
     println!(
@@ -160,6 +163,12 @@ fn print_help() {
     );
     println!("  buffdeck-msg bus status                    show bus topics and head sequence");
     println!(
+        "  buffdeck-msg bus pull [<peer>]             catch up on bus events from paired PCs (no peer = all)"
+    );
+    println!(
+        "  buffdeck-msg coord claim|renew|status|release [--ttl N]   coordinator lease: one PC/brain in control"
+    );
+    println!(
         "  buffdeck-msg memory add <kind> <text> [--project P]   save a decision, status, handoff or note"
     );
     println!(
@@ -181,6 +190,9 @@ fn print_help() {
     );
     println!(
         "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
+    );
+    println!(
+        "  buffdeck-msg night schedule <HH:MM> <HH:MM>|off   start and end night mode from the local clock"
     );
     println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]");
     println!(
@@ -823,6 +835,19 @@ pub fn cli(args: &[String]) -> i32 {
                 "start" | "open" => json!({"action": "start"}),
                 "idle" | "sleep" => json!({"action": "idle"}),
                 "wake" => json!({"action": "wake"}),
+                "auto-dispatch" | "autodispatch" => {
+                    let on = match rest.get(1).map(|s| s.trim().to_ascii_lowercase()) {
+                        Some(ref v) if matches!(v.as_str(), "on" | "1" | "yes" | "true") => true,
+                        Some(ref v) if matches!(v.as_str(), "off" | "0" | "no" | "false") => false,
+                        _ => {
+                            eprintln!(
+                                "buffdeck-msg: usage: buffdeck-msg brain auto-dispatch on|off"
+                            );
+                            return 1;
+                        }
+                    };
+                    json!({"action": "autodispatch", "on": on})
+                }
                 "away" => {
                     let on = match rest.get(1).map(|s| s.trim().to_ascii_lowercase()) {
                         Some(ref v) if matches!(v.as_str(), "on" | "1" | "yes" | "true") => true,
@@ -848,7 +873,7 @@ pub fn cli(args: &[String]) -> i32 {
                 }
                 other => {
                     eprintln!(
-                        "buffdeck-msg: unknown brain command '{}' (use status|on [auto|aN]|off|start|ask|away|idle|wake)",
+                        "buffdeck-msg: unknown brain command '{}' (use status|on [auto|aN]|off|start|ask|away|idle|wake|auto-dispatch on|off)",
                         other
                     );
                     return 1;
@@ -895,6 +920,7 @@ pub fn cli(args: &[String]) -> i32 {
                             v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0),
                             v.get("ticks").and_then(|x| x.as_u64()).unwrap_or(0)
                         );
+                        println!("  auto-dispatch: {}", on_off(get_bool("auto_dispatch")));
                         println!(
                             "  work: tasks {} pending / {} claimed; mail {} unread; queue {}; idle accounts {}",
                             v.get("tasks_pending").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -1676,6 +1702,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
         "night" => night_cli(&env, rest),
         "bus" => bus_cli(&env, rest, from_slot),
+        "coord" => coord_cli(&env, rest),
         "memory" => memory_cli(&env, rest, from_slot),
         "task" => task_cli(&env, rest, from_slot),
         "mail" => mail_cli(&env, rest, from_slot),
@@ -1703,9 +1730,53 @@ fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         "status" | "show" => json!({"action": "status"}),
         "on" | "enable" | "start" => json!({"action": "night", "on": true}),
         "off" | "disable" | "stop" => json!({"action": "night", "on": false}),
+        "schedule" => {
+            let args: Vec<&str> = rest[1..]
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let (start, end) = if args.is_empty()
+                || args[0].eq_ignore_ascii_case("off")
+                || args[0].eq_ignore_ascii_case("none")
+            {
+                (String::new(), String::new())
+            } else if args.len() >= 2 {
+                (args[0].to_string(), args[1].to_string())
+            } else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg night schedule <HH:MM> <HH:MM> | off");
+                return 1;
+            };
+            let req = json!({"action": "night-schedule", "start": start, "end": end});
+            return match ctl_request(env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        if start.is_empty() {
+                            println!("night schedule: off");
+                        } else {
+                            println!("night schedule: {} → {}", start, end);
+                        }
+                        0
+                    } else {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("schedule failed")
+                        );
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            };
+        }
         other => {
             eprintln!(
-                "buffdeck-msg: unknown night command '{}' (use status|on|off)",
+                "buffdeck-msg: unknown night command '{}' (use status|on|off|schedule)",
                 other
             );
             return 1;
@@ -1747,6 +1818,22 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
                 "yes"
             } else {
                 "no"
+            }
+        ));
+        let sched_start = v
+            .get("night_schedule_start")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let sched_end = v
+            .get("night_schedule_end")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        lines.push(format!(
+            "  schedule: {}",
+            if sched_start.is_empty() || sched_end.is_empty() {
+                "off".to_string()
+            } else {
+                format!("{} → {}", sched_start, sched_end)
             }
         ));
     }
@@ -1912,11 +1999,157 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 }
             }
         }
+        "pull" | "sync" => {
+            let peer = rest
+                .get(1)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let body = json!({"peer": peer}).to_string();
+            match ctl_request(env, "POST", "/ctl/bus-pull", Some(&body), 10000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("bus pull failed")
+                        );
+                        return 1;
+                    }
+                    let mut errs = 0usize;
+                    if let Some(errors) = v.get("errors").and_then(|x| x.as_array()) {
+                        for e in errors {
+                            if let Some(s) = e.as_str() {
+                                eprintln!("buffdeck-msg: {}", s);
+                                errs += 1;
+                            }
+                        }
+                    }
+                    if let Some(results) = v.get("results").and_then(|x| x.as_array()) {
+                        if results.is_empty() {
+                            if errs == 0 {
+                                println!("No paired PCs to pull from.");
+                                return 0;
+                            }
+                            return 1;
+                        }
+                        for r in results {
+                            println!(
+                                "pulled {} events from {} (head {})",
+                                r.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
+                                r.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
+                                r.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+                            );
+                        }
+                        return 0;
+                    }
+                    println!(
+                        "pulled {} events from {} (head {})",
+                        v.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
+                        v.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
+                        v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
         other => {
             eprintln!("buffdeck-msg: unknown bus command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg bus post <topic> <text> | read [--topic T] [--since N] [--limit N] | wait [--topic T] [--since N] [--timeout N] | status"
+                "usage: buffdeck-msg bus post <topic> <text> | read [--topic T] [--since N] [--limit N] | wait [--topic T] [--since N] [--timeout N] | status | pull [<peer>]"
             );
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg coord claim|renew|status|release [--ttl N]`:
+/// the cross-PC coordinator lease (one PC/brain in control at a time).
+fn coord_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let action = if sub.is_empty() {
+        "status".to_string()
+    } else {
+        sub
+    };
+    let is_claim = matches!(action.as_str(), "claim" | "renew");
+    if !matches!(action.as_str(), "claim" | "renew" | "status" | "release") {
+        eprintln!(
+            "buffdeck-msg: unknown coord command '{}' (use claim|renew|status|release)",
+            action
+        );
+        return 1;
+    }
+    let mut body = json!({"action": action});
+    if is_claim
+        && let Some(ttl) = rest
+            .iter()
+            .position(|w| w == "--ttl")
+            .and_then(|i| rest.get(i + 1))
+            .and_then(|s| s.parse::<u64>().ok())
+    {
+        body["ttl_ms"] = json!(ttl.saturating_mul(1000));
+    }
+    match ctl_request(env, "POST", "/ctl/coord", Some(&body.to_string()), 4000) {
+        Ok(resp) => {
+            let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                eprintln!("buffdeck-msg: bad response from BuffDeck");
+                return 1;
+            };
+            if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                eprintln!(
+                    "buffdeck-msg: {}",
+                    v.get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("coordinator error")
+                );
+                return 1;
+            }
+            let now = now_ms();
+            match action.as_str() {
+                "claim" | "renew" => {
+                    let lease = &v["lease"];
+                    let owner = lease.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
+                    let until = lease.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let secs = ((until - now).max(0) + 999) / 1000;
+                    println!("coordinator: {} until {}s", owner, secs);
+                    0
+                }
+                "status" => {
+                    if v.get("active").and_then(|x| x.as_bool()) == Some(true) {
+                        let lease = &v["lease"];
+                        let owner = lease.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
+                        let until = lease.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let secs = ((until - now).max(0) + 999) / 1000;
+                        println!("coordinator: {} (active, {}s left)", owner, secs);
+                    } else {
+                        println!("coordinator: free");
+                    }
+                    0
+                }
+                _ => {
+                    if v.get("released").and_then(|x| x.as_bool()) == Some(true) {
+                        println!("coordinator released");
+                    } else {
+                        println!("coordinator was not held by you");
+                    }
+                    0
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
             1
         }
     }

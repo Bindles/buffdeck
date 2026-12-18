@@ -487,7 +487,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(8.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .flex_none()
                                 .child(fmt_ago(n.at)),
@@ -533,7 +533,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child("Buffy is resting. Turn on NIGHT MODE (or BRAIN in the top bar) and it will run this queue for you, even while you sleep."),
@@ -704,7 +704,7 @@ impl AppView {
             );
         } else {
             for chunk in live_tabs.chunks(2) {
-                let mut row = div().flex().items_start().gap_3().w_full();
+                let mut row = div().flex().flex_wrap().items_start().gap_3().w_full();
                 for t in chunk {
                     row = row.child(self.render_visual_window_card(*t, now, cx));
                 }
@@ -726,7 +726,7 @@ impl AppView {
                 .child(section_label("ACCOUNTS & LAUNCHERS", p.muted))
                 .child(div().flex_1()),
         );
-        let mut acc_row = div().flex().items_stretch().gap_2().w_full();
+        let mut acc_row = div().flex().flex_wrap().items_stretch().gap_2().w_full();
         for account in 0..MAX_PROFILES {
             acc_row = acc_row.child(self.render_visual_account_card(account, window, cx));
         }
@@ -766,7 +766,7 @@ impl AppView {
             );
         } else {
             for chunk in recent.chunks(2) {
-                let mut row = div().flex().items_start().gap_3().w_full();
+                let mut row = div().flex().flex_wrap().items_start().gap_3().w_full();
                 for c in chunk {
                     row = row.child(self.render_visual_recent_card(c, cx));
                 }
@@ -905,7 +905,7 @@ impl AppView {
                 div()
                     .font_family(FONT_MONO)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(accent))
                     .flex_none()
                     .child(format!("A{} · {}", account + 1, name)),
@@ -948,7 +948,7 @@ impl AppView {
                         el.child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(8.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .child(format!("active {}", fmt_ago(t))),
                         )
@@ -968,7 +968,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .truncate()
                             .child(if cwd.trim().is_empty() {
@@ -1067,7 +1067,7 @@ impl AppView {
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(9.))
+                        .text_size(px(10.))
                         .text_color(hx(if ctx_tokens.is_some() {
                             ctx_color
                         } else {
@@ -1332,7 +1332,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(8.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .truncate()
                     .child(profile_email.clone().unwrap_or_else(|| {
@@ -1350,7 +1350,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(8.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.text_soft))
                     .child(format!(
                         "{} live · {} queued{}",
@@ -1488,7 +1488,7 @@ impl AppView {
                 el.child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(8.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .child(when),
                 )
@@ -1586,7 +1586,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(8.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .truncate()
                             .max_w(px(150.))
@@ -1609,7 +1609,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(if prompt.trim().is_empty() {
                                 p.faint
                             } else {
@@ -1625,7 +1625,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(if answer.trim().is_empty() {
                                 p.faint
                             } else {

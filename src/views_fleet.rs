@@ -56,7 +56,7 @@ fn row_action(id: String, label: &'static str, color: u32) -> Stateful<Div> {
         .cursor_pointer()
         .font_family(FONT_MONO)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(8.5))
+        .text_size(px(10.))
         .whitespace_nowrap()
         .border_1()
         .bg(hxa(color, 0.09))
@@ -477,7 +477,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.faint))
                             .whitespace_normal()
                             .child("CANCEL stops the pending message. HIDE closes this row only; a late reply still appears in MESSAGES."),
@@ -1275,7 +1275,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.faint))
                             .child(format!("#{}", r.id)),
                     )
@@ -1647,7 +1647,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.faint))
                             .child(format!(
                                 "{} project{} · {} chat{} · {} today · updated {}",
@@ -1789,7 +1789,7 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .child(format!(
                         "polled {}s ago",
@@ -1854,7 +1854,7 @@ impl AppView {
                         .flex_col()
                         .gap_2()
                         .flex_1()
-                        .min_w(px(330.))
+                        .min_w(px(260.))
                         .p(px(13.))
                         .rounded(px(14.))
                         .bg(linear_gradient(
@@ -1905,7 +1905,7 @@ impl AppView {
                                             .child(
                                                 div()
                                                     .font_family(FONT_MONO)
-                                                    .text_size(px(8.5))
+                                                    .text_size(px(10.))
                                                     .text_color(hx(p.faint))
                                                     .child(format!("A{}", slot + 1)),
                                             ),
@@ -2011,7 +2011,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.faint))
                                             .child(prompt_time.map(fmt_ago).unwrap_or_default()),
                                     ),
@@ -2078,7 +2078,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.))
+                                            .text_size(px(10.))
                                             .text_color(hx(ag_color))
                                             .child(format!(
                                                 "{} · {} steps",
@@ -2302,7 +2302,7 @@ impl AppView {
                     .gap_3()
                     .w_full()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .child(format!("TODAY {} tokens", fmt_k(snap.total_today_tokens)))
                     .child(format!("· {} tool calls", snap.total_today_tools))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -31,6 +31,8 @@
 #   autopilot shared memory notes add/read/search and autopilot task list
 #            add/list/next claim/done/fail/reopen/rm
 #   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
+#   coord    coordinator lease claim/renew/status/release, bus pull with no
+#            peers, signed /bus-pull route present
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -2794,6 +2796,106 @@ PY
   return 0
 }
 
+suite_coord() {
+  local D="$WORK/coord"
+  mkdir -p "$D/work"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  local P1 P2
+  read -r P1 P2 <<< "$(free_ports)"
+  if [ -z "${P1:-}" ]; then
+    fail "could not pick a free loopback port"
+    return 1
+  fi
+  write_settings "$D/cfg" "{\"machine_name\":\"COORD-PC\",\"share_fleet\":true,\"fleet_port\":$P1,\"last_cwd\":\"$D/work\"}"
+  local out rc status i
+
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
+  wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+
+  # 1) Coordinator starts free.
+  out="$(msg_cmd "$D/home" "$D/cfg" coord status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "coordinator: free"; then
+    fail "coord status was not free (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 2) Claim prints the owner and until line; status shows the active lease.
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" coord claim --ttl 60 2>&1)"; then
+    fail "coord claim failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -Eq '^coordinator: .+ until [0-9]+s$'; then
+    fail "coord claim output was wrong: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" coord status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "(active, " \
+    || ! printf '%s\n' "$out" | grep -Fq "s left)"; then
+    fail "coord status after claim was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 3) Renew succeeds.
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" coord renew --ttl 60 2>&1)"; then
+    fail "coord renew failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -Eq '^coordinator: .+ until [0-9]+s$'; then
+    fail "coord renew output was wrong: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 4) Release frees the lease.
+  out="$(msg_cmd "$D/home" "$D/cfg" coord release 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "coordinator released"; then
+    fail "coord release was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" coord status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "coordinator: free"; then
+    fail "coord status after release was not free (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 5) Bus pull with no paired PCs says so and exits 0.
+  out="$(msg_cmd "$D/home" "$D/cfg" bus pull 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "No paired PCs to pull from."; then
+    fail "bus pull with no peers was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 6) Signed /bus-pull route exists: unsigned POST is refused (403/401), not 404.
+  status=""
+  for i in $(seq 1 40); do
+    out="$(python3 - "$P1" <<'PY'
+import http.client, json, sys
+body = json.dumps({"since": 0})
+c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=4)
+try:
+    c.request("POST", "/bus-pull", body=body, headers={"Content-Type": "application/json"})
+    r = c.getresponse()
+    print(r.status, r.read().decode(), sep=" ")
+except OSError as e:
+    print("000", e, sep=" ")
+PY
+)" 2>/dev/null
+    status="${out%% *}"
+    [ "$status" != "000" ] && break
+    sleep 0.15
+  done
+  if [ "$status" != "403" ] && [ "$status" != "401" ]; then
+    fail "unsigned POST /bus-pull gave '$status' (want 403 or 401, not 404): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  return 0
+}
+
 suite_link() {
   local D="$WORK/link"
   mkdir -p "$D/a/work" "$D/b/work"
@@ -2960,6 +3062,13 @@ suite_autopilot() {
     fail "task done failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
+  # Closing a task records the outcome in shared memory on its own.
+  out="$(msg_cmd "$D/home" "$D/cfg" memory read --project e2e 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "task $id done: e2e task one" \
+    || ! printf '%s\n' "$out" | grep -Fq "e2e done"; then
+    fail "task done did not write a memory note: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
   out="$(msg_cmd "$D/home" "$D/cfg" task list --status done --project e2e 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[$id] done" \
@@ -3046,6 +3155,39 @@ suite_autopilot() {
   fi
   msg_cmd "$D/home" "$D/cfg" task done "$id2" "e2e dispatched" >/dev/null 2>&1
   msg_cmd "$D/home" "$D/cfg" task rm "$id" >/dev/null 2>&1
+
+  # 5) Night schedule and auto-dispatch toggle through the brain command queue.
+  out="$(msg_cmd "$D/home" "$D/cfg" night schedule 23:00 07:00 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "night schedule: 23:00 → 07:00"; then
+    fail "night schedule failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  sleep 0.5
+  out="$(msg_cmd "$D/home" "$D/cfg" night status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "schedule: 23:00 → 07:00"; then
+    fail "night status did not show the schedule: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" night schedule off 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "night schedule: off"; then
+    fail "night schedule off failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" brain auto-dispatch off 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "brain auto-dispatch off failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  sleep 0.5
+  out="$(msg_cmd "$D/home" "$D/cfg" brain status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "auto-dispatch: off"; then
+    fail "brain status did not show auto-dispatch off: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" brain auto-dispatch on >/dev/null 2>&1
   return 0
 }
 
@@ -3053,13 +3195,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all) ;;
   -h|--help|help)
-    sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all)" >&2
     exit 2
     ;;
 esac
@@ -3088,7 +3230,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot link; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot link coord; do
     run_suite "$s"
   done
 else

@@ -251,7 +251,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.faint))
                             .whitespace_normal()
                             .child(format!(
@@ -391,7 +391,7 @@ impl AppView {
                                         .items_center()
                                         .gap_2()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(9.))
+                                        .text_size(px(10.))
                                         .text_color(hx(p.muted))
                                         .child("CREDITS PER DAY · estimate")
                                         .child(format!("· {:.2} total", credit_total)),
@@ -418,7 +418,7 @@ impl AppView {
                         .into_any_element()
                     },
                 )))
-                .child(div().w(px(430.)).flex_none().child(card(
+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
                     "TOOLS MIX",
                     "which tools do the most work",
                     p.violet,
@@ -556,7 +556,7 @@ impl AppView {
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(8.5))
+                                    .text_size(px(10.))
                                     .text_color(hx(color))
                                     .whitespace_nowrap()
                                     .child(format!(
@@ -622,7 +622,7 @@ impl AppView {
                 .gap_3()
                 .w_full()
                 .flex_none()
-                .child(div().w(px(430.)).flex_none().child(card(
+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
                     "ACCOUNT SPLIT",
                     "prompt tokens per account",
                     p.cyan,
@@ -754,7 +754,7 @@ impl AppView {
                     p.pink,
                     ctx_body,
                 )))
-                .child(div().w(px(430.)).flex_none().child(card(
+                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
                     "TOOL BREAKDOWN",
                     "total calls per tool",
                     p.cyan,

@@ -2829,6 +2829,182 @@ impl Control {
         json!({"ok": true, "total": evs.len(), "head": crate::bus::head_seq(), "topics": list})
     }
 
+    /// `POST /ctl/bus-pull`: pull new bus events from paired PCs and merge
+    /// them locally (duplicates are ignored). Empty `peer` pulls from every
+    /// paired PC. Advances the per-peer cursor to the peer's head.
+    pub fn handle_bus_pull(&self, peer: Option<&str>) -> Value {
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
+        let list = peers::load_peers();
+        let want = peer.map(|s| s.trim()).filter(|s| !s.is_empty());
+        if let Some(name) = want {
+            let Some(p) = routes.peers.iter().find(|p| p.name == name) else {
+                return err_json(&format!("unknown peer {}", name));
+            };
+            if peers::find_peer(&list, &p.name).is_none() {
+                return err_json(&format!("{} is not a paired PC", name));
+            }
+            return match self.pull_bus_from_peer(&p.name, &p.addr, &local_name) {
+                Ok(v) => v,
+                Err(e) => err_json(&e),
+            };
+        }
+        let mut results: Vec<Value> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for p in &routes.peers {
+            if peers::find_peer(&list, &p.name).is_none() {
+                continue;
+            }
+            match self.pull_bus_from_peer(&p.name, &p.addr, &local_name) {
+                Ok(v) => results.push(v),
+                Err(e) => errors.push(format!("{}: {}", p.name, e)),
+            }
+        }
+        json!({"ok": true, "results": results, "errors": errors})
+    }
+
+    /// Pull bus events from one paired PC since its cursor and merge them.
+    fn pull_bus_from_peer(
+        &self,
+        peer: &str,
+        addr: &str,
+        local_name: &str,
+    ) -> Result<Value, String> {
+        let since = crate::xpc::cursor_for(peer);
+        let body = json!({"since": since}).to_string();
+        let url = format!("http://{}/bus-pull", addr.trim());
+        let resp = signed_post_json(&url, &body, 3000, peer, local_name)?;
+        let v: Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        let now = now_ms();
+        let mut merged = 0usize;
+        let mut count = 0usize;
+        if let Some(evs) = v.get("events").and_then(|e| e.as_array()) {
+            for e in evs {
+                let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let topic = e.get("topic").and_then(|x| x.as_str()).unwrap_or("");
+                let from = e.get("from").and_then(|x| x.as_str()).unwrap_or("");
+                let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let raw_at = e.get("at").and_then(|x| x.as_i64()).unwrap_or(0);
+                let at = if raw_at > 0 {
+                    raw_at.clamp(now - 5 * 60_000, now + 60_000)
+                } else {
+                    now
+                };
+                count += 1;
+                if crate::bus::append(id, topic, from, text, at).is_ok() {
+                    merged += 1;
+                    if topic == "coordinator"
+                        && let Ok(lease) =
+                            serde_json::from_str::<crate::xpc::CoordinatorLease>(text)
+                    {
+                        let _ = crate::xpc::apply_remote_lease(&lease, now_ms());
+                    }
+                }
+            }
+        }
+        let head = v.get("head").and_then(|x| x.as_u64()).unwrap_or(0);
+        let cursor = crate::xpc::set_cursor(peer, head).unwrap_or(head);
+        Ok(json!({
+            "ok": true,
+            "peer": peer,
+            "merged": merged,
+            "events": count,
+            "head": head,
+            "cursor": cursor,
+        }))
+    }
+
+    /// `POST /ctl/coord`: coordinator lease (claim, renew, status, release).
+    pub fn handle_coord(&self, action: &str, owner: Option<&str>, ttl_ms: Option<u64>) -> Value {
+        let owner = owner
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.local_actor_label(None));
+        let ttl = ttl_ms
+            .unwrap_or(crate::xpc::LEASE_TTL_MS as u64)
+            .clamp(1_000, 3_600_000) as i64;
+        let now = now_ms();
+        match action.trim().to_ascii_lowercase().as_str() {
+            "claim" | "renew" => {
+                let res = if action.trim().eq_ignore_ascii_case("renew") {
+                    crate::xpc::renew(&owner, now, ttl)
+                } else {
+                    crate::xpc::claim(&owner, now, ttl)
+                };
+                match res {
+                    Ok(lease) => {
+                        let text =
+                            json!({"owner": lease.owner, "until_ms": lease.until_ms}).to_string();
+                        let tail = lease.owner.rsplit('/').next().unwrap_or("user").to_string();
+                        if let Ok(ev) =
+                            crate::bus::append("", "coordinator", &lease.owner, &text, now)
+                        {
+                            let (local_name, routes) = {
+                                let Ok(g) = self.inner.lock() else {
+                                    return json!({"ok": true, "lease": lease});
+                                };
+                                (g.routes.pc_name.clone(), g.routes.clone())
+                            };
+                            let local_name = if local_name.trim().is_empty() {
+                                config::hostname()
+                            } else {
+                                local_name.trim().to_string()
+                            };
+                            let list = peers::load_peers();
+                            for p in &routes.peers {
+                                if peers::find_peer(&list, &p.name).is_none() {
+                                    continue;
+                                }
+                                let body = json!({
+                                    "id": ev.id,
+                                    "topic": ev.topic,
+                                    "from": tail,
+                                    "text": ev.text,
+                                    "at": ev.at,
+                                })
+                                .to_string();
+                                let url = format!("http://{}/bus", p.addr);
+                                let _ = signed_post_json(&url, &body, 2500, &p.name, &local_name);
+                            }
+                        }
+                        json!({"ok": true, "lease": lease})
+                    }
+                    Err(e) => err_json(&e),
+                }
+            }
+            "status" => {
+                let lease = crate::xpc::load_lease();
+                let active = crate::xpc::lease_active(lease.as_ref(), now);
+                let lease_value = match &lease {
+                    Some(l) => json!(l),
+                    None => Value::Null,
+                };
+                json!({
+                    "ok": true,
+                    "active": active,
+                    "lease": lease_value,
+                })
+            }
+            "release" => {
+                let released = crate::xpc::release(&owner, now);
+                json!({"ok": true, "released": released, "owner": owner})
+            }
+            other => err_json(&format!(
+                "unknown coord action '{}' (use claim, renew, status, release)",
+                other
+            )),
+        }
+    }
+
     /// Local sender label `{pc_name}/{aN|user}` for memory and task records.
     fn local_actor_label(&self, from_slot: Option<usize>) -> String {
         let name = self
@@ -2954,7 +3130,7 @@ impl Control {
     /// prompt. The account closes the task with `buffdeck-msg task done|fail`.
     /// If the send fails, the task goes back to pending.
     pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
-        let Some(task) = crate::autopilot::next_pending() else {
+        let Some(task) = crate::autopilot::next_dispatchable() else {
             return json!({"ok": true, "task": Value::Null});
         };
         let accounts = self
@@ -2994,7 +3170,15 @@ impl Control {
             Ok(t) => t,
             Err(e) => return json!({"ok": false, "error": e, "task": task}),
         };
-        let prompt = crate::autopilot::task_prompt(&claimed);
+        let memory: Vec<String> = if claimed.project.trim().is_empty() {
+            Vec::new()
+        } else {
+            crate::memory::notes(Some(&claimed.project), None, 3)
+                .iter()
+                .map(|n| format!("{}: {}", n.kind, n.text))
+                .collect()
+        };
+        let prompt = crate::autopilot::task_prompt_with_memory(&claimed, &memory);
         let sent = self.handle_send(&tag, &prompt, None, false, 0);
         if sent.get("ok").and_then(|b| b.as_bool()) != Some(true) {
             let _ = crate::autopilot::reopen(&claimed.id, now_ms());
@@ -3141,6 +3325,7 @@ impl Control {
             "/msg-reply" => self.handle_remote_reply(body),
             "/mail" => self.handle_remote_mail(&peer, body),
             "/bus" => self.handle_remote_bus(&peer, body),
+            "/bus-pull" => self.handle_remote_bus_pull(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };
@@ -3504,10 +3689,37 @@ impl Control {
             now
         };
         match crate::bus::append(&m.id, &m.topic, &from, &m.text, at) {
-            Ok(ev) => json!({"ok": true, "seq": ev.seq, "id": ev.id}),
+            Ok(ev) => {
+                if ev.topic == "coordinator"
+                    && let Ok(lease) =
+                        serde_json::from_str::<crate::xpc::CoordinatorLease>(&ev.text)
+                {
+                    let _ = crate::xpc::apply_remote_lease(&lease, now_ms());
+                }
+                json!({"ok": true, "seq": ev.seq, "id": ev.id})
+            }
             Err(e) if e.contains("duplicate") => json!({"ok": true, "duplicate": true}),
             Err(e) => err_json(&e),
         }
+    }
+
+    /// `POST /bus-pull` on the fleet server: events after `since` so a peer
+    /// that was offline can catch up. Caller is a signed paired peer.
+    pub fn handle_remote_bus_pull(&self, _peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct PullIn {
+            #[serde(default)]
+            since: u64,
+        }
+        let since = serde_json::from_str::<PullIn>(body)
+            .map(|p| p.since)
+            .unwrap_or(0);
+        let events = crate::bus::read(None, since, 0);
+        json!({
+            "ok": true,
+            "events": events,
+            "head": crate::bus::head_seq(),
+        })
     }
 
     /// `POST /msg-reply` on this PC's fleet server: a reply from another PC.
@@ -6422,9 +6634,48 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
         "idle" | "sleep" => json!({"action": "idle"}),
         "wake" => json!({"action": "wake"}),
         "start" | "open" => json!({"action": "start"}),
+        "night-schedule" | "schedule" => {
+            let start = v
+                .get("start")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let end = v
+                .get("end")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if start.is_empty() && end.is_empty() {
+                return Ok(Some(
+                    json!({"action": "night-schedule", "start": "", "end": ""}),
+                ));
+            }
+            let Some(s) = crate::night::parse_hhmm(&start) else {
+                return Err("bad start time (use HH:MM, e.g. 23:00)".into());
+            };
+            let Some(e) = crate::night::parse_hhmm(&end) else {
+                return Err("bad end time (use HH:MM, e.g. 07:00)".into());
+            };
+            if s == e {
+                return Err("start and end must differ".into());
+            }
+            json!({
+                "action": "night-schedule",
+                "start": crate::night::fmt_hhmm(s),
+                "end": crate::night::fmt_hhmm(e)
+            })
+        }
+        "autodispatch" | "auto-dispatch" => {
+            let Some(on) = v.get("on").and_then(|x| x.as_bool()) else {
+                return Err("autodispatch needs on: true or on: false".into());
+            };
+            json!({"action": "autodispatch", "on": on})
+        }
         _ => {
             return Err(format!(
-                "unknown brain action '{}' (use status, on, off, away, night, ask, start, idle, wake)",
+                "unknown brain action '{}' (use status, on, off, away, night, night-schedule, autodispatch, ask, start, idle, wake)",
                 action
             ));
         }
@@ -6942,6 +7193,31 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
         ("POST", "/ctl/bus-status") => {
             let out = ctl.handle_bus_status();
             write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/bus-pull") => {
+            let peer = serde_json::from_str::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("peer").and_then(|x| x.as_str()).map(String::from));
+            let out = ctl.handle_bus_pull(peer.as_deref());
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/coord") => {
+            let v = serde_json::from_str::<Value>(&req.body).unwrap_or(Value::Null);
+            let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("status");
+            let owner = v.get("owner").and_then(|x| x.as_str());
+            let ttl_ms = v.get("ttl_ms").and_then(|x| x.as_u64());
+            let out = ctl.handle_coord(action, owner, ttl_ms);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/memory-add") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
@@ -10468,6 +10744,75 @@ mod tests {
         // Empty title is refused with ok=false.
         let r = ctl.handle_task_add("   ", "", "", None);
         assert_eq!(r["ok"], false, "resp is {}", r);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn xpc_bus_pull_and_coordinator_lease() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_xpc_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        // Remote pull returns events after since.
+        assert_eq!(ctl.handle_bus_post("build", "one", None)["ok"], true);
+        assert_eq!(ctl.handle_bus_post("build", "two", Some(0))["ok"], true);
+        let r = ctl.handle_remote_bus_pull("PC-B", "{\"since\":0}");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["events"].as_array().unwrap().len(), 2);
+        assert_eq!(r["head"], 2);
+        let r = ctl.handle_remote_bus_pull("PC-B", "{\"since\":1}");
+        assert_eq!(r["events"].as_array().unwrap().len(), 1);
+        // Coord: claim, conflict, status, release.
+        let r = ctl.handle_coord("claim", Some("linux/a1"), Some(60_000));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["lease"]["owner"], "linux/a1");
+        let r = ctl.handle_coord("claim", Some("windows/a2"), Some(60_000));
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("held by linux/a1"),
+            "resp is {}",
+            r
+        );
+        let r = ctl.handle_coord("status", None, None);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["active"], true);
+        assert_eq!(r["lease"]["owner"], "linux/a1");
+        let r = ctl.handle_coord("release", Some("linux/a1"), None);
+        assert_eq!(r["released"], true, "resp is {}", r);
+        let r = ctl.handle_coord("status", None, None);
+        assert_eq!(r["active"], false);
+        // A remote /bus event on topic coordinator with a later expiry moves the lease.
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let future = now_ms() + 600_000;
+        let text = json!({"owner": "PC-B/a1", "until_ms": future}).to_string();
+        let body = json!({
+            "id": "ev-coord-1",
+            "topic": "coordinator",
+            "from": "a1",
+            "text": text,
+            "at": now_ms()
+        })
+        .to_string();
+        let ts = now_ms();
+        let headers = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/bus",
+            ts,
+            "n-coord-1",
+            &body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/bus", &headers, &body);
+        assert_eq!(st, 200, "resp is {}", out);
+        let r = ctl.handle_coord("status", None, None);
+        assert_eq!(r["active"], true, "resp is {}", r);
+        assert_eq!(r["lease"]["owner"], "PC-B/a1");
         let _ = fs::remove_dir_all(&home);
     }
 }

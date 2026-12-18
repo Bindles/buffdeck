@@ -491,7 +491,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .truncate()
                             .child(shorten_path(&cwd)),
@@ -606,7 +606,7 @@ impl AppView {
                                                 div()
                                                     .font_family(FONT_MONO)
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_size(px(9.))
+                                                    .text_size(px(10.))
                                                     .text_color(hx(accent))
                                                     .child("YOU"),
                                             )
@@ -614,7 +614,7 @@ impl AppView {
                                                 el.child(
                                                     div()
                                                         .font_family(FONT_MONO)
-                                                        .text_size(px(8.5))
+                                                        .text_size(px(10.))
                                                         .text_color(hx(p.muted))
                                                         .child(when),
                                                 )
@@ -664,7 +664,7 @@ impl AppView {
                                         div()
                                             .font_family(FONT_MONO)
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_size(px(9.))
+                                            .text_size(px(10.))
                                             .text_color(hx(accent))
                                             .child("AGENT"),
                                     )
@@ -672,7 +672,7 @@ impl AppView {
                                         el.child(
                                             div()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(8.5))
+                                                .text_size(px(10.))
                                                 .text_color(hx(p.muted))
                                                 .child(when),
                                         )
@@ -698,7 +698,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(8.5))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.faint))
                                             .child(format!("#{}", idx + 1)),
                                     ),
@@ -936,7 +936,7 @@ impl AppView {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .whitespace_normal()
                         .child(if queue_on {

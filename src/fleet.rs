@@ -362,6 +362,7 @@ fn handle_fleet_conn(
         | ("POST", "/msg-reply")
         | ("POST", "/mail")
         | ("POST", "/bus")
+        | ("POST", "/bus-pull")
         | ("POST", "/ctl-action")
         | ("POST", "/pair/complete")
         | ("POST", "/pair/auto") => {

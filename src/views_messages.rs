@@ -166,7 +166,7 @@ fn thread_row(
                         .gap_2()
                         .w_full()
                         .font_family(FONT_MONO)
-                        .text_size(px(8.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .child(format!(
                             "{} msg{}",
@@ -358,7 +358,9 @@ impl AppView {
 
         // ---------------------------------------------------------------- left
         let mut left = div()
-            .w(px(430.))
+            .w(relative(0.42))
+            .min_w(px(260.))
+            .max_w(px(430.))
             .flex_none()
             .h_full()
             .flex()
@@ -405,7 +407,7 @@ impl AppView {
             chips = chips.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .child("TEAMS"),
             );
@@ -435,7 +437,7 @@ impl AppView {
                             div()
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(9.))
+                                .text_size(px(10.))
                                 .text_color(hx(p.lime))
                                 .whitespace_nowrap()
                                 .child(tok.clone()),
@@ -443,7 +445,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(8.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .child(format!("{}", n)),
                         ),
@@ -454,7 +456,7 @@ impl AppView {
         compose = compose.child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(9.))
+                .text_size(px(10.))
                 .text_color(hx(p.faint))
                 .whitespace_normal()
                 .child("Targets: a1..a4, an account label, PC/aN, @team, or a comma list like a2,a3. A team or comma list sends one broadcast (max 12 targets) with one thread per target."),
@@ -535,7 +537,7 @@ impl AppView {
                         div()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(if active { color } else { p.muted }))
                             .whitespace_nowrap()
                             .child(format!("{} {}", label, count)),
@@ -809,7 +811,7 @@ impl AppView {
                                     .gap_2()
                                     .w_full()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.))
+                                    .text_size(px(10.))
                                     .child(section_label(e.kind.label().to_uppercase(), ec))
                                     .when(!route.is_empty(), |el| {
                                         el.child(
@@ -859,7 +861,7 @@ impl AppView {
                     el.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
+                            .text_size(px(10.))
                             .text_color(hx(p.cyan))
                             .truncate()
                             .child(format!("Copied: {}", lc)),
@@ -894,7 +896,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .truncate()
                                 .child(path.clone()),
@@ -970,7 +972,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .whitespace_normal()
                     .child("SEND adds a follow-up in this thread to the same target, or answers the latest incoming message. Enter in the box also sends."),
@@ -1023,7 +1025,7 @@ impl AppView {
             div()
                 .font_family(FONT_MONO)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(8.5))
+                .text_size(px(10.))
                 .text_color(hx(p.faint))
                 .child(label)
         };
