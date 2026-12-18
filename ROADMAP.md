@@ -1,5 +1,8 @@
 # BuffDeck Roadmap: from working tool to finished product
 
+> Historical plan from the 0.2.0 baseline. Most items below are done. For the
+> current plan to a finished 1.0, see [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md).
+
 Baseline: **BuffDeck 0.2.0** (December 2026). Four CLI account tabs with real PTY sessions, Fleet LAN view, agent messages with a saved log, History, Stats, and Config. 9 unit tests. No CI, no installer, Linux only.
 
 This roadmap lists the **major work** left to make BuffDeck a finished product for daily heavy use on your own PCs. It has **28 items** across five tracks: **Foundation** (6), **UX** (6), **Messaging** (6), **Workflow** (6), and **Quality** (4). Items are grouped by phase, then numbered in reading order. Each item is written as a build card: what is missing today (with file paths), what ships, and checks that can fail.

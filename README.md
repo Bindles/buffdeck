@@ -40,6 +40,7 @@ BuffDeck has no backend server of its own and sends no usage or tracking data. I
 - [Tests](#tests)
 - [Troubleshooting](#troubleshooting)
 - [Current limits](#current-limits)
+- [Roadmap to 1.0](docs/ROADMAP-1.0.md)
 
 ---
 
