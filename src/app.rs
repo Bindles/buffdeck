@@ -7696,6 +7696,88 @@ impl AppView {
 
         bar = bar.child(div().flex_1());
 
+        // Brain chip: one quiet status light for the autonomous brain, shown on
+        // every screen while the brain is on or night mode is active. Click
+        // opens the brain dialog.
+        let bs = self.control.brain_status();
+        let brain_enabled = bs.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+        if brain_enabled || self.night_on {
+            let away = bs.get("away").and_then(|x| x.as_bool()).unwrap_or(false);
+            let sleeping = bs
+                .get("sleeping")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let working = bs.get("working").and_then(|x| x.as_bool()).unwrap_or(false);
+            let alive = bs.get("alive").and_then(|x| x.as_bool()).unwrap_or(false);
+            let acct = bs
+                .get("account_label")
+                .and_then(|x| x.as_str())
+                .unwrap_or("a1")
+                .to_ascii_uppercase();
+            let tasks = bs
+                .get("tasks_pending")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            let mail = bs.get("mail_unread").and_then(|x| x.as_u64()).unwrap_or(0);
+            let (chip_color, off, state_word) = if self.night_on {
+                (p.amber, false, "NIGHT")
+            } else if away {
+                (p.amber, false, if sleeping { "IDLE" } else { "AWAY" })
+            } else if working {
+                (p.lime, false, "WORKING")
+            } else if alive {
+                (p.cyan, false, "READY")
+            } else {
+                (p.muted, true, "STANDBY")
+            };
+            let mut chip = div()
+                .id("brain-chip")
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .bg(if off {
+                    hx(p.bg_deep)
+                } else {
+                    hxa(chip_color, 0.10)
+                })
+                .border_color(if off {
+                    hx(p.border)
+                } else {
+                    hxa(chip_color, 0.45)
+                })
+                .hover(|s| s.bg(hxa(chip_color, 0.16)))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(9.5))
+                .text_color(hx(if off { p.muted } else { chip_color }))
+                .child(icon(IconName::Sparkles, chip_color, 13.))
+                .child(if compact {
+                    "BRAIN".to_string()
+                } else {
+                    format!("BRAIN {} · {}", acct, state_word)
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.open_brain_dialog(window, cx)));
+            if !compact {
+                if tasks > 0 {
+                    chip = chip.child(pill(
+                        format!("{} TASK{}", tasks, if tasks == 1 { "" } else { "S" }),
+                        chip_color,
+                        0.12,
+                        chip_color,
+                    ));
+                }
+                if mail > 0 {
+                    chip = chip.child(pill(format!("{} MAIL", mail), p.violet, 0.12, p.violet));
+                }
+            }
+            bar = bar.child(chip);
+        }
+
         let toast_el: Option<Div> = match &self.toast {
             Some((msg, color, ts)) if now - ts < 7000 => Some(
                 div()
@@ -7830,9 +7912,9 @@ impl AppView {
         div()
             .id(format!("rail-{}", nav.idx()))
             .relative()
-            .w(px(46.))
-            .h(px(46.))
-            .rounded(px(11.))
+            .w(px(48.))
+            .h(px(50.))
+            .rounded(px(12.))
             .flex()
             .flex_col()
             .items_center()
@@ -7849,12 +7931,12 @@ impl AppView {
                 this.nav = nav;
                 cx.notify();
             }))
-            .child(icon(nav.icon(), if active { accent } else { p.muted }, 17.))
+            .child(icon(nav.icon(), if active { accent } else { p.muted }, 18.))
             .child(
                 div()
                     .font_family(FONT_MONO)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(7.5))
+                    .text_size(px(8.5))
                     .text_color(hx(if active { accent } else { p.muted }))
                     .child(nav.label()),
             )
@@ -7903,8 +7985,8 @@ impl AppView {
                 let mut more = div()
                     .id("rail-more")
                     .relative()
-                    .w(px(46.))
-                    .h(px(34.))
+                    .w(px(48.))
+                    .h(px(38.))
                     .rounded(px(9.))
                     .flex()
                     .flex_col()
@@ -8187,7 +8269,12 @@ impl Render for AppView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(hx(p.bg))
+            // Soft vertical wash: a little lighter at the top, calm at the base.
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsa(theme::mix(p.bg, p.panel, 0.55), 1.0), 0.0),
+                linear_color_stop(hsa(p.bg, 1.0), 0.55),
+            ))
             .text_color(hx(p.text))
             .font_family(FONT_UI)
             .text_size(px(13.))

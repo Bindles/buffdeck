@@ -38,6 +38,13 @@ paired loopback instances.
 
 ### Added
 
+- Design pass: the top bar shows a quiet **BRAIN** chip on every screen while
+  the brain is on or night mode is active (state, account, pending tasks and
+  unread mail; click opens the brain dialog); History shows one calm empty
+  state when there are no chats yet; the rail labels are larger and easier to
+  read; the app background has a soft vertical wash.
+- Fixed CONFIG cards being clipped in the scroll area (cards and page headers
+  no longer shrink in flex columns).
 - Autonomous powerhouse wave: away and night mode auto-dispatch pending tasks
   to idle signed-in accounts (at most once per 15 s, skips tasks with 3
   tries, prompt includes recent project memory); closing a task writes a

@@ -19,6 +19,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
     let sc = crate::scale::current();
     let mut row = div()
         .flex()
+        .flex_none()
         .items_center()
         .gap_3()
         .w_full()
@@ -78,6 +79,7 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
     let p = pal();
     div()
         .flex()
+        .flex_none()
         .flex_col()
         .w_full()
         .rounded(px(CARD_RADIUS))
