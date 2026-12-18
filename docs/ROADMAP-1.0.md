@@ -81,7 +81,7 @@ L 1–2 weeks), and a check that can fail.
   `bindles-alienware-aurorar13`: auto-pair, quick prompt both ways, mail, bus,
   night mode on one PC while the other stays paired. Record pass/fail in
   `docs/NIGHT-LOG.md` (no secrets or codes). Check: log lines pass.
-- [ ] **C3. Pairing code UI flow (S).** With auto-pair off, show a code on one
+- [x] **C3. Pairing code UI flow (S).** With auto-pair off, show a code on one
   PC, enter name + code on the other, confirm PAIR enables only for a valid
   6-digit code and pairs. Check: manual test + screenshot. UI is in FLEET
   (SHOW PAIRING CODE, name + code inputs, PAIR enabled only for a valid
