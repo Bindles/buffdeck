@@ -335,29 +335,33 @@ impl AppView {
             }
         }));
 
+        let compact = f32::from(window.viewport_size().width) < 780.0;
+        let mut header_right = Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(pill(format!("{} THREADS", all.len()), p.cyan, 0.1, p.cyan))
+                .child(pill(
+                    format!("{} WAITING", waiting_n),
+                    p.amber,
+                    0.1,
+                    p.amber,
+                ))
+                .child(clear_btn),
+        );
         let header = page_header(
             "MESSAGES",
             "one thread per conversation · follow-ups stay in the thread · @team sends a broadcast",
             p.cyan,
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(pill(format!("{} THREADS", all.len()), p.cyan, 0.1, p.cyan))
-                    .child(pill(
-                        format!("{} WAITING", waiting_n),
-                        p.amber,
-                        0.1,
-                        p.amber,
-                    ))
-                    .child(clear_btn)
-                    .into_any_element(),
-            ),
+            if compact {
+                None
+            } else {
+                header_right.take().map(|r| r.into_any_element())
+            },
         );
 
         // ---------------------------------------------------------------- left
-        let compact = f32::from(window.viewport_size().width) < 780.0;
         let mut left = div()
             .w(relative(0.42))
             .min_w(px(260.))
@@ -644,7 +648,7 @@ impl AppView {
                 .into_any_element()
         };
 
-        div()
+        let mut page = div()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -652,28 +656,40 @@ impl AppView {
             .flex_col()
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
-            .child(header)
-            .child(
+            .child(header);
+        if let Some(r) = header_right {
+            page = page.child(
                 div()
                     .flex()
-                    .when(compact, |el| el.flex_col())
-                    .gap_3()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
                     .w_full()
-                    .pb(px(PAGE_PAD_Y))
-                    .child(left)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .when(compact, |el| el.w_full())
-                            .child(detail),
-                    ),
-            )
-            .into_any_element()
+                    .pb(px(8.))
+                    .child(r),
+            );
+        }
+        page.child(
+            div()
+                .flex()
+                .when(compact, |el| el.flex_col())
+                .gap_3()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pb(px(PAGE_PAD_Y))
+                .child(left)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .when(compact, |el| el.w_full())
+                        .child(detail),
+                ),
+        )
+        .into_any_element()
     }
 
     fn render_thread_detail(
@@ -705,6 +721,7 @@ impl AppView {
         );
         let head = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .w_full()
@@ -712,7 +729,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(120.))
                     .font_family(FONT_MONO)
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(14.))

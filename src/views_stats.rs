@@ -9,7 +9,7 @@ use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, SECTION_GAP, card, page_header
 use crate::widgets::*;
 
 impl AppView {
-    pub fn render_stats(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_stats(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         // The scan worker always builds 14 days of charts. For another range,
         // rebuild from the current chats when the range or the chat list changes.
@@ -792,6 +792,8 @@ impl AppView {
             vbar_chart(tools_day, days_labels, p.violet, 84., 5.).into_any_element(),
         )));
 
+        let compact = f32::from(window.viewport_size().width) < 780.0;
+        let mut header_right = Some(header_right);
         let mut root = div()
             .flex_1()
             .min_h_0()
@@ -804,9 +806,25 @@ impl AppView {
                 "STATS",
                 "tokens, tools, sessions and context for every account and the Freebuff desktop app",
                 p.cyan,
-                Some(header_right.into_any_element()),
-            ))
-            .child(kpis);
+                if compact {
+                    None
+                } else {
+                    header_right.take().map(|r| r.into_any_element())
+                },
+            ));
+        if let Some(r) = header_right {
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .pt(px(8.))
+                    .child(r),
+            );
+        }
+        root = root.child(kpis);
         if any_budget {
             root = root
                 .child(div().h(px(SECTION_GAP)).flex_none())

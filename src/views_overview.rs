@@ -124,39 +124,45 @@ fn memory_kind_color(kind: &str, p: &crate::theme::Palette) -> u32 {
 impl AppView {
     pub fn render_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let compact = f32::from(window.viewport_size().width) < 780.0;
         let overview = self.visual_ui.mode == VisualMode::Overview;
-        let toggle = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                button_base("visual-mode-overview", "OVERVIEW", p.cyan, overview).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.visual_ui.mode = VisualMode::Overview;
-                        cx.notify();
-                    }),
+        let mut toggle = Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    button_base("visual-mode-overview", "OVERVIEW", p.cyan, overview).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.visual_ui.mode = VisualMode::Overview;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    button_base("visual-mode-chat", "CHAT", p.lime, !overview).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_chat_view_active(window, cx);
+                        }),
+                    ),
                 ),
-            )
-            .child(
-                button_base("visual-mode-chat", "CHAT", p.lime, !overview).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.open_chat_view_active(window, cx);
-                    },
-                )),
-            )
-            .into_any_element();
+        );
         let header = page_header(
             "VISUAL OVERVIEW",
             "your calm command center · live chats, Buffy's work queue, and what it remembers — all at a glance",
             p.cyan,
-            Some(toggle),
+            if compact {
+                None
+            } else {
+                toggle.take().map(|t| t.into_any_element())
+            },
         );
         let body = if overview {
             self.render_visual_overview(window, cx)
         } else {
             self.render_chat_mode(window, cx)
         };
-        div()
+        let mut page = div()
             .id("visual-page")
             .flex()
             .flex_col()
@@ -165,9 +171,20 @@ impl AppView {
             .w_full()
             .px(px(PAGE_PAD_X))
             .py(px(PAGE_PAD_Y))
-            .child(header)
-            .child(body)
-            .into_any_element()
+            .child(header);
+        if let Some(t) = toggle {
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .pb(px(8.))
+                    .child(t),
+            );
+        }
+        page.child(body).into_any_element()
     }
 
     fn render_visual_overview(
