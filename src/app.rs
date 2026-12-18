@@ -409,6 +409,10 @@ pub struct AppView {
     pub night_wake_at: i64,
     /// How many times night mode has restarted a brain chat that ended.
     pub night_restarts: u32,
+    /// Earliest time for the next automatic task dispatch (away/night).
+    pub auto_dispatch_next_ms: i64,
+    /// Last time the night schedule tried to start or stop night mode.
+    pub night_sched_try_ms: i64,
     pub(crate) night_inhibit: Option<std::process::Child>,
     /// True while the extra rail screens (Stats, Messages, Prompts, Visual) show.
     pub nav_more_open: bool,
@@ -856,6 +860,8 @@ impl AppView {
             night_started_ms: 0,
             night_wake_at: 0,
             night_restarts: 0,
+            auto_dispatch_next_ms: 0,
+            night_sched_try_ms: 0,
             night_inhibit: None,
             nav_more_open: false,
             morning_dismissed: false,
@@ -6734,6 +6740,10 @@ impl AppView {
         }
         // Night mode: 10-hour safety stop, brain-off stop, and recheck after idle.
         if self.night_tick(now, cx) {
+            dirty = true;
+        }
+        // Away/night auto-dispatch: send the next pending task to an idle account.
+        if self.tick_auto_dispatch(now, cx) {
             dirty = true;
         }
 

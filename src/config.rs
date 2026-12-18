@@ -164,6 +164,15 @@ pub struct Settings {
     /// Seconds between away heartbeat prompts while the brain is idle.
     #[serde(default = "default_brain_interval_secs")]
     pub brain_interval_secs: u64,
+    /// Away/night mode: BuffDeck dispatches pending tasks to idle accounts on
+    /// its own (default on).
+    #[serde(default = "default_true")]
+    pub auto_dispatch: bool,
+    /// Scheduled night mode: local `HH:MM` start and end (empty = off).
+    #[serde(default)]
+    pub night_schedule_start: String,
+    #[serde(default)]
+    pub night_schedule_end: String,
     /// Opt-in prompt queue (v10). Off by default: live tabs keep normal
     /// terminal typing. On: the PROMPT QUEUE panel holds prompts and sends one
     /// after each turn finishes.
@@ -181,6 +190,10 @@ pub const MAX_BRAIN_INTERVAL_SECS: u64 = 3600;
 
 fn default_brain_interval_secs() -> u64 {
     DEFAULT_BRAIN_INTERVAL_SECS
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Accounts 1 and 2 are on by default; accounts 3 and 4 are opt-in.
@@ -219,6 +232,9 @@ impl Default for Settings {
             brain_account: 0,
             brain_auto: false,
             brain_interval_secs: DEFAULT_BRAIN_INTERVAL_SECS,
+            auto_dispatch: true,
+            night_schedule_start: String::new(),
+            night_schedule_end: String::new(),
             queue_enabled: false,
             more_accounts: false,
         }

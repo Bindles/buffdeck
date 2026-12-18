@@ -22,6 +22,80 @@ pub const NIGHT_RECHECK_MS: i64 = 10 * 60 * 1000;
 /// before it gives up and turns away mode off.
 pub const NIGHT_MAX_RESTARTS: u32 = 3;
 
+/// Parse a local `HH:MM` time (24-hour clock) into minutes since midnight.
+pub fn parse_hhmm(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    let (h, m) = raw.split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 {
+        return None;
+    }
+    let h: u32 = h.parse().ok()?;
+    let m: u32 = m.parse().ok()?;
+    if h >= 24 || m >= 60 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+/// Format minutes since midnight as `HH:MM`.
+pub fn fmt_hhmm(min: u32) -> String {
+    format!("{:02}:{:02}", (min / 60) % 24, min % 60)
+}
+
+/// Local minutes since midnight for a timestamp.
+pub fn local_minutes(now_ms: i64) -> u32 {
+    match crate::util::local_dt(now_ms) {
+        Some(dt) => {
+            use chrono::Timelike;
+            dt.hour() * 60 + dt.minute()
+        }
+        None => ((now_ms.max(0) / 60_000) % 1440) as u32,
+    }
+}
+
+/// A valid night schedule: local start and end minutes. Both must be set and
+/// must differ.
+pub fn parse_schedule(start: &str, end: &str) -> Option<(u32, u32)> {
+    let s = parse_hhmm(start)?;
+    let e = parse_hhmm(end)?;
+    if s == e {
+        return None;
+    }
+    Some((s, e))
+}
+
+/// What the night schedule wants on this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledNight {
+    None,
+    Start,
+    Stop,
+}
+
+/// Decide from the local clock and the schedule. A window that crosses
+/// midnight (start > end) is active from `start` through midnight to `end`.
+pub fn scheduled_night_action(
+    now_min: u32,
+    night_on: bool,
+    schedule: Option<(u32, u32)>,
+) -> ScheduledNight {
+    let Some((start, end)) = schedule else {
+        return ScheduledNight::None;
+    };
+    let in_window = if start < end {
+        now_min >= start && now_min < end
+    } else {
+        now_min >= start || now_min < end
+    };
+    if in_window && !night_on {
+        ScheduledNight::Start
+    } else if !in_window && night_on {
+        ScheduledNight::Stop
+    } else {
+        ScheduledNight::None
+    }
+}
+
 /// What `night_tick` should do on this tick. Pure decision, no side effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NightAction {
@@ -371,6 +445,30 @@ impl AppView {
     /// Cheap tick work for night mode: the 10-hour safety stop, turning off
     /// when the brain is disabled, and the periodic recheck after `brain idle`.
     pub fn night_tick(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        // Scheduled night mode: start and stop from the local clock. Try at
+        // most once a minute so a failed start does not toast every tick.
+        let schedule = parse_schedule(
+            &self.settings.night_schedule_start,
+            &self.settings.night_schedule_end,
+        );
+        if schedule.is_some() && now - self.night_sched_try_ms >= 60_000 {
+            match scheduled_night_action(local_minutes(now), self.night_on, schedule) {
+                ScheduledNight::Start => {
+                    self.night_sched_try_ms = now;
+                    if self.brain_auto_candidate().is_some() && self.night_set(true, cx) {
+                        bd_log!(info, "night", "scheduled night mode started");
+                        return true;
+                    }
+                }
+                ScheduledNight::Stop => {
+                    self.night_sched_try_ms = now;
+                    self.night_set(false, cx);
+                    bd_log!(info, "night", "scheduled night mode ended");
+                    return true;
+                }
+                ScheduledNight::None => {}
+            }
+        }
         match next_night_action(
             now,
             self.night_on,
@@ -478,6 +576,55 @@ mod tests {
         assert!(text.contains("BuffDeck night tasks"));
         assert!(p.contains(&path.display().to_string()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn night_schedule_parses_and_crosses_midnight() {
+        assert_eq!(parse_hhmm("23:00"), Some(23 * 60));
+        assert_eq!(parse_hhmm("7:05"), Some(7 * 60 + 5));
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("12:60"), None);
+        assert_eq!(parse_hhmm("noon"), None);
+        assert_eq!(fmt_hhmm(23 * 60), "23:00");
+        assert_eq!(parse_schedule("23:00", "07:00"), Some((1380, 420)));
+        assert_eq!(parse_schedule("23:00", "23:00"), None);
+        assert_eq!(parse_schedule("", "07:00"), None);
+        let sched = Some((1380, 420));
+        // 23:30 inside the overnight window, night off: start.
+        assert_eq!(
+            scheduled_night_action(1410, false, sched),
+            ScheduledNight::Start
+        );
+        // 02:00 still inside: keep going.
+        assert_eq!(
+            scheduled_night_action(120, true, sched),
+            ScheduledNight::None
+        );
+        // 07:00 at the end: stop.
+        assert_eq!(
+            scheduled_night_action(420, true, sched),
+            ScheduledNight::Stop
+        );
+        // 12:00 outside, night off: nothing.
+        assert_eq!(
+            scheduled_night_action(720, false, sched),
+            ScheduledNight::None
+        );
+        // Daytime schedule 09:00-17:00.
+        let day = Some((540, 1020));
+        assert_eq!(
+            scheduled_night_action(600, false, day),
+            ScheduledNight::Start
+        );
+        assert_eq!(
+            scheduled_night_action(1020, true, day),
+            ScheduledNight::Stop
+        );
+        // No schedule: never acts.
+        assert_eq!(
+            scheduled_night_action(600, false, None),
+            ScheduledNight::None
+        );
     }
 
     #[test]

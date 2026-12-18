@@ -23,6 +23,8 @@ use crate::util::now_ms;
 
 /// Longest user instruction or queued brain prompt (characters).
 pub const MAX_BRAIN_TEXT_CHARS: usize = 2000;
+/// Minimum gap between two automatic task dispatches in away/night mode.
+const AUTO_DISPATCH_GAP_MS: i64 = 15_000;
 
 /// What BuffDeck wakes the brain chat for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,24 +466,7 @@ impl AppView {
             .copied()
             .unwrap_or(0);
         let queue_waiting: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
-        let mut idle_accounts = Vec::new();
-        for a in 0..MAX_PROFILES {
-            if !self.settings.account_on(a)
-                || self.settings.account_locked(a)
-                || !self.profiles.get(a).is_some_and(|p| p.logged_in)
-            {
-                continue;
-            }
-            let busy = account_tabs(a).any(|t| {
-                self.live
-                    .get(t)
-                    .and_then(|l| l.as_ref())
-                    .is_some_and(|l| l.session.alive() && l.working)
-            });
-            if !busy {
-                idle_accounts.push(format!("a{}", a + 1));
-            }
-        }
+        let idle_accounts = self.idle_account_labels();
         let memory_recent: Vec<String> = crate::memory::notes(None, None, 2)
             .iter()
             .map(|n| format!("{}: {}", n.kind, n.text))
@@ -541,6 +526,9 @@ impl AppView {
             "queue_waiting": ctx.queue_waiting,
             "idle_accounts": ctx.idle_accounts,
             "night_left_ms": night_left_ms,
+            "auto_dispatch": self.settings.auto_dispatch,
+            "night_schedule_start": self.settings.night_schedule_start,
+            "night_schedule_end": self.settings.night_schedule_end,
         })
     }
 
@@ -861,6 +849,114 @@ impl AppView {
         true
     }
 
+    /// Signed-in accounts with no working chat, as `aN` labels.
+    fn idle_account_labels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for a in 0..MAX_PROFILES {
+            if !self.settings.account_on(a)
+                || self.settings.account_locked(a)
+                || !self.profiles.get(a).is_some_and(|p| p.logged_in)
+            {
+                continue;
+            }
+            let busy = account_tabs(a).any(|t| {
+                self.live
+                    .get(t)
+                    .and_then(|l| l.as_ref())
+                    .is_some_and(|l| l.session.alive() && l.working)
+            });
+            if !busy {
+                out.push(format!("a{}", a + 1));
+            }
+        }
+        out
+    }
+
+    /// Away/night auto-dispatch: BuffDeck sends the next pending task to an
+    /// idle signed-in account on its own, at most once per gap. Skips tasks
+    /// that used all their tries. Returns true when a task was dispatched.
+    pub fn tick_auto_dispatch(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        if !self.settings.auto_dispatch || !self.settings.brain_enabled {
+            return false;
+        }
+        let active = self.brain_away || self.night_on;
+        if !active {
+            return false;
+        }
+        let pending = crate::autopilot::list(Some("pending"), None)
+            .iter()
+            .filter(|t| t.tries < crate::autopilot::MAX_TASK_TRIES)
+            .count();
+        let idle = self.idle_account_labels().len();
+        if !crate::autopilot::auto_dispatch_due(
+            now,
+            self.auto_dispatch_next_ms,
+            pending,
+            idle,
+            active,
+        ) {
+            return false;
+        }
+        self.auto_dispatch_next_ms = now + AUTO_DISPATCH_GAP_MS;
+        let out = self.control.handle_task_dispatch(None);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let task = &out["task"];
+            if !task.is_null() {
+                let id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                let acct = out.get("account").and_then(|x| x.as_str()).unwrap_or("?");
+                let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                self.brain_last_note = format!(
+                    "Auto-dispatched {} to {}: {}",
+                    id,
+                    acct,
+                    crate::util::one_line(title, 40)
+                );
+                bd_log!(info, "brain", "auto-dispatched task {} to {}", id, acct);
+                self.toast(
+                    format!(
+                        "Auto-dispatched {} to {}: {}",
+                        id,
+                        acct,
+                        crate::util::one_line(title, 40)
+                    ),
+                    pal().lime,
+                );
+                self.publish_brain_status();
+                cx.notify();
+                return true;
+            }
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("dispatch failed");
+            bd_log!(info, "brain", "auto-dispatch skipped: {}", err);
+        }
+        false
+    }
+
+    /// Brain dialog: turn auto-dispatch on or off.
+    pub fn brain_toggle_auto_dispatch(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_dispatch = !self.settings.auto_dispatch;
+        self.save_settings();
+        let on = self.settings.auto_dispatch;
+        let msg = if on {
+            "Auto-dispatch ON: away and night mode send tasks to idle accounts"
+        } else {
+            "Auto-dispatch OFF"
+        };
+        self.brain_last_note = msg.into();
+        bd_log!(
+            info,
+            "brain",
+            "auto-dispatch {}",
+            if on { "on" } else { "off" }
+        );
+        self.toast(msg, if on { pal().lime } else { pal().muted });
+        self.publish_brain_status();
+        cx.notify();
+    }
+
     /// Counters used to wake a sleeping brain when new work arrives:
     /// (pending tasks, unread mail for the brain account, bus head seq).
     fn brain_work_snapshot(&self) -> (usize, usize, u64) {
@@ -1159,6 +1255,47 @@ impl AppView {
                 "night" => {
                     let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
                     self.night_set(on, cx);
+                }
+                "night-schedule" => {
+                    let start = cmd
+                        .get("start")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let end = cmd
+                        .get("end")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    self.settings.night_schedule_start = start.clone();
+                    self.settings.night_schedule_end = end.clone();
+                    self.save_settings();
+                    self.night_sched_try_ms = 0;
+                    let msg = if start.is_empty() || end.is_empty() {
+                        "Night schedule off".to_string()
+                    } else {
+                        format!("Night schedule: {} → {} (local time)", start, end)
+                    };
+                    self.brain_last_note = msg.clone();
+                    bd_log!(info, "night", "{}", msg);
+                    self.toast(msg, pal().cyan);
+                    self.publish_brain_status();
+                    cx.notify();
+                }
+                "autodispatch" => {
+                    let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+                    self.settings.auto_dispatch = on;
+                    self.save_settings();
+                    let msg = if on {
+                        "Auto-dispatch ON"
+                    } else {
+                        "Auto-dispatch OFF"
+                    };
+                    self.brain_last_note = msg.into();
+                    bd_log!(info, "brain", "{}", msg);
+                    self.toast(msg, if on { pal().lime } else { pal().muted });
+                    self.publish_brain_status();
+                    cx.notify();
                 }
                 "away" => {
                     let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);

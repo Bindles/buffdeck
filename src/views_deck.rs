@@ -1298,7 +1298,43 @@ impl AppView {
                     .child(format!("NEXT: {}", one_line(t, 60))),
             );
         }
-        let mut work_btns = div().flex().items_center().gap_2();
+        let sched = crate::night::parse_schedule(
+            &self.settings.night_schedule_start,
+            &self.settings.night_schedule_end,
+        );
+        let sched_line = match sched {
+            Some((s, e)) => format!(
+                "NIGHT SCHEDULE {} → {} (local time)",
+                crate::night::fmt_hhmm(s),
+                crate::night::fmt_hhmm(e)
+            ),
+            None => "NIGHT SCHEDULE off".to_string(),
+        };
+        work = work.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .text_color(hx(p.muted))
+                .child(sched_line),
+        );
+        let mut work_btns = div().flex().items_center().gap_2().flex_wrap();
+        work_btns = work_btns.child(
+            button_base(
+                "brain-autodispatch",
+                if self.settings.auto_dispatch {
+                    "AUTO-DISPATCH: ON"
+                } else {
+                    "AUTO-DISPATCH: OFF"
+                },
+                if self.settings.auto_dispatch {
+                    p.lime
+                } else {
+                    p.text_soft
+                },
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.brain_toggle_auto_dispatch(cx))),
+        );
         if self.brain_away && self.brain_sleeping {
             work_btns = work_btns.child(
                 button_base("brain-wake", "WAKE BRAIN", p.amber, false)

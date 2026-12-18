@@ -38,6 +38,13 @@ paired loopback instances.
 
 ### Added
 
+- Autonomous powerhouse wave: away and night mode auto-dispatch pending tasks
+  to idle signed-in accounts (at most once per 15 s, skips tasks with 3
+  tries, prompt includes recent project memory); closing a task writes a
+  `status` note to shared memory; scheduled night mode (`buffdeck-msg night
+  schedule 23:00 07:00|off`) starts and stops night mode from the local clock;
+  `buffdeck-msg brain auto-dispatch on|off` and an **AUTO-DISPATCH** button in
+  the brain dialog; the dialog shows the night schedule.
 - Brain power wave: tick prompts carry a compact `Work:` block (tasks, next
   task, unread mail, queue, idle accounts, recent memory) and point at tasks
   or mail first; a sleeping brain wakes on a new task, unread mail, or a new

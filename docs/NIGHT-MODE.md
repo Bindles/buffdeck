@@ -8,7 +8,13 @@ AI brain account keep the command center working while the user is asleep.
 - Top bar: click **NIGHT MODE**. It shows **NIGHT MODE · ON** while active.
 - Shell: `buffdeck-msg night on`, `buffdeck-msg night off`,
   `buffdeck-msg night status`.
-- Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`.
+- Schedule: `buffdeck-msg night schedule 23:00 07:00` starts night mode at
+  23:00 local time and ends it at 07:00; `buffdeck-msg night schedule off`
+  clears it. A window that crosses midnight works. The brain dialog shows the
+  schedule. A scheduled start needs a signed-in brain account; if none is
+  signed in, BuffDeck tries again in a minute.
+- Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`
+  or `{"action":"night-schedule","start":"23:00","end":"07:00"}`.
 
 Night mode is powered by one signed-in agent. If the current brain slot is not
 signed in, BuffDeck picks the signed-in slot with the most free usage today.
@@ -42,7 +48,17 @@ keep-awake is unavailable.
 - If the brain chat ends on its own during the night, BuffDeck restarts it up
   to 3 times (`NIGHT_MAX_RESTARTS`), so one crash does not stop the night.
 - If the brain runs `buffdeck-msg brain idle`, night mode wakes it again after
-  10 minutes to look for new work.
+  10 minutes to look for new work. A new pending task, unread mail for the
+  brain account, or a new bus message wakes it at once.
+- Auto-dispatch: while night mode (or away mode) is on, BuffDeck sends the
+  next pending task to the best idle signed-in account on its own, at most
+  once every 15 seconds. Tasks that used all 3 tries are skipped. The prompt
+  names the task, recent project memory, and the `task done` / `task fail`
+  commands. Turn it off with `buffdeck-msg brain auto-dispatch off` or the
+  **AUTO-DISPATCH** button in the brain dialog.
+- Closing a task writes a `status` note to shared memory on its own.
+- If the brain did not write a fresh `MORNING.md`, BuffDeck writes a simple
+  report from the task list and recent memory when night mode ends.
 - Night mode ends by itself after 10 hours.
 - It also ends when the brain is disabled or the user turns night mode off.
   Turning it off also turns away mode off; the brain chat stays open.

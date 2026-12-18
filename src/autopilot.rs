@@ -21,6 +21,9 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_DETAIL_CHARS: usize = 2000;
 /// Longest task result.
 pub const MAX_RESULT_CHARS: usize = 2000;
+/// A task is dispatched at most this many times; after that it stays pending
+/// for a human to look at.
+pub const MAX_TASK_TRIES: u32 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -214,12 +217,46 @@ pub fn next_pending() -> Option<Task> {
         .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
 }
 
+/// Next pending task that can still be dispatched: skips tasks that already
+/// used all their tries (`MAX_TASK_TRIES`). Same priority order as
+/// `next_pending`.
+pub fn next_dispatchable() -> Option<Task> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_file()
+        .tasks
+        .into_iter()
+        .filter(|t| t.status == "pending" && t.tries < MAX_TASK_TRIES)
+        .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
+}
+
+/// Should BuffDeck dispatch the next task on its own this tick? `active` is
+/// away or night mode. `next_ms` is the earliest time for the next attempt.
+pub fn auto_dispatch_due(
+    now: i64,
+    next_ms: i64,
+    pending: usize,
+    idle_accounts: usize,
+    active: bool,
+) -> bool {
+    active && pending > 0 && idle_accounts > 0 && now >= next_ms
+}
+
 /// Prompt sent to an account that takes a dispatched task. It names the task
 /// and the exact commands that close it.
+#[cfg(test)]
 pub fn task_prompt(t: &Task) -> String {
+    task_prompt_with_memory(t, &[])
+}
+
+/// Like `task_prompt`, with up to three recent memory lines for context.
+pub fn task_prompt_with_memory(t: &Task, memory: &[String]) -> String {
     let mut s = format!("Task {}: {}", t.id, t.title);
     if !t.detail.trim().is_empty() {
         s.push_str(&format!(". {}", t.detail.trim()));
+    }
+    if !memory.is_empty() {
+        let ctx: Vec<String> = memory.iter().take(3).map(|m| one_line(m, 90)).collect();
+        s.push_str(&format!(". Context from memory: {}", ctx.join(" | ")));
     }
     s.push_str(&format!(
         ". Do this task now. When done, run: buffdeck-msg task done {} \"<one-line result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
@@ -262,6 +299,18 @@ pub fn finish(id: &str, result: &str, ok: bool, now: i64) -> Result<Task, String
     t.updated_at = now;
     let out = t.clone();
     save_file(&f)?;
+    // Record the outcome in shared memory so the brain and other accounts see
+    // it without anyone calling `memory add`.
+    let from = if out.account.is_empty() {
+        "buffdeck".to_string()
+    } else {
+        out.account.clone()
+    };
+    let mut text = format!("task {} {}: {}", out.id, out.status, out.title);
+    if !out.result.is_empty() {
+        text.push_str(&format!(" — {}", out.result));
+    }
+    let _ = crate::memory::add("status", &out.project, &from, &text, now);
     Ok(out)
 }
 
@@ -474,6 +523,39 @@ mod tests {
             titles.sort();
             titles.dedup();
             assert_eq!(titles.len(), 40);
+        });
+    }
+
+    #[test]
+    fn dispatch_skips_exhausted_tasks_and_records_memory() {
+        with_home("dispatch", || {
+            let now = 1_700_000_000_000i64;
+            let a = add_with_priority("retry me", "", "proj-x", "pc/a1", "normal", now).unwrap();
+            for i in 0..MAX_TASK_TRIES {
+                claim(&a.id, "a1", now + i as i64).unwrap();
+                reopen(&a.id, now + i as i64).unwrap();
+            }
+            // tries is now MAX_TASK_TRIES: dispatch skips it, it stays pending.
+            assert!(next_dispatchable().is_none());
+            assert!(next_pending().is_some());
+            let b = add_with_priority("fresh", "", "proj-x", "pc/a1", "low", now + 10).unwrap();
+            assert_eq!(next_dispatchable().unwrap().id, b.id);
+            // Finishing a task writes a status note to shared memory.
+            claim(&b.id, "a2", now + 11).unwrap();
+            finish(&b.id, "all good", true, now + 12).unwrap();
+            let notes = crate::memory::notes(Some("proj-x"), None, 5);
+            assert!(notes.iter().any(|n| {
+                n.text.contains(&format!("task {} done: fresh", b.id))
+                    && n.text.contains("all good")
+            }));
+            // auto_dispatch_due: needs active mode, pending work, an idle account, and time.
+            assert!(auto_dispatch_due(now, now, 1, 1, true));
+            assert!(!auto_dispatch_due(now, now + 1, 1, 1, true));
+            assert!(!auto_dispatch_due(now, now, 0, 1, true));
+            assert!(!auto_dispatch_due(now, now, 1, 0, true));
+            assert!(!auto_dispatch_due(now, now, 1, 1, false));
+            let p = task_prompt_with_memory(&b, &["decision: use hold".into()]);
+            assert!(p.contains("Context from memory: decision: use hold"));
         });
     }
 

@@ -53,8 +53,20 @@ pending task, unread mail for its account, or a new bus message. When night
 mode ends without a fresh `MORNING.md`, BuffDeck writes a simple report from
 the task list and recent memory so there is always a summary to read.
 
-The brain dialog shows the same work state with **WAKE BRAIN** and **RUN NEXT
-TASK** buttons; `buffdeck-msg brain status` prints the work line too.
+The brain dialog shows the same work state with **WAKE BRAIN**, **RUN NEXT
+TASK** and **AUTO-DISPATCH** buttons; `buffdeck-msg brain status` prints the
+work line too.
+
+Auto-dispatch: while away mode or night mode is on, BuffDeck sends the next
+pending task to the best idle signed-in account on its own, at most once every
+15 seconds. It skips tasks that used all 3 tries (`MAX_TASK_TRIES`). The
+prompt names the task, up to 3 recent memory notes for its project, and the
+`task done` / `task fail` commands. Turn it off with `buffdeck-msg brain
+auto-dispatch off` or the **AUTO-DISPATCH** button in the brain dialog.
+
+Closing a task (`task done` or `task fail`) writes a `status` note to shared
+memory on its own, so the brain and other accounts see the outcome without a
+separate `memory add`.
 
 ## 3. Tasks: one line from the human, closed by Buffy
 
@@ -82,7 +94,8 @@ buffdeck-msg task rm <id>
 - `task dispatch [--to aN]` claims the next pending task and sends it to the
   best idle signed-in account (or `aN`) as a prompt that names the task and
   the `task done` / `task fail` commands. If the send fails, the task goes
-  back to `pending`.
+  back to `pending`. Tasks with 3 tries (`MAX_TASK_TRIES`) are skipped and
+  stay pending for a human.
 - `task done` / `task fail` close a claimed or pending task with a short one
   line result. `task reopen` puts it back to `pending` and clears account and
   result.
