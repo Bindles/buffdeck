@@ -2433,11 +2433,13 @@ impl Control {
             };
             n.chars().take(40).collect()
         };
-        if settings
-            .removed_peers
-            .iter()
-            .any(|x| x == beacon || x == addr || x.eq_ignore_ascii_case(&peer_name))
-        {
+        let peer_machine = snap.machine_id.trim();
+        if settings.removed_peers.iter().any(|x| {
+            x == beacon
+                || x == addr
+                || x.eq_ignore_ascii_case(&peer_name)
+                || (!peer_machine.is_empty() && x == peer_machine)
+        }) {
             return (403, err_json("this PC was removed on this PC"));
         }
         let key_hex = i.key_hex.trim();
@@ -3248,7 +3250,14 @@ impl Control {
             m.from.trim().chars().take(64).collect()
         };
         let from = format!("{}/{}", peer.trim(), from_tail);
-        let at = if m.at > 0 { m.at } else { now_ms() };
+        // Remote timestamps are only accepted near this PC's clock so a far-future
+        // `at` cannot bypass the per-sender rate limit or the saved-event cap.
+        let now = now_ms();
+        let at = if m.at > 0 {
+            m.at.clamp(now - 5 * 60_000, now + 60_000)
+        } else {
+            now
+        };
         match crate::bus::append(&m.id, &m.topic, &from, &m.text, at) {
             Ok(ev) => json!({"ok": true, "seq": ev.seq, "id": ev.id}),
             Err(e) if e.contains("duplicate") => json!({"ok": true, "duplicate": true}),
@@ -9830,6 +9839,106 @@ mod tests {
         assert_eq!(out["duplicate"], true);
         let r = ctl.handle_bus_status();
         assert_eq!(r["total"], 2);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn remote_bus_clamps_sender_timestamp() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_bus_ts_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let far_future = now_ms() + 10 * 365 * 24 * 60 * 60 * 1000;
+        let send = |i: usize| -> (u16, Value) {
+            let body = json!({
+                "id": format!("ev-future-{}", i),
+                "topic": "build",
+                "from": "a2",
+                "text": format!("future {}", i),
+                "at": far_future
+            })
+            .to_string();
+            let ts = now_ms();
+            let headers = signed_headers(
+                "PC-B",
+                &TEST_PEER_KEY,
+                "POST",
+                "/bus",
+                ts,
+                &format!("n-future-{}", i),
+                &body,
+            );
+            ctl.handle_fleet_post("/bus", &headers, &body)
+        };
+        let before = now_ms();
+        let (st, out) = send(0);
+        assert_eq!(st, 200, "resp is {}", out);
+        let r = ctl.handle_bus_read(Some("build"), 0, 0);
+        let stored_at = r["events"][0]["at"].as_i64().unwrap();
+        assert!(
+            stored_at >= before && stored_at <= now_ms() + 60_000,
+            "stored at must be clamped near now, got {}",
+            stored_at
+        );
+        // A far-future timestamp must not bypass the per-sender rate limit.
+        for i in 1..crate::bus::BUS_RATE_PER_MIN {
+            let (st, out) = send(i);
+            assert_eq!(st, 200, "event {} resp is {}", i, out);
+        }
+        let (st, out) = send(crate::bus::BUS_RATE_PER_MIN);
+        assert_ne!(st, 200, "event beyond the rate limit must be refused: {}", out);
+        assert!(
+            out["error"].as_str().unwrap_or("").contains("rate limit"),
+            "unexpected error: {}",
+            out
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pair_auto_refuses_removed_machine_id() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_autopair_rm_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let mut settings = config::load_settings();
+        settings.auto_pair = true;
+        settings.removed_peers = vec!["removed-machine-id".to_string()];
+        config::save_settings(&settings).unwrap();
+        let ctl = Control::start();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let _ = read_http_request(&mut s, 64 * 1024);
+            let snap = json!({
+                "machine_id": "removed-machine-id",
+                "beacon_id": "bd-new-beacon-1234",
+                "machine_name": "RENAMED-PC"
+            })
+            .to_string();
+            write_http(&mut s, 200, "application/json", &snap);
+        });
+        let addr = format!("127.0.0.1:{}", port);
+        let body = json!({
+            "name": "RENAMED-PC",
+            "beacon_id": "bd-new-beacon-1234",
+            "addr": addr,
+            "key_hex": ""
+        })
+        .to_string();
+        let (st, out) = ctl.handle_pair_auto(&body, "127.0.0.1");
+        assert_eq!(st, 403, "resp is {}", out);
+        assert!(
+            out["error"].as_str().unwrap_or("").contains("removed"),
+            "unexpected error: {}",
+            out
+        );
+        let _ = server.join();
         let _ = fs::remove_dir_all(&home);
     }
 }

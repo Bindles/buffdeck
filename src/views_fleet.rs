@@ -288,14 +288,12 @@ impl AppView {
             .selected_message_target(&targets)
             .map(|t| t.label.clone());
         // If the chosen chat went offline or logged out, fall back to the first
-        // available target and show that chip as selected.
+        // available target and show that chip as selected. The selection state
+        // itself is synced by the app tick, not by render.
         let fell_back = given_target
             .as_deref()
             .filter(|t| !targets.iter().any(|x| x.target == *t))
             .is_some();
-        if selected.is_some() && given_target != selected {
-            self.msg_target = selected.clone();
-        }
         let mut card = div()
             .flex()
             .flex_col()
@@ -794,8 +792,8 @@ impl AppView {
                 .count();
             let auto_txt = if !self.settings.auto_pair {
                 "AUTO-PAIR is off: pair with a 6-digit code in PAIR A PC below.".to_string()
-            } else if let Some(last) = &self.auto_pair_last {
-                last.clone()
+            } else if let Some(last) = self.auto_pair_line() {
+                last
             } else if unpaired_online > 0 {
                 format!(
                     "Auto-pair: waiting for {} online PC{} to finish pairing (if it stays here, allow the LAN ports in both firewalls).",

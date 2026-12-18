@@ -37,6 +37,20 @@ extra accounts out by moving their `credentials.json` into:
   paid opt-in off holds the extra logins again.
 - A fresh login replaces an old held copy for that slot.
 
+## Desktop accounts (current state)
+
+- BuffDeck counts distinct signed-in desktop accounts from the Freebuff
+  Desktop `state.json` (`desktop_signed_in`, `desktop_signed_in_in`).
+- `desktop_accounts_to_hold(limits, signed_in, active, pinned)` picks the
+  desktop profiles that must be signed out to stay within the desktop cap.
+  It never picks the active profile or a pinned profile. If protected accounts
+  alone exceed the cap, the cap is exceeded rather than signing out a
+  protected account.
+- Today BuffDeck only **shows** the desktop count and cap in CONFIG. It does
+  not sign out a desktop account by itself. The helper is ready for the app
+  tick to call; until that wiring exists, a second desktop sign-in is not
+  blocked or cleared by BuffDeck.
+
 ## Turning on the paid plan
 
 A paid plan is active when either is true:

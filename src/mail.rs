@@ -9,6 +9,11 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// One process-wide lock for every mail read-modify-write, so concurrent
+/// requests (fleet threads, local ctl threads) never overwrite each other.
+static MAIL_LOCK: Mutex<()> = Mutex::new(());
 
 /// Longest mail text (one line, same limit as agent messages).
 pub const MAX_MAIL_CHARS: usize = 2000;
@@ -114,6 +119,7 @@ pub fn deliver(from: &str, slot: usize, text: &str, now: i64) -> Result<MailMess
         return Err("empty mail".into());
     }
     let from: String = from.trim().chars().take(80).collect();
+    let _guard = MAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
     let recent = list
         .iter()
@@ -168,6 +174,7 @@ pub fn mark_read(ids: &[String], now: i64) -> usize {
     if ids.is_empty() {
         return 0;
     }
+    let _guard = MAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
     let mut n = 0;
     for m in &mut list {
@@ -291,5 +298,55 @@ mod tests {
             assert_eq!(list.last().unwrap().text, format!("m{}", MAX_MAIL + 4));
             assert_eq!(list[0].text, "m5");
         });
+    }
+
+    #[test]
+    fn concurrent_deliver_loses_no_mail() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "bd_mail_test_concurrent_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let now = 1_700_000_000_000i64;
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            handles.push(std::thread::spawn(move || {
+                for i in 0..5u64 {
+                    deliver(
+                        &format!("pc-a/t{}", t),
+                        0,
+                        &format!("msg-{}-{}", t, i),
+                        now + (t * 5 + i) as i64,
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let list = load();
+        assert_eq!(list.len(), 40);
+        for t in 0..8u64 {
+            for i in 0..5u64 {
+                let want = format!("msg-{}-{}", t, i);
+                assert!(list.iter().any(|m| m.text == want), "missing {}", want);
+            }
+        }
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 }

@@ -356,6 +356,14 @@ impl LiveState {
     }
 }
 
+/// Auto-pair status shared with the worker thread: `last` is the line shown on
+/// the FLEET sharing strip, `fresh` makes the tick toast it once.
+#[derive(Clone, Debug, Default)]
+pub struct AutoPairState {
+    pub last: Option<String>,
+    pub fresh: bool,
+}
+
 pub struct AppView {
     pub settings: Settings,
     pub profiles: Vec<Profile>,
@@ -439,12 +447,11 @@ pub struct AppView {
     pub last_peers_copy_ms: i64,
     pub last_discovery_ms: i64,
     pub last_auto_pair_ms: i64,
-    /// Auto-pair results from background threads (toast text).
-    pub auto_pair_msg: Arc<Mutex<Option<String>>>,
+    /// Auto-pair status: written by background threads and the single source
+    /// for the FLEET sharing strip; `fresh` makes the tick toast it once.
+    pub auto_pair_msg: Arc<Mutex<AutoPairState>>,
     /// Last auto-pair try per peer address (10 s retry gap).
     pub auto_pair_try: HashMap<String, i64>,
-    /// Last auto-pair result, shown on the FLEET sharing strip.
-    pub auto_pair_last: Option<String>,
     /// Unread mail counts per local account slot, refreshed by the tick.
     pub mail_unread: Vec<usize>,
     /// Last time the unread mail counts were read from disk.
@@ -871,9 +878,8 @@ impl AppView {
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,
             last_auto_pair_ms: 0,
-            auto_pair_msg: Arc::new(Mutex::new(None)),
+            auto_pair_msg: Arc::new(Mutex::new(AutoPairState::default())),
             auto_pair_try: HashMap::new(),
-            auto_pair_last: None,
             mail_unread: Vec::new(),
             last_mail_counts_ms: 0,
             toast: None,
@@ -1807,6 +1813,33 @@ impl AppView {
     /// The chosen target if it still exists, else a sensible default.
     pub fn selected_message_target<'a>(&self, targets: &'a [MsgTarget]) -> Option<&'a MsgTarget> {
         pick_message_target(targets, self.msg_target.as_deref(), self.active_tab)
+    }
+
+    /// Last auto-pair status line for the FLEET sharing strip.
+    pub fn auto_pair_line(&self) -> Option<String> {
+        self.auto_pair_msg
+            .lock()
+            .ok()
+            .and_then(|g| g.last.clone())
+    }
+
+    /// Clear the auto-pair status line (share off, auto-pair off, unpair).
+    pub fn clear_auto_pair(&mut self) {
+        if let Ok(mut g) = self.auto_pair_msg.lock() {
+            *g = AutoPairState::default();
+        }
+    }
+
+    /// Keep `msg_target` on an offered target when the chosen chat goes away.
+    /// Runs from the tick so render never changes model state.
+    fn sync_msg_target(&mut self) {
+        let targets = self.message_targets();
+        if let Some(sel) = self.selected_message_target(&targets) {
+            let target = sel.target.clone();
+            if self.msg_target.as_deref() != Some(target.as_str()) {
+                self.msg_target = Some(target);
+            }
+        }
     }
 
     /// FLEET quick prompt: send the typed text to the selected chat on this PC
@@ -3079,7 +3112,7 @@ impl AppView {
         self.last_snapshot_ms = 0;
         self.last_auto_pair_ms = 0;
         if !on {
-            self.auto_pair_last = None;
+            self.clear_auto_pair();
         }
         if on {
             if let Some(err) = &self.fleet_error {
@@ -3157,18 +3190,20 @@ impl AppView {
             {
                 self.settings.removed_peers.push(n.clone());
             }
-            if let Some(beacon) = self
+            let peer = self
                 .peer_states
                 .iter()
                 .filter_map(|s| s.snapshot.as_ref())
-                .find(|s| s.machine_name.eq_ignore_ascii_case(&n))
-                .map(|s| s.beacon_id.clone())
-                .filter(|b| !b.is_empty())
-                && !self.settings.removed_peers.contains(&beacon)
-            {
-                self.settings.removed_peers.push(beacon);
+                .find(|s| s.machine_name.eq_ignore_ascii_case(&n));
+            if let Some(peer) = peer {
+                for id in [&peer.beacon_id, &peer.machine_id] {
+                    let id = id.trim();
+                    if !id.is_empty() && !self.settings.removed_peers.iter().any(|x| x == id) {
+                        self.settings.removed_peers.push(id.to_string());
+                    }
+                }
             }
-            self.auto_pair_last = None;
+            self.clear_auto_pair();
             self.save_settings();
             self.toast(
                 format!(
@@ -3186,7 +3221,7 @@ impl AppView {
         self.settings.auto_pair = on;
         self.save_settings();
         self.last_auto_pair_ms = 0;
-        self.auto_pair_last = None;
+        self.clear_auto_pair();
         self.toast(
             if on {
                 "Auto-pair is on: BuffDeck pairs with LAN PCs automatically."
@@ -3414,8 +3449,12 @@ impl AppView {
             if crate::peers::find_peer(&list, &peer_name).is_some() {
                 continue;
             }
+            let peer_machine = snap.machine_id.trim();
             if self.settings.removed_peers.iter().any(|x| {
-                x == peer_beacon || x == &st.addr || x.eq_ignore_ascii_case(&peer_name)
+                x == peer_beacon
+                    || x == &st.addr
+                    || x.eq_ignore_ascii_case(&peer_name)
+                    || (!peer_machine.is_empty() && x == peer_machine)
             }) {
                 continue;
             }
@@ -3439,7 +3478,8 @@ impl AppView {
                     &own_addr,
                 ) && let Ok(mut g) = msg.lock()
                 {
-                    *g = Some(format!("Paired with {} on the LAN.", peer_name));
+                    g.last = Some(format!("Paired with {} on the LAN.", peer_name));
+                    g.fresh = true;
                 }
             });
         }
@@ -6319,10 +6359,17 @@ impl AppView {
         }
 
         // LAN auto-pair: pair with online LAN PCs without a code.
+        self.sync_msg_target();
         self.sync_auto_pair(now);
-        let ap_msg = self.auto_pair_msg.lock().ok().and_then(|mut g| g.take());
+        let ap_msg = self.auto_pair_msg.lock().ok().and_then(|mut g| {
+            if g.fresh {
+                g.fresh = false;
+                g.last.clone()
+            } else {
+                None
+            }
+        });
         if let Some(msg) = ap_msg {
-            self.auto_pair_last = Some(msg.clone());
             self.toast(msg, pal().lime);
             dirty = true;
         }

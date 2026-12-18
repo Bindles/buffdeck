@@ -9,6 +9,11 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// One process-wide lock for every bus read-modify-write, so concurrent
+/// requests (fleet threads, local ctl threads) never overwrite each other.
+static BUS_LOCK: Mutex<()> = Mutex::new(());
 
 /// Longest bus text (one line, same limit as agent messages).
 pub const MAX_BUS_TEXT: usize = 2000;
@@ -102,6 +107,7 @@ pub fn append(id: &str, topic: &str, from: &str, text: &str, at: i64) -> Result<
         return Err("empty bus text".into());
     }
     let from: String = from.trim().chars().take(80).collect();
+    let _guard = BUS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load_file();
     let id = if id.trim().is_empty() {
         let r = crate::peers::random_bytes(4);
@@ -296,6 +302,41 @@ mod tests {
             let evs = events();
             assert_eq!(evs.len(), MAX_BUS_EVENTS);
             assert_eq!(evs.last().unwrap().text, format!("e{}", MAX_BUS_EVENTS + 4));
+        });
+    }
+
+    #[test]
+    fn concurrent_append_loses_no_events() {
+        with_home("concurrent", || {
+            let now = 1_700_000_000_000i64;
+            let mut handles = Vec::new();
+            for t in 0..8u64 {
+                handles.push(std::thread::spawn(move || {
+                    for i in 0..5u64 {
+                        append(
+                            "",
+                            "general",
+                            &format!("pc-a/t{}", t),
+                            &format!("ev-{}-{}", t, i),
+                            now + (t * 5 + i) as i64,
+                        )
+                        .unwrap();
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            let evs = events();
+            assert_eq!(evs.len(), 40);
+            let seqs: Vec<u64> = evs.iter().map(|e| e.seq).collect();
+            assert_eq!(seqs, (1..=40).collect::<Vec<u64>>());
+            for t in 0..8u64 {
+                for i in 0..5u64 {
+                    let want = format!("ev-{}-{}", t, i);
+                    assert!(evs.iter().any(|e| e.text == want), "missing {}", want);
+                }
+            }
         });
     }
 }

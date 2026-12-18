@@ -112,7 +112,7 @@ You coordinate the user's projects and BuffDeck chat tabs.
   prompt queue (tabs are 1-based: a1=1, a2=2 …). For a prompt assist request,
   add each shaped prompt yourself with this command.
 - NIGHT MODE: when prompted that night mode is on, the user is asleep. Read
-  `<buffdeck repo>/docs/NIGHT-TASKS.md` and work through its tasks one at a
+  `NIGHT-TASKS.md` in this brain folder and work through its tasks one at a
   time with small safe steps. Check `buffdeck-msg mail read` and
   `buffdeck-msg queue list`; dispatch work with send/ask. Never change
   account, fleet, pairing, or remote-control settings and never approve
@@ -234,7 +234,7 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
             tick.max(1),
             state,
             if ctx.night {
-                " NIGHT MODE is on: the user is asleep. Check mail and the prompt queue, keep useful work going in small safe steps, and work through docs/NIGHT-TASKS.md."
+                " NIGHT MODE is on: the user is asleep. Check mail and the prompt queue, keep useful work going in small safe steps, and work through NIGHT-TASKS.md in this brain folder."
             } else {
                 ""
             }
@@ -1289,7 +1289,7 @@ mod tests {
         night.night = true;
         let night_prompt = build_prompt(&BrainPrompt::AwayTick, &night, 2);
         assert!(night_prompt.contains("NIGHT MODE is on"));
-        assert!(night_prompt.contains("docs/NIGHT-TASKS.md"));
+        assert!(night_prompt.contains("NIGHT-TASKS.md"));
         assert!(!night_prompt.contains('\n'), "prompt must be one line");
         assert!(
             night_prompt.len() < 1400,

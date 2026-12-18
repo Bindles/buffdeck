@@ -11,7 +11,7 @@ Install BuffDeck for the current user.
 
 Options:
   --prefix DIR   Install under DIR (default: $HOME/.local).
-                 Files go to DIR/bin and DIR/share.
+                 Files go to DIR/bin and DIR/share (docs in share/doc/buffdeck).
   --binary PATH  Use this BuffDeck binary. By default install.sh looks for
                  ./buffdeck next to this script (release tarball), then
                  ../target/release/buffdeck, then ../target/debug/buffdeck.
@@ -138,6 +138,26 @@ put 0755 "$BIN_SRC" "$BIN_DIR/buffdeck"
 put 0644 "$DESKTOP_SRC" "$APPS_DIR/buffdeck.desktop"
 put 0644 "$ICON_SRC" "$ICON_DIR/buffdeck.svg"
 
+# Docs (night mode, cross-PC, account guardrails) when present next to the
+# script or in ../docs. The binary also embeds the night task list, so a
+# missing docs folder is not fatal.
+DOC_DIR="$PREFIX/share/doc/buffdeck"
+if [ -d "$SCRIPT_DIR/docs" ]; then
+    DOCS_SRC="$SCRIPT_DIR/docs"
+elif [ -d "$SCRIPT_DIR/../docs" ]; then
+    DOCS_SRC="$SCRIPT_DIR/../docs"
+else
+    DOCS_SRC=""
+fi
+if [ -n "$DOCS_SRC" ]; then
+    mkdir -p "$DOC_DIR"
+    for doc in NIGHT-MODE.md NIGHT-TASKS.md CROSS-PC.md ACCOUNT-GUARDRAILS.md; do
+        if [ -f "$DOCS_SRC/$doc" ]; then
+            put 0644 "$DOCS_SRC/$doc" "$DOC_DIR/$doc"
+        fi
+    done
+fi
+
 # buffdeck-msg wrapper: finds buffdeck through BUFFDECK_BIN or PATH.
 WRAPPER="$BIN_DIR/buffdeck-msg"
 TMP_WRAPPER="$BIN_DIR/.buffdeck-msg.tmp.$$"
@@ -179,6 +199,9 @@ echo "  binary   $BIN_DIR/buffdeck"
 echo "  helper   $WRAPPER"
 echo "  desktop  $APPS_DIR/buffdeck.desktop"
 echo "  icon     $ICON_DIR/buffdeck.svg"
+if [ -n "$DOCS_SRC" ]; then
+    echo "  docs     $DOC_DIR"
+fi
 case ":${PATH:-}:" in
     *":$BIN_DIR:"*) echo "Run 'buffdeck' or open BuffDeck from your app menu." ;;
     *) echo "Next: add $BIN_DIR to your PATH, then run 'buffdeck' or open BuffDeck from your app menu." ;;

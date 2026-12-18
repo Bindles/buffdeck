@@ -247,6 +247,58 @@ pub fn desktop_signed_in() -> usize {
     desktop_signed_in_in(&crate::desktop::desktop_home())
 }
 
+/// Pick the signed-in desktop profiles that must be signed out to stay within
+/// the desktop cap. The active profile and pinned profiles are never picked.
+/// Matching ignores ASCII case and surrounding space. Names are returned in
+/// their first-seen input order, without duplicates.
+#[allow(dead_code)] // pure helper; the app tick wiring for desktop sign-out is still pending
+pub fn desktop_accounts_to_hold(
+    limits: LoginLimits,
+    signed_in: &[String],
+    active: Option<&str>,
+    pinned: &[String],
+) -> Vec<String> {
+    let norm = |s: &str| s.trim().to_ascii_lowercase();
+    let mut seen: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for raw in signed_in {
+        let n = norm(raw);
+        if n.is_empty() || seen.contains(&n) {
+            continue;
+        }
+        seen.push(n);
+        names.push(raw.trim().to_string());
+    }
+    let active_n = active.map(norm);
+    let pinned_n: Vec<String> = pinned.iter().map(|p| norm(p)).collect();
+    let is_protected = |raw: &str| -> bool {
+        let n = norm(raw);
+        active_n.as_deref() == Some(n.as_str()) || pinned_n.iter().any(|p| p == &n)
+    };
+    let mut keep: Vec<String> = Vec::new();
+    // Protected accounts (active, then pinned) are always kept.
+    for name in &names {
+        if is_protected(name) && !keep.contains(name) {
+            keep.push(name.clone());
+        }
+    }
+    // Fill the remaining cap with unprotected accounts in input order.
+    let mut room = limits.desktop.saturating_sub(keep.len());
+    for name in &names {
+        if keep.contains(name) {
+            continue;
+        }
+        if room > 0 {
+            keep.push(name.clone());
+            room -= 1;
+        }
+    }
+    names
+        .into_iter()
+        .filter(|n| !keep.contains(n))
+        .collect()
+}
+
 /// Short "a3, a4" label for slot lists.
 pub fn slot_list(slots: &[usize]) -> String {
     slots
@@ -491,6 +543,67 @@ mod tests {
             None => unsafe { std::env::remove_var("BUFFDECK_PAID_PLAN") },
         }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_accounts_to_hold_keeps_active_and_pinned() {
+        let free = LoginLimits { cli: 2, desktop: 1 };
+        let three = vec!["one@test".to_string(), "two@test".to_string(), "three@test".to_string()];
+        // Free cap of 1: active stays signed in, the other two are held.
+        let hold = desktop_accounts_to_hold(free, &three, Some("TWO@test"), &[]);
+        assert_eq!(hold, vec!["one@test", "three@test"]);
+        // No active profile: keep the first signed-in account.
+        let hold = desktop_accounts_to_hold(free, &three, None, &[]);
+        assert_eq!(hold, vec!["two@test", "three@test"]);
+        // Active is never held; a pinned account is never held either, so the
+        // cap is exceeded only by protected accounts.
+        let hold = desktop_accounts_to_hold(
+            free,
+            &three,
+            Some("two@test"),
+            &["three@test".to_string()],
+        );
+        assert_eq!(hold, vec!["one@test"]);
+        assert!(!hold.iter().any(|n| n.eq_ignore_ascii_case("two@test")));
+        assert!(!hold.iter().any(|n| n.eq_ignore_ascii_case("three@test")));
+        // A pinned account fills the free cap when nothing is active.
+        let hold = desktop_accounts_to_hold(
+            free,
+            &three,
+            None,
+            &["three@test".to_string()],
+        );
+        assert_eq!(hold, vec!["one@test", "two@test"]);
+        // Duplicates and case variants count once.
+        let dup = vec!["one@test".to_string(), " ONE@test ".to_string(), "two@test".to_string()];
+        let hold = desktop_accounts_to_hold(free, &dup, Some("one@test"), &[]);
+        assert_eq!(hold, vec!["two@test"]);
+        // Under the cap nothing is held.
+        assert!(desktop_accounts_to_hold(free, &three[..1], Some("one@test"), &[]).is_empty());
+    }
+
+    #[test]
+    fn paid_desktop_cap_allows_two_signed_in() {
+        let paid = LoginLimits { cli: 4, desktop: 2 };
+        let four = vec![
+            "one@test".to_string(),
+            "two@test".to_string(),
+            "three@test".to_string(),
+            "four@test".to_string(),
+        ];
+        let hold = desktop_accounts_to_hold(paid, &four, Some("one@test"), &[]);
+        assert_eq!(hold, vec!["three@test", "four@test"]);
+        // Two signed-in accounts fit the paid cap; nothing is held.
+        assert!(desktop_accounts_to_hold(paid, &four[..2], Some("one@test"), &[]).is_empty());
+        // A pinned account is protected under the paid cap too.
+        let hold = desktop_accounts_to_hold(
+            paid,
+            &four,
+            None,
+            &["four@test".to_string()],
+        );
+        assert_eq!(hold, vec!["two@test", "three@test"]);
+        assert!(!hold.contains(&"four@test".to_string()));
     }
 
     #[test]

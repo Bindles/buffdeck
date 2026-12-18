@@ -58,12 +58,31 @@ pub fn next_night_action(
     NightAction::KeepGoing
 }
 
+/// Night task list, embedded at build time so an installed binary does not
+/// depend on the build machine's source folder.
+pub const NIGHT_TASKS_TEXT: &str = include_str!("../docs/NIGHT-TASKS.md");
+
+/// Write the embedded night task list into the brain office folder and return
+/// its path. Rewrites the file only when the content changed.
+pub fn write_night_tasks() -> std::path::PathBuf {
+    let dir = crate::brain::ensure_office();
+    let path = dir.join("NIGHT-TASKS.md");
+    let same = std::fs::read_to_string(&path)
+        .map(|cur| cur == NIGHT_TASKS_TEXT)
+        .unwrap_or(false);
+    if !same {
+        let _ = std::fs::write(&path, NIGHT_TASKS_TEXT);
+    }
+    path
+}
+
 /// First instruction sent to the brain when night mode starts. One line: the
 /// brain chat submits it as one turn.
 pub fn night_instruction() -> String {
+    let path = write_night_tasks();
     format!(
-        "[BuffDeck night mode] I am going to sleep. Take over the command center until morning. Work through the task list in {}/docs/NIGHT-TASKS.md one small task at a time: read it first, do the next unchecked task, run its check, and keep a short note. Check state with buffdeck-msg list, buffdeck-msg mail read and buffdeck-msg queue list. Safety: no secrets; do not change account, fleet, pairing or remote-control settings; do not approve remote control; do not push git. If nothing useful can be done now, run buffdeck-msg brain idle; BuffDeck checks again in 10 minutes. Reply with one short line.",
-        env!("CARGO_MANIFEST_DIR")
+        "[BuffDeck night mode] I am going to sleep. Take over the command center until morning. Work through the task list in {} one small task at a time: read it first, do the next unchecked task, run its check, and keep a short note. Check state with buffdeck-msg list, buffdeck-msg mail read and buffdeck-msg queue list. Safety: no secrets; do not change account, fleet, pairing or remote-control settings; do not approve remote control; do not push git. If nothing useful can be done now, run buffdeck-msg brain idle; BuffDeck checks again in 10 minutes. Reply with one short line.",
+        path.display()
     )
 }
 
@@ -118,8 +137,7 @@ impl AppView {
             if self.night_inhibit.is_none() {
                 self.night_inhibit = spawn_inhibit();
             }
-            let asked = self.brain_ask(&night_instruction(), None, false, cx);
-            self.publish_brain_status();
+            let asked = self.brain_ask(&night_instruction(), None, false, cx);            self.publish_brain_status();
             bd_log!(
                 info,
                 "night",
@@ -140,14 +158,7 @@ impl AppView {
                 pal().lime,
             );
         } else {
-            self.night_on = false;
-            self.night_started_ms = 0;
-            self.night_wake_at = 0;
-            self.night_stop_inhibit();
-            if self.brain_away {
-                self.brain_set_away(false, cx);
-            }
-            self.publish_brain_status();
+            self.night_clear(cx);
             bd_log!(info, "night", "night mode off");
             self.toast(
                 "Night mode off. Away mode is off; the brain keeps its chat.",
@@ -156,6 +167,19 @@ impl AppView {
         }
         cx.notify();
         true
+    }
+
+    /// Turn night mode off without a toast. Shared by the off switch and the
+    /// automatic stops so each stop shows exactly one toast.
+    fn night_clear(&mut self, cx: &mut Context<Self>) {
+        self.night_on = false;
+        self.night_started_ms = 0;
+        self.night_wake_at = 0;
+        self.night_stop_inhibit();
+        if self.brain_away {
+            self.brain_set_away(false, cx);
+        }
+        self.publish_brain_status();
     }
 
     /// Header chip / palette action: toggle night mode.
@@ -178,12 +202,14 @@ impl AppView {
             NightAction::KeepGoing => false,
             NightAction::StopExpired => {
                 bd_log!(info, "night", "night mode ended after 10 hours");
-                self.night_set(false, cx);
+                self.night_clear(cx);
                 self.toast("Night mode ended after 10 hours.", pal().amber);
+                cx.notify();
                 true
             }
             NightAction::StopBrainOff => {
-                self.night_set(false, cx);
+                self.night_clear(cx);
+                cx.notify();
                 true
             }
             NightAction::WakeBrain => {
@@ -208,11 +234,43 @@ mod tests {
     fn night_instruction_is_one_compact_line_with_safety_rules() {
         let p = night_instruction();
         assert!(p.starts_with("[BuffDeck night mode]"));
-        assert!(p.contains("docs/NIGHT-TASKS.md"));
+        assert!(p.contains("NIGHT-TASKS.md"));
+        assert!(p.contains("brain/NIGHT-TASKS.md"));
         assert!(p.contains("no secrets"));
         assert!(p.contains("buffdeck-msg brain idle"));
         assert!(!p.contains('\n'));
         assert!(p.len() < 900, "night instruction must fit one brain prompt: {}", p.len());
+    }
+
+    #[test]
+    fn night_tasks_file_is_written_to_the_brain_office() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "bd_night_tasks_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let path = write_night_tasks();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let inside_home = path.starts_with(&home);
+        let p = night_instruction();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        assert!(inside_home, "task file must live under the BuffDeck home: {}", path.display());
+        assert_eq!(text, NIGHT_TASKS_TEXT);
+        assert!(text.contains("BuffDeck night tasks"));
+        assert!(p.contains(&path.display().to_string()));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
