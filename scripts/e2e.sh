@@ -2980,10 +2980,10 @@ suite_narrow() {
   mkdir -p "$D"
   start_sway "$D" "960x700" || return 1
   local screen info png main_pid
-  for screen in deck fleet history messages visual settings; do
+  for screen in deck fleet history messages visual settings prompts stats; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
-    if [ "$screen" = "visual" ]; then
+    if [ "$screen" = "prompts" ] || [ "$screen" = "visual" ]; then
       cat > "$c/prompt_queue.json" <<'JSON'
 {"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
 JSON
@@ -3029,6 +3029,43 @@ JSON
     kill -9 "$main_pid" 2>/dev/null || true
     wait "$main_pid" 2>/dev/null || true
   done
+  # CHAT view at 960x700: live fake CLI tab with one sent prompt.
+  local gh="$D/chat-home" gc="$D/chat-cfg" gw="$D/chat-work"
+  mkdir -p "$gh" "$gc" "$gw"
+  seed_login "$gh" "$gc" "alpha"
+  write_settings "$gc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$gw\",\"share_fleet\":false}"
+  launch_app "$gh" "$gc" "$D/chat.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual FAKE_FREEBUFF_READY_MS=400 BUFFDECK_DEV_VISUAL_CHAT=1 BUFFDECK_DEV_CHAT_TEXT="preview prompt" BUFFDECK_DEV_CHAT_SEND_MS=900
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$gc" 12; then
+    fail "narrow app did not start in CHAT view: $(head -c 300 "$D/chat.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 2.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "narrow app exited in CHAT view: $(head -c 300 "$D/chat.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  png="$D/narrow-chat.png"
+  if ! take_shot "$png"; then
+    fail "grim failed on narrow screen chat"
+    return 1
+  fi
+  if ! info="$(check_png "$png" 5000 2>&1)"; then
+    fail "narrow screenshot for chat is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    960x700*) ;;
+    *) fail "narrow screenshot for chat is $info (want 960x700, ...)"; return 1 ;;
+  esac
+  printf '  %-9s %s\n' "chat" "$info"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
   return 0
 }
 

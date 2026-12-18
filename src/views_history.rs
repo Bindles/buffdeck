@@ -183,15 +183,21 @@ impl AppView {
                 .gap_2()
                 .w_full()
                 .flex_none()
-                .child(div().flex_1().min_w_0().child(self.input_box(
-                    "search",
-                    "Search prompts, answers, titles, folders, tools…",
-                    window,
-                    cx,
-                )))
+                .child(
+                    div().flex_1().min_w_0().w_full().overflow_hidden().child(
+                        self.input_box(
+                            "search",
+                            "Search prompts, answers, titles, folders, tools…",
+                            window,
+                            cx,
+                        )
+                        .w_full(),
+                    ),
+                )
                 .child(
                     div()
                         .id("history-tools-only")
+                        .flex_none()
                         .h(px(30.))
                         .px(px(9.))
                         .rounded(px(8.))
@@ -233,6 +239,7 @@ impl AppView {
         // FIND CURRENT CHAT: select the open chat and move open chats to the top.
         let mut find_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .w_full()
@@ -671,9 +678,58 @@ impl AppView {
                     .border_1()
                     .border_color(hxa(p.amber, 0.22))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .child(empty_state(title, sub, p.amber))
+                    .p(px(24.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_3()
+                            .w_full()
+                            .max_w(px(360.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_none()
+                                    .size(px(40.))
+                                    .rounded(px(999.))
+                                    .border_1()
+                                    .border_color(hxa(p.amber, 0.55))
+                                    .bg(hxa(p.amber, 0.10))
+                                    .child(
+                                        div()
+                                            .w(px(4.))
+                                            .h(px(16.))
+                                            .rounded(px(999.))
+                                            .bg(accent_gradient(p.amber)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(13.))
+                                    .text_color(hx(p.amber))
+                                    .text_center()
+                                    .child(title.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(hx(p.text_soft))
+                                    .text_center()
+                                    .whitespace_normal()
+                                    .child(sub.to_string()),
+                            ),
+                    )
                     .into_any_element()
             }
         };
@@ -705,13 +761,47 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .gap_3()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .pb(px(PAGE_PAD_Y))
-                    .child(left)
-                    .child(detail),
+                    .child(if self.chats.is_empty() && !self.scanning {
+                        // One calm empty state instead of an empty list next to
+                        // an empty detail pane.
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .h_full()
+                            .rounded(px(16.))
+                            .bg(linear_gradient(
+                                160.,
+                                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                                linear_color_stop(hsa(p.card, 1.0), 1.),
+                            ))
+                            .border_1()
+                            .border_color(hxa(p.amber, 0.22))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(empty_state(
+                                "NO CHATS YET",
+                                "Start a chat in a terminal tab, or open Freebuff Desktop. Your conversations show up here.",
+                                p.amber,
+                            ))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .gap_3()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(left)
+                            .child(detail)
+                            .into_any_element()
+                    }),
             )
             .into_any_element()
     }
