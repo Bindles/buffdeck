@@ -294,11 +294,11 @@ fn sanitize_brain_settings(s: &mut Settings) {
 /// Keep at most `MAX_ENABLED_ACCOUNTS` accounts on; drop a lock on an off slot.
 fn sanitize_account_settings(s: &mut Settings) {
     let mut on = 0usize;
-    for slot in 0..MAX_PROFILES {
-        if s.enabled_accounts[slot] {
+    for enabled in s.enabled_accounts.iter_mut() {
+        if *enabled {
             on += 1;
             if on > MAX_ENABLED_ACCOUNTS {
-                s.enabled_accounts[slot] = false;
+                *enabled = false;
             }
         }
     }
@@ -773,9 +773,8 @@ mod tests {
         sanitize_account_settings(&mut old);
         assert_eq!(old.enabled_accounts, [true, true, false, false]);
         // A file with all four on is cut to two.
-        let mut all = settings_from(
-            r#"{"enabled_accounts":[true,true,true,true],"locked_account":3}"#,
-        );
+        let mut all =
+            settings_from(r#"{"enabled_accounts":[true,true,true,true],"locked_account":3}"#);
         sanitize_account_settings(&mut all);
         assert_eq!(all.enabled_accounts, [true, true, false, false]);
         assert_eq!(all.locked_account, None, "a lock on an off slot is dropped");

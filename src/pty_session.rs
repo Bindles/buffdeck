@@ -965,10 +965,7 @@ mod win_probe {
             "freebuff-login",
             &cli.to_string_lossy(),
             &["login"],
-            &[
-                ("TERM", "xterm-256color"),
-                ("FREEBUFF_CONFIG_DIR", &dir_s),
-            ],
+            &[("TERM", "xterm-256color"), ("FREEBUFF_CONFIG_DIR", &dir_s)],
             8,
         );
     }

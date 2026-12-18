@@ -2817,7 +2817,8 @@ impl Control {
     /// `POST /ctl/bus-status`: event count per topic and the head sequence.
     pub fn handle_bus_status(&self) -> Value {
         let evs = crate::bus::events();
-        let mut topics: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut topics: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
         for e in &evs {
             *topics.entry(e.topic.clone()).or_insert(0) += 1;
         }
@@ -2873,12 +2874,7 @@ impl Control {
     }
 
     /// `POST /ctl/memory-search`: notes matching a substring query.
-    pub fn handle_memory_search(
-        &self,
-        query: &str,
-        project: Option<&str>,
-        limit: usize,
-    ) -> Value {
+    pub fn handle_memory_search(&self, query: &str, project: Option<&str>, limit: usize) -> Value {
         let notes = crate::memory::search(query, project, limit);
         json!({"ok": true, "notes": notes})
     }
@@ -9864,11 +9860,10 @@ mod tests {
         assert!(queue_command_from_json(r#"{"action":"add","text":"   "}"#).is_err());
         assert!(queue_command_from_json(r#"{"action":"add","tab":12,"text":"x"}"#).is_err());
         assert!(queue_command_from_json(r#"{"action":"add","text":"x","tab":"1"}"#).is_err());
-        let assist = queue_command_from_json(
-            r#"{"action":"assist","tab":2,"text":"  plan the release  "}"#,
-        )
-        .unwrap()
-        .unwrap();
+        let assist =
+            queue_command_from_json(r#"{"action":"assist","tab":2,"text":"  plan the release  "}"#)
+                .unwrap()
+                .unwrap();
         assert_eq!(
             assist,
             json!({"action": "assist", "tab": 2, "text": "plan the release"})
@@ -10117,20 +10112,12 @@ mod tests {
         let ctl = Control::start();
         let (st, _) = ctl.handle_pair_auto("not json", "127.0.0.1");
         assert_eq!(st, 400);
-        let (st, _) = ctl.handle_pair_auto(
-            r#"{"beacon_id":"bd-1","addr":"127.0.0.1:1"}"#,
-            "10.0.0.9",
-        );
+        let (st, _) =
+            ctl.handle_pair_auto(r#"{"beacon_id":"bd-1","addr":"127.0.0.1:1"}"#, "10.0.0.9");
         assert_eq!(st, 403);
-        let (st, _) = ctl.handle_pair_auto(
-            r#"{"beacon_id":"","addr":"127.0.0.1:1"}"#,
-            "127.0.0.1",
-        );
+        let (st, _) = ctl.handle_pair_auto(r#"{"beacon_id":"","addr":"127.0.0.1:1"}"#, "127.0.0.1");
         assert_eq!(st, 400);
-        let (st, _) = ctl.handle_pair_auto(
-            r#"{"beacon_id":"bd-1","addr":"nope"}"#,
-            "127.0.0.1",
-        );
+        let (st, _) = ctl.handle_pair_auto(r#"{"beacon_id":"bd-1","addr":"nope"}"#, "127.0.0.1");
         assert_eq!(st, 400);
         let _ = fs::remove_dir_all(&home);
     }
@@ -10171,7 +10158,15 @@ mod tests {
         save_test_peer("PC-B", &TEST_PEER_KEY);
         let body = json!({"from": "a2", "slot": 0, "text": "from linux"}).to_string();
         let ts = now_ms();
-        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/mail", ts, "n-mail-1", &body);
+        let headers = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/mail",
+            ts,
+            "n-mail-1",
+            &body,
+        );
         let (st, out) = ctl.handle_fleet_post("/mail", &headers, &body);
         assert_eq!(st, 200, "resp is {}", out);
         let r = ctl.handle_mail_read(Some(0), false);
@@ -10219,7 +10214,15 @@ mod tests {
         assert_eq!(r["events"][0]["text"], "linux build green");
         // Duplicate remote event is accepted but not stored twice.
         let ts2 = now_ms();
-        let headers2 = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts2, "n-bus-2", &body);
+        let headers2 = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/bus",
+            ts2,
+            "n-bus-2",
+            &body,
+        );
         let (st, out) = ctl.handle_fleet_post("/bus", &headers2, &body);
         assert_eq!(st, 200, "resp is {}", out);
         assert_eq!(out["duplicate"], true);
@@ -10275,7 +10278,11 @@ mod tests {
             assert_eq!(st, 200, "event {} resp is {}", i, out);
         }
         let (st, out) = send(crate::bus::BUS_RATE_PER_MIN);
-        assert_ne!(st, 200, "event beyond the rate limit must be refused: {}", out);
+        assert_ne!(
+            st, 200,
+            "event beyond the rate limit must be refused: {}",
+            out
+        );
         assert!(
             out["error"].as_str().unwrap_or("").contains("rate limit"),
             "unexpected error: {}",

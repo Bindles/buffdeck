@@ -43,19 +43,28 @@ The lock is on how many accounts are signed in at once (2 CLI + 1 desktop on
 the free plan), not on which slot numbers. You can use A3 or A4 in place of A1
 or A2.
 
-- **CONFIG → CLI ACCOUNTS** lists every slot with one button: **HOLD** signs a
-  signed-in slot out and moves its login to held-accounts (mode 0600); **USE**
-  restores a held login; **SIGN IN** starts the browser login for that slot.
-- When the CLI cap is full, **USE** / **SIGN IN** first holds the lowest
-  signed-in slot that has no live chat (`pick_slot_to_hold`), then restores
-  the chosen slot's held login if there is one. If every signed-in slot has a
-  live chat, it refuses with a clear message.
+- Accounts 1 and 2 are **on** by default; accounts 3 and 4 are **off**
+  (opt-in). At most 2 accounts can be on at once (`MAX_ENABLED_ACCOUNTS`).
+- **CONFIG → CLI ACCOUNTS** lists every slot. An on slot has **HOLD** (signed
+  in), **USE** / **SIGN IN** (not signed in), **LOCK** / **UNLOCK**, and
+  **TURN OFF**. An off slot has **TURN ON**.
+- **HOLD** signs a signed-in slot out, moves its login to held-accounts (mode
+  0600), and turns the slot off. **USE** / **SIGN IN** turns the slot on; when
+  2 accounts are already on, it first holds the lowest on slot that has no
+  live chat (`pick_slot_to_hold`), then restores the chosen slot's held login
+  if there is one. If every on slot has a live chat, it refuses with a clear
+  message.
+- **TURN ON** makes room the same way: it turns off the lowest on account with
+  no live chat. **TURN OFF** holds that slot's login.
+- **LOCK** keeps an on account from starting, getting messages, or being
+  picked by the brain until you **UNLOCK** it. A locked slot cannot be used
+  with USE / SIGN IN.
 - The DECK launcher for a held slot shows **USE THIS SLOT** instead of START
   SESSION. A slot with a live chat cannot be held until its chats stop.
-- Holding the slot that runs the brain turns the brain off (and ends night
-  mode) so no worker points at a signed-out slot.
+- Holding or turning off the slot that runs the brain turns the brain off (and
+  ends night mode) so no worker points at a signed-out slot.
 
-## Desktop accounts (current state)
+## Desktop accounts
 
 - BuffDeck counts distinct signed-in desktop accounts from the Freebuff
   Desktop `state.json` (`desktop_signed_in`, `desktop_signed_in_in`).
@@ -64,10 +73,10 @@ or A2.
   It never picks the active profile or a pinned profile. If protected accounts
   alone exceed the cap, the cap is exceeded rather than signing out a
   protected account.
-- Today BuffDeck only **shows** the desktop count and cap in CONFIG. It does
-  not sign out a desktop account by itself. The helper is ready for the app
-  tick to call; until that wiring exists, a second desktop sign-in is not
-  blocked or cleared by BuffDeck.
+- BuffDeck does not sign out desktop accounts by itself: the desktop app owns
+  its sign-in state and would overwrite a change made while it runs. CONFIG →
+  LOGIN LIMITS shows a warning when more desktop accounts are signed in than
+  the limit. Sign out extra accounts in Freebuff Desktop (Settings → Account).
 
 ## Turning on the paid plan
 

@@ -141,8 +141,12 @@ pub fn add(title: &str, detail: &str, project: &str, from: &str, at: i64) -> Res
 
 /// Tasks oldest first, optionally filtered by exact status and/or project.
 pub fn list(status: Option<&str>, project: Option<&str>) -> Vec<Task> {
-    let want_status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-    let want_project = project.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let want_status = status
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let want_project = project
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_file()
         .tasks
@@ -165,7 +169,10 @@ pub fn list(status: Option<&str>, project: Option<&str>) -> Vec<Task> {
 /// First pending task, oldest first.
 pub fn next_pending() -> Option<Task> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    load_file().tasks.into_iter().find(|t| t.status == "pending")
+    load_file()
+        .tasks
+        .into_iter()
+        .find(|t| t.status == "pending")
 }
 
 /// Claim a pending task for one account.
@@ -291,7 +298,11 @@ mod tests {
             assert_eq!(b.title, "second");
             assert_eq!(next_pending().unwrap().id, a.id);
             // Empty title and whitespace title are refused.
-            assert!(add("   ", "x", "", "", now).unwrap_err().contains("empty task title"));
+            assert!(
+                add("   ", "x", "", "", now)
+                    .unwrap_err()
+                    .contains("empty task title")
+            );
         });
     }
 
@@ -305,8 +316,16 @@ mod tests {
             assert_eq!(claimed.account, "a2");
             assert_eq!(claimed.tries, 1);
             // A claimed task is not pending anymore.
-            assert!(claim(&a.id, "a1", now + 2).unwrap_err().contains("not pending"));
-            assert!(claim("t999nope", "a1", now).unwrap_err().contains("not found"));
+            assert!(
+                claim(&a.id, "a1", now + 2)
+                    .unwrap_err()
+                    .contains("not pending")
+            );
+            assert!(
+                claim("t999nope", "a1", now)
+                    .unwrap_err()
+                    .contains("not found")
+            );
             let done = finish(&a.id, "all good\nand clean", true, now + 3).unwrap();
             assert_eq!(done.status, "done");
             assert_eq!(done.result, "all good and clean");
@@ -346,7 +365,10 @@ mod tests {
             // Pending and claimed tasks survive; the oldest finished ones are dropped first.
             let first_id = first.unwrap().id;
             assert!(!all.iter().any(|t| t.id == first_id));
-            assert_eq!(all.iter().filter(|t| t.status == "pending").count(), MAX_TASKS - 5);
+            assert_eq!(
+                all.iter().filter(|t| t.status == "pending").count(),
+                MAX_TASKS - 5
+            );
             assert_eq!(all.last().unwrap().title, format!("task {}", MAX_TASKS + 4));
         });
     }
@@ -364,7 +386,10 @@ mod tests {
         let tie = vec![(3, true, false, 50u64), (1, true, false, 50)];
         assert_eq!(pick_account(&tie), Some(1));
         // Everyone offline or busy gives None.
-        assert_eq!(pick_account(&[(0, true, true, 0), (1, false, false, 0)]), None);
+        assert_eq!(
+            pick_account(&[(0, true, true, 0), (1, false, false, 0)]),
+            None
+        );
         assert_eq!(pick_account(&[]), None);
     }
 

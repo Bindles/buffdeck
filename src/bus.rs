@@ -240,7 +240,10 @@ mod tests {
             assert!(append("", "build", "pc-a/a1", "   ", now + 4).is_err());
             assert!(append("", "!!!", "pc-a/a1", "x", now + 4).is_err());
             assert_eq!(clean_topic(" Build-2 ").unwrap(), "build-2");
-            assert_eq!(clean_topic("a".repeat(80).as_str()).unwrap().len(), MAX_TOPIC_CHARS);
+            assert_eq!(
+                clean_topic("a".repeat(80).as_str()).unwrap().len(),
+                MAX_TOPIC_CHARS
+            );
         });
     }
 

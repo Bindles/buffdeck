@@ -157,6 +157,9 @@ impl AppView {
         if let Some(banner) = self.render_restore_banner(cx) {
             col = col.child(banner);
         }
+        if let Some(banner) = self.render_morning_banner(cx) {
+            col = col.child(banner);
+        }
         let mut main = div()
             .px(px(OUTER_PAD))
             .pb(px(OUTER_PAD))
@@ -249,6 +252,73 @@ impl AppView {
         )
     }
 
+    /// Banner with the MORNING.md report after a night session.
+    fn render_morning_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.night_on || self.morning_dismissed {
+            return None;
+        }
+        let preview = crate::night::morning_report_preview()?;
+        let p = pal();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .mx(px(OUTER_PAD))
+                .mt(px(10.))
+                .px(px(14.))
+                .py(px(9.))
+                .rounded(px(12.))
+                .bg(hxa(p.violet, 0.08))
+                .border_1()
+                .border_color(hxa(p.violet, 0.35))
+                .child(icon(IconName::FileText, p.violet, 15.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w(px(150.))
+                        .child(section_label("MORNING REPORT", p.violet))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(hx(p.text_soft))
+                                .whitespace_normal()
+                                .child(preview),
+                        ),
+                )
+                .child(
+                    button_base("morning-open", "OPEN REPORT", p.violet, true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if !crate::night::open_morning_report() {
+                                this.toast(
+                                    format!(
+                                        "Could not open {}",
+                                        crate::night::morning_report_path().display()
+                                    ),
+                                    pal().amber,
+                                );
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    button_base("morning-dismiss", "DISMISS", p.muted, false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.morning_dismissed = true;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
     // ------------------------------------------------------------------ tab bar
 
     fn render_tabbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -305,31 +375,31 @@ impl AppView {
                 "locked".to_string()
             } else {
                 match live {
-                Some(_) if !live_alive => "ended · restart".to_string(),
-                Some(l) if working => {
-                    format!("working · {}", fmt_elapsed((now - l.working_since).max(0)))
-                }
-                Some(l) => {
-                    let mut s = "idle".to_string();
-                    if let Some(m) = &l.model {
-                        s.push_str(" · ");
-                        s.push_str(&one_line(m, 22));
+                    Some(_) if !live_alive => "ended · restart".to_string(),
+                    Some(l) if working => {
+                        format!("working · {}", fmt_elapsed((now - l.working_since).max(0)))
                     }
-                    s
-                }
-                None => {
-                    if has_session {
-                        "ended · restart".to_string()
-                    } else if profile.logged_in {
-                        "not running".to_string()
-                    } else if profile.held {
-                        "signed out · held".to_string()
-                    } else if cli_blocked {
-                        "login blocked · limit".to_string()
-                    } else {
-                        "not logged in".to_string()
+                    Some(l) => {
+                        let mut s = "idle".to_string();
+                        if let Some(m) = &l.model {
+                            s.push_str(" · ");
+                            s.push_str(&one_line(m, 22));
+                        }
+                        s
                     }
-                }
+                    None => {
+                        if has_session {
+                            "ended · restart".to_string()
+                        } else if profile.logged_in {
+                            "not running".to_string()
+                        } else if profile.held {
+                            "signed out · held".to_string()
+                        } else if cli_blocked {
+                            "login blocked · limit".to_string()
+                        } else {
+                            "not logged in".to_string()
+                        }
+                    }
                 }
             };
 
@@ -452,8 +522,7 @@ impl AppView {
 
         // Start button: starts the active account's primary tab, or the next free account.
         let active_account = self.active_account();
-        let can_start =
-            |s: usize| self.settings.account_on(s) && !self.settings.account_locked(s);
+        let can_start = |s: usize| self.settings.account_on(s) && !self.settings.account_locked(s);
         let free_slot = if self.sessions[active_account].is_none() && can_start(active_account) {
             Some(active_account)
         } else {
@@ -1041,53 +1110,53 @@ impl AppView {
         let accounts = (0..MAX_PROFILES)
             .filter(|a| self.settings.account_on(*a) && !self.settings.account_locked(*a))
             .map(|a| {
-            let prof = self.profiles[a].clone();
-            let selected = a == account && !auto_on;
-            let a_accent = accent_for_slot(a);
-            let dot_c = if prof.logged_in { a_accent } else { p.amber };
-            div()
-                .id(format!("brain-acc-{}", a))
-                .h(px(28.))
-                .px(px(9.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .border_1()
-                .when(selected, |el| {
-                    el.bg(hxa(a_accent, 0.16)).border_color(hxa(a_accent, 0.65))
-                })
-                .when(!selected, |el| {
-                    el.bg(hx(p.bg_deep))
-                        .border_color(hx(p.border))
-                        .hover(|s| s.border_color(hxa(a_accent, 0.45)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.brain_select_account(a, cx)))
-                .child(dot(dot_c, false))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(9.5))
-                        .text_color(hx(if selected { p.text } else { p.text_soft }))
-                        .child(format!("A{} {}", a + 1, one_line(&prof.name, 14))),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(if prof.logged_in { p.lime } else { p.amber }))
-                        .child(if prof.logged_in {
-                            "signed in"
-                        } else if prof.held {
-                            "held · USE in CONFIG"
-                        } else {
-                            "login needed"
-                        }),
-                )
-                .into_any_element()
-        });
+                let prof = self.profiles[a].clone();
+                let selected = a == account && !auto_on;
+                let a_accent = accent_for_slot(a);
+                let dot_c = if prof.logged_in { a_accent } else { p.amber };
+                div()
+                    .id(format!("brain-acc-{}", a))
+                    .h(px(28.))
+                    .px(px(9.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .border_1()
+                    .when(selected, |el| {
+                        el.bg(hxa(a_accent, 0.16)).border_color(hxa(a_accent, 0.65))
+                    })
+                    .when(!selected, |el| {
+                        el.bg(hx(p.bg_deep))
+                            .border_color(hx(p.border))
+                            .hover(|s| s.border_color(hxa(a_accent, 0.45)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.brain_select_account(a, cx)))
+                    .child(dot(dot_c, false))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(9.5))
+                            .text_color(hx(if selected { p.text } else { p.text_soft }))
+                            .child(format!("A{} {}", a + 1, one_line(&prof.name, 14))),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(8.5))
+                            .text_color(hx(if prof.logged_in { p.lime } else { p.amber }))
+                            .child(if prof.logged_in {
+                                "signed in"
+                            } else if prof.held {
+                                "held · USE in CONFIG"
+                            } else {
+                                "login needed"
+                            }),
+                    )
+                    .into_any_element()
+            });
         panel = panel.child(
             div()
                 .flex()

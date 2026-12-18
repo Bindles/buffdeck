@@ -53,8 +53,7 @@ pub const MAX_DESK_DESKTOPS: usize = 2;
 /// Wait for the launched desk terminal window (ms).
 const TERM_WAIT_MS: u64 = 8_000;
 
-const USAGE: &str =
-    "usage: buffdeck --desktop-pane <status|show|stash|toggle|desk|desk2> [--json] [--cwd <dir>]\n  desk   tile BuffDeck left and Freebuff Desktop right (one window per running app)\n  desk2  opt-in: also start a second Freebuff Desktop window (own profile) and stack both";
+const USAGE: &str = "usage: buffdeck --desktop-pane <status|show|stash|toggle|desk|desk2> [--json] [--cwd <dir>]\n  desk   tile BuffDeck left and Freebuff Desktop right (one window per running app)\n  desk2  opt-in: also start a second Freebuff Desktop window (own profile) and stack both";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneState {
@@ -1465,10 +1464,10 @@ mod win {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetClassNameW, GetSystemMetrics, GetWindow,
+        EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetSystemMetrics, GetWindow,
         GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CXSCREEN, SM_CYSCREEN,
-        SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, SetWindowPos,
+        SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
         ShowWindow, WINDOWPLACEMENT, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
@@ -1500,7 +1499,10 @@ mod win {
     /// Classify one executable path for the pane, or None for other apps.
     fn win_kind(exe: &str, app: &Path) -> Option<Kind> {
         let norm = exe.replace('/', "\\").to_ascii_lowercase();
-        let want = app.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        let want = app
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
         if !want.is_empty() && norm == want {
             return Some(Kind::Desktop);
         }
@@ -1521,10 +1523,7 @@ mod win {
         let (x, y, w, h) = work;
         let frac = (ratio / (1.0 + ratio)).clamp(0.05, 0.95);
         let deck_w = ((w as f64) * frac).round() as i32;
-        (
-            (x, y, deck_w, h),
-            (x + deck_w, y, w - deck_w, h),
-        )
+        ((x, y, deck_w, h), (x + deck_w, y, w - deck_w, h))
     }
 
     /// Desk layout: BuffDeck 64% left; desktops stacked in the 36% right column.
@@ -1604,9 +1603,12 @@ mod win {
                 "Freebuff Desktop is not tiled beside BuffDeck; run show to tile it".into()
             }
             PaneState::Stashed => {
-                "Freebuff Desktop is stashed (hidden or minimized); toggle or show brings it back".into()
+                "Freebuff Desktop is stashed (hidden or minimized); toggle or show brings it back"
+                    .into()
             }
-            PaneState::Closed => "Freebuff Desktop is not running (show or toggle starts it)".into(),
+            PaneState::Closed => {
+                "Freebuff Desktop is not running (show or toggle starts it)".into()
+            }
             PaneState::NoDeck => "BuffDeck window not found; start BuffDeck first.".into(),
             PaneState::Unavailable => "window control is not available".into(),
         };
@@ -1685,7 +1687,9 @@ mod win {
             // Minimized windows report a tiny off-screen rect; use the normal rect.
             let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
             wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if GetWindowPlacement(h, &mut wp) == 0 || wp.rcNormalPosition.right <= wp.rcNormalPosition.left {
+            if GetWindowPlacement(h, &mut wp) == 0
+                || wp.rcNormalPosition.right <= wp.rcNormalPosition.left
+            {
                 return 1;
             }
             r = wp.rcNormalPosition;
@@ -2073,7 +2077,8 @@ mod win {
                 return out;
             }
             // A fresh profile can be slow on its first start; give it 45 s.
-            let (w, found, waited) = wait_for_new_desktop(&cfg, &before, cfg.launch_wait_ms.max(45_000));
+            let (w, found, waited) =
+                wait_for_new_desktop(&cfg, &before, cfg.launch_wait_ms.max(45_000));
             wins = w;
             if !found {
                 let mut out = build(&cfg, &wins);
@@ -2127,10 +2132,7 @@ mod win {
         let mut out = build(&cfg, &now);
         let placed_ok = desks.iter().zip(srects.iter()).all(|(d, r)| {
             now.iter().any(|w| {
-                w.hwnd == d.hwnd
-                    && w.visible
-                    && !w.minimized
-                    && near((w.x, w.y, w.w, w.h), *r)
+                w.hwnd == d.hwnd && w.visible && !w.minimized && near((w.x, w.y, w.w, w.h), *r)
             })
         });
         let stack = if desks.len() > 1 {
@@ -2247,10 +2249,7 @@ mod win {
                 None
             );
             assert_eq!(
-                win_kind(
-                    r"C:\Users\x\.config\manicode\freebuff.exe",
-                    Path::new("x")
-                ),
+                win_kind(r"C:\Users\x\.config\manicode\freebuff.exe", Path::new("x")),
                 None
             );
         }
@@ -2328,7 +2327,10 @@ mod win {
             hidden.pid = 10;
             let dw = desk_windows(&[a, hidden, b.clone(), c.clone()]);
             assert_eq!(dw.len(), 2, "one window per Freebuff Desktop process");
-            assert!(dw.iter().any(|w| w.hwnd == b.hwnd), "larger visible window wins");
+            assert!(
+                dw.iter().any(|w| w.hwnd == b.hwnd),
+                "larger visible window wins"
+            );
             assert!(dw.iter().any(|w| w.hwnd == c.hwnd));
             assert!(desk_windows(&[]).is_empty());
         }

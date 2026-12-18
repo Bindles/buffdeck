@@ -75,15 +75,17 @@ pub fn clean_kind(raw: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(24)
         .collect();
-    if k.is_empty() {
-        "note".into()
-    } else {
-        k
-    }
+    if k.is_empty() { "note".into() } else { k }
 }
 
 /// Append one note. Returns the stored note. Refuses empty text.
-pub fn add(kind: &str, project: &str, from: &str, text: &str, at: i64) -> Result<MemoryNote, String> {
+pub fn add(
+    kind: &str,
+    project: &str,
+    from: &str,
+    text: &str,
+    at: i64,
+) -> Result<MemoryNote, String> {
     let kind = clean_kind(kind);
     let text = crate::control::truncate_chars(&crate::control::collapse_text(text), MAX_MEM_TEXT);
     if text.is_empty() {
@@ -120,7 +122,10 @@ fn matches_project(note: &MemoryNote, project: Option<&str>) -> bool {
 }
 
 fn matches_kind(note: &MemoryNote, kind: Option<&str>) -> bool {
-    match kind.map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty()) {
+    match kind
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+    {
         None => true,
         Some(k) => note.kind.eq_ignore_ascii_case(&k),
     }
@@ -228,8 +233,22 @@ mod tests {
     fn search_finds_text_and_misses_other() {
         with_home("search", || {
             let now = 1_700_000_000_000i64;
-            add("decision", "proj-a", "pc/a1", "the login token lives in keyring", now).unwrap();
-            add("handoff", "proj-b", "pc/a2", "next step is the parser", now + 1).unwrap();
+            add(
+                "decision",
+                "proj-a",
+                "pc/a1",
+                "the login token lives in keyring",
+                now,
+            )
+            .unwrap();
+            add(
+                "handoff",
+                "proj-b",
+                "pc/a2",
+                "next step is the parser",
+                now + 1,
+            )
+            .unwrap();
             let hit = search("KEYRING", None, 0);
             assert_eq!(hit.len(), 1);
             assert_eq!(hit[0].project, "proj-a");

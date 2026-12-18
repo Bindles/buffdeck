@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -30,6 +30,7 @@
 #            signed /pair/auto route present, night status
 #   autopilot shared memory notes add/read/search and autopilot task list
 #            add/list/next claim/done/fail/reopen/rm
+#   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -2793,6 +2794,100 @@ PY
   return 0
 }
 
+suite_link() {
+  local D="$WORK/link"
+  mkdir -p "$D/a/work" "$D/b/work"
+  start_sway "$D" || return 1
+  local P1 P2
+  read -r P1 P2 <<< "$(free_ports)"
+  if [ -z "${P1:-}" ] || [ -z "${P2:-}" ]; then
+    fail "could not pick two free loopback ports"
+    return 1
+  fi
+  seed_login "$D/a/home" "$D/a/cfg" "alpha"
+  seed_login "$D/b/home" "$D/b/cfg" "beta"
+  write_settings "$D/a/cfg" "{\"machine_name\":\"LINK-A\",\"share_fleet\":true,\"fleet_port\":$P1,\"peers\":[\"127.0.0.1:$P2\"],\"last_cwd\":\"$D/a/work\"}"
+  write_settings "$D/b/cfg" "{\"machine_name\":\"LINK-B\",\"share_fleet\":true,\"fleet_port\":$P2,\"peers\":[\"127.0.0.1:$P1\"],\"last_cwd\":\"$D/b/work\"}"
+  launch_app "$D/a/home" "$D/a/cfg" "$D/a/app.log" BUFFDECK_DEV_START=0
+  launch_app "$D/b/home" "$D/b/cfg" "$D/b/app.log" BUFFDECK_DEV_START=0
+  wait_ctl "$D/a/cfg" 12 || { fail "instance A did not start"; return 1; }
+  wait_ctl "$D/b/cfg" 12 || { fail "instance B did not start"; return 1; }
+  if ! wait_in_list 15 "$D/a/home" "$D/a/cfg" -E '^  LINK-B/a1  .*\[(idle|working)\]'; then
+    dump_list "$D/a/home" "$D/a/cfg"
+    fail "LINK-A does not see LINK-B/a1 online"
+    return 1
+  fi
+  local out rc pcode
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" pair-show 2>&1)"
+  pcode="$(printf '%s\n' "$out" | sed -n 's/^pairing code: //p' | head -1)"
+  if [ -z "$pcode" ]; then
+    fail "pair-show gave no code: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" pair LINK-A "$pcode" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "paired with LINK-A"; then
+    fail "pair LINK-A failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  # 1) Mail crosses the LAN: A sends to LINK-B/a1, B reads it.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" mail send LINK-B/a1 "link mail" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "mail send to LINK-B/a1 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  if ! out="$(msg_cmd "$D/b/home" "$D/b/cfg" mail read --all --peek 2>&1)" \
+    || ! printf '%s\n' "$out" | grep -Fq "link mail"; then
+    fail "LINK-B did not receive the LAN mail: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  # 2) Bus crosses the LAN: A posts, B reads and waits.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" bus post link "hello link" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "bus post failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  if ! out="$(msg_cmd "$D/b/home" "$D/b/cfg" bus read --topic link 2>&1)" \
+    || ! printf '%s\n' "$out" | grep -Fq "hello link"; then
+    fail "LINK-B did not see the LAN bus event: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  local head
+  head="$(printf '%s\n' "$out" | sed -n 's/^head seq \([0-9][0-9]*\)$/\1/p' | head -1)"
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" bus wait --since "${head:-1}" --timeout 1 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 2 ]; then
+    fail "bus wait timeout exited $rc (want 2): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  # 3) Auto-pair route exists on the fleet server (400, not 404).
+  local status=""
+  for i in $(seq 1 40); do
+    out="$(python3 - "$P1" <<'PY'
+import http.client, json, sys
+body = json.dumps({})
+c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=4)
+try:
+    c.request("POST", "/pair/auto", body=body, headers={"Content-Type": "application/json"})
+    r = c.getresponse()
+    print(r.status, r.read().decode(), sep=" ")
+except OSError as e:
+    print("000", e, sep=" ")
+PY
+)" 2>/dev/null
+    status="${out%% *}"
+    [ "$status" != "000" ] && break
+    sleep 0.15
+  done
+  if [ "$status" != "400" ] || ! printf '%s' "$out" | grep -Fq "bad beacon id"; then
+    fail "POST /pair/auto gave '$status' (want 400 bad beacon id): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  return 0
+}
+
 suite_autopilot() {
   local D="$WORK/autopilot"
   mkdir -p "$D/work"
@@ -2930,13 +3025,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all) ;;
   -h|--help|help)
     sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|all)" >&2
     exit 2
     ;;
 esac
@@ -2965,7 +3060,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot link; do
     run_suite "$s"
   done
 else

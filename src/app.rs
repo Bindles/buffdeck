@@ -411,11 +411,17 @@ pub struct AppView {
     pub(crate) night_inhibit: Option<std::process::Child>,
     /// True while the extra rail screens (Stats, Messages, Prompts, Visual) show.
     pub nav_more_open: bool,
+    /// True after the user dismisses the MORNING.md report banner.
+    pub morning_dismissed: bool,
+    /// True while CONFIG shows the advanced cards (templates, budgets, rules, backup, checkup, shortcuts).
+    pub settings_advanced: bool,
     /// Away mode: the brain gets a heartbeat when idle (runtime only).
     pub brain_away: bool,
     /// The brain called `buffdeck-msg brain idle`; away ticks pause.
     pub brain_sleeping: bool,
     pub brain_ticks: u32,
+    /// Consecutive ticks that saw a quota or rate-limit error on the brain screen.
+    pub brain_quota_hits: u32,
     pub brain_next_tick_ms: i64,
     pub brain_last_prompt_ms: i64,
     /// The brain chat was started for this away session (no restart loops).
@@ -752,12 +758,10 @@ impl AppView {
         if !profiles
             .get(tab_account(start_tab))
             .is_some_and(|p| p.logged_in)
+            && let Some(first) =
+                (0..MAX_PROFILES).find(|a| profiles.get(*a).is_some_and(|p| p.logged_in))
         {
-            if let Some(first) = (0..MAX_PROFILES)
-                .find(|a| profiles.get(*a).is_some_and(|p| p.logged_in))
-            {
-                start_tab = first;
-            }
+            start_tab = first;
         }
         // Start the background scan worker. The first frame opens before any chat
         // folder or SQLite database is read; the tick loop applies the first result.
@@ -849,9 +853,12 @@ impl AppView {
             night_restarts: 0,
             night_inhibit: None,
             nav_more_open: false,
+            morning_dismissed: false,
+            settings_advanced: false,
             brain_away: false,
             brain_sleeping: false,
             brain_ticks: 0,
+            brain_quota_hits: 0,
             brain_next_tick_ms: 0,
             brain_last_prompt_ms: 0,
             brain_auto_started: false,
@@ -1364,15 +1371,12 @@ impl AppView {
     pub fn refresh_profiles(&mut self, cx: &mut Context<Self>) {
         let fresh = config::detect_profiles(&self.settings);
         let changed = fresh.len() != self.profiles.len()
-            || fresh
-                .iter()
-                .zip(self.profiles.iter())
-                .any(|(a, b)| {
-                    a.email != b.email
-                        || a.logged_in != b.logged_in
-                        || a.held != b.held
-                        || a.name != b.name
-                });
+            || fresh.iter().zip(self.profiles.iter()).any(|(a, b)| {
+                a.email != b.email
+                    || a.logged_in != b.logged_in
+                    || a.held != b.held
+                    || a.name != b.name
+            });
         if changed {
             self.profiles = fresh;
             cx.notify();
@@ -1447,7 +1451,10 @@ impl AppView {
                 if enforced.held.is_empty() {
                     String::new()
                 } else {
-                    format!(" · held {}", crate::account_limits::slot_list(&enforced.held))
+                    format!(
+                        " · held {}",
+                        crate::account_limits::slot_list(&enforced.held)
+                    )
                 }
             )
         };
@@ -1459,8 +1466,7 @@ impl AppView {
     /// True when the account slot has at least one live chat session.
     fn account_has_live(&self, account: usize) -> bool {
         config::account_tabs(account).any(|t| {
-            self.sessions[t].is_some()
-                && self.live[t].as_ref().is_some_and(|l| l.session.alive())
+            self.sessions[t].is_some() && self.live[t].as_ref().is_some_and(|l| l.session.alive())
         })
     }
 
@@ -1546,9 +1552,12 @@ impl AppView {
             let on_slots: Vec<usize> = (0..MAX_PROFILES)
                 .filter(|s| self.settings.account_on(*s))
                 .collect();
-            let live: Vec<bool> = (0..MAX_PROFILES).map(|a| self.account_has_live(a)).collect();
+            let live: Vec<bool> = (0..MAX_PROFILES)
+                .map(|a| self.account_has_live(a))
+                .collect();
             if on_slots.len() >= config::MAX_ENABLED_ACCOUNTS {
-                let Some(victim) = crate::account_limits::pick_slot_to_hold(&on_slots, &live, account)
+                let Some(victim) =
+                    crate::account_limits::pick_slot_to_hold(&on_slots, &live, account)
                 else {
                     self.toast(
                         format!(
@@ -1561,7 +1570,10 @@ impl AppView {
                     return false;
                 };
                 if !crate::account_limits::hold_cli_slot(victim) {
-                    self.toast("Could not hold another slot for you.".to_string(), pal().rose);
+                    self.toast(
+                        "Could not hold another slot for you.".to_string(),
+                        pal().rose,
+                    );
                     cx.notify();
                     return false;
                 }
@@ -1586,7 +1598,9 @@ impl AppView {
         }
         if crate::account_limits::signed_in_cli_count() >= lim.cli {
             let signed = crate::account_limits::signed_in_cli_slots();
-            let live: Vec<bool> = (0..MAX_PROFILES).map(|a| self.account_has_live(a)).collect();
+            let live: Vec<bool> = (0..MAX_PROFILES)
+                .map(|a| self.account_has_live(a))
+                .collect();
             let Some(victim) = crate::account_limits::pick_slot_to_hold(&signed, &live, account)
             else {
                 self.toast(
@@ -1600,7 +1614,10 @@ impl AppView {
                 return false;
             };
             if !crate::account_limits::hold_cli_slot(victim) {
-                self.toast("Could not hold another slot for you.".to_string(), pal().rose);
+                self.toast(
+                    "Could not hold another slot for you.".to_string(),
+                    pal().rose,
+                );
                 cx.notify();
                 return false;
             }
@@ -1724,7 +1741,9 @@ impl AppView {
                 self.toast(
                     format!(
                         "{} is on; {} is off (only {} accounts can be on at the same time).",
-                        name, off_name, config::MAX_ENABLED_ACCOUNTS
+                        name,
+                        off_name,
+                        config::MAX_ENABLED_ACCOUNTS
                     ),
                     pal().cyan,
                 );
@@ -1748,9 +1767,7 @@ impl AppView {
             if !self.settings.account_on(account) {
                 return;
             }
-            if account_tabs(account)
-                .any(|t| self.sessions[t].is_some() || self.live[t].is_some())
-            {
+            if account_tabs(account).any(|t| self.sessions[t].is_some() || self.live[t].is_some()) {
                 self.toast(
                     format!("Stop {}'s chats before you turn it off.", name),
                     pal().amber,
@@ -1797,9 +1814,7 @@ impl AppView {
                 pal().cyan,
             );
         } else {
-            if account_tabs(account)
-                .any(|t| self.sessions[t].is_some() || self.live[t].is_some())
-            {
+            if account_tabs(account).any(|t| self.sessions[t].is_some() || self.live[t].is_some()) {
                 self.toast(
                     format!("Stop {}'s chats before you lock it.", name),
                     pal().amber,
@@ -2204,10 +2219,7 @@ impl AppView {
 
     /// Last auto-pair status line for the FLEET sharing strip.
     pub fn auto_pair_line(&self) -> Option<String> {
-        self.auto_pair_msg
-            .lock()
-            .ok()
-            .and_then(|g| g.last.clone())
+        self.auto_pair_msg.lock().ok().and_then(|g| g.last.clone())
     }
 
     /// Clear the auto-pair status line (share off, auto-pair off, unpair).
@@ -6481,7 +6493,12 @@ impl AppView {
                             self.send_key_bytes(slot, b"\r", cx);
                         }
                         crate::login::LoginEvent::OpenUrl(url) => {
-                            bd_log!(info, "login", "opening login URL for {}", self.tab_name(slot));
+                            bd_log!(
+                                info,
+                                "login",
+                                "opening login URL for {}",
+                                self.tab_name(slot)
+                            );
                             let queued = crate::login::spawn_open_url(&url);
                             if queued {
                                 self.toast(
@@ -6719,9 +6736,7 @@ impl AppView {
             if before
                 .iter()
                 .zip(self.profiles.iter())
-                .any(|(a, b)| {
-                    a.logged_in != b.logged_in || a.email != b.email || a.held != b.held
-                })
+                .any(|(a, b)| a.logged_in != b.logged_in || a.email != b.email || a.held != b.held)
             {
                 dirty = true;
             }
@@ -8184,8 +8199,7 @@ impl Render for AppView {
 mod tests {
     use super::{
         MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, log_settings_error,
-        message_targets_from_routes, msg_reply_from_response, pair_code_valid,
-        pick_message_target,
+        message_targets_from_routes, msg_reply_from_response, pair_code_valid, pick_message_target,
     };
 
     #[test]

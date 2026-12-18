@@ -158,9 +158,7 @@ impl AppView {
                                 .when(!on, |el| {
                                     el.child(pill("OFF · OPT-IN", p.muted, 0.08, p.border_hi))
                                 })
-                                .when(locked, |el| {
-                                    el.child(pill("LOCKED", p.amber, 0.1, p.amber))
-                                })
+                                .when(locked, |el| el.child(pill("LOCKED", p.amber, 0.1, p.amber)))
                                 .child(if pr.logged_in {
                                     let c = if on { p.lime } else { p.muted };
                                     pill("LOGGED IN", c, 0.1, c)
@@ -201,10 +199,11 @@ impl AppView {
                 } else {
                     let label = if pr.held { "USE" } else { "SIGN IN" };
                     row = row.child(
-                        button_base(format!("acct-use-{}", slot), label, accent, true)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        button_base(format!("acct-use-{}", slot), label, accent, true).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.use_cli_slot(slot, window, cx);
-                            })),
+                            }),
+                        ),
                     );
                 }
                 row = row.child(
@@ -214,20 +213,20 @@ impl AppView {
                         if locked { p.amber } else { p.muted },
                         false,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_lock(slot, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_account_lock(slot, cx)),
+                    ),
                 );
                 row = row.child(
-                    button_base(format!("acct-off-{}", slot), "TURN OFF", p.muted, false)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_account_on(slot, false, cx)
-                        })),
+                    button_base(format!("acct-off-{}", slot), "TURN OFF", p.muted, false).on_click(
+                        cx.listener(move |this, _, _, cx| this.set_account_on(slot, false, cx)),
+                    ),
                 );
             } else {
                 row = row.child(
-                    button_base(format!("acct-on-{}", slot), "TURN ON", p.cyan, true)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_account_on(slot, true, cx)
-                        })),
+                    button_base(format!("acct-on-{}", slot), "TURN ON", p.cyan, true).on_click(
+                        cx.listener(move |this, _, _, cx| this.set_account_on(slot, true, cx)),
+                    ),
                 );
             }
             cli_body = cli_body.child(row);
@@ -237,8 +236,16 @@ impl AppView {
         let more_on = self.settings.more_accounts && paid;
         let cli_signed = self.profiles.iter().filter(|pr| pr.logged_in).count();
         let desktop_signed = crate::account_limits::desktop_signed_in();
-        let cli_color = if cli_signed < limits.cli { p.lime } else { p.amber };
-        let desk_color = if desktop_signed < limits.desktop { p.lime } else { p.amber };
+        let cli_color = if cli_signed < limits.cli {
+            p.lime
+        } else {
+            p.amber
+        };
+        let desk_color = if desktop_signed < limits.desktop {
+            p.lime
+        } else {
+            p.amber
+        };
         let (more_label, _more_enabled, more_hint) = more_accounts_control(paid, more_on);
         let more_control: AnyElement = if paid {
             div()
@@ -381,6 +388,28 @@ impl AppView {
                     MAX_PROFILES, config::MAX_ENABLED_ACCOUNTS
                 )),
         );
+        if desktop_signed > limits.desktop {
+            cli_body = cli_body.child(
+                div()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(9.))
+                    .bg(hxa(p.amber, 0.08))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.35))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.amber))
+                            .whitespace_normal()
+                            .child(format!(
+                                "Freebuff Desktop has {} accounts signed in (limit {}). Sign out extra accounts in Freebuff Desktop (Settings → Account) to stay within the plan.",
+                                desktop_signed, limits.desktop
+                            )),
+                    ),
+            );
+        }
         if let Some(msg) = install_msg {
             let color = if msg.starts_with("err:") {
                 p.rose
@@ -1342,7 +1371,9 @@ impl AppView {
             p.violet,
             notify_body.into_any_element(),
         ));
-        scroll = scroll.child(self.checkup_card(window, cx));
+        if self.settings_advanced {
+            scroll = scroll.child(self.checkup_card(window, cx));
+        }
 
         // ---------------------------------------------------------------- Themes
         let mut theme_row = div().flex().gap_3().w_full().flex_wrap();
@@ -1688,10 +1719,50 @@ impl AppView {
             p.amber,
             queue_body.into_any_element(),
         ));
-        scroll = scroll.child(self.templates_card(window, cx));
-        scroll = scroll.child(self.budgets_card(window, cx));
-        scroll = scroll.child(self.rules_card(window, cx));
-        scroll = scroll.child(self.backup_card(window, cx));
+        let adv_label = if self.settings_advanced {
+            "HIDE ADVANCED"
+        } else {
+            "SHOW ADVANCED"
+        };
+        scroll = scroll.child(card(
+            "ADVANCED",
+            "templates, budgets, rules, backup, checkup and shortcuts",
+            p.muted,
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(150.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(if self.settings_advanced {
+                            "Advanced cards are shown below."
+                        } else {
+                            "Hidden to keep CONFIG simple. Open this only when you need templates, budgets, rules, backup, checkup or shortcuts."
+                        }),
+                )
+                .child(
+                    button_base("settings-advanced-toggle", adv_label, p.cyan, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_advanced = !this.settings_advanced;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        ));
+        if self.settings_advanced {
+            scroll = scroll.child(self.templates_card(window, cx));
+            scroll = scroll.child(self.budgets_card(window, cx));
+            scroll = scroll.child(self.rules_card(window, cx));
+            scroll = scroll.child(self.backup_card(window, cx));
+        }
 
         // ---------------------------------------------------------------- About
         let copy_diag = button_base("copy-diagnostics", "COPY DIAGNOSTICS", p.cyan, false)
@@ -1741,9 +1812,11 @@ impl AppView {
                             ),
                     ),
             );
-        about_body = about_body.child(section_label("SHORTCUTS", p.muted));
-        for (key, title) in actions::shortcut_rows() {
-            about_body = about_body.child(key_value(title, actions::pretty_key(key), p.cyan));
+        if self.settings_advanced {
+            about_body = about_body.child(section_label("SHORTCUTS", p.muted));
+            for (key, title) in actions::shortcut_rows() {
+                about_body = about_body.child(key_value(title, actions::pretty_key(key), p.cyan));
+            }
         }
         about_body = about_body.child(
             div()
@@ -1778,6 +1851,22 @@ impl AppView {
                         .items_center()
                         .gap_2()
                         .child(icon(IconName::Settings, p.muted, 14.))
+                        .child(
+                            button_base(
+                                "settings-advanced-top",
+                                if self.settings_advanced {
+                                    "HIDE ADVANCED"
+                                } else {
+                                    "ADVANCED"
+                                },
+                                p.cyan,
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_advanced = !this.settings_advanced;
+                                cx.notify();
+                            })),
+                        )
                         .child(pill("ENTER OR SAVE TO APPLY", p.muted, 0.08, p.border_hi))
                         .into_any_element(),
                 ),

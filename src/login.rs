@@ -377,7 +377,10 @@ pub fn open_url_candidates(url: &str, custom_bin: Option<&str>) -> Vec<(String, 
             "cmd".into(),
             vec!["/C".into(), "start".into(), "".into(), url.to_string()],
         );
-        push("rundll32".into(), vec!["url.dll,FileProtocolHandler".into(), url.to_string()]);
+        push(
+            "rundll32".into(),
+            vec!["url.dll,FileProtocolHandler".into(), url.to_string()],
+        );
     }
     #[cfg(not(windows))]
     {
@@ -766,6 +769,8 @@ mod tests {
         let custom = open_url_candidates("https://x.test/a", Some("C:/fake-open.exe"));
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].0, "C:/fake-open.exe");
-        assert!(!spawn_open_url("file:///C:/Windows/System32/drivers/etc/hosts"));
+        assert!(!spawn_open_url(
+            "file:///C:/Windows/System32/drivers/etc/hosts"
+        ));
     }
 }

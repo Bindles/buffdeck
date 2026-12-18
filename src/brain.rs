@@ -1013,6 +1013,9 @@ impl AppView {
     /// brain is off (a few bool checks and a small status publish).
     pub fn tick_brain(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        if !self.brain_away {
+            self.brain_quota_hits = 0;
+        }
         if !self.settings.brain_enabled {
             if self.brain_away || self.brain_sleeping || !self.brain_pending.is_empty() {
                 self.brain_away = false;
@@ -1032,6 +1035,41 @@ impl AppView {
             .is_some_and(|l| l.session.alive());
         let tab_has_session = self.sessions.get(tab).and_then(|s| s.as_ref()).is_some();
 
+        // Quota guard: when the brain screen shows a quota or rate-limit error
+        // on two ticks in a row, stop away and night ticks instead of retrying
+        // in a loop. A user instruction still wakes the brain.
+        if self.brain_away && tab_alive {
+            let quota = self
+                .live
+                .get(tab)
+                .and_then(|l| l.as_ref())
+                .map(|l| l.snapshot.text.as_str())
+                .and_then(quota_error_in);
+            if let Some(reason) = quota {
+                self.brain_quota_hits += 1;
+                if self.brain_quota_hits >= 2 {
+                    self.brain_away = false;
+                    self.brain_sleeping = false;
+                    self.brain_auto_started = false;
+                    self.brain_next_tick_ms = 0;
+                    self.brain_pending
+                        .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+                    self.brain_last_note = format!("Brain paused: {} (quota guard)", reason);
+                    bd_log!(info, "brain", "paused away/night ticks: {}", reason);
+                    self.toast(
+                        format!("Brain paused: {}. Away mode is off.", reason),
+                        pal().amber,
+                    );
+                    if self.night_on {
+                        self.night_set(false, cx);
+                    }
+                    changed = true;
+                }
+            } else {
+                self.brain_quota_hits = 0;
+            }
+        }
+
         // A brain chat that ends while away turns away mode off (no restart
         // loop), except in night mode: there BuffDeck restarts it a few times
         // so one crash does not stop the whole night.
@@ -1043,6 +1081,7 @@ impl AppView {
                 self.brain_auto_started = false;
                 self.brain_sleeping = false;
                 self.brain_ticks = 0;
+                self.brain_quota_hits = 0;
                 self.brain_pending
                     .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
                 self.brain_last_note = format!(
@@ -1262,11 +1301,31 @@ impl AppView {
     }
 }
 
+/// Return a short reason when the brain screen shows a quota or rate-limit
+/// error, so away and night ticks can stop instead of retrying in a loop.
+pub fn quota_error_in(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    for (needle, reason) in [
+        ("usage limit", "usage limit reached"),
+        ("rate limit", "rate limit reached"),
+        ("too many requests", "too many requests"),
+        ("quota exceeded", "quota exceeded"),
+        ("out of credits", "out of credits"),
+        ("credit limit", "credit limit reached"),
+        ("limit reached", "limit reached"),
+    ] {
+        if lower.contains(needle) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         BrainContext, BrainPrompt, brain_tab_for, build_prompt, ensure_office, interval_ms,
-        parse_account_token, pick_auto_account, playbook,
+        parse_account_token, pick_auto_account, playbook, quota_error_in,
     };
     use crate::config::{EXTRA_CHAT_TABS, MAX_PROFILES, Settings};
 
@@ -1332,7 +1391,11 @@ mod tests {
         day.night = false;
         let day_prompt = build_prompt(&BrainPrompt::AwayTick, &day, 2);
         assert!(!day_prompt.contains("NIGHT MODE"));
-        assert!(day_prompt.len() < 1400, "day tick stays compact: {}", day_prompt.len());
+        assert!(
+            day_prompt.len() < 1400,
+            "day tick stays compact: {}",
+            day_prompt.len()
+        );
 
         let mut night = ctx();
         night.night = true;
@@ -1376,7 +1439,11 @@ mod tests {
         assert!(!p.contains('\n'));
         assert!(p.len() < 900, "assist stays compact: {}", p.len());
         let long = super::prompt_assist_instruction("x", 1, &"word ".repeat(300));
-        assert!(long.len() < 900, "long assist stays compact: {}", long.len());
+        assert!(
+            long.len() < 900,
+            "long assist stays compact: {}",
+            long.len()
+        );
         assert!(long.contains('…'));
     }
 
@@ -1437,6 +1504,31 @@ mod tests {
         s.brain_interval_secs = 45;
         assert_eq!(interval_ms(&s), 300);
         unsafe { std::env::remove_var("BUFFDECK_BRAIN_TICK_MS") };
+    }
+
+    #[test]
+    fn quota_errors_are_detected_and_normal_text_is_not() {
+        assert_eq!(
+            quota_error_in("Error: usage limit reached for today"),
+            Some("usage limit reached")
+        );
+        assert_eq!(
+            quota_error_in("429 Too Many Requests"),
+            Some("too many requests")
+        );
+        assert_eq!(
+            quota_error_in("You are out of credits"),
+            Some("out of credits")
+        );
+        assert_eq!(
+            quota_error_in("quota exceeded, try later"),
+            Some("quota exceeded")
+        );
+        assert_eq!(quota_error_in("Away tick #3 sent"), None);
+        assert_eq!(
+            quota_error_in("move a task after a limit or quota error"),
+            None
+        );
     }
 
     #[test]

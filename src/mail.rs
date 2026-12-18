@@ -195,7 +195,9 @@ pub fn unread_counts() -> Vec<usize> {
     (0..crate::config::MAX_PROFILES)
         .map(|s| {
             let tag = slot_tag(s);
-            list.iter().filter(|m| m.to == tag && m.read_at == 0).count()
+            list.iter()
+                .filter(|m| m.to == tag && m.read_at == 0)
+                .count()
         })
         .collect()
 }
@@ -239,9 +241,9 @@ mod tests {
             assert_eq!(unread(None).len(), 1);
             assert_eq!(unread_counts(), vec![0, 1, 0, 0]);
             // A second read marks it read; unread drops to zero.
-            assert_eq!(mark_read(&[m.id.clone()], now + 1), 1);
+            assert_eq!(mark_read(std::slice::from_ref(&m.id), now + 1), 1);
             assert!(unread(Some(1)).is_empty());
-            assert_eq!(mark_read(&[m.id.clone()], now + 2), 0);
+            assert_eq!(mark_read(std::slice::from_ref(&m.id), now + 2), 0);
             // Empty text and bad slots are refused.
             assert!(deliver("pc-a/a1", 1, "   ", now).is_err());
             assert!(deliver("pc-a/a1", 9, "x", now).is_err());

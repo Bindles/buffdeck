@@ -212,12 +212,7 @@ pub fn enforce_cli_in_on(
     }
     if keep.len() > cap {
         // Keep live slots first, then the lowest slot numbers.
-        keep.sort_by_key(|slot| {
-            (
-                !live_slots.get(*slot).copied().unwrap_or(false),
-                *slot,
-            )
-        });
+        keep.sort_by_key(|slot| (!live_slots.get(*slot).copied().unwrap_or(false), *slot));
         hold.extend(keep.split_off(cap));
     }
     hold.sort_unstable();
@@ -245,7 +240,11 @@ pub fn enforce_cli(settings: &Settings, live_slots: &[bool]) -> EnforceResult {
 /// Number of CLI profiles with a signed-in login file.
 pub fn signed_in_cli_count() -> usize {
     (0..MAX_PROFILES)
-        .filter(|slot| config::profile_config_dir(*slot).join("credentials.json").is_file())
+        .filter(|slot| {
+            config::profile_config_dir(*slot)
+                .join("credentials.json")
+                .is_file()
+        })
         .count()
 }
 
@@ -326,10 +325,7 @@ pub fn desktop_accounts_to_hold(
             room -= 1;
         }
     }
-    names
-        .into_iter()
-        .filter(|n| !keep.contains(n))
-        .collect()
+    names.into_iter().filter(|n| !keep.contains(n)).collect()
 }
 
 /// Signed-in CLI slots (accounts with a credentials file).
@@ -576,7 +572,10 @@ mod tests {
         }
         // Even with more_accounts on, no paid plan keeps the free caps.
         let free = limits(&settings(true), false);
-        assert_eq!((free.cli, free.desktop), (FREE_CLI_LIMIT, FREE_DESKTOP_LIMIT));
+        assert_eq!(
+            (free.cli, free.desktop),
+            (FREE_CLI_LIMIT, FREE_DESKTOP_LIMIT)
+        );
         let res = enforce_cli_in(&home, &deck, free, &[false; 4]);
         assert!(!res.held.is_empty());
         let signed = signed_in_creds(&home, &deck);
@@ -608,15 +607,27 @@ mod tests {
         unsafe { std::env::remove_var("BUFFDECK_PAID_PLAN") };
         // No flag and no marker file: free plan.
         assert!(!paid_plan_active());
-        assert_eq!(effective_limits(&settings(true)), LoginLimits { cli: 2, desktop: 1 });
+        assert_eq!(
+            effective_limits(&settings(true)),
+            LoginLimits { cli: 2, desktop: 1 }
+        );
         // Marker file `<home>/paid_plan` turns the paid plan on.
         fs::write(deck.join("paid_plan"), "1").unwrap();
         assert!(paid_plan_active());
         let paid = effective_limits(&settings(true));
-        assert_eq!(paid, LoginLimits { cli: PAID_CLI_LIMIT, desktop: PAID_DESKTOP_LIMIT });
+        assert_eq!(
+            paid,
+            LoginLimits {
+                cli: PAID_CLI_LIMIT,
+                desktop: PAID_DESKTOP_LIMIT
+            }
+        );
         assert_eq!((paid.cli, paid.desktop), (4, 2));
         // Without the opt-in, even a paid plan stays at the free caps.
-        assert_eq!(effective_limits(&settings(false)), LoginLimits { cli: 2, desktop: 1 });
+        assert_eq!(
+            effective_limits(&settings(false)),
+            LoginLimits { cli: 2, desktop: 1 }
+        );
         // The env flag also turns the paid plan on.
         let _ = fs::remove_file(deck.join("paid_plan"));
         assert!(!paid_plan_active());
@@ -644,7 +655,11 @@ mod tests {
     #[test]
     fn desktop_accounts_to_hold_keeps_active_and_pinned() {
         let free = LoginLimits { cli: 2, desktop: 1 };
-        let three = vec!["one@test".to_string(), "two@test".to_string(), "three@test".to_string()];
+        let three = vec![
+            "one@test".to_string(),
+            "two@test".to_string(),
+            "three@test".to_string(),
+        ];
         // Free cap of 1: active stays signed in, the other two are held.
         let hold = desktop_accounts_to_hold(free, &three, Some("TWO@test"), &[]);
         assert_eq!(hold, vec!["one@test", "three@test"]);
@@ -653,25 +668,20 @@ mod tests {
         assert_eq!(hold, vec!["two@test", "three@test"]);
         // Active is never held; a pinned account is never held either, so the
         // cap is exceeded only by protected accounts.
-        let hold = desktop_accounts_to_hold(
-            free,
-            &three,
-            Some("two@test"),
-            &["three@test".to_string()],
-        );
+        let hold =
+            desktop_accounts_to_hold(free, &three, Some("two@test"), &["three@test".to_string()]);
         assert_eq!(hold, vec!["one@test"]);
         assert!(!hold.iter().any(|n| n.eq_ignore_ascii_case("two@test")));
         assert!(!hold.iter().any(|n| n.eq_ignore_ascii_case("three@test")));
         // A pinned account fills the free cap when nothing is active.
-        let hold = desktop_accounts_to_hold(
-            free,
-            &three,
-            None,
-            &["three@test".to_string()],
-        );
+        let hold = desktop_accounts_to_hold(free, &three, None, &["three@test".to_string()]);
         assert_eq!(hold, vec!["one@test", "two@test"]);
         // Duplicates and case variants count once.
-        let dup = vec!["one@test".to_string(), " ONE@test ".to_string(), "two@test".to_string()];
+        let dup = vec![
+            "one@test".to_string(),
+            " ONE@test ".to_string(),
+            "two@test".to_string(),
+        ];
         let hold = desktop_accounts_to_hold(free, &dup, Some("one@test"), &[]);
         assert_eq!(hold, vec!["two@test"]);
         // Under the cap nothing is held.
@@ -692,12 +702,7 @@ mod tests {
         // Two signed-in accounts fit the paid cap; nothing is held.
         assert!(desktop_accounts_to_hold(paid, &four[..2], Some("one@test"), &[]).is_empty());
         // A pinned account is protected under the paid cap too.
-        let hold = desktop_accounts_to_hold(
-            paid,
-            &four,
-            None,
-            &["four@test".to_string()],
-        );
+        let hold = desktop_accounts_to_hold(paid, &four, None, &["four@test".to_string()]);
         assert_eq!(hold, vec!["two@test", "three@test"]);
         assert!(!hold.contains(&"four@test".to_string()));
     }

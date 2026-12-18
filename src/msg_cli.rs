@@ -142,7 +142,7 @@ fn print_help() {
     println!(
         "  buffdeck-msg queue edit|move|delete <id> ... | fix [id] | undo [id] | clear | pause | resume"
     );
-        println!(
+    println!(
         "  buffdeck-msg mail send <target[,target...]> <text>   passive mail: no chat start, no prompt, no tokens on the target"
     );
     println!(
@@ -170,16 +170,16 @@ fn print_help() {
         "  buffdeck-msg task add <title> [--detail <text>] [--project P]   add an autopilot task"
     );
     println!("  buffdeck-msg task list [--status S] [--project P]   list autopilot tasks");
-    println!("  buffdeck-msg task next                      claim the next pending task for the best idle signed-in account");
+    println!(
+        "  buffdeck-msg task next                      claim the next pending task for the best idle signed-in account"
+    );
     println!(
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
     );
     println!(
         "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
     );
-    println!(
-        "  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]"
-    );
+    println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]");
     println!(
         "                                             send and wait for the reply (default {}s, max {})",
         DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS
@@ -1859,8 +1859,8 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(crate::bus::DEFAULT_WAIT_SECS)
                 .clamp(1, crate::bus::MAX_WAIT_SECS);
-            let body = json!({"topic": topic, "since": since, "timeout_ms": secs * 1000})
-                .to_string();
+            let body =
+                json!({"topic": topic, "since": since, "timeout_ms": secs * 1000}).to_string();
             match ctl_request(
                 env,
                 "POST",
@@ -1956,7 +1956,9 @@ fn memory_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 .unwrap_or_default();
             let text = words[1.min(words.len())..].join(" ");
             if kind.is_empty() || text.trim().is_empty() {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg memory add <kind> <text> [--project P]");
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg memory add <kind> <text> [--project P]"
+                );
                 return 1;
             }
             let body = json!({
@@ -1975,7 +1977,9 @@ fn memory_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                     if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
                         eprintln!(
                             "buffdeck-msg: {}",
-                            v.get("error").and_then(|x| x.as_str()).unwrap_or("memory add failed")
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("memory add failed")
                         );
                         return 1;
                     }
@@ -2057,7 +2061,9 @@ fn memory_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         }
         other => {
             eprintln!("buffdeck-msg: unknown memory command '{}'", other);
-            eprintln!("usage: buffdeck-msg memory add <kind> <text> [--project P] | read [--project P] [--kind K] [--limit N] | search <words> [--project P]");
+            eprintln!(
+                "usage: buffdeck-msg memory add <kind> <text> [--project P] | read [--project P] [--kind K] [--limit N] | search <words> [--project P]"
+            );
             1
         }
     }
@@ -2108,7 +2114,9 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             let (project, words) = take_flag(&words, "--project");
             let title = words.join(" ");
             if title.trim().is_empty() {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P]");
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P]"
+                );
                 return 1;
             }
             let body = json!({
@@ -2120,7 +2128,10 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             match call("/ctl/task-add", &body) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                     let id = v["task"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
-                    let title = v["task"].get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    let title = v["task"]
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
                     println!("task added {}: {}", id, title);
                     0
                 }
@@ -2182,7 +2193,10 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             let body = json!({"id": id, "account": account});
             match call("/ctl/task-claim", &body) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
-                    let acct = v["task"].get("account").and_then(|x| x.as_str()).unwrap_or("");
+                    let acct = v["task"]
+                        .get("account")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
                     println!("claimed {} for {}", id, acct);
                     0
                 }
@@ -2192,11 +2206,18 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         }
         "done" | "fail" => {
             let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg task {} <id> [result]", sub);
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg task {} <id> [result]",
+                    sub
+                );
                 return 1;
             };
             let result = rest[2.min(rest.len())..].join(" ");
-            let path = if sub == "done" { "/ctl/task-done" } else { "/ctl/task-fail" };
+            let path = if sub == "done" {
+                "/ctl/task-done"
+            } else {
+                "/ctl/task-fail"
+            };
             let body = json!({"id": id, "result": result});
             match call(path, &body) {
                 Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
@@ -2237,7 +2258,9 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         }
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
-            eprintln!("usage: buffdeck-msg task add <title> [--detail <text>] [--project P] | list [--status S] [--project P] | next | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>");
+            eprintln!(
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] | list [--status S] [--project P] | next | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+            );
             1
         }
     }
@@ -2439,21 +2462,11 @@ mod queue_arg_tests {
         assert_eq!(on[0], "night: on");
         assert!(on.iter().any(|l| l == "  brain: on"));
         assert_eq!(on[2], "  away: on  sleeping: no");
-        let off = night_status_lines(
-            &json!({"night": false, "enabled": false}),
-            false,
-            false,
-        );
+        let off = night_status_lines(&json!({"night": false, "enabled": false}), false, false);
         assert_eq!(off, vec!["night: off".to_string()]);
         // Missing field: the requested state on on/off, off for status.
-        assert_eq!(
-            night_status_lines(&json!({}), false, true)[0],
-            "night: on"
-        );
-        assert_eq!(
-            night_status_lines(&json!({}), true, false)[0],
-            "night: off"
-        );
+        assert_eq!(night_status_lines(&json!({}), false, true)[0], "night: on");
+        assert_eq!(night_status_lines(&json!({}), true, false)[0], "night: off");
     }
 
     #[test]

@@ -85,6 +85,58 @@ pub fn morning_report_path() -> std::path::PathBuf {
     crate::brain::office_dir().join("MORNING.md")
 }
 
+/// A short preview of MORNING.md when it was written in the last 24 hours.
+/// Returns None when there is no fresh report.
+pub fn morning_report_preview() -> Option<String> {
+    let path = morning_report_path();
+    let meta = std::fs::metadata(&path).ok()?;
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .unwrap_or_default();
+    if age.as_secs() > 24 * 60 * 60 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        parts.push(line.to_string());
+        if parts.len() >= 2 {
+            break;
+        }
+    }
+    let joined = if parts.is_empty() {
+        "Open the report for details.".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    Some(crate::control::truncate_chars(&joined, 180))
+}
+
+/// Open MORNING.md in the system viewer (best effort).
+pub fn open_morning_report() -> bool {
+    let path = morning_report_path();
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    let ok = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &path.to_string_lossy()])
+        .spawn()
+        .is_ok();
+    #[cfg(not(windows))]
+    let ok = std::process::Command::new("xdg-open")
+        .arg(&path)
+        .spawn()
+        .is_ok();
+    ok
+}
+
 /// First instruction sent to the brain when night mode starts. One line: the
 /// brain chat submits it as one turn.
 pub fn night_instruction() -> String {
@@ -169,6 +221,7 @@ impl AppView {
             self.night_started_ms = now_ms();
             self.night_wake_at = 0;
             self.night_restarts = 0;
+            self.morning_dismissed = false;
             if self.night_inhibit.is_none() {
                 self.night_inhibit = spawn_inhibit();
             }
@@ -316,7 +369,11 @@ mod tests {
         assert!(p.contains("no secrets"));
         assert!(p.contains("buffdeck-msg brain idle"));
         assert!(!p.contains('\n'));
-        assert!(p.len() < 900, "night instruction must fit one brain prompt: {}", p.len());
+        assert!(
+            p.len() < 900,
+            "night instruction must fit one brain prompt: {}",
+            p.len()
+        );
     }
 
     #[test]
@@ -343,7 +400,11 @@ mod tests {
             Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
             None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
         }
-        assert!(inside_home, "task file must live under the BuffDeck home: {}", path.display());
+        assert!(
+            inside_home,
+            "task file must live under the BuffDeck home: {}",
+            path.display()
+        );
         assert_eq!(text, NIGHT_TASKS_TEXT);
         assert!(text.contains("BuffDeck night tasks"));
         assert!(p.contains(&path.display().to_string()));
