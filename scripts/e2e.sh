@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -26,6 +26,8 @@
 #            offline drop and retry
 #   lifecycle single-instance lock, window close shutdown, restore session,
 #            stale lock, and SIGTERM
+#   autonomy passive mail round trip, shared bus post/read/wait timeout,
+#            signed /pair/auto route present, night status
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -2695,17 +2697,117 @@ PY
   return 0
 }
 
+suite_autonomy() {
+  local D="$WORK/autonomy"
+  mkdir -p "$D/work"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  local P1 P2
+  read -r P1 P2 <<< "$(free_ports)"
+  if [ -z "${P1:-}" ]; then
+    fail "could not pick a free loopback port"
+    return 1
+  fi
+  write_settings "$D/cfg" "{\"machine_name\":\"AUTONOMY-PC\",\"share_fleet\":true,\"fleet_port\":$P1,\"last_cwd\":\"$D/work\"}"
+  local out rc status head i
+
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
+  wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+
+  # 1) Mail: send to a local slot, read it with --all, then status shows 0 unread.
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" mail send a2 "e2e mail" 2>&1)"; then
+    fail "mail send failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" mail read --all 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "e2e mail"; then
+    fail "mail read --all did not show the sent mail (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" mail status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "Mail: 0 unread"; then
+    fail "mail status did not show 0 unread after read (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 2) Bus: post, read by topic, status, then wait times out with exit 2.
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" bus post e2e "hello bus" 2>&1)"; then
+    fail "bus post failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" bus read --topic e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "hello bus" \
+    || ! printf '%s\n' "$out" | grep -Fq "#e2e"; then
+    fail "bus read --topic e2e did not show the posted event (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  head="$(printf '%s\n' "$out" | sed -n 's/^head seq \([0-9][0-9]*\)$/\1/p' | head -1)"
+  if [ -z "$head" ] || [ "$head" -lt 1 ]; then
+    fail "bus read did not print a head seq: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" bus status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Eq '^Bus: [1-9][0-9]* events, head seq [1-9][0-9]*$' \
+    || ! printf '%s\n' "$out" | grep -Fq "e2e"; then
+    fail "bus status was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" bus wait --since "$head" --timeout 1 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 2 ]; then
+    fail "bus wait timeout exited $rc (want 2): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 3) Signed /pair/auto route exists on the fleet server (400, not 404).
+  status=""
+  for i in $(seq 1 40); do
+    out="$(python3 - "$P1" <<'PY'
+import http.client, json, sys
+body = json.dumps({})
+c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=4)
+try:
+    c.request("POST", "/pair/auto", body=body, headers={"Content-Type": "application/json"})
+    r = c.getresponse()
+    print(r.status, r.read().decode(), sep=" ")
+except OSError as e:
+    print("000", e, sep=" ")
+PY
+)" 2>/dev/null
+    status="${out%% *}"
+    [ "$status" != "000" ] && break
+    sleep 0.15
+  done
+  if [ "$status" != "400" ] || ! printf '%s' "$out" | grep -Fq "bad beacon id"; then
+    fail "POST /pair/auto with empty body gave '$status' (want 400 bad beacon id): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 4) Night status prints a clear on/off line and exits 0.
+  out="$(msg_cmd "$D/home" "$D/cfg" night status 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Eq '^night: (on|off)$'; then
+    fail "night status was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  return 0
+}
+
 # ------------------------------------------------------------------ main
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all) ;;
   -h|--help|help)
-    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|all)" >&2
     exit 2
     ;;
 esac
@@ -2734,7 +2836,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy; do
     run_suite "$s"
   done
 else

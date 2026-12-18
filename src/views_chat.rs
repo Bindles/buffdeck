@@ -116,6 +116,7 @@ impl AppView {
     }
 
     /// Send the composer text without moving keyboard focus (debug tick hook).
+    #[cfg(debug_assertions)]
     pub fn chat_send_deferred(&mut self, bypass: bool, cx: &mut Context<Self>) {
         self.chat_send_input(bypass, None, cx);
     }

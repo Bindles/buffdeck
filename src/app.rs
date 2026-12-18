@@ -537,6 +537,7 @@ pub struct AppView {
     pub project_result: Arc<Mutex<Option<(bool, String)>>>,
     pub project_inflight: bool,
     /// Debug render hook: time to send the CHAT composer text (0 = off).
+    #[cfg(debug_assertions)]
     pub dev_chat_send_at: i64,
 }
 
@@ -865,6 +866,7 @@ impl AppView {
             newproj_confirm_warn: false,
             project_result: Arc::new(Mutex::new(None)),
             project_inflight: false,
+            #[cfg(debug_assertions)]
             dev_chat_send_at: 0,
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,

@@ -158,6 +158,45 @@ release tags use semantic versioning (`vX.Y.Z`).
   CLEAR OLD (`control::tests`), plus the threads and teams modules, the
   instance lock (7), the restore file (3), the delivery mailbox (9), delivery
   decisions, typed log states, and small-log PID lookups.
+- LAN auto-pair (`POST /pair/auto`): two online PCs with sharing on pair
+  without a code when both firewalls allow the ports. The PC with the lower
+  beacon id offers a fresh key; the receiver checks the sender through `/fleet`
+  and the TCP source IP. **AUTO-PAIR ON/OFF** on the Fleet sharing strip;
+  **UNPAIR** adds the PC to `removed_peers`; `auto_pair` defaults to on.
+- Passive cross-account mail (`src/mail.rs`): `buffdeck-msg mail send/read/status`,
+  `/ctl/mail-send`, `/ctl/mail-read`, `/ctl/mail-status`, and signed `POST /mail`
+  from paired PCs. One-line text (2000 chars), 30 sends per minute per sender,
+  100 unread per slot, 500 saved; no chat start, no prompt, no LLM call.
+- Shared agent bus (`src/bus.rs`): an append-only topic log shared by every
+  account and synced to paired PCs over signed `POST /bus`. Commands:
+  `buffdeck-msg bus post/read/wait/status`; `bus wait` blocks until a new event
+  arrives (exit 2 on timeout). Topics `a-z 0-9 . _ -` up to 32 chars; 2000
+  chars per event, 60 posts per minute per sender, 1000 saved events.
+- Night mode (`src/night.rs`, `docs/NIGHT-MODE.md`, `docs/NIGHT-TASKS.md`):
+  the **NIGHT MODE** top-bar chip and `buffdeck-msg night on/off/status` turn
+  on the brain with away mode, send the night task list, keep the PC awake with
+  `systemd-inhibit`, wake an idle brain after 10 minutes, and end after 10
+  hours or when the brain is turned off.
+- FLEET **QUICK PROMPT** card for any local or online paired account, with
+  fallback to the first available target when the chosen chat goes offline,
+  a waiting row with **CANCEL**, and a **PAIR A PC** card whose **PAIR** button
+  needs a PC name and a 6-digit code. Fleet also shows unread mail per account,
+  the last auto-pair result, and the LAN ports.
+- History **FIND CURRENT CHAT**: clears filters, selects the open chat, sorts
+  open chats first, and shows an amber hint when the open chat is not indexed
+  yet.
+- Account login caps (`src/account_limits.rs`, `docs/ACCOUNT-GUARDRAILS.md`):
+  the free plan keeps at most 2 CLI and 1 desktop account signed in; extra CLI
+  credentials are held in `<buffdeck-home>/held-accounts/account-N/credentials.json`
+  (mode 0600) and restored only when a paid plan is detected
+  (`BUFFDECK_PAID_PLAN=1` or `<buffdeck-home>/paid_plan`) and **ALLOW MORE
+  ACCOUNTS** is on. The control is greyed with an inline hint on the free plan.
+- Prompt queue **AI ASSIST**: the deck queue panel and
+  `buffdeck-msg queue assist [--tab N] <text>` ask the brain to shape a rough
+  prompt into up to 3 queued prompts; the button now says inline why it is off
+  when no brain account is signed in.
+- `docs/CROSS-PC.md`: LAN ports, Linux and Windows firewall commands,
+  auto-pair and manual pairing, mail and bus, and the cross-PC build flow.
 
 ### Changed
 
