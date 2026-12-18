@@ -160,6 +160,21 @@ fn print_help() {
     );
     println!("  buffdeck-msg bus status                    show bus topics and head sequence");
     println!(
+        "  buffdeck-msg memory add <kind> <text> [--project P]   save a decision, status, handoff or note"
+    );
+    println!(
+        "  buffdeck-msg memory read [--project P] [--kind K] [--limit N]   read shared memory (zero cost)"
+    );
+    println!("  buffdeck-msg memory search <words> [--project P]   search shared memory");
+    println!(
+        "  buffdeck-msg task add <title> [--detail <text>] [--project P]   add an autopilot task"
+    );
+    println!("  buffdeck-msg task list [--status S] [--project P]   list autopilot tasks");
+    println!("  buffdeck-msg task next                      claim the next pending task for the best idle signed-in account");
+    println!(
+        "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+    );
+    println!(
         "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
     );
     println!(
@@ -1642,6 +1657,8 @@ pub fn cli(args: &[String]) -> i32 {
         }
         "night" => night_cli(&env, rest),
         "bus" => bus_cli(&env, rest, from_slot),
+        "memory" => memory_cli(&env, rest, from_slot),
+        "task" => task_cli(&env, rest, from_slot),
         "mail" => mail_cli(&env, rest, from_slot),
         other => {
             eprintln!("buffdeck-msg: unknown command '{}'", other);
@@ -1892,6 +1909,338 @@ fn print_bus_event(e: &Value) {
     let from = e.get("from").and_then(|x| x.as_str()).unwrap_or("?");
     let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
     println!("[{}] #{} {}: {}", seq, topic, from, text);
+}
+
+/// Remove `name` and its value from `words`; returns the first value found.
+fn take_flag(words: &[String], name: &str) -> (Option<String>, Vec<String>) {
+    let mut val: Option<String> = None;
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] == name {
+            if val.is_none() {
+                val = words.get(i + 1).map(|s| s.trim().to_string());
+            }
+            i += 2;
+        } else {
+            out.push(words[i].clone());
+            i += 1;
+        }
+    }
+    (val, out)
+}
+
+fn print_memory_note(n: &Value) {
+    let id = n.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+    let kind = n.get("kind").and_then(|x| x.as_str()).unwrap_or("note");
+    let project = n.get("project").and_then(|x| x.as_str()).unwrap_or("");
+    let from = n.get("from").and_then(|x| x.as_str()).unwrap_or("?");
+    let at = n.get("at").and_then(|x| x.as_i64()).unwrap_or(0);
+    let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
+    let proj = if project.is_empty() { "-" } else { project };
+    println!("[{}] {} {}: {} @{}: {}", id, kind, proj, from, at, text);
+}
+
+/// `buffdeck-msg memory ...`: shared memory notes (zero cost, file-only).
+fn memory_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match sub.as_str() {
+        "add" | "save" => {
+            let (project, words) = take_flag(&rest[1..], "--project");
+            let kind = words
+                .first()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let text = words[1.min(words.len())..].join(" ");
+            if kind.is_empty() || text.trim().is_empty() {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg memory add <kind> <text> [--project P]");
+                return 1;
+            }
+            let body = json!({
+                "kind": kind,
+                "project": project.unwrap_or_default(),
+                "text": text,
+                "from_slot": from_slot
+            })
+            .to_string();
+            match ctl_request(env, "POST", "/ctl/memory-add", Some(&body), 4000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error").and_then(|x| x.as_str()).unwrap_or("memory add failed")
+                        );
+                        return 1;
+                    }
+                    let id = v["note"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let saved_kind = v["note"]
+                        .get("kind")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("note");
+                    println!("memory saved {} ({})", id, saved_kind);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "" | "read" | "list" => {
+            let (project, words) = take_flag(&rest[1..], "--project");
+            let (kind, words) = take_flag(&words, "--kind");
+            let (limit, _) = take_flag(&words, "--limit");
+            let limit: u64 = limit.and_then(|s| s.parse().ok()).unwrap_or(0);
+            let body = json!({"project": project, "kind": kind, "limit": limit}).to_string();
+            match ctl_request(env, "POST", "/ctl/memory-read", Some(&body), 4000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let notes = v
+                        .get("notes")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if notes.is_empty() {
+                        println!("No memory notes.");
+                    }
+                    for n in &notes {
+                        print_memory_note(n);
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "search" | "find" => {
+            let (project, words) = take_flag(&rest[1..], "--project");
+            let (limit, words) = take_flag(&words, "--limit");
+            let limit: u64 = limit.and_then(|s| s.parse().ok()).unwrap_or(0);
+            let query = words.join(" ");
+            let body = json!({"query": query, "project": project, "limit": limit}).to_string();
+            match ctl_request(env, "POST", "/ctl/memory-search", Some(&body), 4000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let notes = v
+                        .get("notes")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if notes.is_empty() {
+                        println!("No matching memory notes.");
+                    }
+                    for n in &notes {
+                        print_memory_note(n);
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown memory command '{}'", other);
+            eprintln!("usage: buffdeck-msg memory add <kind> <text> [--project P] | read [--project P] [--kind K] [--limit N] | search <words> [--project P]");
+            1
+        }
+    }
+}
+
+fn print_task_row(t: &Value) {
+    let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+    let status = t.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+    let account = t.get("account").and_then(|x| x.as_str()).unwrap_or("");
+    let project = t.get("project").and_then(|x| x.as_str()).unwrap_or("");
+    let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("");
+    let acct = if account.is_empty() { "-" } else { account };
+    let proj = if project.is_empty() { "-" } else { project };
+    println!("[{}] {} {} {}: {}", id, status, acct, proj, title);
+}
+
+/// `buffdeck-msg task ...`: autopilot task list. Zero cost: file-only.
+fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let call = |path: &str, body: &Value| -> Result<Value, i32> {
+        match ctl_request(env, "POST", path, Some(&body.to_string()), 4000) {
+            Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                Ok(v) => Ok(v),
+                Err(_) => {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    Err(1)
+                }
+            },
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                Err(1)
+            }
+        }
+    };
+    let fail = |v: &Value, fallback: &str| -> i32 {
+        eprintln!(
+            "buffdeck-msg: {}",
+            v.get("error").and_then(|x| x.as_str()).unwrap_or(fallback)
+        );
+        1
+    };
+    match sub.as_str() {
+        "add" => {
+            let (detail, words) = take_flag(&rest[1..], "--detail");
+            let (project, words) = take_flag(&words, "--project");
+            let title = words.join(" ");
+            if title.trim().is_empty() {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P]");
+                return 1;
+            }
+            let body = json!({
+                "title": title,
+                "detail": detail.unwrap_or_default(),
+                "project": project.unwrap_or_default(),
+                "from_slot": from_slot
+            });
+            match call("/ctl/task-add", &body) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let id = v["task"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = v["task"].get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    println!("task added {}: {}", id, title);
+                    0
+                }
+                Ok(v) => fail(&v, "task add failed"),
+                Err(c) => c,
+            }
+        }
+        "" | "list" | "ls" => {
+            let (status, words) = take_flag(&rest[1..], "--status");
+            let (project, _) = take_flag(&words, "--project");
+            let body = json!({"status": status, "project": project});
+            match call("/ctl/task-list", &body) {
+                Ok(v) => {
+                    let tasks = v
+                        .get("tasks")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if tasks.is_empty() {
+                        println!("No tasks.");
+                    }
+                    for t in &tasks {
+                        print_task_row(t);
+                    }
+                    0
+                }
+                Err(c) => c,
+            }
+        }
+        "next" => {
+            let raw = rest.iter().any(|w| w == "--json");
+            match call("/ctl/task-next", &json!({})) {
+                Ok(v) if raw => {
+                    println!("{}", v);
+                    0
+                }
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let task = &v["task"];
+                    if task.is_null() {
+                        println!("No pending tasks.");
+                        return 0;
+                    }
+                    let id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let acct = v.get("account").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    println!("claimed {} for {}: {}", id, acct, title);
+                    0
+                }
+                Ok(v) => fail(&v, "task next failed"),
+                Err(c) => c,
+            }
+        }
+        "claim" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task claim <id> <aN>");
+                return 1;
+            };
+            let account = rest.get(2).map(|s| s.trim()).unwrap_or("");
+            let body = json!({"id": id, "account": account});
+            match call("/ctl/task-claim", &body) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let acct = v["task"].get("account").and_then(|x| x.as_str()).unwrap_or("");
+                    println!("claimed {} for {}", id, acct);
+                    0
+                }
+                Ok(v) => fail(&v, "task claim failed"),
+                Err(c) => c,
+            }
+        }
+        "done" | "fail" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task {} <id> [result]", sub);
+                return 1;
+            };
+            let result = rest[2.min(rest.len())..].join(" ");
+            let path = if sub == "done" { "/ctl/task-done" } else { "/ctl/task-fail" };
+            let body = json!({"id": id, "result": result});
+            match call(path, &body) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    println!("task {} {}", id, sub);
+                    0
+                }
+                Ok(v) => fail(&v, "task update failed"),
+                Err(c) => c,
+            }
+        }
+        "reopen" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task reopen <id>");
+                return 1;
+            };
+            match call("/ctl/task-reopen", &json!({"id": id})) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    println!("task reopened {}", id);
+                    0
+                }
+                Ok(v) => fail(&v, "task reopen failed"),
+                Err(c) => c,
+            }
+        }
+        "rm" | "remove" | "delete" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task rm <id>");
+                return 1;
+            };
+            match call("/ctl/task-rm", &json!({"id": id})) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    println!("task removed {}", id);
+                    0
+                }
+                Ok(v) => fail(&v, "task rm failed"),
+                Err(c) => c,
+            }
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown task command '{}'", other);
+            eprintln!("usage: buffdeck-msg task add <title> [--detail <text>] [--project P] | list [--status S] [--project P] | next | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>");
+            1
+        }
+    }
 }
 
 /// `buffdeck-msg mail ...`: passive cross-account mail. It never starts a chat

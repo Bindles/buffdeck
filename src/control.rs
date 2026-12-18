@@ -2815,6 +2815,155 @@ impl Control {
         json!({"ok": true, "total": evs.len(), "head": crate::bus::head_seq(), "topics": list})
     }
 
+    /// Local sender label `{pc_name}/{aN|user}` for memory and task records.
+    fn local_actor_label(&self, from_slot: Option<usize>) -> String {
+        let name = self
+            .inner
+            .lock()
+            .map(|g| g.routes.pc_name.clone())
+            .unwrap_or_default();
+        let local_name = if name.trim().is_empty() {
+            config::hostname()
+        } else {
+            name.trim().to_string()
+        };
+        let from_tail = from_slot
+            .map(crate::mail::slot_tag)
+            .unwrap_or_else(|| "user".into());
+        format!("{}/{}", local_name, from_tail)
+    }
+
+    /// `POST /ctl/memory-add`: append one note to the shared memory log.
+    pub fn handle_memory_add(
+        &self,
+        kind: &str,
+        project: &str,
+        text: &str,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let label = self.local_actor_label(from_slot);
+        match crate::memory::add(kind, project, &label, text, now_ms()) {
+            Ok(note) => json!({"ok": true, "note": note}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/memory-read`: notes newest last, optional project/kind filter.
+    pub fn handle_memory_read(
+        &self,
+        project: Option<&str>,
+        kind: Option<&str>,
+        limit: usize,
+    ) -> Value {
+        let notes = crate::memory::notes(project, kind, limit);
+        json!({"ok": true, "notes": notes})
+    }
+
+    /// `POST /ctl/memory-search`: notes matching a substring query.
+    pub fn handle_memory_search(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        limit: usize,
+    ) -> Value {
+        let notes = crate::memory::search(query, project, limit);
+        json!({"ok": true, "notes": notes})
+    }
+
+    /// `POST /ctl/task-add`: add one pending task to the autopilot task list.
+    pub fn handle_task_add(
+        &self,
+        title: &str,
+        detail: &str,
+        project: &str,
+        from_slot: Option<usize>,
+    ) -> Value {
+        let label = self.local_actor_label(from_slot);
+        match crate::autopilot::add(title, detail, project, &label, now_ms()) {
+            Ok(task) => json!({"ok": true, "task": task}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/task-list`: tasks oldest first, optional status/project filter.
+    pub fn handle_task_list(&self, status: Option<&str>, project: Option<&str>) -> Value {
+        let tasks = crate::autopilot::list(status, project);
+        let pending = crate::autopilot::list(Some("pending"), None).len();
+        json!({"ok": true, "tasks": tasks, "pending": pending})
+    }
+
+    /// `POST /ctl/task-next`: claim the next pending task for the best idle
+    /// signed-in account (lowest token use today; ties go to the lowest slot).
+    pub fn handle_task_next(&self) -> Value {
+        let Some(task) = crate::autopilot::next_pending() else {
+            return json!({"ok": true, "task": Value::Null});
+        };
+        let accounts = self
+            .inner
+            .lock()
+            .map(|g| g.routes.accounts.clone())
+            .unwrap_or_default();
+        let mut cands: Vec<(usize, bool, bool, u64)> = Vec::with_capacity(MAX_PROFILES);
+        for slot in 0..MAX_PROFILES {
+            let row = accounts.iter().find(|a| a.slot == slot);
+            let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
+            let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(slot);
+            cands.push((slot, logged_in, busy, 0));
+        }
+        let Some(slot) = crate::autopilot::pick_account(&cands) else {
+            return json!({"ok": false, "error": "no idle signed-in account", "task": task});
+        };
+        let tag = crate::mail::slot_tag(slot);
+        match crate::autopilot::claim(&task.id, &tag, now_ms()) {
+            Ok(claimed) => json!({"ok": true, "task": claimed, "account": tag}),
+            Err(e) => json!({"ok": false, "error": e, "task": task}),
+        }
+    }
+
+    /// `POST /ctl/task-claim`: claim a pending task for a named account.
+    pub fn handle_task_claim(&self, id: &str, account: &str) -> Value {
+        let account = account.trim();
+        if account.is_empty() {
+            return err_json("missing account");
+        }
+        match crate::autopilot::claim(id, account, now_ms()) {
+            Ok(task) => json!({"ok": true, "task": task, "account": task.account}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/task-done`: mark a task done with a short result.
+    pub fn handle_task_done(&self, id: &str, result: &str) -> Value {
+        match crate::autopilot::finish(id, result, true, now_ms()) {
+            Ok(task) => json!({"ok": true, "task": task}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/task-fail`: mark a task failed with a short result.
+    pub fn handle_task_fail(&self, id: &str, result: &str) -> Value {
+        match crate::autopilot::finish(id, result, false, now_ms()) {
+            Ok(task) => json!({"ok": true, "task": task}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/task-reopen`: put a task back to pending.
+    pub fn handle_task_reopen(&self, id: &str) -> Value {
+        match crate::autopilot::reopen(id, now_ms()) {
+            Ok(task) => json!({"ok": true, "task": task}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/task-rm`: delete a task.
+    pub fn handle_task_remove(&self, id: &str) -> Value {
+        match crate::autopilot::remove(id) {
+            Ok(()) => json!({"ok": true, "id": id}),
+            Err(e) => err_json(&e),
+        }
+    }
+
     /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
     fn verify_peer_request(
         &self,
@@ -6704,6 +6853,212 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             let out = ctl.handle_bus_status();
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/memory-add") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let project = v.get("project").and_then(|x| x.as_str()).unwrap_or("");
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_memory_add(kind, project, text, from_slot);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/memory-read") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let project = v.get("project").and_then(|x| x.as_str());
+            let kind = v.get("kind").and_then(|x| x.as_str());
+            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let out = ctl.handle_memory_read(project, kind, limit);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/memory-search") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let query = v.get("query").and_then(|x| x.as_str()).unwrap_or("");
+            let project = v.get("project").and_then(|x| x.as_str());
+            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let out = ctl.handle_memory_search(query, project, limit);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-add") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("");
+            let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("");
+            let project = v.get("project").and_then(|x| x.as_str()).unwrap_or("");
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_task_add(title, detail, project, from_slot);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-list") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let status = v.get("status").and_then(|x| x.as_str());
+            let project = v.get("project").and_then(|x| x.as_str());
+            let out = ctl.handle_task_list(status, project);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-next") => {
+            let out = ctl.handle_task_next();
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-claim") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let account = v.get("account").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_claim(id, account);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-done") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let result = v.get("result").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_done(id, result);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-fail") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let result = v.get("result").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_fail(id, result);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-reopen") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_reopen(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-rm") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_remove(id);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/pair-show") => {
             let out = ctl.handle_pair_show();
             write_http(&mut stream, 200, "application/json", &out.to_string());
@@ -9939,6 +10294,48 @@ mod tests {
             out
         );
         let _ = server.join();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn task_and_memory_flow_via_handlers() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_autopilot_mem_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        // Memory: add -> read -> search.
+        let r = ctl.handle_memory_add("decision", "proj-a", "use one lock", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["note"]["kind"], "decision");
+        assert_eq!(r["note"]["from"], "pc-a/a1");
+        let r = ctl.handle_memory_read(Some("proj-a"), None, 0);
+        assert_eq!(r["notes"].as_array().unwrap().len(), 1);
+        let r = ctl.handle_memory_search("LOCK", None, 0);
+        assert_eq!(r["notes"].as_array().unwrap().len(), 1);
+        // Task: add -> next claims for a logged-in route account -> done.
+        let r = ctl.handle_task_add("ship feature", "detail here", "proj-a", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["task"]["status"], "pending");
+        let id = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_list(Some("pending"), None);
+        assert_eq!(r["pending"], 1);
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["account"], "a1");
+        assert_eq!(r["task"]["status"], "claimed");
+        let r = ctl.handle_task_done(&id, "done ok");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["task"]["status"], "done");
+        assert_eq!(r["task"]["result"], "done ok");
+        // Nothing pending left: next returns a null task.
+        let r = ctl.handle_task_next();
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert!(r["task"].is_null());
+        // Empty title is refused with ok=false.
+        let r = ctl.handle_task_add("   ", "", "", None);
+        assert_eq!(r["ok"], false, "resp is {}", r);
         let _ = fs::remove_dir_all(&home);
     }
 }

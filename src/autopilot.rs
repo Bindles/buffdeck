@@ -1,0 +1,401 @@
+//! Autopilot task store: a small persistent list of work items the brain (or a
+//! human) can add, claim, and finish. It also picks which signed-in, idle
+//! account should take the next task.
+//!
+//! Cost model: task operations are file writes. Nothing here starts a chat,
+//! types a prompt, or calls an LLM.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// One process-wide lock for every task read-modify-write.
+static TASKS_LOCK: Mutex<()> = Mutex::new(());
+
+/// Most tasks kept in the file.
+pub const MAX_TASKS: usize = 500;
+/// Longest task title.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Longest task detail.
+pub const MAX_DETAIL_CHARS: usize = 2000;
+/// Longest task result.
+pub const MAX_RESULT_CHARS: usize = 2000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default)]
+    pub project: String,
+    pub status: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub tries: u32,
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct TasksFile {
+    #[serde(default)]
+    next: u64,
+    #[serde(default)]
+    tasks: Vec<Task>,
+}
+
+pub fn tasks_path() -> PathBuf {
+    crate::config::buffdeck_home().join("tasks.json")
+}
+
+fn load_file() -> TasksFile {
+    let Ok(text) = fs::read_to_string(tasks_path()) else {
+        return TasksFile::default();
+    };
+    serde_json::from_str::<TasksFile>(&text).unwrap_or_default()
+}
+
+fn save_file(f: &TasksFile) -> Result<(), String> {
+    let path = tasks_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+fn one_line(raw: &str, max: usize) -> String {
+    crate::control::truncate_chars(&crate::control::collapse_text(raw), max)
+}
+
+/// Add a pending task. The title must not be empty.
+pub fn add(title: &str, detail: &str, project: &str, from: &str, at: i64) -> Result<Task, String> {
+    let title = one_line(title, MAX_TITLE_CHARS);
+    if title.is_empty() {
+        return Err("empty task title".into());
+    }
+    let detail = one_line(detail, MAX_DETAIL_CHARS);
+    let project: String = project.trim().chars().take(200).collect();
+    let from: String = from.trim().chars().take(80).collect();
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    f.next = f.next.max(f.tasks.len() as u64).saturating_add(1);
+    let r = crate::peers::random_bytes(4);
+    let hex: String = r.iter().map(|b| format!("{:02x}", b)).collect();
+    let task = Task {
+        id: format!("t{}{}", f.next, hex),
+        title,
+        detail,
+        project,
+        status: "pending".into(),
+        account: String::new(),
+        result: String::new(),
+        from,
+        tries: 0,
+        created_at: at,
+        updated_at: at,
+    };
+    f.tasks.push(task.clone());
+    while f.tasks.len() > MAX_TASKS {
+        // Prefer dropping the oldest finished task; only drop active work if
+        // nothing finished is left.
+        let fin = f
+            .tasks
+            .iter()
+            .position(|t| t.status == "done" || t.status == "failed");
+        if let Some(pos) = fin {
+            f.tasks.remove(pos);
+        } else {
+            let active = f
+                .tasks
+                .iter()
+                .position(|t| t.status == "pending" || t.status == "claimed");
+            match active {
+                Some(pos) if f.tasks.len() > 1 => {
+                    f.tasks.remove(pos);
+                }
+                _ => break,
+            }
+        }
+    }
+    save_file(&f)?;
+    Ok(task)
+}
+
+/// Tasks oldest first, optionally filtered by exact status and/or project.
+pub fn list(status: Option<&str>, project: Option<&str>) -> Vec<Task> {
+    let want_status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let want_project = project.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_file()
+        .tasks
+        .into_iter()
+        .filter(|t| {
+            want_status
+                .as_ref()
+                .map(|w| t.status.to_ascii_lowercase() == *w)
+                .unwrap_or(true)
+        })
+        .filter(|t| {
+            want_project
+                .as_ref()
+                .map(|w| t.project.to_ascii_lowercase() == *w)
+                .unwrap_or(true)
+        })
+        .collect()
+}
+
+/// First pending task, oldest first.
+pub fn next_pending() -> Option<Task> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_file().tasks.into_iter().find(|t| t.status == "pending")
+}
+
+/// Claim a pending task for one account.
+pub fn claim(id: &str, account: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if t.status != "pending" {
+        return Err("task not pending".into());
+    }
+    t.status = "claimed".into();
+    t.account = account.trim().chars().take(64).collect();
+    t.updated_at = now;
+    t.tries = t.tries.saturating_add(1);
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
+/// Finish a claimed or pending task as done (ok = true) or failed.
+pub fn finish(id: &str, result: &str, ok: bool, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if t.status != "claimed" && t.status != "pending" {
+        return Err("task is already finished".into());
+    }
+    t.result = one_line(result, MAX_RESULT_CHARS);
+    t.status = if ok { "done".into() } else { "failed".into() };
+    t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
+/// Put a task back to pending and clear its account and result.
+pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    t.status = "pending".into();
+    t.account.clear();
+    t.result.clear();
+    t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
+/// Delete a task.
+pub fn remove(id: &str) -> Result<(), String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let before = f.tasks.len();
+    f.tasks.retain(|t| t.id != id);
+    if f.tasks.len() == before {
+        return Err("task not found".into());
+    }
+    save_file(&f)
+}
+
+/// Pick the best account for the next task: a signed-in, not-busy slot with
+/// the lowest token use today. Ties go to the lowest slot. `None` when every
+/// account is offline or busy.
+pub fn pick_account(candidates: &[(usize, bool, bool, u64)]) -> Option<usize> {
+    candidates
+        .iter()
+        .filter(|(_, logged_in, busy, _)| *logged_in && !*busy)
+        .min_by_key(|(slot, _, _, tokens)| (*tokens, *slot))
+        .map(|(slot, _, _, _)| *slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_home<T>(tag: &str, f: impl FnOnce() -> T) -> T {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "bd_autopilot_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let out = f();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = fs::remove_dir_all(&home);
+        out
+    }
+
+    #[test]
+    fn add_list_and_next_order() {
+        with_home("order", || {
+            let now = 1_700_000_000_000i64;
+            let a = add(" first task ", "do one\nthen two", "proj-a", "pc/a1", now).unwrap();
+            let b = add("second", "", "proj-b", "pc/a2", now + 1).unwrap();
+            assert_eq!(a.status, "pending");
+            assert_eq!(a.title, "first task");
+            assert_eq!(a.detail, "do one then two");
+            assert!(a.id.starts_with('t'));
+            assert_eq!(list(None, None).len(), 2);
+            assert_eq!(list(Some("PENDING"), None).len(), 2);
+            assert_eq!(list(Some("pending"), Some("proj-a")).len(), 1);
+            assert_eq!(list(None, Some("PROJ-A"))[0].id, a.id);
+            assert_eq!(b.title, "second");
+            assert_eq!(next_pending().unwrap().id, a.id);
+            // Empty title and whitespace title are refused.
+            assert!(add("   ", "x", "", "", now).unwrap_err().contains("empty task title"));
+        });
+    }
+
+    #[test]
+    fn claim_finish_reopen_and_remove() {
+        with_home("flow", || {
+            let now = 1_700_000_000_000i64;
+            let a = add("task a", "detail", "", "", now).unwrap();
+            let claimed = claim(&a.id, " a2 ", now + 1).unwrap();
+            assert_eq!(claimed.status, "claimed");
+            assert_eq!(claimed.account, "a2");
+            assert_eq!(claimed.tries, 1);
+            // A claimed task is not pending anymore.
+            assert!(claim(&a.id, "a1", now + 2).unwrap_err().contains("not pending"));
+            assert!(claim("t999nope", "a1", now).unwrap_err().contains("not found"));
+            let done = finish(&a.id, "all good\nand clean", true, now + 3).unwrap();
+            assert_eq!(done.status, "done");
+            assert_eq!(done.result, "all good and clean");
+            assert!(finish(&a.id, "x", true, now + 4).is_err());
+            // Reopen clears account and result and makes it pending again.
+            let re = reopen(&a.id, now + 5).unwrap();
+            assert_eq!(re.status, "pending");
+            assert!(re.account.is_empty());
+            assert!(re.result.is_empty());
+            assert_eq!(re.tries, 1);
+            let failed = finish(&re.id, "boom", false, now + 6).unwrap();
+            assert_eq!(failed.status, "failed");
+            assert_eq!(list(Some("failed"), None).len(), 1);
+            remove(&re.id).unwrap();
+            assert!(list(None, None).is_empty());
+            assert!(remove(&re.id).is_err());
+        });
+    }
+
+    #[test]
+    fn cap_keeps_active_work() {
+        with_home("cap", || {
+            let now = 1_700_000_000_000i64;
+            let mut first = None;
+            for i in 0..(MAX_TASKS + 5) {
+                let t = add(&format!("task {}", i), "", "", "", now + i as i64).unwrap();
+                if i == 0 {
+                    first = Some(t.clone());
+                }
+                if i < 10 {
+                    claim(&t.id, "a1", now + i as i64).unwrap();
+                    finish(&t.id, "ok", true, now + i as i64).unwrap();
+                }
+            }
+            let all = list(None, None);
+            assert_eq!(all.len(), MAX_TASKS);
+            // Pending and claimed tasks survive; the oldest finished ones are dropped first.
+            let first_id = first.unwrap().id;
+            assert!(!all.iter().any(|t| t.id == first_id));
+            assert_eq!(all.iter().filter(|t| t.status == "pending").count(), MAX_TASKS - 5);
+            assert_eq!(all.last().unwrap().title, format!("task {}", MAX_TASKS + 4));
+        });
+    }
+
+    #[test]
+    fn pick_account_prefers_idle_lowest_tokens() {
+        let c = vec![
+            (0, true, false, 900u64),
+            (1, true, true, 0),
+            (2, true, false, 100),
+            (3, false, false, 0),
+        ];
+        assert_eq!(pick_account(&c), Some(2));
+        // Tie on tokens goes to the lowest slot.
+        let tie = vec![(3, true, false, 50u64), (1, true, false, 50)];
+        assert_eq!(pick_account(&tie), Some(1));
+        // Everyone offline or busy gives None.
+        assert_eq!(pick_account(&[(0, true, true, 0), (1, false, false, 0)]), None);
+        assert_eq!(pick_account(&[]), None);
+    }
+
+    #[test]
+    fn concurrent_add_loses_no_tasks() {
+        with_home("concurrent", || {
+            let now = 1_700_000_000_000i64;
+            let mut handles = Vec::new();
+            for t in 0..8 {
+                handles.push(std::thread::spawn(move || {
+                    for i in 0..5 {
+                        add(
+                            &format!("from {}-{}", t, i),
+                            "",
+                            "",
+                            &format!("pc/a{}", t + 1),
+                            now + i as i64,
+                        )
+                        .unwrap();
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            let all = list(None, None);
+            assert_eq!(all.len(), 40);
+            let mut titles: Vec<String> = all.into_iter().map(|t| t.title).collect();
+            titles.sort();
+            titles.dedup();
+            assert_eq!(titles.len(), 40);
+        });
+    }
+}
