@@ -18,6 +18,9 @@ pub const NIGHT_MAX_MS: i64 = 10 * 60 * 60 * 1000;
 /// When the brain runs `buffdeck-msg brain idle` during night mode, BuffDeck
 /// wakes it again after this gap to look for new work.
 pub const NIGHT_RECHECK_MS: i64 = 10 * 60 * 1000;
+/// How many times night mode restarts a brain chat that ends on its own
+/// before it gives up and turns away mode off.
+pub const NIGHT_MAX_RESTARTS: u32 = 3;
 
 /// What `night_tick` should do on this tick. Pure decision, no side effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,13 +79,21 @@ pub fn write_night_tasks() -> std::path::PathBuf {
     path
 }
 
+/// Where the night brain writes its morning report. The file is plain text in
+/// the brain folder; the user can read it (or ask the brain) after waking up.
+pub fn morning_report_path() -> std::path::PathBuf {
+    crate::brain::office_dir().join("MORNING.md")
+}
+
 /// First instruction sent to the brain when night mode starts. One line: the
 /// brain chat submits it as one turn.
 pub fn night_instruction() -> String {
     let path = write_night_tasks();
+    let report = morning_report_path();
     format!(
-        "[BuffDeck night mode] I am going to sleep. Take over the command center until morning. Work through the task list in {} one small task at a time: read it first, do the next unchecked task, run its check, and keep a short note. Check state with buffdeck-msg list, buffdeck-msg mail read and buffdeck-msg queue list. Safety: no secrets; do not change account, fleet, pairing or remote-control settings; do not approve remote control; do not push git. If nothing useful can be done now, run buffdeck-msg brain idle; BuffDeck checks again in 10 minutes. Reply with one short line.",
-        path.display()
+        "[BuffDeck night mode] I am going to sleep. You are the lead agent now: take over the command center until morning. Work the task list in {} one small task at a time (read it first, run each check, tick the box). Then keep work moving: read buffdeck-msg list, task next, memory read, mail read, bus read --topic agents and queue list; assign work with ask/send aN and check results; close tasks with task done and memory add. Update {} after each step: done, running, what I should check first. Safety: no secrets; do not change account, fleet, pairing or remote-control settings; do not approve remote control; do not push git. If nothing is useful now, run buffdeck-msg brain idle; BuffDeck checks again in 10 minutes. Reply with one short line.",
+        path.display(),
+        report.display()
     )
 }
 
@@ -128,16 +139,41 @@ impl AppView {
             return true;
         }
         if on {
+            // Night mode is powered by a signed-in agent. If the current brain
+            // slot cannot run, pick the signed-in slot with the most free usage.
+            let cur = self.brain_account_index();
+            let cur_ok = self.profiles.get(cur).is_some_and(|p| p.logged_in);
+            if !self.settings.brain_enabled || !cur_ok {
+                if self.brain_auto_candidate().is_none() {
+                    self.toast(
+                        "NIGHT MODE needs a signed-in account. Sign in to any slot first.",
+                        pal().amber,
+                    );
+                    cx.notify();
+                    return false;
+                }
+                if !self.brain_enable_auto(cx) {
+                    cx.notify();
+                    return false;
+                }
+            }
             if !self.brain_set_away(true, cx) {
+                self.toast(
+                    "NIGHT MODE could not start the brain. Open BRAIN and pick a signed-in account.",
+                    pal().amber,
+                );
+                cx.notify();
                 return false;
             }
             self.night_on = true;
             self.night_started_ms = now_ms();
             self.night_wake_at = 0;
+            self.night_restarts = 0;
             if self.night_inhibit.is_none() {
                 self.night_inhibit = spawn_inhibit();
             }
-            let asked = self.brain_ask(&night_instruction(), None, false, cx);            self.publish_brain_status();
+            let asked = self.brain_ask(&night_instruction(), None, false, cx);
+            self.publish_brain_status();
             bd_log!(
                 info,
                 "night",
@@ -149,19 +185,43 @@ impl AppView {
                 },
                 if asked { "queued" } else { "not queued" }
             );
+            let brain_name = self
+                .profiles
+                .get(self.brain_account_index())
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "the brain".into());
             self.toast(
                 if asked {
-                    "NIGHT MODE ON. The brain is in control and this PC stays awake. Click NIGHT MODE to end."
+                    format!(
+                        "NIGHT MODE ON · {} leads. This PC stays awake; click NIGHT MODE to end.",
+                        brain_name
+                    )
                 } else {
-                    "NIGHT MODE ON. The brain is working away; click NIGHT MODE to end."
+                    format!(
+                        "NIGHT MODE ON · {} leads. Click NIGHT MODE to end.",
+                        brain_name
+                    )
                 },
                 pal().lime,
             );
         } else {
+            let report = morning_report_path();
+            let report_ready = std::fs::read_to_string(&report)
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false);
             self.night_clear(cx);
-            bd_log!(info, "night", "night mode off");
+            bd_log!(
+                info,
+                "night",
+                "night mode off (morning report {})",
+                if report_ready { "ready" } else { "missing" }
+            );
             self.toast(
-                "Night mode off. Away mode is off; the brain keeps its chat.",
+                if report_ready {
+                    format!("Night mode off. Morning report: {}", report.display())
+                } else {
+                    "Night mode off. Away mode is off; the brain keeps its chat.".to_string()
+                },
                 pal().muted,
             );
         }
@@ -175,6 +235,7 @@ impl AppView {
         self.night_on = false;
         self.night_started_ms = 0;
         self.night_wake_at = 0;
+        self.night_restarts = 0;
         self.night_stop_inhibit();
         if self.brain_away {
             self.brain_set_away(false, cx);
@@ -201,9 +262,23 @@ impl AppView {
         ) {
             NightAction::KeepGoing => false,
             NightAction::StopExpired => {
+                let report = morning_report_path();
+                let report_ready = std::fs::read_to_string(&report)
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
                 bd_log!(info, "night", "night mode ended after 10 hours");
                 self.night_clear(cx);
-                self.toast("Night mode ended after 10 hours.", pal().amber);
+                self.toast(
+                    if report_ready {
+                        format!(
+                            "Night mode ended after 10 hours. Morning report: {}",
+                            report.display()
+                        )
+                    } else {
+                        "Night mode ended after 10 hours.".to_string()
+                    },
+                    pal().amber,
+                );
                 cx.notify();
                 true
             }
@@ -236,6 +311,8 @@ mod tests {
         assert!(p.starts_with("[BuffDeck night mode]"));
         assert!(p.contains("NIGHT-TASKS.md"));
         assert!(p.contains("brain/NIGHT-TASKS.md"));
+        assert!(p.contains("MORNING.md"));
+        assert!(p.contains("lead agent"));
         assert!(p.contains("no secrets"));
         assert!(p.contains("buffdeck-msg brain idle"));
         assert!(!p.contains('\n'));

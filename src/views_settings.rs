@@ -155,14 +155,32 @@ impl AppView {
                                         pr.config_dir.to_string_lossy(),
                                         pr.email.clone().unwrap_or_else(|| {
                                             if pr.held {
-                                                "login held by account limit".into()
+                                                "login held · USE to swap this slot in".into()
                                             } else {
                                                 "no login yet".into()
                                             }
                                         })
                                     )),
                             ),
-                    ),
+                    )
+                    .child({
+                        let slot = pr.slot;
+                        let accent = theme::accent_for_slot(slot);
+                        if pr.logged_in {
+                            button_base(format!("acct-hold-{}", slot), "HOLD", p.muted, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.hold_cli_slot(slot, cx);
+                                }))
+                                .into_any_element()
+                        } else {
+                            let label = if pr.held { "USE" } else { "SIGN IN" };
+                            button_base(format!("acct-use-{}", slot), label, accent, true)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.use_cli_slot(slot, window, cx);
+                                }))
+                                .into_any_element()
+                        }
+                    }),
             );
         }
         let limits = crate::account_limits::effective_limits(&self.settings);
@@ -309,7 +327,7 @@ impl AppView {
                 .text_size(px(9.5))
                 .text_color(hx(p.muted))
                 .whitespace_normal()
-                .child(format!("Each account slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR. Account 1 uses your existing profile. Accounts 2–{} use separate profiles and ask for login on first start.", MAX_PROFILES)),
+                .child(format!("Any slot 1–{} can be active. The lock is on how many accounts are signed in at once (CLI + desktop), not on which slots. HOLD signs a slot out and keeps its login safe; USE or SIGN IN swaps it in and holds the lowest idle slot for you. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR.", MAX_PROFILES)),
         );
         if let Some(msg) = install_msg {
             let color = if msg.starts_with("err:") {

@@ -37,6 +37,24 @@ extra accounts out by moving their `credentials.json` into:
   paid opt-in off holds the extra logins again.
 - A fresh login replaces an old held copy for that slot.
 
+## Any slot can be active (cap is a count, not slot 1–2)
+
+The lock is on how many accounts are signed in at once (2 CLI + 1 desktop on
+the free plan), not on which slot numbers. You can use A3 or A4 in place of A1
+or A2.
+
+- **CONFIG → CLI ACCOUNTS** lists every slot with one button: **HOLD** signs a
+  signed-in slot out and moves its login to held-accounts (mode 0600); **USE**
+  restores a held login; **SIGN IN** starts the browser login for that slot.
+- When the CLI cap is full, **USE** / **SIGN IN** first holds the lowest
+  signed-in slot that has no live chat (`pick_slot_to_hold`), then restores
+  the chosen slot's held login if there is one. If every signed-in slot has a
+  live chat, it refuses with a clear message.
+- The DECK launcher for a held slot shows **USE THIS SLOT** instead of START
+  SESSION. A slot with a live chat cannot be held until its chats stop.
+- Holding the slot that runs the brain turns the brain off (and ends night
+  mode) so no worker points at a signed-out slot.
+
 ## Desktop accounts (current state)
 
 - BuffDeck counts distinct signed-in desktop accounts from the Freebuff

@@ -153,7 +153,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(self.render_tabbar(window, cx))
-            .child(self.render_chatbar(cx));
+            .child(self.render_chatbar(window, cx));
         if let Some(banner) = self.render_restore_banner(cx) {
             col = col.child(banner);
         }
@@ -205,6 +205,7 @@ impl AppView {
         Some(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
                 .mx(px(OUTER_PAD))
@@ -222,7 +223,7 @@ impl AppView {
                         .flex_col()
                         .gap_0p5()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(150.))
                         .child(section_label("RESTORE SESSION", p.cyan))
                         .child(
                             div()
@@ -250,9 +251,12 @@ impl AppView {
 
     // ------------------------------------------------------------------ tab bar
 
-    fn render_tabbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let now = now_ms();
+        // On a narrow window the account tabs are the priority: drop the
+        // secondary buttons and the status sub-line so all slots stay visible.
+        let compact = f32::from(window.viewport_size().width) < 780.0;
         let cli_blocked = self.cli_login_block_reason().is_some();
         let mut tabs: Vec<AnyElement> = Vec::new();
         for account in 0..MAX_PROFILES {
@@ -321,13 +325,13 @@ impl AppView {
                 .id(format!("tab-{}", account))
                 .h(px(38.))
                 .flex_1()
-                .min_w(px(96.))
+                .min_w(if compact { px(0.) } else { px(96.) })
                 .max_w(px(226.))
-                .px(px(10.))
+                .px(if compact { px(6.) } else { px(10.) })
                 .rounded(px(10.))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(if compact { px(4.) } else { px(8.) })
                 .cursor_pointer()
                 .when(active, |el| {
                     el.bg(hx(p.panel)).border_1().border_color(hxa(accent, 0.6))
@@ -352,21 +356,27 @@ impl AppView {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(12.))
+                                .text_size(px(if compact { 10.5 } else { 12. }))
                                 .text_color(hx(if active { p.text } else { p.text_soft }))
                                 .truncate()
-                                .child(profile.name.clone()),
+                                .child(if compact {
+                                    format!("A{}", account + 1)
+                                } else {
+                                    profile.name.clone()
+                                }),
                         )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(if working { p.lime } else { p.muted }))
-                                .truncate()
-                                .child(sub_text),
-                        ),
+                        .when(!compact, |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.))
+                                    .text_color(hx(if working { p.lime } else { p.muted }))
+                                    .truncate()
+                                    .child(sub_text),
+                            )
+                        }),
                 );
-            if extra_live > 0 {
+            if extra_live > 0 && !compact {
                 tab = tab.child(
                     div()
                         .flex_none()
@@ -390,7 +400,7 @@ impl AppView {
         } else {
             (0..MAX_PROFILES).find(|s| self.sessions[*s].is_none())
         };
-        if let Some(account) = free_slot {
+        if let Some(account) = free_slot.filter(|_| !compact) {
             let name = self.profiles[account].name.clone();
             let accent = accent_for_slot(account);
             let b = button_base(
@@ -419,7 +429,7 @@ impl AppView {
         let toggle_panels = div()
             .id("toggle-panels")
             .h(px(28.))
-            .px(px(10.))
+            .px(if compact { px(7.) } else { px(10.) })
             .rounded(px(8.))
             .flex()
             .items_center()
@@ -450,13 +460,15 @@ impl AppView {
                 if panels_on { p.cyan } else { p.muted },
                 13.,
             ))
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.))
-                    .child("PANELS"),
-            );
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.))
+                        .child("PANELS"),
+                )
+            });
 
         let new_btn = div()
             .id("deck-newproj")
@@ -580,10 +592,10 @@ impl AppView {
                     .overflow_hidden()
                     .children(tabs),
             )
-            .child(new_btn)
-            .child(projmap_btn)
-            .child(send_btn)
-            .child(desk_btn)
+            .when(!compact, |el| el.child(new_btn))
+            .when(!compact, |el| el.child(projmap_btn))
+            .when(!compact, |el| el.child(send_btn))
+            .when(!compact, |el| el.child(desk_btn))
             .child(toggle_panels)
             .into_any_element()
     }
@@ -591,8 +603,9 @@ impl AppView {
     /// Chat strip for the active account: the primary chat, its extra chat
     /// tabs, and `+ NEW CHAT`. Switching chats is instant: each chat keeps its
     /// own live terminal until it is closed.
-    fn render_chatbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chatbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let compact = f32::from(window.viewport_size().width) < 780.0;
         let account = self.active_account();
         let active_tab = self.active_tab_idx();
         let accent = accent_for_slot(account);
@@ -792,25 +805,29 @@ impl AppView {
             .px(px(OUTER_PAD))
             .pb(px(6.))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
-            .child(
-                div()
-                    .flex_none()
-                    .mr(px(2.))
-                    .font_family(FONT_MONO)
-                    .text_size(px(8.5))
-                    .text_color(hx(p.faint))
-                    .child("CHATS"),
-            )
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .mr(px(2.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.faint))
+                        .child("CHATS"),
+                )
+            })
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
+                    .when(!compact, |el| el.overflow_hidden())
                     .children(chips),
             )
             .child(brain_btn)
@@ -974,6 +991,8 @@ impl AppView {
                         .text_color(hx(if prof.logged_in { p.lime } else { p.amber }))
                         .child(if prof.logged_in {
                             "signed in"
+                        } else if prof.held {
+                            "held · USE in CONFIG"
                         } else {
                             "login needed"
                         }),
@@ -1011,6 +1030,12 @@ impl AppView {
                     .text_size(px(11.5))
                     .text_color(hx(p.text_soft))
                     .child("One connected CLI account becomes the brain. It runs in a reserved chat tab of that account, in its own folder, with the buffdeck-msg helper on PATH. It can list chats, send work to other accounts, open folders and create projects. It uses your existing CLI login; no new key or service."),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(hx(p.text_soft))
+                    .child("NIGHT MODE: any signed-in agent can lead. START NIGHT MODE hands it the task list, keeps this PC awake, and asks it to keep MORNING.md updated for you."),
             )
             .child(
                 div()
@@ -1109,12 +1134,27 @@ impl AppView {
             let on = !this.brain_away;
             this.brain_set_away(on, cx);
         }));
+        let night_btn = button_base(
+            "brain-night-toggle",
+            if self.night_on {
+                "END NIGHT MODE"
+            } else {
+                "START NIGHT MODE"
+            },
+            if self.night_on { p.amber } else { p.lime },
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.night_toggle(cx);
+        }));
         let mut row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .child(open_btn)
             .child(away_btn)
+            .child(night_btn)
             .child(div().flex_1());
         if enabled {
             row = row.child(
@@ -2064,6 +2104,7 @@ impl AppView {
         // Default names ("Account 1", ...) repeat the slot number; show the name only when it adds information.
         let slot_label = format!("ACCOUNT {}", account + 1);
         let display_name = profile.name.trim();
+        let narrow = f32::from(window.viewport_size().width) < 780.0;
         let heading = if display_name.is_empty()
             || display_name.eq_ignore_ascii_case(&format!("account {}", account + 1))
         {
@@ -2072,14 +2113,19 @@ impl AppView {
             format!("{} · {}", slot_label, display_name.to_uppercase())
         };
         let mut col = div()
+            .id(format!("launcher-scroll-{}", slot))
             .flex()
             .flex_col()
             .gap_3()
             .w_full()
+            .h_full()
+            .overflow_y_scroll()
+            .pb(px(12.))
             .max_w(px(760.))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(dot(if logged { accent } else { p.amber }, false))
@@ -2087,7 +2133,7 @@ impl AppView {
                         div()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
-                            .text_size(px(18.))
+                            .text_size(px(if narrow { 15. } else { 18. }))
                             .text_color(hx(p.text))
                             .child(heading),
                     )
@@ -2099,6 +2145,24 @@ impl AppView {
                         pill(format!("LOGIN LIMIT {}/{}", limits.cli, limits.cli), p.amber, 0.1, p.amber)
                     } else {
                         pill("LOGIN NEEDED", p.amber, 0.1, p.amber)
+                    })
+                    .when(!logged, |el| {
+                        el.child(div().flex_1()).child(
+                            button_base(
+                                ("launch-use-top", slot),
+                                if profile.held {
+                                    "USE THIS SLOT"
+                                } else {
+                                    "SIGN IN"
+                                },
+                                accent,
+                                true,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.use_cli_slot(account, window, cx);
+                            }))
+                            .child(icon(IconName::ArrowRight, p.bg_deep, 12.)),
+                        )
                     }),
             )
             .child(
@@ -2111,16 +2175,16 @@ impl AppView {
                             profile.name,
                             profile.email.clone().unwrap_or_else(|| "no email".into())
                         )
+                    } else if profile.held {
+                        format!(
+                            "This slot's login is held safe in ~/.config/buffdeck/held-accounts. USE THIS SLOT holds the lowest idle signed-in slot and puts this slot in its place. Limit: {} CLI + {} desktop signed in at once.",
+                            limits.cli, limits.desktop
+                        )
                     } else if let Some(reason) = block_reason.clone() {
                         format!(
                             "{} Profile: {}",
                             reason,
                             profile.config_dir.to_string_lossy()
-                        )
-                    } else if profile.held {
-                        format!(
-                            "This account is signed out because the CLI login limit is full. Its login file is held safe in ~/.config/buffdeck/held-accounts. Free plan: {} CLI + {} desktop accounts signed in at once; more accounts need a paid plan.",
-                            limits.cli, limits.desktop
                         )
                     } else {
                         format!(
@@ -2147,11 +2211,16 @@ impl AppView {
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(self.input_box("cwd", "/path/to/project", window, cx)))
                             .child(
-                                button_base(("launch-start", slot), "START SESSION", accent, true)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_session(slot, None, window, cx);
-                                    }))
-                                    .child(icon(IconName::Play, p.bg_deep, 12.)),
+                                if logged {
+                                    button_base(("launch-start", slot), "START SESSION", accent, true)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.start_session(slot, None, window, cx);
+                                        }))
+                                        .child(icon(IconName::Play, p.bg_deep, 12.))
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                },
                             ),
                     )
                     .child(

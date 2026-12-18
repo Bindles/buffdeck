@@ -10,9 +10,15 @@ AI brain account keep the command center working while the user is asleep.
   `buffdeck-msg night status`.
 - Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`.
 
-Turning it on needs a signed-in brain account. BuffDeck enables the brain and
-away mode, sends one first instruction with the task list path
-(`docs/NIGHT-TASKS.md`), and starts a keep-awake helper:
+Night mode is powered by one signed-in agent. If the current brain slot is not
+signed in, BuffDeck picks the signed-in slot with the most free usage today.
+To choose the lead agent yourself, open **BRAIN** (or `Ctrl+Shift+B`), click a
+signed-in account (A1–A4), then click **START NIGHT MODE**. The top bar chip
+shows **NIGHT · A2** (for example) while that account leads.
+
+BuffDeck enables the brain and away mode, sends one first instruction that
+points to the task list in the brain folder (`NIGHT-TASKS.md`, copied from
+`docs/NIGHT-TASKS.md`), and starts a keep-awake helper:
 
 ```text
 systemd-inhibit --what=idle:sleep --who=BuffDeck --why="Night mode: the brain is working" ...
@@ -25,8 +31,16 @@ keep-awake is unavailable.
 ## What happens while it runs
 
 - The brain gets away ticks as usual and knows NIGHT MODE is on in its prompt.
-- The first instruction tells it to read `docs/NIGHT-TASKS.md` and work one
-  small task at a time, run each task's check, and keep notes short.
+- The first instruction makes it the **lead agent**: work the night task list
+  one small task at a time, then keep real work moving with `buffdeck-msg
+  list`, `task next`, `memory read`, `mail read`, `bus read --topic agents`
+  and `queue list`, and give work to other signed-in accounts with `ask` /
+  `send`.
+- It keeps `MORNING.md` in the brain folder up to date: what it finished, what
+  is running, and what to check first. When night mode ends, BuffDeck says
+  whether the morning report is ready and where it is.
+- If the brain chat ends on its own during the night, BuffDeck restarts it up
+  to 3 times (`NIGHT_MAX_RESTARTS`), so one crash does not stop the night.
 - If the brain runs `buffdeck-msg brain idle`, night mode wakes it again after
   10 minutes to look for new work.
 - Night mode ends by itself after 10 hours.

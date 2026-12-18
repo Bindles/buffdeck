@@ -107,16 +107,24 @@ You coordinate the user's projects and BuffDeck chat tabs.
   folder and open it.
 - `buffdeck-msg projmap` — open or focus ProjMap.
 - `buffdeck-msg send-to-pc <path>` — put a folder on the Windows PC clipboard.
+- `buffdeck-msg task add <title> [--detail <text>] [--project P]` / `task list`
+  / `task next` / `task done <id> [result]` / `task fail <id> [why]` — the
+  shared task list. Claim the next task with `task next`, close it with
+  `task done`, and record the outcome in memory.
+- `buffdeck-msg memory add <kind> <text> [--project P]` / `memory read` /
+  `memory search <words>` — shared notes, decisions, status and handoffs.
+  Never store secrets in the task list or memory.
 - `buffdeck-msg brain status|idle|wake|away on|away off|ask \"text\"`.
 - `buffdeck-msg queue add [--tab N] \"text\"` — add a ready prompt to a tab's
   prompt queue (tabs are 1-based: a1=1, a2=2 …). For a prompt assist request,
   add each shaped prompt yourself with this command.
-- NIGHT MODE: when prompted that night mode is on, the user is asleep. Read
-  `NIGHT-TASKS.md` in this brain folder and work through its tasks one at a
-  time with small safe steps. Check `buffdeck-msg mail read` and
-  `buffdeck-msg queue list`; dispatch work with send/ask. Never change
-  account, fleet, pairing, or remote-control settings and never approve
-  remote control.
+- NIGHT MODE: when prompted that night mode is on, the user is asleep. You
+  are the lead agent: read `NIGHT-TASKS.md` in this brain folder and work its
+  tasks one at a time with small safe steps; when none are left, keep the
+  user's projects moving with list, mail, bus, queue, send and ask. Keep
+  `MORNING.md` in this folder updated (done, running, what to check first).
+  Never change account, fleet, pairing, or remote-control settings and never
+  approve remote control.
 - You can also read and edit files inside project folders with your own tools.
 
 ## Rules
@@ -230,11 +238,11 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
             )
         }
         BrainPrompt::AwayTick => format!(
-            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} Do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
+            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} Check buffdeck-msg task next for a queued task first; otherwise do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
             tick.max(1),
             state,
             if ctx.night {
-                " NIGHT MODE is on: the user is asleep. Check mail and the prompt queue, keep useful work going in small safe steps, and work through NIGHT-TASKS.md in this brain folder."
+                " NIGHT MODE is on: the user is asleep. Lead the other agents: check mail, bus and the prompt queue, keep useful work going in safe steps, and keep NIGHT-TASKS.md and MORNING.md in this brain folder up to date."
             } else {
                 ""
             }
@@ -1012,17 +1020,46 @@ impl AppView {
             .is_some_and(|l| l.session.alive());
         let tab_has_session = self.sessions.get(tab).and_then(|s| s.as_ref()).is_some();
 
-        // A brain chat that ends while away turns away mode off (no restart loop).
+        // A brain chat that ends while away turns away mode off (no restart
+        // loop), except in night mode: there BuffDeck restarts it a few times
+        // so one crash does not stop the whole night.
         if self.brain_away && !tab_alive && self.brain_auto_started && tab_has_session {
-            self.brain_away = false;
-            self.brain_sleeping = false;
-            self.brain_auto_started = false;
-            self.brain_next_tick_ms = 0;
-            self.brain_pending
-                .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
-            self.brain_last_note = "Brain chat ended; away mode off".into();
-            bd_log!(info, "brain", "away mode off: brain chat ended");
-            changed = true;
+            if self.night_on && self.night_restarts < crate::night::NIGHT_MAX_RESTARTS {
+                self.night_restarts += 1;
+                let n = self.night_restarts;
+                self.brain_clear_dead_tab(tab, cx);
+                self.brain_auto_started = false;
+                self.brain_sleeping = false;
+                self.brain_ticks = 0;
+                self.brain_pending
+                    .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+                self.brain_last_note = format!(
+                    "Night mode: restarting the brain chat ({}/{})",
+                    n,
+                    crate::night::NIGHT_MAX_RESTARTS
+                );
+                bd_log!(
+                    info,
+                    "brain",
+                    "night mode: brain chat ended; restart {}/{}",
+                    n,
+                    crate::night::NIGHT_MAX_RESTARTS
+                );
+                changed = true;
+            } else {
+                self.brain_away = false;
+                self.brain_sleeping = false;
+                self.brain_auto_started = false;
+                self.brain_next_tick_ms = 0;
+                self.brain_pending
+                    .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+                self.brain_last_note = "Brain chat ended; away mode off".into();
+                bd_log!(info, "brain", "away mode off: brain chat ended");
+                if self.night_on {
+                    self.night_set(false, cx);
+                }
+                changed = true;
+            }
         }
 
         // Away mode: start (or restart a dead) brain chat quietly once per away

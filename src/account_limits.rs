@@ -299,6 +299,69 @@ pub fn desktop_accounts_to_hold(
         .collect()
 }
 
+/// Signed-in CLI slots (accounts with a credentials file).
+pub fn signed_in_cli_slots_in(home: &Path, deck_home: &Path) -> Vec<usize> {
+    (0..MAX_PROFILES)
+        .filter(|slot| credentials_path(home, deck_home, *slot).is_file())
+        .collect()
+}
+
+/// Signed-in CLI slots on this PC.
+pub fn signed_in_cli_slots() -> Vec<usize> {
+    signed_in_cli_slots_in(&config::home_dir(), &config::buffdeck_home())
+}
+
+/// Move one signed-in slot's login into held-accounts (mode 0600). Any slot
+/// can be held; the cap is on how many are signed in at once.
+pub fn hold_slot_in(home: &Path, deck_home: &Path, slot: usize) -> bool {
+    if slot >= MAX_PROFILES {
+        return false;
+    }
+    let cred = credentials_path(home, deck_home, slot);
+    if !cred.is_file() {
+        return false;
+    }
+    let held = held_path(deck_home, slot);
+    move_file(&cred, &held)
+}
+
+pub fn hold_cli_slot(slot: usize) -> bool {
+    hold_slot_in(&config::home_dir(), &config::buffdeck_home(), slot)
+}
+
+/// Move a held login back into its slot. True when the slot is signed in
+/// afterwards (either it was already signed in, or the held file moved back).
+pub fn restore_slot_in(home: &Path, deck_home: &Path, slot: usize) -> bool {
+    if slot >= MAX_PROFILES {
+        return false;
+    }
+    let cred = credentials_path(home, deck_home, slot);
+    if cred.is_file() {
+        return true;
+    }
+    let held = held_path(deck_home, slot);
+    if !held.is_file() {
+        return false;
+    }
+    move_file(&held, &cred)
+}
+
+pub fn restore_cli_slot(slot: usize) -> bool {
+    restore_slot_in(&config::home_dir(), &config::buffdeck_home(), slot)
+}
+
+/// Pick the signed-in slot to hold so `want` can take its place under the cap.
+/// Returns the lowest signed-in slot other than `want` that has no live chat.
+/// `None` means every signed-in slot is busy (or already `want`).
+pub fn pick_slot_to_hold(signed: &[usize], live: &[bool], want: usize) -> Option<usize> {
+    signed
+        .iter()
+        .copied()
+        .filter(|slot| *slot < MAX_PROFILES && *slot != want)
+        .filter(|slot| !live.get(*slot).copied().unwrap_or(false))
+        .min()
+}
+
 /// Short "a3, a4" label for slot lists.
 pub fn slot_list(slots: &[usize]) -> String {
     slots
@@ -604,6 +667,48 @@ mod tests {
         );
         assert_eq!(hold, vec!["two@test", "three@test"]);
         assert!(!hold.contains(&"four@test".to_string()));
+    }
+
+    #[test]
+    fn any_slot_can_swap_in_under_the_free_cap() {
+        let base = std::env::temp_dir().join(format!("bd_limits_any_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        // A1 and A2 are signed in; A3's login is held from an earlier swap.
+        write_creds(&home, &deck, 0);
+        write_creds(&home, &deck, 1);
+        let held3 = held_path(&deck, 2);
+        fs::create_dir_all(held3.parent().unwrap()).unwrap();
+        fs::write(&held3, "{\"email\":\"a3@test\"}").unwrap();
+        assert_eq!(signed_in_cli_slots_in(&home, &deck), vec![0, 1]);
+        // Choose A3: A1 is the lowest idle signed-in slot, so A1 is held.
+        let signed = signed_in_cli_slots_in(&home, &deck);
+        let victim = pick_slot_to_hold(&signed, &[false; 4], 2);
+        assert_eq!(victim, Some(0));
+        assert!(hold_slot_in(&home, &deck, 0));
+        assert!(!credentials_path(&home, &deck, 0).is_file());
+        assert!(held_path(&deck, 0).is_file());
+        // A3's held login comes back; the active pair is now A2 + A3.
+        assert!(restore_slot_in(&home, &deck, 2));
+        assert!(!held3.is_file());
+        assert_eq!(signed_in_cli_slots_in(&home, &deck), vec![1, 2]);
+        // A busy (live) slot is not picked while an idle slot exists.
+        assert_eq!(
+            pick_slot_to_hold(&[1, 2], &[false, true, false, false], 3),
+            Some(2)
+        );
+        // Both signed-in slots busy: refuse.
+        assert_eq!(
+            pick_slot_to_hold(&[1, 2], &[false, true, true, false], 3),
+            None
+        );
+        // A4 can be chosen too; A2 is the lowest idle slot.
+        assert_eq!(
+            pick_slot_to_hold(&[1, 2], &[false, false, false, false], 3),
+            Some(1)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

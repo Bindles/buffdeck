@@ -92,17 +92,13 @@ pub enum Nav {
 }
 
 impl Nav {
-    /// Rail order, matching `actions::screens()` and `Ctrl+1`..`Ctrl+8`.
-    pub const ALL: [Nav; 8] = [
-        Nav::Deck,
-        Nav::Fleet,
-        Nav::Stats,
-        Nav::History,
-        Nav::Settings,
-        Nav::Messages,
-        Nav::Prompts,
-        Nav::Visual,
-    ];
+    /// Main rail items. The other screens live under MORE so the rail stays simple.
+    pub const PRIMARY: [Nav; 4] = [Nav::Deck, Nav::Fleet, Nav::History, Nav::Settings];
+    /// Extra screens collapsed behind MORE.
+    pub const MORE: [Nav; 4] = [Nav::Stats, Nav::Messages, Nav::Prompts, Nav::Visual];
+    pub fn is_primary(self) -> bool {
+        Self::PRIMARY.contains(&self)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Nav::Deck => "DECK",
@@ -410,7 +406,11 @@ pub struct AppView {
     pub night_on: bool,
     pub night_started_ms: i64,
     pub night_wake_at: i64,
+    /// How many times night mode has restarted a brain chat that ended.
+    pub night_restarts: u32,
     pub(crate) night_inhibit: Option<std::process::Child>,
+    /// True while the extra rail screens (Stats, Messages, Prompts, Visual) show.
+    pub nav_more_open: bool,
     /// Away mode: the brain gets a heartbeat when idle (runtime only).
     pub brain_away: bool,
     /// The brain called `buffdeck-msg brain idle`; away ticks pause.
@@ -746,7 +746,19 @@ impl AppView {
         // Tabs that were running at the last clean exit; offered on the Deck.
         let restore_offer = restore::load();
         let start_nav = Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Deck);
-        let start_tab = saved_ui.tab.min(MAX_CHAT_TABS - 1);
+        let mut start_tab = saved_ui.tab.min(MAX_CHAT_TABS - 1);
+        // On launch, prefer a signed-in account over a signed-out or held one
+        // so the first screen is ready to use (any slot can still be opened).
+        if !profiles
+            .get(tab_account(start_tab))
+            .is_some_and(|p| p.logged_in)
+        {
+            if let Some(first) = (0..MAX_PROFILES)
+                .find(|a| profiles.get(*a).is_some_and(|p| p.logged_in))
+            {
+                start_tab = first;
+            }
+        }
         // Start the background scan worker. The first frame opens before any chat
         // folder or SQLite database is read; the tick loop applies the first result.
         let scan = ScanEngine::start();
@@ -834,7 +846,9 @@ impl AppView {
             night_on: false,
             night_started_ms: 0,
             night_wake_at: 0,
+            night_restarts: 0,
             night_inhibit: None,
+            nav_more_open: false,
             brain_away: false,
             brain_sleeping: false,
             brain_ticks: 0,
@@ -1374,7 +1388,7 @@ impl AppView {
         }
         if crate::account_limits::paid_plan_active() {
             Some(format!(
-                "CLI login limit reached ({}/{}). Turn on ALLOW MORE ACCOUNTS in CONFIG to use up to {} CLI + {} desktop accounts.",
+                "CLI login limit reached ({}/{}). Hold another slot in CONFIG → CLI ACCOUNTS, or turn on ALLOW MORE ACCOUNTS for up to {} CLI + {} desktop accounts.",
                 signed,
                 lim.cli,
                 crate::account_limits::PAID_CLI_LIMIT,
@@ -1382,7 +1396,7 @@ impl AppView {
             ))
         } else {
             Some(format!(
-                "CLI login limit reached ({}/{}). The free plan allows {} CLI + {} desktop accounts signed in at once. More accounts need a paid plan.",
+                "CLI login limit reached ({}/{}). The free plan allows {} CLI + {} desktop accounts signed in at once. Any slot can be active: HOLD one slot in CONFIG → CLI ACCOUNTS to make room for another.",
                 signed,
                 lim.cli,
                 crate::account_limits::FREE_CLI_LIMIT,
@@ -1440,6 +1454,136 @@ impl AppView {
         bd_log!(info, "accounts", "{}", msg);
         self.toast(msg, pal().cyan);
         cx.notify();
+    }
+
+    /// True when the account slot has at least one live chat session.
+    fn account_has_live(&self, account: usize) -> bool {
+        config::account_tabs(account).any(|t| {
+            self.sessions[t].is_some()
+                && self.live[t].as_ref().is_some_and(|l| l.session.alive())
+        })
+    }
+
+    /// Sign out a CLI account slot and keep its login safe in held-accounts.
+    /// Any slot can be held; the cap is on how many are signed in at once.
+    pub fn hold_cli_slot(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
+        let account = account.min(MAX_PROFILES - 1);
+        let name = self.profiles[account].name.clone();
+        if !self.profiles[account].logged_in {
+            self.toast(format!("{} is not signed in.", name), pal().muted);
+            cx.notify();
+            return false;
+        }
+        if self.account_has_live(account) {
+            self.toast(
+                format!("Stop {}'s chats before you hold it.", name),
+                pal().amber,
+            );
+            cx.notify();
+            return false;
+        }
+        if !crate::account_limits::hold_cli_slot(account) {
+            self.toast(format!("Could not hold {}.", name), pal().rose);
+            cx.notify();
+            return false;
+        }
+        let was_brain = self.settings.brain_enabled && self.brain_account_index() == account;
+        if was_brain {
+            self.brain_disable(cx);
+        }
+        if was_brain && self.night_on {
+            self.night_set(false, cx);
+        }
+        self.refresh_profiles(cx);
+        bd_log!(info, "accounts", "held {} (slot {})", name, account + 1);
+        self.toast(
+            format!(
+                "{} is signed out and held safe. Another slot can use the place now.",
+                name
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+        true
+    }
+
+    /// Make account slot `account` the one that signs in. Any slot works: when
+    /// the CLI login cap is full, the lowest signed-in slot with no live chats
+    /// is held first, and this slot's held login (if any) is restored.
+    pub fn use_cli_slot(
+        &mut self,
+        account: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let account = account.min(MAX_PROFILES - 1);
+        let name = self.profiles[account].name.clone();
+        if self.profiles[account].logged_in {
+            self.select_account(account, window, cx);
+            return true;
+        }
+        let lim = crate::account_limits::effective_limits(&self.settings);
+        let mut held_name: Option<String> = None;
+        if crate::account_limits::signed_in_cli_count() >= lim.cli {
+            let signed = crate::account_limits::signed_in_cli_slots();
+            let live: Vec<bool> = (0..MAX_PROFILES).map(|a| self.account_has_live(a)).collect();
+            let Some(victim) = crate::account_limits::pick_slot_to_hold(&signed, &live, account)
+            else {
+                self.toast(
+                    format!(
+                        "All {} CLI slots are busy. Stop one account's chats, then use {}.",
+                        lim.cli, name
+                    ),
+                    pal().amber,
+                );
+                cx.notify();
+                return false;
+            };
+            if !crate::account_limits::hold_cli_slot(victim) {
+                self.toast("Could not hold another slot for you.".to_string(), pal().rose);
+                cx.notify();
+                return false;
+            }
+            held_name = Some(self.profiles[victim].name.clone());
+            if self.settings.brain_enabled && self.brain_account_index() == victim {
+                self.brain_disable(cx);
+            }
+            bd_log!(
+                info,
+                "accounts",
+                "held slot a{} to make room for a{}",
+                victim + 1,
+                account + 1
+            );
+        }
+        if self.profiles[account].held && !crate::account_limits::restore_cli_slot(account) {
+            self.toast(
+                format!("Could not restore the held login for {}.", name),
+                pal().rose,
+            );
+            self.refresh_profiles(cx);
+            cx.notify();
+            return false;
+        }
+        self.refresh_profiles(cx);
+        let swapped = match &held_name {
+            Some(h) => format!("{} held · {} is next.", h, name),
+            None => format!("{} has a free place.", name),
+        };
+        if self.profiles[account].logged_in {
+            bd_log!(info, "accounts", "{} is active ({})", name, swapped);
+            self.toast(format!("{} is active. {}", name, swapped), pal().lime);
+            self.select_account(account, window, cx);
+            cx.notify();
+            true
+        } else {
+            bd_log!(info, "accounts", "{} starts sign-in ({})", name, swapped);
+            self.toast(format!("{} Sign in in the browser.", swapped), pal().cyan);
+            self.select_account(account, window, cx);
+            let ok = self.start_session(account, None, window, cx);
+            cx.notify();
+            ok
+        }
     }
 
     pub fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -7031,9 +7175,12 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_topbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_topbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let now = now_ms();
+        let vw = f32::from(window.viewport_size().width);
+        let compact = vw < 900.0;
+        let tiny = vw < 480.0;
         let machine = if self.settings.machine_name.trim().is_empty() {
             config::hostname()
         } else {
@@ -7062,8 +7209,8 @@ impl AppView {
             .flex_none()
             .flex()
             .items_center()
-            .gap_3()
-            .px(px(16.))
+            .gap(if compact { px(8.) } else { px(12.) })
+            .px(if compact { px(10.) } else { px(16.) })
             .bg(hx(p.bg_deep))
             .border_b_1()
             .border_color(hx(p.border))
@@ -7094,17 +7241,22 @@ impl AppView {
                                     .child("B"),
                             ),
                     )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(17.))
-                            .text_color(hx(p.text))
-                            .child("BUFFDECK"),
-                    ),
-            )
-            // PC chip
-            .child(
+                    .when(!tiny, |el| {
+                        el.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(17.))
+                                .text_color(hx(p.text))
+                                .child("BUFFDECK"),
+                        )
+                    }),
+            );
+
+        // PC, live status and peer chips stay on wide windows only, so the
+        // top bar keeps one quiet row on a narrow window.
+        if !compact {
+            bar = bar.child(
                 div()
                     .flex()
                     .items_center()
@@ -7124,9 +7276,8 @@ impl AppView {
                             .text_color(hx(p.text))
                             .child(machine),
                     ),
-            )
-            // live status chip
-            .child(
+            );
+            bar = bar.child(
                 div()
                     .flex()
                     .items_center()
@@ -7147,8 +7298,9 @@ impl AppView {
                             .child(status_text),
                     ),
             );
+        }
 
-        if peers_online > 0 {
+        if peers_online > 0 && !compact {
             bar = bar.child(
                 div()
                     .flex()
@@ -7181,7 +7333,13 @@ impl AppView {
         let toast_el: Option<Div> = match &self.toast {
             Some((msg, color, ts)) if now - ts < 7000 => Some(
                 div()
-                    .max_w(px(460.))
+                    .max_w(if tiny {
+                        px(120.)
+                    } else if compact {
+                        px(200.)
+                    } else {
+                        px(460.)
+                    })
                     .h(px(30.))
                     .px(px(12.))
                     .rounded(px(8.))
@@ -7206,6 +7364,17 @@ impl AppView {
         }
 
         let night_on = self.night_on;
+        let night_label = if night_on {
+            if compact {
+                format!("NIGHT · A{}", self.brain_account_index() + 1)
+            } else {
+                "NIGHT MODE · ON".to_string()
+            }
+        } else if compact {
+            "NIGHT".to_string()
+        } else {
+            "NIGHT MODE".to_string()
+        };
         bar = bar.child(
             div()
                 .id("night-chip")
@@ -7234,33 +7403,35 @@ impl AppView {
                     if night_on { p.amber } else { p.muted },
                     13.,
                 ))
-                .child(if night_on { "NIGHT MODE · ON" } else { "NIGHT MODE" })
+                .child(night_label)
                 .on_click(cx.listener(|this, _, _, cx| this.night_toggle(cx))),
         );
         bar = bar.child(self.render_bell_button(cx));
-        bar = bar.child(
-            div().flex().items_center().gap_2().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(15.))
-                            .text_color(hx(p.text))
-                            .child(fmt_clock(now)),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.))
-                            .text_color(hx(p.muted))
-                            .child(short_date(now)),
-                    ),
-            ),
-        );
+        if !compact {
+            bar = bar.child(
+                div().flex().items_center().gap_2().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(15.))
+                                .text_color(hx(p.text))
+                                .child(fmt_clock(now)),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.))
+                                .text_color(hx(p.muted))
+                                .child(short_date(now)),
+                        ),
+                ),
+            );
+        }
         bar
     }
 
@@ -7358,7 +7529,71 @@ impl AppView {
             .bg(hx(p.bg_deep))
             .border_r_1()
             .border_color(hx(p.border))
-            .children(Nav::ALL.iter().map(|n| self.rail_item(*n, cx)))
+            .children(Nav::PRIMARY.iter().map(|n| self.rail_item(*n, cx)))
+            .child({
+                let show_more = self.nav_more_open || !self.nav.is_primary();
+                let queued: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+                let extra_badge = queued + self.queue_recovery.len();
+                let mut more = div()
+                    .id("rail-more")
+                    .relative()
+                    .w(px(46.))
+                    .h(px(34.))
+                    .rounded(px(9.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_0p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hxa(p.text, 0.06)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.nav_more_open = !this.nav_more_open;
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if show_more {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        },
+                        p.muted,
+                        13.,
+                    ))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(7.5))
+                            .text_color(hx(p.muted))
+                            .child(if show_more { "LESS" } else { "MORE" }),
+                    );
+                if !show_more && extra_badge > 0 {
+                    more = more.child(
+                        div()
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(2.))
+                            .min_w(px(13.))
+                            .h(px(13.))
+                            .px(px(3.))
+                            .rounded(px(999.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(hx(p.cyan))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(7.5))
+                            .text_color(hx(p.bg_deep))
+                            .child(format!("{}", extra_badge.min(99))),
+                    );
+                }
+                more
+            })
+            .when(self.nav_more_open || !self.nav.is_primary(), |el| {
+                el.children(Nav::MORE.iter().map(|n| self.rail_item(*n, cx)))
+            })
             .child(div().flex_1())
             .child(
                 div()
