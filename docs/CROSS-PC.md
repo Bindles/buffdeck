@@ -1,0 +1,112 @@
+# Cross-PC guide (Linux + Windows)
+
+BuffDeck links several PCs on one local network (LAN). One PC controls its own
+CLI accounts, and paired PCs share messages, passive mail, and the agent bus.
+This guide covers the ports, firewall, pairing, and the build workflow.
+
+## 1. Ports
+
+| Port | Protocol | Use |
+| --- | --- | --- |
+| TCP `8791` (default fleet port; `settings.json` `fleet_port`, for example `8792`) | HTTP | Fleet snapshot `/fleet`, signed `/msg`, `/mail`, `/bus`, `/pair/complete`, `/pair/auto`, `/ctl-action` |
+| UDP `8790` | Discovery | LAN discovery beacons (override: `BUFFDECK_DISCOVERY_PORT`) |
+
+Change the fleet port in **CONFIG → FLEET** (or `settings.json` `fleet_port`)
+on every PC that should talk to it.
+
+## 2. Firewall allow commands
+
+Linux (ufw). Run on the Linux PC, adjust the port if you changed it:
+
+```bash
+sudo ufw allow 8790/udp
+sudo ufw allow 8791/tcp
+```
+
+Windows (PowerShell as Administrator). Run on the Windows PC:
+
+```powershell
+New-NetFirewallRule -DisplayName "BuffDeck Discovery" -Direction Inbound -Protocol UDP -LocalPort 8790 -Action Allow
+New-NetFirewallRule -DisplayName "BuffDeck Fleet" -Direction Inbound -Protocol TCP -LocalPort 8791 -Action Allow
+```
+
+Both PCs need inbound allow rules for the ports they listen on. If a PC is
+online in Fleet but pairing stays "waiting", a firewall is the usual cause.
+
+## 3. Sharing and pairing
+
+1. On each PC: **SHARE ON LAN** on. Discovery then finds the other PC
+   automatically, or add it by address (`host` or `host:port`).
+2. **AUTO-PAIR** (on by default with sharing on): two online PCs pair
+   themselves with no code. The PC with the lower beacon id offers a fresh
+   256-bit key; the other PC asks it to start. The receiver checks the sender
+   by its `/fleet` beacon id and TCP source address, refuses addresses and
+   beacons in `removed_peers`, and never overwrites a manually paired peer.
+   Toggle it with the **AUTO-PAIR ON / OFF** button on the Fleet sharing strip.
+3. **UNPAIR** removes the peer and adds its address and beacon id to
+   `removed_peers`, so auto-pair does not add it back. **PAIR PC** clears that.
+4. Manual pairing still works and wins: **PAIR PC** shows a 6-digit code
+   (valid 5 minutes) on one PC; enter the other PC's name and that code on the
+   other PC and click **PAIR**. From a shell: `buffdeck-msg pair-show` on one
+   PC, then `buffdeck-msg pair <pc> <code>` on the other.
+5. **Never send a pairing code in a message, mail, bus event, note, or log.**
+
+Paired PCs sign every message, mail, bus event, remote control request, and
+reply. An unpaired PC gets HTTP 403 on signed routes. `/fleet` stays readable
+on the LAN for discovery, unless you turn on **HIDE PROMPTS AND TITLES**.
+
+## 4. Passive mail (zero cost)
+
+`buffdeck-msg mail send <target> "<note>"` writes one line to the local
+mailbox or sends it to a paired PC over signed `POST /mail`. Targets: `a1..a4`,
+an account label, or `<PC>/aN`. `buffdeck-msg mail read [--all] [--peek]`
+reads unread mail and marks it read; `buffdeck-msg mail status` shows unread
+counts per account.
+
+- Passive: no chat start, no prompt typed, no LLM call, no tokens on the
+  target. The target reads mail during its own turn.
+- Limits: one line, 2000 characters, 30 messages per minute per sender, 100
+  unread per slot, 500 saved (oldest and read-first dropped).
+- Off or locked accounts refuse remote mail.
+- No secrets in mail. Mail stays on this PC and paired PCs only.
+
+## 5. Shared agent bus (real time, zero cost)
+
+`buffdeck-msg bus post <topic> "<text>"` appends one event to
+`<buffdeck_home>/bus.json` and pushes it to paired PCs over signed `POST /bus`.
+Every account on this PC and every paired PC can read it.
+
+- `buffdeck-msg bus read [--topic T] [--since N] [--limit N]` prints events
+  after sequence `N` (0 = from the start).
+- `buffdeck-msg bus wait [--topic T] [--since N] [--timeout N]` blocks in the
+  caller's shell until a matching event arrives. It exits `2` on timeout
+  (default 60 s, max 900 s).
+- `buffdeck-msg bus status` shows topics and the head sequence.
+- Limits: one line, 2000 characters, 60 events per minute per sender, 1000
+  saved events, topics up to 32 chars using `a-z`, `0-9`, `.`, `_`, `-`
+  (lowercased). Duplicate event ids are accepted but not stored twice.
+- Passive: no chat start, no prompt, no LLM call, no tokens.
+- No secrets on the bus. Events stay on this PC and paired PCs only.
+
+## 6. Build and sync workflow
+
+Linux first, then replicate on Windows:
+
+1. Edit and test on Linux: `cargo test` (and `cargo build --release` for the
+   binary).
+2. Push the change to git if you want to share it. Pull on Windows with
+   `git fetch` + `git merge --ff-only`; edit disjoint files on each PC so
+   merges stay clean. Never auto-resolve a conflict; stop and report.
+3. Hot reload: rebuild and relaunch BuffDeck on the PC that has the change
+   (`cargo build --release`, then restart the app). There is no hot patch yet.
+4. Run `cargo test` on both PCs. A change is done only when both pass.
+
+Windows port notes: the Windows tree carries `cfg(unix)`/`cfg(windows)` shims
+for file permissions, signals, and notifications. Keep new code portable:
+avoid Unix-only calls without a `cfg` guard.
+
+## Related docs
+
+- [NIGHT-MODE.md](NIGHT-MODE.md) — night mode for the brain.
+- [NIGHT-TASKS.md](NIGHT-TASKS.md) — the night task list.
+- [NIGHT-LOG.md](NIGHT-LOG.md) — the manual smoke-test checklist.

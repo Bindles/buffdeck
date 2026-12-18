@@ -126,6 +126,8 @@ impl AppView {
                                     )
                                     .child(if pr.logged_in {
                                         pill("LOGGED IN", p.lime, 0.1, p.lime)
+                                    } else if pr.held {
+                                        pill("HELD · SIGNED OUT", p.muted, 0.1, p.muted)
                                     } else {
                                         pill("NOT LOGGED IN", p.amber, 0.1, p.amber)
                                     }),
@@ -139,12 +141,137 @@ impl AppView {
                                     .child(format!(
                                         "{} · {}",
                                         pr.config_dir.to_string_lossy(),
-                                        pr.email.clone().unwrap_or_else(|| "no login yet".into())
+                                        pr.email.clone().unwrap_or_else(|| {
+                                            if pr.held {
+                                                "login held by account limit".into()
+                                            } else {
+                                                "no login yet".into()
+                                            }
+                                        })
                                     )),
                             ),
                     ),
             );
         }
+        let limits = crate::account_limits::effective_limits(&self.settings);
+        let paid = crate::account_limits::paid_plan_active();
+        let more_on = self.settings.more_accounts && paid;
+        let cli_signed = self.profiles.iter().filter(|pr| pr.logged_in).count();
+        let desktop_signed = crate::account_limits::desktop_signed_in();
+        let cli_color = if cli_signed < limits.cli { p.lime } else { p.amber };
+        let desk_color = if desktop_signed < limits.desktop { p.lime } else { p.amber };
+        let more_control: AnyElement = if paid {
+            button_base(
+                "more-accounts-toggle",
+                if more_on {
+                    "MORE ACCOUNTS · ON"
+                } else {
+                    "ALLOW MORE ACCOUNTS"
+                },
+                if more_on { p.lime } else { p.cyan },
+                more_on,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_more_accounts(cx)))
+            .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(px(28.))
+                .px(px(12.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(hxa(p.muted, 0.3))
+                .bg(hxa(p.muted, 0.06))
+                .opacity(0.55)
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.))
+                        .text_color(hx(p.muted))
+                        .child("ALLOW MORE ACCOUNTS"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.faint))
+                        .child("PAID PLAN"),
+                )
+                .into_any_element()
+        };
+        let limit_note = if paid {
+            if more_on {
+                format!(
+                    "Paid plan on: up to {} CLI and {} desktop accounts signed in at once ({} total). Held CLI logins are restored.",
+                    limits.cli,
+                    limits.desktop,
+                    limits.cli + limits.desktop
+                )
+            } else {
+                format!(
+                    "Paid plan detected. Turn on ALLOW MORE ACCOUNTS to allow {} CLI and {} desktop accounts signed in at once.",
+                    crate::account_limits::PAID_CLI_LIMIT,
+                    crate::account_limits::PAID_DESKTOP_LIMIT
+                )
+            }
+        } else {
+            format!(
+                "Free plan: up to {} CLI and {} desktop accounts signed in at once ({} total, never 4). Extra CLI logins are signed out and held safe in ~/.config/buffdeck/held-accounts. More accounts need a paid plan.",
+                limits.cli,
+                limits.desktop,
+                limits.cli + limits.desktop
+            )
+        };
+        cli_body = cli_body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(9.))
+                .bg(hx(p.bg_deep))
+                .border_1()
+                .border_color(hxa(p.cyan, 0.25))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .child(section_label("LOGIN LIMITS", p.cyan))
+                        .child(pill(
+                            format!("{} CLI / {}", cli_signed.min(limits.cli), limits.cli),
+                            cli_color,
+                            0.1,
+                            cli_color,
+                        ))
+                        .child(pill(
+                            format!(
+                                "{} DESKTOP / {}",
+                                desktop_signed.min(limits.desktop),
+                                limits.desktop
+                            ),
+                            desk_color,
+                            0.1,
+                            desk_color,
+                        ))
+                        .child(div().flex_1())
+                        .child(more_control),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(limit_note),
+                ),
+        );
         cli_body = cli_body.child(
             div()
                 .font_family(FONT_MONO)

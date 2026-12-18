@@ -296,10 +296,11 @@ impl FleetServer {
         thread::spawn(move || {
             while !s_down.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _addr)) => {
+                    Ok((stream, addr)) => {
                         let snap = s_snap.clone();
                         let ctl = ctl.clone();
-                        thread::spawn(move || handle_fleet_conn(stream, snap, ctl));
+                        let remote_ip = addr.ip().to_string();
+                        thread::spawn(move || handle_fleet_conn(stream, remote_ip, snap, ctl));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(40));
@@ -320,6 +321,7 @@ impl FleetServer {
 
 fn handle_fleet_conn(
     mut stream: TcpStream,
+    remote_ip: String,
     snap: Arc<Mutex<String>>,
     ctl: Option<Arc<crate::control::Control>>,
 ) {
@@ -358,8 +360,11 @@ fn handle_fleet_conn(
         }
         ("POST", "/msg")
         | ("POST", "/msg-reply")
+        | ("POST", "/mail")
+        | ("POST", "/bus")
         | ("POST", "/ctl-action")
-        | ("POST", "/pair/complete") => {
+        | ("POST", "/pair/complete")
+        | ("POST", "/pair/auto") => {
             // Require a JSON content type: a web page cannot send this cross-origin without
             // a CORS preflight, which this server never grants.
             let ct_ok = req
@@ -382,6 +387,7 @@ fn handle_fleet_conn(
             }
             let (status, out) = match &ctl {
                 Some(c) if req.path == "/pair/complete" => c.handle_pair_complete(&req.body),
+                Some(c) if req.path == "/pair/auto" => c.handle_pair_auto(&req.body, &remote_ip),
                 Some(c) => c.handle_fleet_post(&req.path, &req.headers, &req.body),
                 None => (
                     503,
@@ -414,7 +420,7 @@ pub struct PeerState {
     pub snapshot: Option<MachineSnapshot>,
 }
 
-fn fetch_snapshot(addr: &str) -> Result<MachineSnapshot, String> {
+pub(crate) fn fetch_snapshot(addr: &str) -> Result<MachineSnapshot, String> {
     use std::net::ToSocketAddrs;
     let target = addr.trim();
     let sockaddr = target

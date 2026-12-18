@@ -67,7 +67,7 @@ fn row_action(id: String, label: &'static str, color: u32) -> Stateful<Div> {
 }
 
 impl AppView {
-    pub fn render_fleet(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_fleet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         if self.own_snapshot.is_none() {
             self.rebuild_snapshot();
@@ -192,6 +192,10 @@ impl AppView {
         // Sharing strip.
         scroll = scroll.child(self.share_strip(cx));
 
+        // Simple prompt box for any chat on any PC, and pairing when needed.
+        scroll = scroll.child(self.fleet_prompt_card(window, cx));
+        scroll = scroll.child(self.fleet_pair_card(window, cx));
+
         // Remote action approvals (APPROVE / DENY) and paired PC trust levels.
         scroll = scroll.child(self.remote_strip(cx));
         scroll = scroll.child(self.trust_strip(cx));
@@ -274,6 +278,248 @@ impl AppView {
     }
 
     /// One strip above the fleet cards: sharing on, sharing failed, or sharing off.
+    /// QUICK PROMPT: pick any local or online peer account, type once, send.
+    fn fleet_prompt_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let targets = self.message_targets();
+        let selected = self.selected_message_target(&targets).map(|t| t.target.clone());
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(hx(p.panel))
+            .border_1()
+            .border_color(hx(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label("QUICK PROMPT · ANY PC, ANY ACCOUNT", p.violet))
+                    .when(self.msg_wait.is_some(), |el| {
+                        el.child(pill("WAITING FOR REPLY", p.amber, 0.1, p.amber))
+                    }),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child("Pick a chat on this PC or on an online paired PC, type a prompt, and press Enter or SEND. The answer shows in MESSAGES and DECK → AGENT MESSAGE."),
+            );
+        if targets.is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.amber))
+                    .child("No logged-in account or online PC can receive a prompt yet."),
+            );
+            return card.into_any_element();
+        }
+        let mut chips = div().flex().flex_wrap().gap_1().w_full();
+        for t in &targets {
+            let is_sel = selected.as_deref() == Some(t.target.as_str());
+            let accent = if t.remote {
+                p.violet
+            } else {
+                accent_for_slot(t.slot)
+            };
+            let target = t.target.clone();
+            chips = chips.child(
+                div()
+                    .id(format!("fleet-target-{}", t.target.replace('/', "-")))
+                    .h(px(26.))
+                    .px(px(9.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .border_1()
+                    .when(is_sel, |el| {
+                        el.bg(hxa(accent, 0.16)).border_color(hxa(accent, 0.65))
+                    })
+                    .when(!is_sel, |el| {
+                        el.bg(hx(p.bg_deep))
+                            .border_color(hx(p.border))
+                            .hover(|s| s.bg(hx(p.panel_hi)))
+                    })
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(9.5))
+                    .text_color(hx(if is_sel { accent } else { p.muted }))
+                    .child(dot(
+                        if t.working {
+                            p.lime
+                        } else if t.live {
+                            accent
+                        } else {
+                            p.faint
+                        },
+                        t.working,
+                    ))
+                    .child(t.label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.msg_target = Some(target.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        card = card.child(chips);
+        let send = button_base("fleet-prompt-send", "SEND", p.violet, true).on_click(
+            cx.listener(|this, _, window, cx| this.fleet_prompt_send(window, cx)),
+        );
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w(px(120.)).child(self.input_box(
+                    "fleetprompt",
+                    "Type a prompt for the selected chat…",
+                    window,
+                    cx,
+                )))
+                .child(send),
+        );
+        card.into_any_element()
+    }
+
+    /// Pairing helper shown on Fleet while an online PC is unpaired or a code
+    /// is active. The 6-digit code is shown on this PC only; never sent to the
+    /// other PC through messages or notes.
+    fn fleet_pair_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let paired = peers::load_peers();
+        let unpaired: Vec<String> = self
+            .peer_states
+            .iter()
+            .filter(|s| s.ok)
+            .filter_map(|s| s.snapshot.as_ref())
+            .map(|m| {
+                if m.machine_name.trim().is_empty() {
+                    m.hostname.clone()
+                } else {
+                    m.machine_name.clone()
+                }
+            })
+            .filter(|n| peers::find_peer(&paired, n).is_none())
+            .collect();
+        let pairing = self.control.current_pairing();
+        if unpaired.is_empty() && pairing.is_none() {
+            return div().into_any_element();
+        }
+        let accent = if pairing.is_some() { p.lime } else { p.amber };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(hxa(accent, 0.06))
+            .border_1()
+            .border_color(hxa(accent, 0.3))
+            .child(section_label("PAIR A PC · PROMPTS BOTH WAYS", accent));
+        if !unpaired.is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child(format!(
+                        "Online but not paired: {}. Pair once to send prompts and mail both ways. AUTO-PAIR (above) does this by itself on the LAN when both firewalls allow it.",
+                        unpaired.join(", ")
+                    )),
+            );
+        }
+        if let Some(pr) = pairing {
+            let expires = ((pr.expires_at - now_ms()) / 1000).max(0);
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .bg(hx(p.bg_deep))
+                            .border_1()
+                            .border_color(hxa(p.lime, 0.5))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(18.))
+                            .text_color(hx(p.lime))
+                            .child(pr.code.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(140.))
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child(format!(
+                                "This PC's code · expires in {}s · type it on the other PC with this PC's name",
+                                expires
+                            )),
+                    )
+                    .child(
+                        button_base("fleet-pair-cancel", "CANCEL CODE", p.rose, false).on_click(
+                            cx.listener(|this, _, _, cx| this.cancel_pairing(cx)),
+                        ),
+                    ),
+            );
+        } else {
+            card = card.child(
+                div().flex().w_full().child(
+                    button_base("fleet-pair-start", "SHOW PAIRING CODE (5 MIN)", p.lime, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_pairing(cx))),
+                ),
+            );
+        }
+        let join = button_base("fleet-pair-join", "PAIR", p.cyan, true).on_click(
+            cx.listener(|this, _, window, cx| this.input_submit("paircode", window, cx)),
+        );
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(div().flex_1().min_w(px(130.)).child(self.input_box(
+                    "pairpc",
+                    "Other PC name (e.g. ASUS-TUF-Z790)",
+                    window,
+                    cx,
+                )))
+                .child(div().flex_1().min_w(px(100.)).child(self.input_box(
+                    "paircode",
+                    "6-digit pairing code",
+                    window,
+                    cx,
+                )))
+                .child(join),
+        );
+        card.into_any_element()
+    }
+
     fn share_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let sharing = self.settings.share_fleet;
@@ -351,6 +597,25 @@ impl AppView {
                         .text_color(hx(p.text_soft))
                         .truncate()
                         .child(url.clone()),
+                )
+                .child(
+                    button_base(
+                        "fleet-auto-pair",
+                        if self.settings.auto_pair {
+                            "AUTO-PAIR ON"
+                        } else {
+                            "AUTO-PAIR OFF"
+                        },
+                        if self.settings.auto_pair {
+                            p.lime
+                        } else {
+                            p.muted
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_auto_pair(!this.settings.auto_pair, cx);
+                    })),
                 )
                 .child(
                     button_base("fleet-copy-url", "COPY", p.lime, false).on_click(cx.listener({

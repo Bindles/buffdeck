@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 42] = [
+pub const INPUT_IDS: [&str; 43] = [
     "cwd",
     "search",
     "peer",
@@ -48,6 +48,7 @@ pub const INPUT_IDS: [&str; 42] = [
     "paircode",
     "msg",
     "queue",
+    "fleetprompt",
     "msgq",
     "msgwho",
     "msgreply",
@@ -397,6 +398,11 @@ pub struct AppView {
     pub next_recovery_batch: u64,
     /// Last time the helper-facing queue snapshot was refreshed by the tick.
     pub last_queue_status_ms: i64,
+    /// NIGHT MODE: opt-in while asleep (brain away + keep-awake + task ladder).
+    pub night_on: bool,
+    pub night_started_ms: i64,
+    pub night_wake_at: i64,
+    pub(crate) night_inhibit: Option<std::process::Child>,
     /// Away mode: the brain gets a heartbeat when idle (runtime only).
     pub brain_away: bool,
     /// The brain called `buffdeck-msg brain idle`; away ticks pause.
@@ -432,6 +438,11 @@ pub struct AppView {
     pub last_profiles_refresh_ms: i64,
     pub last_peers_copy_ms: i64,
     pub last_discovery_ms: i64,
+    pub last_auto_pair_ms: i64,
+    /// Auto-pair results from background threads (toast text).
+    pub auto_pair_msg: Arc<Mutex<Option<String>>>,
+    /// Last auto-pair try per peer address (10 s retry gap).
+    pub auto_pair_try: HashMap<String, i64>,
     pub toast: Option<(String, u32, i64)>,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,
@@ -696,6 +707,17 @@ impl AppView {
         }
         theme::set_theme(&settings.theme);
         crate::scale::set_current(settings.ui_scale);
+        // Enforce the account login limits before showing any profile.
+        let enforced = crate::account_limits::enforce_cli(&settings, &[false; MAX_PROFILES]);
+        if enforced.changed() {
+            bd_log!(
+                info,
+                "accounts",
+                "login limits: held [{}] restored [{}]",
+                crate::account_limits::slot_list(&enforced.held),
+                crate::account_limits::slot_list(&enforced.restored)
+            );
+        }
         let profiles = config::detect_profiles(&settings);
         // Remembered window, last screen, and active tab (dev hooks can override).
         let saved_ui = ui_state::load_ui_state();
@@ -787,6 +809,10 @@ impl AppView {
             queue_recovery,
             next_recovery_batch,
             last_queue_status_ms: 0,
+            night_on: false,
+            night_started_ms: 0,
+            night_wake_at: 0,
+            night_inhibit: None,
             brain_away: false,
             brain_sleeping: false,
             brain_ticks: 0,
@@ -828,6 +854,9 @@ impl AppView {
             dev_chat_send_at: 0,
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,
+            last_auto_pair_ms: 0,
+            auto_pair_msg: Arc::new(Mutex::new(None)),
+            auto_pair_try: HashMap::new(),
             toast: None,
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),
@@ -1299,11 +1328,93 @@ impl AppView {
             || fresh
                 .iter()
                 .zip(self.profiles.iter())
-                .any(|(a, b)| a.email != b.email || a.logged_in != b.logged_in || a.name != b.name);
+                .any(|(a, b)| {
+                    a.email != b.email
+                        || a.logged_in != b.logged_in
+                        || a.held != b.held
+                        || a.name != b.name
+                });
         if changed {
             self.profiles = fresh;
             cx.notify();
         }
+    }
+
+    /// Why a logged-out CLI account cannot start now, if the login cap is full.
+    pub fn cli_login_block_reason(&self) -> Option<String> {
+        let lim = crate::account_limits::effective_limits(&self.settings);
+        let signed = crate::account_limits::signed_in_cli_count();
+        if signed < lim.cli {
+            return None;
+        }
+        if crate::account_limits::paid_plan_active() {
+            Some(format!(
+                "CLI login limit reached ({}/{}). Turn on ALLOW MORE ACCOUNTS in CONFIG to use up to {} CLI + {} desktop accounts.",
+                signed,
+                lim.cli,
+                crate::account_limits::PAID_CLI_LIMIT,
+                crate::account_limits::PAID_DESKTOP_LIMIT
+            ))
+        } else {
+            Some(format!(
+                "CLI login limit reached ({}/{}). The free plan allows {} CLI + {} desktop accounts signed in at once. More accounts need a paid plan.",
+                signed,
+                lim.cli,
+                crate::account_limits::FREE_CLI_LIMIT,
+                crate::account_limits::FREE_DESKTOP_LIMIT
+            ))
+        }
+    }
+
+    /// Turn the paid-plan "more accounts" opt-in on/off and apply its caps.
+    pub fn toggle_more_accounts(&mut self, cx: &mut Context<Self>) {
+        if !crate::account_limits::paid_plan_active() {
+            self.toast("More accounts need a paid plan.", pal().muted);
+            cx.notify();
+            return;
+        }
+        self.settings.more_accounts = !self.settings.more_accounts;
+        self.save_settings();
+        let live_slots: Vec<bool> = (0..MAX_PROFILES)
+            .map(|a| {
+                account_tabs(a).any(|t| {
+                    self.sessions[t].is_some()
+                        && self.live[t].as_ref().is_some_and(|l| l.session.alive())
+                })
+            })
+            .collect();
+        let enforced = crate::account_limits::enforce_cli(&self.settings, &live_slots);
+        self.refresh_profiles(cx);
+        let lim = crate::account_limits::effective_limits(&self.settings);
+        let msg = if self.settings.more_accounts {
+            format!(
+                "More accounts ON: up to {} CLI + {} desktop signed in{}.",
+                lim.cli,
+                lim.desktop,
+                if enforced.restored.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " · restored {}",
+                        crate::account_limits::slot_list(&enforced.restored)
+                    )
+                }
+            )
+        } else {
+            format!(
+                "More accounts OFF: up to {} CLI + {} desktop signed in{}.",
+                lim.cli,
+                lim.desktop,
+                if enforced.held.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · held {}", crate::account_limits::slot_list(&enforced.held))
+                }
+            )
+        };
+        bd_log!(info, "accounts", "{}", msg);
+        self.toast(msg, pal().cyan);
+        cx.notify();
     }
 
     pub fn apply_theme(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -1554,6 +1665,7 @@ impl AppView {
             "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
             "braintell" => self.brain_tell_submit(window, cx),
             "chat" => self.chat_submit(window, cx),
+            "fleetprompt" => self.fleet_prompt_send(window, cx),
             "search" | "promptsearch" => {}
             "peer" => {
                 let raw = self.input_text("peer").to_string();
@@ -1674,6 +1786,69 @@ impl AppView {
     /// The chosen target if it still exists, else a sensible default.
     pub fn selected_message_target<'a>(&self, targets: &'a [MsgTarget]) -> Option<&'a MsgTarget> {
         pick_message_target(targets, self.msg_target.as_deref(), self.active_tab)
+    }
+
+    /// FLEET quick prompt: send the typed text to the selected chat on this PC
+    /// or on an online paired PC. The reply lands in MESSAGES and DECK's panel.
+    pub fn fleet_prompt_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.msg_wait.is_some() {
+            self.toast(
+                "A message is already waiting for a reply. Wait for it or cancel it in FLEET.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        let text = self.input_text("fleetprompt").trim().to_string();
+        if text.is_empty() {
+            self.toast("Type a prompt first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let targets = self.message_targets();
+        let Some(sel) = self.selected_message_target(&targets) else {
+            self.toast(
+                "No logged-in account or online PC can receive a prompt yet.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        };
+        let target = sel.target.clone();
+        let label = sel.label.clone();
+        let thread_label = label.clone();
+        self.msg_target = Some(target.clone());
+        self.clear_input("fleetprompt");
+        self.msg_reply = None;
+        self.msg_job = self.msg_job.wrapping_add(1);
+        let job = self.msg_job;
+        self.msg_wait = Some(MsgWait {
+            label: label.clone(),
+            preview: one_line(&text, 56),
+            started_ms: now_ms(),
+        });
+        if let Ok(mut g) = self.msg_done.lock() {
+            g.clear();
+        }
+        let control = self.control.clone();
+        let done = self.msg_done.clone();
+        let timeout_ms = control::MAX_TIMEOUT_SECS * 1000;
+        std::thread::spawn(move || {
+            let resp = control.handle_send(&target, &text, None, true, timeout_ms);
+            let reply = msg_reply_from_response(&resp, &thread_label);
+            if let Ok(mut g) = done.lock() {
+                g.insert(job, reply);
+            }
+        });
+        self.toast(
+            format!(
+                "Prompt sent to {}. Watch the reply in MESSAGES or DECK → AGENT MESSAGE.",
+                label
+            ),
+            pal().cyan,
+        );
+        self.focus_input("fleetprompt", window, cx);
+        cx.notify();
     }
 
     /// Send the INSPECT message box text to the chosen target and wait for the reply
@@ -2177,6 +2352,16 @@ impl AppView {
             return false;
         }
         let profile = self.profiles[account].clone();
+        if !profile.logged_in && crate::account_limits::cli_cap_reached(&self.settings) {
+            if focus {
+                let msg = self
+                    .cli_login_block_reason()
+                    .unwrap_or_else(|| "CLI login limit reached.".to_string());
+                self.toast(msg, pal().amber);
+            }
+            cx.notify();
+            return false;
+        }
 
         // Extra chat tabs open in the folder of the chat you are looking at.
         let current_cwd = (!is_primary_tab(slot) && self.active_account() == account)
@@ -2323,6 +2508,14 @@ impl AppView {
         }
         let account = tab_account(slot);
         let profile = self.profiles[account].clone();
+        if !profile.logged_in && crate::account_limits::cli_cap_reached(&self.settings) {
+            let msg = self
+                .cli_login_block_reason()
+                .unwrap_or_else(|| "CLI login limit reached.".to_string());
+            self.toast(msg, pal().amber);
+            cx.notify();
+            return false;
+        }
         let cwd = self
             .live
             .get(slot)
@@ -2621,6 +2814,7 @@ impl AppView {
         }
         self.shut_down = true;
         bd_log!(info, "app", "BuffDeck shutting down");
+        self.night_stop_inhibit();
 
         // 1. Record the tabs that are still running for the next start.
         self.save_queues();
@@ -2822,6 +3016,7 @@ impl AppView {
         self.save_settings();
         self.sync_fleet_server();
         self.last_snapshot_ms = 0;
+        self.last_auto_pair_ms = 0;
         if on {
             if let Some(err) = &self.fleet_error {
                 let e = err.clone();
@@ -2887,6 +3082,29 @@ impl AppView {
     pub fn unpair_peer(&mut self, name: &str, cx: &mut Context<Self>) {
         let out = self.control.unpair_peer(name);
         if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            // Keep auto-pair from pairing this PC again right away.
+            let n = name.trim().to_string();
+            if !n.is_empty()
+                && !self
+                    .settings
+                    .removed_peers
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&n))
+            {
+                self.settings.removed_peers.push(n.clone());
+            }
+            if let Some(beacon) = self
+                .peer_states
+                .iter()
+                .filter_map(|s| s.snapshot.as_ref())
+                .find(|s| s.machine_name.eq_ignore_ascii_case(&n))
+                .map(|s| s.beacon_id.clone())
+                .filter(|b| !b.is_empty())
+                && !self.settings.removed_peers.contains(&beacon)
+            {
+                self.settings.removed_peers.push(beacon);
+            }
+            self.save_settings();
             self.toast(
                 format!(
                     "Unpaired {}. That PC can no longer send messages.",
@@ -2895,6 +3113,22 @@ impl AppView {
                 pal().amber,
             );
         }
+        cx.notify();
+    }
+
+    /// Turn LAN auto-pair on or off (no code needed when on).
+    pub fn set_auto_pair(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.auto_pair = on;
+        self.save_settings();
+        self.last_auto_pair_ms = 0;
+        self.toast(
+            if on {
+                "Auto-pair is on: BuffDeck pairs with LAN PCs automatically."
+            } else {
+                "Auto-pair is off: pair with a code only."
+            },
+            pal().cyan,
+        );
         cx.notify();
     }
 
@@ -3073,6 +3307,76 @@ impl AppView {
             pal().cyan,
         );
         true
+    }
+
+    /// Auto-pair with online LAN peers that are not paired yet (no code).
+    /// Runs the HTTP exchange on a background thread so the UI never waits.
+    fn sync_auto_pair(&mut self, now: i64) {
+        if now - self.last_auto_pair_ms < 2500 {
+            return;
+        }
+        self.last_auto_pair_ms = now;
+        if !self.settings.auto_pair || !self.settings.share_fleet {
+            return;
+        }
+        let own_beacon = config::beacon_id();
+        let own_name = if self.settings.machine_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            self.settings.machine_name.clone()
+        };
+        let own_addr = format!(
+            "{}:{}",
+            config::local_ip().unwrap_or_else(|| "127.0.0.1".into()),
+            self.settings.fleet_port
+        );
+        let list = crate::peers::load_peers();
+        for st in &self.peer_states {
+            if !st.ok {
+                continue;
+            }
+            let Some(snap) = &st.snapshot else { continue };
+            let peer_beacon = snap.beacon_id.trim();
+            if peer_beacon.is_empty() || peer_beacon == own_beacon {
+                continue;
+            }
+            let peer_name = if !snap.machine_name.trim().is_empty() {
+                snap.machine_name.trim().to_string()
+            } else {
+                snap.hostname.trim().to_string()
+            };
+            if crate::peers::find_peer(&list, &peer_name).is_some() {
+                continue;
+            }
+            if self.settings.removed_peers.iter().any(|x| {
+                x == peer_beacon || x == &st.addr || x.eq_ignore_ascii_case(&peer_name)
+            }) {
+                continue;
+            }
+            if now - self.auto_pair_try.get(&st.addr).copied().unwrap_or(0) < 10_000 {
+                continue;
+            }
+            self.auto_pair_try.insert(st.addr.clone(), now);
+            let addr = st.addr.clone();
+            let msg = self.auto_pair_msg.clone();
+            let own_name = own_name.clone();
+            let own_beacon = own_beacon.clone();
+            let own_addr = own_addr.clone();
+            let peer_beacon = peer_beacon.to_string();
+            std::thread::spawn(move || {
+                if let Ok(true) = control::auto_pair_initiate(
+                    &addr,
+                    &peer_name,
+                    &peer_beacon,
+                    &own_name,
+                    &own_beacon,
+                    &own_addr,
+                ) && let Ok(mut g) = msg.lock()
+                {
+                    *g = Some(format!("Paired with {} on the LAN.", peer_name));
+                }
+            });
+        }
     }
 
     /// Give the message router the current list of local tabs and known PCs.
@@ -3549,6 +3853,10 @@ impl AppView {
                 .unwrap_or_else(|| self.active_tab_idx())
                 .min(MAX_CHAT_TABS - 1);
             match action.as_str() {
+                "assist" | "ai" => {
+                    let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    self.prompt_assist_for(tab, text, cx);
+                }
                 "add" => {
                     let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
                     match self.prompt_queues[tab].add(text) {
@@ -3834,6 +4142,36 @@ impl AppView {
             );
         }
         cx.notify();
+    }
+
+    /// Queue panel AI ASSIST: hand the composer draft to the brain account,
+    /// which shapes it into concrete queued prompts for the active tab.
+    pub fn queue_assist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_tab_idx();
+        self.queue_editor_sync_tab(tab);
+        if !self.settings.queue_enabled {
+            self.toast(
+                "Turn on the prompt queue first (ENABLE QUEUE in the panel).",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        if self.queue_ui.edit.is_some() {
+            self.toast(
+                "Save or cancel the edit before using AI ASSIST.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        let text = self.input_text("queue").trim().to_string();
+        if self.prompt_assist_for(tab, &text, cx) {
+            self.clear_input("queue");
+            self.queue_ui.composer_undo = None;
+            self.queue_ui.clear_armed = false;
+            self.focus_input("queue", window, cx);
+        }
     }
 
     pub fn queue_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5786,6 +6124,10 @@ impl AppView {
         if self.tick_brain(now, cx) {
             dirty = true;
         }
+        // Night mode: 10-hour safety stop, brain-off stop, and recheck after idle.
+        if self.night_tick(now, cx) {
+            dirty = true;
+        }
 
         // Keep the helper-facing queue snapshot fresh (active tab, working,
         // alive, and the in-flight flag change without a queue mutation).
@@ -5801,12 +6143,40 @@ impl AppView {
         let refresh_every = if login_active { 700 } else { 4000 };
         if now - self.last_profiles_refresh_ms > refresh_every {
             self.last_profiles_refresh_ms = now;
+            let live_slots: Vec<bool> = (0..MAX_PROFILES)
+                .map(|a| {
+                    account_tabs(a).any(|t| {
+                        self.sessions[t].is_some()
+                            && self.live[t].as_ref().is_some_and(|l| l.session.alive())
+                    })
+                })
+                .collect();
+            let enforced = crate::account_limits::enforce_cli(&self.settings, &live_slots);
             let before = self.profiles.clone();
             self.refresh_profiles(cx);
+            if enforced.changed() {
+                let lim = crate::account_limits::effective_limits(&self.settings);
+                let msg = if !enforced.held.is_empty() {
+                    format!(
+                        "Account limit: {} signed out and held ({} CLI max).",
+                        crate::account_limits::slot_list(&enforced.held),
+                        lim.cli
+                    )
+                } else {
+                    format!(
+                        "Account limit: restored {}.",
+                        crate::account_limits::slot_list(&enforced.restored)
+                    )
+                };
+                bd_log!(info, "accounts", "{}", msg);
+                dirty = true;
+            }
             if before
                 .iter()
                 .zip(self.profiles.iter())
-                .any(|(a, b)| a.logged_in != b.logged_in || a.email != b.email)
+                .any(|(a, b)| {
+                    a.logged_in != b.logged_in || a.email != b.email || a.held != b.held
+                })
             {
                 dirty = true;
             }
@@ -5879,6 +6249,14 @@ impl AppView {
 
         // LAN discovery: add PCs that announce themselves on the network.
         if self.sync_discovered(now) {
+            dirty = true;
+        }
+
+        // LAN auto-pair: pair with online LAN PCs without a code.
+        self.sync_auto_pair(now);
+        let ap_msg = self.auto_pair_msg.lock().ok().and_then(|mut g| g.take());
+        if let Some(msg) = ap_msg {
+            self.toast(msg, pal().lime);
             dirty = true;
         }
 
@@ -6529,7 +6907,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_topbar(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_topbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let now = now_ms();
         let machine = if self.settings.machine_name.trim().is_empty() {
@@ -6703,7 +7081,39 @@ impl AppView {
             bar = bar.child(el);
         }
 
-        bar = bar.child(self.render_bell_button(_cx));
+        let night_on = self.night_on;
+        bar = bar.child(
+            div()
+                .id("night-chip")
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .when(night_on, |el| {
+                    el.bg(hxa(p.amber, 0.16)).border_color(hxa(p.amber, 0.55))
+                })
+                .when(!night_on, |el| {
+                    el.bg(hx(p.bg_deep))
+                        .border_color(hx(p.border))
+                        .hover(|s| s.bg(hx(p.panel_hi)))
+                })
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(9.5))
+                .text_color(hx(if night_on { p.amber } else { p.muted }))
+                .child(icon(
+                    IconName::Bed,
+                    if night_on { p.amber } else { p.muted },
+                    13.,
+                ))
+                .child(if night_on { "NIGHT MODE · ON" } else { "NIGHT MODE" })
+                .on_click(cx.listener(|this, _, _, cx| this.night_toggle(cx))),
+        );
+        bar = bar.child(self.render_bell_button(cx));
         bar = bar.child(
             div().flex().items_center().gap_2().child(
                 div()

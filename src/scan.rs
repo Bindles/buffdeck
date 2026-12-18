@@ -502,6 +502,7 @@ mod tests {
             name: "Test".into(),
             email: None,
             logged_in: true,
+            held: false,
             config_dir: cfg,
         }
     }

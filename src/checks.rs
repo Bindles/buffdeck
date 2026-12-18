@@ -583,6 +583,9 @@ mod tests {
 
     #[test]
     fn diagnostics_text_redacts_secrets() {
+        let _env_guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("bd_checks_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();

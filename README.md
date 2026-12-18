@@ -99,6 +99,8 @@ BuffDeck does not include the Freebuff CLI. It starts the official CLI binary an
    - Account 1 uses `~/.config/manicode`.
    - Accounts 2, 3, and 4 use `~/.config/buffdeck/profiles/account-N/freebuff`.
 
+**Account login limits:** BuffDeck never keeps 4 accounts signed in at once. The default (free plan) allows at most 2 CLI accounts and 1 Freebuff Desktop account signed in at once (3 total). If more CLI logins exist, BuffDeck signs out the extra ones (highest slots first, live sessions kept first), moves their `credentials.json` to `~/.config/buffdeck/held-accounts/account-N/credentials.json` (mode 0600), and blocks new logins while the cap is full. Held logins stay safe and are restored only when more accounts are enabled. A paid plan can opt in to up to 4 CLI and 2 desktop accounts signed in at once. In **CONFIG → CLI ENGINE & ACCOUNTS** the **ALLOW MORE ACCOUNTS** control is greyed out unless a paid plan is detected. Paid plan detection: set `BUFFDECK_PAID_PLAN=1` or create the marker file `~/.config/buffdeck/paid_plan`.
+
 You can also install the CLI yourself. Put the official `freebuff` binary and `tree-sitter.wasm` in `~/.config/manicode/`, make `freebuff` executable, and start BuffDeck. To use another binary path, set `BUFFDECK_CLI_BIN`. BuffDeck still looks for `tree-sitter.wasm` in `~/.config/manicode/` when you set that variable, so keep that file in the default folder.
 
 **Max / Ultra reasoning effort:** the Freebuff CLI accepts `/reasoning <level>` (aliases `/effort`, `/think`) and `/model` inside a CLI chat. The effort levels offered depend on the selected model, and the server clamps the request; the desktop app's Max/Ultra picker is its own UI control. BuffDeck does not add a higher level: type `/reasoning max` (or `ultra`) in a CLI tab when that model offers it, and check the effort shown in the status bar.
@@ -114,7 +116,9 @@ Set `BUFFDECK_DESKTOP_HOME` to read a different folder.
 1. On each PC, open **CONFIG → FLEET** (or use the strip on the Fleet screen) and turn on **SHARE ON LAN**.
 2. Allow TCP port `8791` (or your chosen fleet port) and UDP port `8790` on the local network and in the host firewall.
 3. BuffDeck PCs on the same LAN find each other automatically. You can also add a peer by hand as `host` or `host:port`.
-4. For agent-to-agent messages across PCs, pair each PC once in **CONFIG → FLEET**: click **PAIR PC** on one PC to show a 6-digit code (valid 5 minutes), then on the other PC enter that PC's name and the code and click **PAIR**. From a shell: run `buffdeck-msg pair-show` on one PC, then `buffdeck-msg pair <pc> <code>` on the other. Paired PCs sign every message and reply; an unpaired PC cannot send messages (HTTP 403). `/fleet` stays readable for discovery on the LAN; turn on **HIDE PROMPTS AND TITLES ON /fleet** to keep prompts, titles, and agent tasks out of the snapshot.
+4. For agent-to-agent messages across PCs, pair each PC once. **AUTO-PAIR** (on by default in **CONFIG → FLEET** and on the Fleet sharing strip) pairs two online PCs by itself when both allow the ports. Manual pairing still works and wins: click **PAIR PC** on one PC to show a 6-digit code (valid 5 minutes), then on the other PC enter that PC's name and the code and click **PAIR**. From a shell: run `buffdeck-msg pair-show` on one PC, then `buffdeck-msg pair <pc> <code>` on the other. Never send a pairing code in a message, mail, note, or log. Paired PCs sign every message and reply; an unpaired PC cannot send messages (HTTP 403). `/fleet` stays readable for discovery on the LAN; turn on **HIDE PROMPTS AND TITLES ON /fleet** to keep prompts, titles, and agent tasks out of the snapshot.
+5. **Mail** is passive cross-account messaging: `buffdeck-msg mail send a2 "note"` writes a file, and `buffdeck-msg mail read` reads it during that account's own turn. Mail never starts a chat, never types a prompt, and never spends tokens on the target. `buffdeck-msg mail status` shows unread counts. Mail has a one-line limit, 30 sends per minute per sender, and 100 unread per slot.
+6. **Shared agent bus** is a real-time, zero-cost topic log shared by all accounts on this PC and synced to paired PCs: `buffdeck-msg bus post <topic> "note"`, `bus read [--topic T] [--since N] [--limit N]`, `bus wait [--topic T] [--since N] [--timeout N]` (blocks until a new event arrives, exits 2 on timeout), and `bus status`. Topics use `a-z`, `0-9`, `.`, `_`, `-` up to 32 chars. Limits: one line, 2000 characters, 60 posts per minute per sender, 1000 saved events. No chat start, no prompt, no tokens. See [docs/CROSS-PC.md](docs/CROSS-PC.md).
 
 Fleet and agent messages work only over the local network. They do not use the internet.
 
@@ -127,6 +131,25 @@ buffdeck --fleet-json       Print this PC's fleet snapshot as JSON and exit
 buffdeck --scan-bench [N]   Run the synthetic history scan benchmark and exit
 buffdeck --doctor           Print health checks (PASS/FAIL/WARN) and exit
 buffdeck msg <command>      Internal helper entry point used by buffdeck-msg
+```
+
+`buffdeck-msg` commands used most from a shell or by an agent:
+
+```text
+buffdeck-msg list                          show account chats and live state
+buffdeck-msg ask a2 "task" --timeout 120  send to a chat and wait for the reply
+buffdeck-msg mail read                     read unread mail for this account
+buffdeck-msg mail send a2 "note"           passive note; no chat start, no tokens
+buffdeck-msg mail status                   show unread mail per account
+buffdeck-msg bus post <topic> "note"       post to the shared agent bus (no tokens)
+buffdeck-msg bus read [--topic T] [--since N]
+buffdeck-msg bus wait [--topic T] [--since N] [--timeout N]
+buffdeck-msg bus status                   show bus topics and head sequence
+buffdeck-msg queue add "text"              add a ready prompt to a tab's queue
+buffdeck-msg queue list                    show queued prompts
+buffdeck-msg queue assist [text]           ask the brain to shape prompts
+buffdeck-msg night on|off|status           night mode for the brain
+buffdeck-msg brain status|idle|wake|away on|away off
 ```
 
 `--version` prints `buffdeck` and the version from `Cargo.toml` (for example `buffdeck 0.2.0`). `--fleet-json` loads your saved settings, scans CLI history and Freebuff Desktop data, builds a snapshot with no live sessions, and prints pretty JSON. It does not open a window. `--scan-bench [N]` creates N synthetic chats (default 500) in a temporary folder, prints timings for a cold scan, a cached scan, a one-chat change, a live-tab lookup, and the stats recompute that follows a full scan, then deletes the temporary folder. `--doctor` prints health checks (app version, CLI binary and version, `tree-sitter.wasm`, account logins, desktop data, fleet and discovery ports, `buffdeck-msg` helper, `ctl.env`, `messages.json`, config folder) and exits 0 when no row fails, 1 otherwise. See [Troubleshooting](#troubleshooting).
@@ -177,7 +200,7 @@ The installed `buffdeck-msg` wrapper finds `buffdeck` through `BUFFDECK_BIN` whe
 
 All screens share one shell:
 
-- **Top bar:** BuffDeck mark, PC name chip, live status chip, online peer count, toast message, clock, and date.
+- **Top bar:** BuffDeck mark, PC name chip, live status chip, online peer count, toast message, **NIGHT MODE** chip (click to turn night mode on or off), clock, and date.
 - **Left rail:** **DECK**, **FLEET**, **STATS**, **HISTORY**, **CONFIG**, **MESSAGES**, **PROMPTS**, and **VISUAL**, plus a live-status dot and the version number.
 - **Themes:** Neon Void is the default dark neon palette. Midnight is a muted dark theme. Daylight is a light theme with a dark terminal. The active theme applies to the whole window.
 
@@ -265,6 +288,16 @@ The strip above the PC cards shows one of three states:
 
 #### Agent messages card
 
+#### Quick prompt card
+
+Below the sharing strip is the **QUICK PROMPT · ANY PC, ANY ACCOUNT** card for prompting from any machine with one box. Pick a target chip (a logged-in account on this PC, or an account on an online paired PC), type a prompt, and press Enter or **SEND**. The reply lands in the Agent Messages card and in **DECK → AGENT MESSAGE**; a waiting indicator shows while the reply is pending. If no target is available, the card says so.
+
+#### Pair a PC card
+
+The **PAIR A PC · PROMPTS BOTH WAYS** card appears when an online PC is not paired yet or a pairing code is active. **SHOW PAIRING CODE (5 MIN)** shows this PC's 6-digit code locally; enter the other PC's name and that code on the other PC and click **PAIR**. The code is never sent through messages, mail, or notes. **AUTO-PAIR** on the sharing strip pairs online PCs by itself when allowed through both firewalls.
+
+#### Agent messages card
+
 Below the sharing strip is the **AGENT MESSAGES** card. It shows this PC's message data, the same data as `buffdeck-msg list`. Sender labels on this card leave out this PC's name:
 
 - Count pills: **WAITING**, **DROPPED**, and **REPLIES** (answered messages in the saved log).
@@ -290,6 +323,10 @@ Below the agent messages card, the first machine card is always **THIS PC**. Car
 - A footer with today's tokens, tool calls, and total chats.
 
 If a peer was known before but does not answer now, BuffDeck keeps its last snapshot and marks it **STALE**. If no snapshot was ever received, it shows an offline card with the error and a **REMOVE** button.
+
+#### Night mode
+
+**NIGHT MODE** in the top bar (or `buffdeck-msg night on`, and `night off` / `night status` on the command line) is an opt-in mode for going to bed. Turning it on requires a signed-in brain account: it enables the brain and away mode, sends the brain the task list in [`docs/NIGHT-TASKS.md`](docs/NIGHT-TASKS.md), and keeps the PC awake with `systemd-inhibit` while BuffDeck runs. If the brain runs `buffdeck-msg brain idle`, night mode wakes it again every 10 minutes. Night mode ends by itself after 10 hours, when the brain is turned off, or when the user clicks the chip again (which also turns away mode off). Night mode never approves remote control and never changes account, fleet, pairing, or trust settings. See [`docs/NIGHT-MODE.md`](docs/NIGHT-MODE.md).
 
 #### Peer trust and remote control
 
@@ -354,6 +391,7 @@ History is a searchable list of all CLI chats and Freebuff Desktop threads, newe
 
 - Search box matches case-insensitive substrings in chat titles, projects, project roots, first and last prompts, all prompts, tool names, and CLI answer text (the matching line is shown on the row).
 - Filter chips narrow the list by account or `Freebuff Desktop`, by date range (**ALL**, **TODAY**, **7 DAYS**, **30 DAYS**), and by **TOOLS**.
+- **FIND CURRENT CHAT** clears the filters, selects the open chat (the active tab's chat wins), and sorts open chats to the front of the list. **SHOW ALL** turns the open-chats-first sort off again. The separate **TAKE OVER CHAT** button still grabs the chat into BuffDeck.
 - Pinned chats sort first and show a pin marker. The **CHAT META** card in CLI chat detail has **PIN** / **UNPIN**, tag pills with a new-tag input, and a note field, all saved in `history_meta.json`. **EXPORT MD** writes a Markdown summary to the path in the export box (default `<buffdeck_home>/exports/`) and copies it to the clipboard.
 - For desktop threads, search also matches model, effort, location, outcome, and project.
 - The **TOOLS** toggle hides chats with zero recorded tool calls. It also hides desktop threads because they have no local tool-call counts.
@@ -397,7 +435,7 @@ Config holds setup, identity, LAN, message, theme, and shortcut controls. Most c
 #### Cards
 
 - **PROMPT QUEUE** — The opt-in queue switch (**ON** / **OFF**, default off), total queued prompts, **OPEN QUEUE PANEL**, and a short note on queue versus direct typing and local spelling undo. Turning it on opens the Deck queue panel and removes it from the collapsed list.
-- **CLI ENGINE & ACCOUNTS** — Shows the CLI binary path, the real installed version (detected in the background and cached for 6 hours), whether a newer manifest release is available, four account slots with profile folders and emails, a note about separate config folders, the **INSTALL / REINSTALL** button, installer progress messages, the download/checksum note, **UPDATE TO vX / REINSTALL vX**, **ROLL BACK** to the previous binary when one was saved, and the **DAILY UPDATE CHECK** switch. An update is refused while tabs run; the refusal shows **STOP TABS AND UPDATE**.
+- **CLI ENGINE & ACCOUNTS** — Shows the CLI binary path, the real installed version (detected in the background and cached for 6 hours), whether a newer manifest release is available, four account slots with profile folders and emails, a note about separate config folders, a **LOGIN LIMITS** row (signed-in CLI and desktop counts against the current caps) with the **ALLOW MORE ACCOUNTS** control (greyed out with **PAID PLAN** unless a paid plan is detected; paid users can opt in to 4 CLI + 2 desktop accounts), the **INSTALL / REINSTALL** button, installer progress messages, the download/checksum note, **UPDATE TO vX / REINSTALL vX**, **ROLL BACK** to the previous binary when one was saved, and the **DAILY UPDATE CHECK** switch. An update is refused while tabs run; the refusal shows **STOP TABS AND UPDATE**.
 - **CHECKUP** — Runs the same health checks as `--doctor` in a card, with one row per check, a **FIX** button where an automatic repair exists, **COPY DIAGNOSTICS**, and **REFRESH**.
 - **TEMPLATES** — Add, edit, reorder, and delete prompt templates with `{{field}}` fields; import and export them as JSON. Templates appear as chips in the Deck message panel and work with `buffdeck-msg --template`.
 - **BUDGETS** — Daily token limit (all accounts and each account) and monthly credit limit, plus **WARN BEFORE SEND**. Alerts fire at 80% and 100% and reset with the local day or month.
@@ -405,8 +443,8 @@ Config holds setup, identity, LAN, message, theme, and shortcut controls. Most c
 - **BACKUP & RESET** — Export settings (and optionally the message log) to a JSON file, preview and import a backup with a diff summary, and reset saved state. Import and reset apply settings, theme, scale, and the message log to the running app at once. Reset requires typing `RESET`; it removes the files in `backup::RESET_FILES` and keeps profiles, inbox, exports, and logs.
 - **FREEBUFF DESKTOP APP** — Shows whether desktop data was found, project and chat counts, account email, data folder, latest thread, or instructions when not found.
 - **NAMES** — Edit the PC name shown on the Fleet page, edit labels for accounts 1–4, and view the host name and machine ID. Labels appear in tabs and Fleet cards.
-- **FLEET** — Turn sharing on or off, change the fleet port, view the share URL, see bind errors, pair PCs (**PAIR PC** shows a 6-digit code; enter the other PC's name and code and click **PAIR**), see paired/unpaired state with **UNPAIR**, toggle **HIDE PROMPTS AND TITLES ON /fleet**, add a peer by address, view peer online/offline state and errors, and remove peers.
-- **AGENT MESSAGES** — Lists commands (ask, send, reply, retry, cancel, send-now, pair-show, pair, team; `--file` and `--template` options) and target forms, explains helper installation, pairing, signed messages, attached files, remote control, and the saved message list.
+- **FLEET** — Turn sharing on or off, change the fleet port, view the share URL, see bind errors, toggle **AUTO-PAIR** (pairs online PCs without a code; manual pairing still wins), pair PCs (**PAIR PC** shows a 6-digit code; enter the other PC's name and code and click **PAIR**), see paired/unpaired state with **UNPAIR**, toggle **HIDE PROMPTS AND TITLES ON /fleet**, add a peer by address, view peer online/offline state and errors, and remove peers.
+- **AGENT MESSAGES** — Lists commands (ask, send, reply, retry, cancel, send-now, pair-show, pair, team, mail read/send/status, queue add/list/assist, night on/off/status; `--file` and `--template` options) and target forms, explains helper installation, pairing, signed messages, attached files, remote control, and the saved message list.
 - **NOTIFICATIONS** — Switches for desktop notifications: replies, dropped messages, turn ended, and peer offline. The bell in the top bar always keeps the last 50 events. Desktop notifications fire only while the BuffDeck window is not focused.
 - **APPEARANCE** — Choose **Neon Void**, **Midnight**, or **Daylight**. Each tile shows a small palette preview. A UI scale row sets 90%, 100%, 110%, or 125% with a preview tile, and **REDUCE MOTION** saves the `reduce_motion` preference (this build has no pulsing animation, so it does not change the current UI yet). Buttons, pills, inputs, icons, page headers, and terminal text and cells scale with the setting.
 - **ABOUT & SHORTCUTS** — Shows the BuffDeck version, config folder, log file, **COPY DIAGNOSTICS**, and every key from the action registry (the same list as the F1 sheet).
@@ -507,6 +545,8 @@ Settings: `brain_enabled` (default `false`), `brain_account` (default `0`), `bra
 
 The prompt queue is modeled on the Freebuff Desktop queue. It is **off by default**: live tabs keep normal terminal typing, and BuffDeck never intercepts keys typed directly into a terminal. Turn it on in the **PROMPT QUEUE** panel (**ENABLE QUEUE**), in **CONFIG → PROMPT QUEUE**, or with `Ctrl+K` and search "queue" → **Toggle prompt queue**. The setting is saved as `queue_enabled`.
 
+The panel also has **AI ASSIST**: type a rough prompt, click **AI ASSIST**, and the brain account does the heavy lifting — it turns the draft into up to 3 concrete, self-contained prompts and adds them to that tab's queue itself (through `buffdeck-msg queue add --tab N`). From a terminal or another agent, run `buffdeck-msg queue assist [--tab N] "rough prompt"` for the same hand-off. The brain must be signed in; BuffDeck starts or wakes it as needed.
+
 ### What it does
 
 - Each chat tab has its own queue of up to **20** prompts (up to **8,000** characters each). The queue panel always shows the active chat tab; switching tabs resets the draft box and shows that tab's queue. The `Q<n>` badge on the chat chip shows its count.
@@ -534,6 +574,7 @@ The prompt queue is modeled on the Freebuff Desktop queue. It is **off by defaul
 buffdeck-msg queue [list] [--tab N] [--json]
 buffdeck-msg queue on | off
 buffdeck-msg queue add [--tab N] <text>
+buffdeck-msg queue assist [--tab N] <text>
 buffdeck-msg queue edit [--tab N] <id> <text>
 buffdeck-msg queue up | down <id>
 buffdeck-msg queue move <id> <position|up|down>   # position is 1-based
@@ -572,7 +613,7 @@ buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N] [--with-co
 buffdeck-msg send <target[,target...]> <text> [--hold N] [--with-context] [--new]
 buffdeck-msg followup <id> <text> [--timeout N] [--hold N] [--with-context]
 buffdeck-msg reply <id> <text>
-buffdeck-msg queue [list|on|off|add|edit|up|down|move|fix|undo|delete|clear|pause|resume] ...
+buffdeck-msg queue [list|on|off|add|assist|edit|up|down|move|fix|undo|delete|clear|pause|resume] ...
 buffdeck-msg team list | add <name> <targets> | rm <name>
 buffdeck-msg send-now <id>
 buffdeck-msg pair-show
@@ -596,6 +637,7 @@ buffdeck-msg help
 - `cancel` stops waiting for a pending message, cancels a queued message, and moves it to the dropped list with reason `cancelled by sender`.
 - Queue commands (`buffdeck-msg queue ...`) are listed in [Prompt queue](#prompt-queue-opt-in).
 - Brain commands (`buffdeck-msg brain ...`) are listed in [Brain mode](#brain-mode).
+- Mail commands (`buffdeck-msg mail ...`) and bus commands (`buffdeck-msg bus ...`) are described in [Use Fleet and agent messages on a LAN](#use-fleet-and-agent-messages-on-a-lan-optional) and [docs/CROSS-PC.md](docs/CROSS-PC.md).
 - Several targets can be given with commas, such as `a3,a4` or `PC-B/a1,PC-C/a2`. `ask` and `send` also accept a team token such as `@reviewers` anywhere a target is accepted. One target sends a simple message; a team or comma list sends one broadcast: it keeps one broadcast id, starts one thread per target, and allows at most 12 targets (13 are refused with a clear error). Queued and offline LAN messages keep their thread id and broadcast id when they are delivered, so both PCs show the same thread and broadcast group. `ask` waits up to the timeout and prints one summary: `broadcast <id>: X answered, Y pending, Z failed`, with one line per target; `send` sends to each target and prints a line per target.
 
 Exit codes: `0` for success, `1` for an error, and `2` when `ask` timed out and the message is still pending. For a broadcast `ask`, the exit code is `0` only when every target answered, else `2`; a refused request (unknown team, more than 12 targets) exits `1`.
@@ -720,6 +762,7 @@ Message text is collapsed to one line and limited to 2000 characters. Replies ar
 | `brain_auto` | `false` | Auto-pick the signed-in account with the lowest tokens used today when the brain is turned on. A manual account pick clears it. |
 | `brain_interval_secs` | `45` | Away-mode heartbeat interval in seconds while the brain is idle (clamped 5-3600). |
 | `queue_enabled` | `false` | Opt-in prompt queue. Off keeps normal terminal typing. On opens the PROMPT QUEUE panel and sends queued prompts one at a time after each turn ends. |
+| `more_accounts` | `false` | Paid-plan opt-in to more signed-in accounts (4 CLI + 2 desktop). Ignored unless a paid plan is detected (`BUFFDECK_PAID_PLAN=1` or `<buffdeck-home>/paid_plan`). Without it the caps are 2 CLI + 1 desktop signed in at once. |
 
 ---
 
@@ -857,6 +900,7 @@ BuffDeck uses `std` threads, `Arc`, `Mutex`, channels, and atomics. It has no as
 | `src/checks.rs` | Health checks for `--doctor`, CHECKUP, and COPY DIAGNOSTICS (one row list; redacts keys and tokens). |
 | `src/onboarding.rs` | First-run GET STARTED checklist and the one-page agent message reference shown in the F1 sheet. |
 | `src/budgets.rs` | Daily token and monthly credit budgets, per-account daily limits, 80%/100% alert tracker, card input parsing. |
+| `src/account_limits.rs` | Account login limits: free cap 2 CLI + 1 desktop, paid opt-in 4 CLI + 2 desktop, held-credential sign-out/restore, CLI and desktop signed-in counts. |
 | `src/rules.rs` | Rules: triggers (working to idle, chat ended, daily time), actions (send message, send template, start session), cooldowns, daily run cap, refusal text. |
 | `src/templates.rs` | Prompt templates in `templates.json`: `{{field}}` spans, fill, name validation, import/export. |
 | `src/backup.rs` | CONFIG backup export/import (settings and optional message log), diff summary, reset file list. |

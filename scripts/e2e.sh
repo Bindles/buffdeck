@@ -180,6 +180,7 @@ launch_app() { # launch_app <home> <cfg> <logfile> [ENV=VALUE ...]
     BUFFDECK_DESKTOP_HOME="$home/desk" \
     BUFFDECK_CLI_BIN="$FAKE" \
     BUFFDECK_NO_DISCOVERY=1 \
+    BUFFDECK_PAID_PLAN=1 \
     FAKE_FREEBUFF_PIDFILE="$cfg/fake-pids" \
     "$@" \
     "$BIN" > "$logfile" 2>&1 &
@@ -302,7 +303,13 @@ seed_login() { # seed_login <home> <cfg> <name>: slot a1 and a2 logged in (fake 
 
 write_settings() { # write_settings <cfg> <json>
   mkdir -p "$1"
-  printf '%s\n' "$2" > "$1/settings.json"
+  # E2E suites run as a paid plan with more accounts on so 4-account tests stay valid.
+  python3 - "$2" "$1/settings.json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+d.setdefault("more_accounts", True)
+open(sys.argv[2], "w").write(json.dumps(d))
+PY
 }
 
 check_png() { # check_png <file> <min-bytes>; prints "WxH, N bytes"

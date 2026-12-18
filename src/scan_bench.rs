@@ -118,6 +118,7 @@ pub fn run(n: usize) -> i32 {
         name: "Bench".into(),
         email: None,
         logged_in: false,
+        held: false,
         config_dir: cfg.clone(),
     }];
 

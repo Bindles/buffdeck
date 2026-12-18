@@ -1,0 +1,515 @@
+//! Account login limits.
+//!
+//! The free plan allows at most 2 CLI accounts and 1 Freebuff Desktop account
+//! signed in at once (3 total, never 4). A paid plan can opt in to more
+//! accounts: up to 4 CLI accounts and 2 desktop accounts.
+//!
+//! CLI logins that do not fit under the cap are signed out by moving their
+//! `credentials.json` into `<buffdeck-home>/held-accounts/account-N/` (0600).
+//! The file is kept safe and moved back when "more accounts" is enabled.
+
+use crate::config::{self, MAX_PROFILES, Settings};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const FREE_CLI_LIMIT: usize = 2;
+pub const FREE_DESKTOP_LIMIT: usize = 1;
+pub const PAID_CLI_LIMIT: usize = MAX_PROFILES;
+pub const PAID_DESKTOP_LIMIT: usize = 2;
+
+/// Signed-in account caps for the current plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoginLimits {
+    pub cli: usize,
+    pub desktop: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnforceResult {
+    /// CLI slots that were signed out and held to fit the cap.
+    pub held: Vec<usize>,
+    /// CLI slots whose held login was restored under the cap.
+    pub restored: Vec<usize>,
+}
+
+impl EnforceResult {
+    pub fn changed(&self) -> bool {
+        !self.held.is_empty() || !self.restored.is_empty()
+    }
+}
+
+/// True when a paid plan is available. Set `BUFFDECK_PAID_PLAN=1` or create
+/// the marker file `<buffdeck-home>/paid_plan`.
+pub fn paid_plan_active() -> bool {
+    if let Ok(v) = std::env::var("BUFFDECK_PAID_PLAN") {
+        let v = v.trim().to_ascii_lowercase();
+        if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+    }
+    config::buffdeck_home().join("paid_plan").is_file()
+}
+
+/// Limits for `settings`, ignoring the paid gate unless `paid` is true.
+pub fn limits(settings: &Settings, paid: bool) -> LoginLimits {
+    if settings.more_accounts && paid {
+        LoginLimits {
+            cli: PAID_CLI_LIMIT,
+            desktop: PAID_DESKTOP_LIMIT,
+        }
+    } else {
+        LoginLimits {
+            cli: FREE_CLI_LIMIT,
+            desktop: FREE_DESKTOP_LIMIT,
+        }
+    }
+}
+
+pub fn effective_limits(settings: &Settings) -> LoginLimits {
+    limits(settings, paid_plan_active())
+}
+
+fn slot_home(home: &Path, deck_home: &Path, slot: usize) -> PathBuf {
+    if slot == 0 {
+        home.join(".config").join("manicode")
+    } else {
+        deck_home
+            .join("profiles")
+            .join(format!("account-{}", slot + 1))
+            .join("freebuff")
+    }
+}
+
+fn credentials_path(home: &Path, deck_home: &Path, slot: usize) -> PathBuf {
+    slot_home(home, deck_home, slot).join("credentials.json")
+}
+
+fn held_path(deck_home: &Path, slot: usize) -> PathBuf {
+    deck_home
+        .join("held-accounts")
+        .join(format!("account-{}", slot + 1))
+        .join("credentials.json")
+}
+
+fn set_private_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn set_private_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Move a credentials file, creating private folders and keeping mode 0600.
+fn move_file(src: &Path, dst: &Path) -> bool {
+    if let Some(dir) = dst.parent() {
+        let _ = fs::create_dir_all(dir);
+        set_private_dir(dir);
+    }
+    if fs::rename(src, dst).is_ok() {
+        set_private_file(dst);
+        return true;
+    }
+    // Cross-device fallback: copy, then remove the source.
+    let Ok(data) = fs::read(src) else {
+        return false;
+    };
+    if fs::write(dst, data).is_err() {
+        return false;
+    }
+    set_private_file(dst);
+    if fs::remove_file(src).is_err() {
+        let _ = fs::remove_file(dst);
+        return false;
+    }
+    true
+}
+
+/// Apply the CLI cap using explicit folders (tests use temporary folders).
+///
+/// - With a paid opt-in (`limits.cli > FREE_CLI_LIMIT`), held logins move back.
+/// - When more CLI accounts are signed in than allowed, extra logins are
+///   signed out and held. Live slots are kept first, then the lowest slots.
+pub fn enforce_cli_in(
+    home: &Path,
+    deck_home: &Path,
+    limits: LoginLimits,
+    live_slots: &[bool],
+) -> EnforceResult {
+    let cap = limits.cli.clamp(1, MAX_PROFILES);
+    let mut res = EnforceResult::default();
+
+    // A fresh login replaces an old held copy.
+    for slot in 0..MAX_PROFILES {
+        let cred = credentials_path(home, deck_home, slot);
+        let held = held_path(deck_home, slot);
+        if cred.is_file() && held.is_file() {
+            let _ = fs::remove_file(&held);
+        }
+    }
+
+    // Only the paid opt-in brings held logins back automatically.
+    if cap > FREE_CLI_LIMIT {
+        for slot in 0..MAX_PROFILES {
+            let cred = credentials_path(home, deck_home, slot);
+            let held = held_path(deck_home, slot);
+            if !cred.is_file() && held.is_file() && move_file(&held, &cred) {
+                res.restored.push(slot);
+            }
+        }
+    }
+
+    let mut signed: Vec<usize> = (0..MAX_PROFILES)
+        .filter(|slot| credentials_path(home, deck_home, *slot).is_file())
+        .collect();
+    if signed.len() > cap {
+        // Keep live slots first, then the lowest slot numbers.
+        signed.sort_by_key(|slot| {
+            (
+                !live_slots.get(*slot).copied().unwrap_or(false),
+                *slot,
+            )
+        });
+        let mut hold = signed.split_off(cap);
+        hold.sort_unstable();
+        for slot in hold {
+            let cred = credentials_path(home, deck_home, slot);
+            let held = held_path(deck_home, slot);
+            if move_file(&cred, &held) {
+                res.held.push(slot);
+            }
+        }
+    }
+    res
+}
+
+/// Apply the CLI cap to the real profiles on this PC.
+pub fn enforce_cli(settings: &Settings, live_slots: &[bool]) -> EnforceResult {
+    enforce_cli_in(
+        &config::home_dir(),
+        &config::buffdeck_home(),
+        effective_limits(settings),
+        live_slots,
+    )
+}
+
+/// Number of CLI profiles with a signed-in login file.
+pub fn signed_in_cli_count() -> usize {
+    (0..MAX_PROFILES)
+        .filter(|slot| config::profile_config_dir(*slot).join("credentials.json").is_file())
+        .count()
+}
+
+/// True when another CLI login would exceed the cap.
+pub fn cli_cap_reached(settings: &Settings) -> bool {
+    signed_in_cli_count() >= effective_limits(settings).cli
+}
+
+/// Distinct signed-in accounts in a Freebuff Desktop data folder.
+pub fn desktop_signed_in_in(desktop_home: &Path) -> usize {
+    let raw = fs::read_to_string(desktop_home.join("state.json")).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+    let mut emails: BTreeSet<String> = BTreeSet::new();
+    if let Some(sessions) = v.get("authSessions").and_then(|s| s.as_object()) {
+        for s in sessions.values() {
+            if let Some(email) = s
+                .get("user")
+                .and_then(|u| u.get("email"))
+                .and_then(|e| e.as_str())
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+            {
+                emails.insert(email.to_ascii_lowercase());
+            }
+        }
+    }
+    emails.len()
+}
+
+/// Distinct signed-in accounts in the Freebuff Desktop app on this PC.
+pub fn desktop_signed_in() -> usize {
+    desktop_signed_in_in(&crate::desktop::desktop_home())
+}
+
+/// Short "a3, a4" label for slot lists.
+pub fn slot_list(slots: &[usize]) -> String {
+    slots
+        .iter()
+        .map(|s| format!("A{}", s + 1))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(more: bool) -> Settings {
+        Settings {
+            more_accounts: more,
+            ..Default::default()
+        }
+    }
+
+    fn write_creds(home: &Path, deck_home: &Path, slot: usize) {
+        let p = credentials_path(home, deck_home, slot);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, format!("{{\"email\":\"a{}@test\"}}", slot + 1)).unwrap();
+    }
+
+    #[test]
+    fn free_plan_limits_are_two_cli_and_one_desktop() {
+        let l = limits(&settings(false), true);
+        assert_eq!(l, LoginLimits { cli: 2, desktop: 1 });
+        // Paid plan without the opt-in stays at the free caps.
+        let l = limits(&settings(false), true);
+        assert_eq!(l.cli, 2);
+        // Opt-in without a paid plan stays at the free caps.
+        let l = limits(&settings(true), false);
+        assert_eq!(l, LoginLimits { cli: 2, desktop: 1 });
+        // Paid plan with opt-in raises both caps.
+        let l = limits(&settings(true), true);
+        assert_eq!(l, LoginLimits { cli: 4, desktop: 2 });
+    }
+
+    #[test]
+    fn enforce_holds_extra_cli_logins_and_keeps_them_safe() {
+        let base = std::env::temp_dir().join(format!("bd_limits_hold_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        for slot in 0..4 {
+            write_creds(&home, &deck, slot);
+        }
+        let res = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false; 4],
+        );
+        assert_eq!(res.held, vec![2, 3]);
+        assert!(res.restored.is_empty());
+        assert!(credentials_path(&home, &deck, 0).is_file());
+        assert!(credentials_path(&home, &deck, 1).is_file());
+        assert!(!credentials_path(&home, &deck, 2).is_file());
+        assert!(!credentials_path(&home, &deck, 3).is_file());
+        assert_eq!(
+            fs::read_to_string(held_path(&deck, 2)).unwrap(),
+            "{\"email\":\"a3@test\"}"
+        );
+        assert_eq!(
+            fs::read_to_string(held_path(&deck, 3)).unwrap(),
+            "{\"email\":\"a4@test\"}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(held_path(&deck, 2))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // A second run changes nothing.
+        let again = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false; 4],
+        );
+        assert_eq!(again, EnforceResult::default());
+        // Free cap never auto-restores held logins.
+        let _ = fs::remove_file(credentials_path(&home, &deck, 1));
+        let free_again = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false; 4],
+        );
+        assert_eq!(free_again, EnforceResult::default());
+        assert!(!credentials_path(&home, &deck, 1).is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn paid_opt_in_restores_held_logins_and_off_holds_them_again() {
+        let base = std::env::temp_dir().join(format!("bd_limits_paid_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        for slot in 0..4 {
+            write_creds(&home, &deck, slot);
+        }
+        let res = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false; 4],
+        );
+        assert_eq!(res.held, vec![2, 3]);
+
+        let res = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 4, desktop: 2 },
+            &[false; 4],
+        );
+        assert_eq!(res.restored, vec![2, 3]);
+        assert!(res.held.is_empty());
+        for slot in 0..4 {
+            assert!(credentials_path(&home, &deck, slot).is_file());
+            assert!(!held_path(&deck, slot).is_file());
+        }
+
+        // Turning the opt-in off holds the extra two again.
+        let res = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false; 4],
+        );
+        assert_eq!(res.held, vec![2, 3]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn enforce_keeps_live_slots_first() {
+        let base = std::env::temp_dir().join(format!("bd_limits_live_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        for slot in 0..4 {
+            write_creds(&home, &deck, slot);
+        }
+        // A4 is live: it keeps its login and A1 stays as the second login.
+        let res = enforce_cli_in(
+            &home,
+            &deck,
+            LoginLimits { cli: 2, desktop: 1 },
+            &[false, false, false, true],
+        );
+        assert_eq!(res.held, vec![1, 2]);
+        assert!(credentials_path(&home, &deck, 0).is_file());
+        assert!(credentials_path(&home, &deck, 3).is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn signed_in_creds(home: &Path, deck_home: &Path) -> Vec<usize> {
+        (0..MAX_PROFILES)
+            .filter(|slot| credentials_path(home, deck_home, *slot).is_file())
+            .collect()
+    }
+
+    #[test]
+    fn free_plan_never_leaves_more_than_two_cli_and_one_desktop_signed_in() {
+        let base = std::env::temp_dir().join(format!("bd_limits_inv_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        for slot in 0..4 {
+            write_creds(&home, &deck, slot);
+        }
+        // Even with more_accounts on, no paid plan keeps the free caps.
+        let free = limits(&settings(true), false);
+        assert_eq!((free.cli, free.desktop), (FREE_CLI_LIMIT, FREE_DESKTOP_LIMIT));
+        let res = enforce_cli_in(&home, &deck, free, &[false; 4]);
+        assert!(!res.held.is_empty());
+        let signed = signed_in_creds(&home, &deck);
+        assert!(signed.len() <= FREE_CLI_LIMIT, "signed in: {:?}", signed);
+        for slot in 0..MAX_PROFILES {
+            if held_path(&deck, slot).is_file() {
+                // A held account is not logged in: no live credentials file.
+                assert!(!credentials_path(&home, &deck, slot).is_file());
+            }
+        }
+        // The desktop cap on the free plan is 1.
+        assert_eq!(free.desktop, 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn paid_flag_allows_four_cli_and_two_desktop() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let base = std::env::temp_dir().join(format!("bd_limits_flag_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let deck = base.join("deck");
+        fs::create_dir_all(&deck).unwrap();
+        let prev_home = std::env::var_os("BUFFDECK_HOME");
+        let prev_paid = std::env::var_os("BUFFDECK_PAID_PLAN");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &deck) };
+        unsafe { std::env::remove_var("BUFFDECK_PAID_PLAN") };
+        // No flag and no marker file: free plan.
+        assert!(!paid_plan_active());
+        assert_eq!(effective_limits(&settings(true)), LoginLimits { cli: 2, desktop: 1 });
+        // Marker file `<home>/paid_plan` turns the paid plan on.
+        fs::write(deck.join("paid_plan"), "1").unwrap();
+        assert!(paid_plan_active());
+        let paid = effective_limits(&settings(true));
+        assert_eq!(paid, LoginLimits { cli: PAID_CLI_LIMIT, desktop: PAID_DESKTOP_LIMIT });
+        assert_eq!((paid.cli, paid.desktop), (4, 2));
+        // Without the opt-in, even a paid plan stays at the free caps.
+        assert_eq!(effective_limits(&settings(false)), LoginLimits { cli: 2, desktop: 1 });
+        // The env flag also turns the paid plan on.
+        let _ = fs::remove_file(deck.join("paid_plan"));
+        assert!(!paid_plan_active());
+        unsafe { std::env::set_var("BUFFDECK_PAID_PLAN", "1") };
+        assert!(paid_plan_active());
+        // Up to 4 CLI logins are allowed under the paid caps.
+        for slot in 0..4 {
+            write_creds(&home, &deck, slot);
+        }
+        let res = enforce_cli_in(&home, &deck, paid, &[false; 4]);
+        assert!(res.held.is_empty());
+        assert_eq!(signed_in_creds(&home, &deck).len(), 4);
+        // Restore the environment.
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        match prev_paid {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_PAID_PLAN", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_PAID_PLAN") },
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_signed_in_counts_distinct_emails() {
+        let base = std::env::temp_dir().join(format!("bd_limits_desk_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("state.json"),
+            r#"{"authSessions":{"h1":{"user":{"email":"one@test"}},"h2":{"user":{"email":"ONE@test"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(desktop_signed_in_in(&base), 1);
+        fs::write(
+            base.join("state.json"),
+            r#"{"authSessions":{"h1":{"user":{"email":"one@test"}},"h2":{"user":{"email":"two@test"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(desktop_signed_in_in(&base), 2);
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -163,6 +163,14 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 // ------------------------------------------------------------------ random
 
+/// A fresh random 256-bit key.
+pub fn random_key() -> [u8; 32] {
+    let r = random_bytes(32);
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&r[..32]);
+    key
+}
+
 /// `n` random bytes from `/dev/urandom`, with a time/PID fallback.
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
@@ -386,7 +394,7 @@ impl TrustLevel {
 }
 
 /// One paired PC: its name, 256-bit key (hex), trust level, and pairing time.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
     pub name: String,
     pub key_hex: String,
@@ -394,6 +402,12 @@ pub struct Peer {
     pub trust: TrustLevel,
     #[serde(default)]
     pub paired_at: i64,
+    /// True when this peer was paired automatically on the LAN (no code).
+    #[serde(default)]
+    pub auto: bool,
+    /// Beacon id of the peer PC, when known (LAN auto-pair).
+    #[serde(default)]
+    pub beacon_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -832,12 +846,14 @@ mod tests {
                 key_hex: key_to_hex(&[1u8; 32]),
                 trust: TrustLevel::Messages,
                 paired_at: 1000,
+                ..Default::default()
             },
             Peer {
                 name: "PC-C".into(),
                 key_hex: key_to_hex(&[2u8; 32]),
                 trust: TrustLevel::Control,
                 paired_at: 2000,
+                ..Default::default()
             },
         ];
         save_peers_to(&path, &peers).unwrap();
@@ -865,6 +881,7 @@ mod tests {
             key_hex: key_to_hex(&[1u8; 32]),
             trust: TrustLevel::StatusOnly,
             paired_at: 1,
+            ..Default::default()
         }];
         assert!(find_peer(&peers, "pc-b").is_some());
         assert!(find_peer(&peers, "PC-C").is_none());
@@ -876,6 +893,7 @@ mod tests {
                 key_hex: key_to_hex(&[9u8; 32]),
                 trust: TrustLevel::Control,
                 paired_at: 2,
+                ..Default::default()
             },
         );
         assert_eq!(peers.len(), 1);
@@ -888,6 +906,7 @@ mod tests {
                 key_hex: "bad".into(),
                 trust: TrustLevel::Messages,
                 paired_at: 3,
+                ..Default::default()
             },
         );
         assert_eq!(peers.len(), 2);
@@ -906,6 +925,7 @@ mod tests {
             key_hex: String::new(),
             trust: TrustLevel::StatusOnly,
             paired_at: 0,
+            ..Default::default()
         };
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"trust\":\"status\""), "{}", json);
@@ -914,5 +934,7 @@ mod tests {
         // Old peer rows without trust default to messages.
         let old: Peer = serde_json::from_str(r#"{"name":"y","key_hex":"00"}"#).unwrap();
         assert_eq!(old.trust, TrustLevel::Messages);
+        assert!(!old.auto);
+        assert!(old.beacon_id.is_empty());
     }
 }

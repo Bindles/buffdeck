@@ -203,3 +203,7 @@ pub fn hour_of(ts_ms: i64) -> u32 {
 pub fn local_today_key() -> String {
     day_key(now_ms())
 }
+
+/// Serializes tests that change `BUFFDECK_HOME` across modules.
+#[cfg(test)]
+pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

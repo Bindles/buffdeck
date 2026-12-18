@@ -1,0 +1,61 @@
+# Account guardrails
+
+BuffDeck keeps a cap on signed-in Freebuff accounts so a free plan is never
+over-used, and extra logins stay safe until a paid plan is available.
+
+## Caps
+
+| Plan | CLI accounts signed in | Desktop accounts signed in |
+| --- | --- | --- |
+| Free (default) | at most 2 | at most 1 |
+| Paid with **ALLOW MORE ACCOUNTS** on | up to 4 | up to 2 |
+
+The caps live in `src/account_limits.rs`:
+
+- `FREE_CLI_LIMIT = 2`, `FREE_DESKTOP_LIMIT = 1`
+- `PAID_CLI_LIMIT = 4` (the 4 CLI slots), `PAID_DESKTOP_LIMIT = 2`
+
+Even with the **ALLOW MORE ACCOUNTS** setting (`more_accounts`) on, the caps
+stay at the free values unless a paid plan is active.
+
+## Held credentials
+
+When more CLI accounts are signed in than the cap allows, BuffDeck signs the
+extra accounts out by moving their `credentials.json` into:
+
+```text
+<buffdeck-home>/held-accounts/account-N/credentials.json
+```
+
+- The folder is `0700` and the file is `0600` (owner only).
+- Slot 1 keeps `~/.config/manicode/credentials.json`; slots 2-4 use
+  `<buffdeck-home>/profiles/account-N/freebuff/credentials.json`.
+- Held accounts are **not logged in**: they have no live credentials file
+  until they are restored.
+- On the free plan, held logins are never restored automatically.
+- With a paid opt-in, held logins move back when the cap allows. Turning the
+  paid opt-in off holds the extra logins again.
+- A fresh login replaces an old held copy for that slot.
+
+## Turning on the paid plan
+
+A paid plan is active when either is true:
+
+- the environment variable `BUFFDECK_PAID_PLAN` is `1`, `true`, `yes`, or `on`
+  (case-insensitive), or
+- the marker file `<buffdeck-home>/paid_plan` exists.
+
+Then turn on `more_accounts` (**ALLOW MORE ACCOUNTS** in CONFIG) to raise the
+caps to 4 CLI and 2 desktop.
+
+## Rules for automation and the night brain
+
+Automation must never:
+
+- change account login, fleet sharing, pairing, trust, or remote-control
+  settings;
+- approve remote control requests;
+- print, log, copy, or commit credentials, tokens, cookies, or pairing codes;
+- edit or delete files inside `held-accounts/`.
+
+These rules match `docs/NIGHT-TASKS.md` and `docs/NIGHT-MODE.md`.

@@ -884,11 +884,12 @@ impl AppView {
     ) -> AnyElement {
         let p = pal();
         let accent = accent_for_slot(account);
-        let (profile_name, profile_email, profile_logged_in) = self
+        let (profile_name, profile_email, profile_logged_in, profile_held) = self
             .profiles
             .get(account)
-            .map(|p| (p.name.clone(), p.email.clone(), p.logged_in))
-            .unwrap_or_else(|| (format!("Account {}", account + 1), None, false));
+            .map(|p| (p.name.clone(), p.email.clone(), p.logged_in, p.held))
+            .unwrap_or_else(|| (format!("Account {}", account + 1), None, false, false));
+        let login_blocked = !profile_logged_in && crate::account_limits::cli_cap_reached(&self.settings);
         let tabs: Vec<usize> = account_tabs(account).collect();
         let live_n = tabs
             .iter()
@@ -990,6 +991,10 @@ impl AppView {
                     .child(profile_email.clone().unwrap_or_else(|| {
                         if profile_logged_in {
                             "signed in".to_string()
+                        } else if profile_held {
+                            "held · signed out".to_string()
+                        } else if login_blocked {
+                            "login limit reached".to_string()
                         } else {
                             "login needed".to_string()
                         }

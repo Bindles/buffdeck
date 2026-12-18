@@ -1562,6 +1562,7 @@ mod tests {
             name: "Test".into(),
             email: None,
             logged_in: true,
+            held: false,
             config_dir: cfg.clone(),
         };
         let c = chat_for_pid(&profile, 111, 0).expect("chat for pid 111");

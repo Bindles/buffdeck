@@ -2353,6 +2353,7 @@ impl Control {
                 key_hex: peers::key_to_hex(&key),
                 trust: peers::TrustLevel::Messages,
                 paired_at: now,
+                ..Default::default()
             },
         );
         if let Err(e) = peers::save_peers(&list) {
@@ -2368,6 +2369,157 @@ impl Control {
                 "secret": peers::key_to_hex(&offer.secret),
             }),
         )
+    }
+
+    /// Local fleet address (LAN IP and fleet port) for auto-pair requests.
+    fn local_addr(&self, settings: &config::Settings) -> String {
+        let ip = config::local_ip().unwrap_or_else(|| "127.0.0.1".into());
+        format!("{}:{}", ip, settings.fleet_port)
+    }
+
+    /// `POST /pair/auto`: a BuffDeck PC on the LAN asks to pair without a code.
+    /// The sender must prove it is the BuffDeck instance at `addr` (its `/fleet`
+    /// snapshot carries the same beacon id) and the TCP source must match that
+    /// address. With `key_hex` the sender offers a fresh 256-bit key; without it
+    /// the sender asks this PC to start the exchange (lower beacon id starts).
+    pub fn handle_pair_auto(&self, body: &str, remote_ip: &str) -> (u16, Value) {
+        #[derive(Deserialize)]
+        struct AutoIn {
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            beacon_id: String,
+            #[serde(default)]
+            addr: String,
+            #[serde(default)]
+            key_hex: String,
+        }
+        let Ok(i) = serde_json::from_str::<AutoIn>(body) else {
+            return (400, err_json("bad auto-pair JSON"));
+        };
+        let settings = config::load_settings();
+        if !settings.auto_pair {
+            return (403, err_json("auto-pair is off on this PC"));
+        }
+        let beacon = i.beacon_id.trim();
+        if beacon.is_empty() || beacon.len() > 128 {
+            return (400, err_json("bad beacon id"));
+        }
+        let addr = i.addr.trim();
+        let Some((host, _port)) = addr.rsplit_once(':') else {
+            return (400, err_json("bad address"));
+        };
+        if host != remote_ip {
+            return (403, err_json("address does not match the sender"));
+        }
+        let own_beacon = config::beacon_id();
+        if beacon == own_beacon {
+            return (400, err_json("cannot pair with this PC"));
+        }
+        // Verify the sender: its /fleet snapshot must report the same beacon id.
+        let Ok(snap) = crate::fleet::fetch_snapshot(addr) else {
+            return (403, err_json("could not verify the sender"));
+        };
+        if snap.beacon_id != beacon {
+            return (403, err_json("sender beacon id does not match"));
+        }
+        let peer_name: String = {
+            let n = if !snap.machine_name.trim().is_empty() {
+                snap.machine_name.trim()
+            } else if !i.name.trim().is_empty() {
+                i.name.trim()
+            } else {
+                "peer"
+            };
+            n.chars().take(40).collect()
+        };
+        if settings
+            .removed_peers
+            .iter()
+            .any(|x| x == beacon || x == addr || x.eq_ignore_ascii_case(&peer_name))
+        {
+            return (403, err_json("this PC was removed on this PC"));
+        }
+        let key_hex = i.key_hex.trim();
+        if key_hex.is_empty() {
+            // Pair request: only the PC with the lower beacon id starts the key exchange.
+            if own_beacon.as_str() >= beacon {
+                return (200, json!({"ok": true, "ignored": true}));
+            }
+            let mut list = peers::load_peers();
+            let existing = peers::find_peer(&list, &peer_name).cloned();
+            if let Some(existing) = &existing
+                && !existing.auto
+            {
+                return (403, err_json("already paired by hand"));
+            }
+            let key_hex = match &existing {
+                Some(e) => e.key_hex.clone(),
+                None => {
+                    let key_hex = peers::key_to_hex(&peers::random_key());
+                    peers::upsert_peer(
+                        &mut list,
+                        peers::Peer {
+                            name: peer_name.clone(),
+                            key_hex: key_hex.clone(),
+                            trust: peers::TrustLevel::Messages,
+                            paired_at: now_ms(),
+                            auto: true,
+                            beacon_id: beacon.to_string(),
+                        },
+                    );
+                    if let Err(e) = peers::save_peers(&list) {
+                        return (500, err_json(&format!("could not save peers.json: {}", e)));
+                    }
+                    key_hex
+                }
+            };
+            let body = json!({
+                "name": self.local_pc_name(),
+                "beacon_id": own_beacon,
+                "addr": self.local_addr(&settings),
+                "key_hex": key_hex,
+            })
+            .to_string();
+            let url = format!("http://{}/pair/auto", addr);
+            match post_json_plain(&url, &body, 3000) {
+                Ok((200, _)) => {
+                    bd_log!(info, "control", "auto-paired with {}", peer_name);
+                    (200, json!({"ok": true, "name": self.local_pc_name()}))
+                }
+                Ok((st, _)) => (
+                    502,
+                    err_json(&format!("sender refused the key (HTTP {})", st)),
+                ),
+                Err(e) => (502, err_json(&format!("could not send the key: {}", e))),
+            }
+        } else {
+            let Some(key) = peers::key_from_hex(key_hex) else {
+                return (400, err_json("bad key"));
+            };
+            let mut list = peers::load_peers();
+            if let Some(existing) = peers::find_peer(&list, &peer_name)
+                && !existing.auto
+            {
+                return (403, err_json("already paired by hand"));
+            }
+            peers::upsert_peer(
+                &mut list,
+                peers::Peer {
+                    name: peer_name.clone(),
+                    key_hex: peers::key_to_hex(&key),
+                    trust: peers::TrustLevel::Messages,
+                    paired_at: now_ms(),
+                    auto: true,
+                    beacon_id: beacon.to_string(),
+                },
+            );
+            if let Err(e) = peers::save_peers(&list) {
+                return (500, err_json(&format!("could not save peers.json: {}", e)));
+            }
+            bd_log!(info, "control", "auto-paired with {}", peer_name);
+            (200, json!({"ok": true, "name": self.local_pc_name()}))
+        }
     }
 
     /// Pair with another PC by entering the code it shows (CONFIG → FLEET or
@@ -2425,6 +2577,7 @@ impl Control {
                         key_hex: peers::key_to_hex(&key),
                         trust: peers::TrustLevel::Messages,
                         paired_at: now_ms(),
+                        ..Default::default()
                     },
                 );
                 match peers::save_peers(&list) {
@@ -2461,6 +2614,203 @@ impl Control {
             bd_log!(info, "control", "unpaired {}", name.trim());
         }
         json!({"ok": true, "removed": removed})
+    }
+
+    /// `POST /ctl/mail-send`: passive mail to local accounts and/or paired PCs.
+    /// It never starts a chat or types a prompt; the target reads it with
+    /// `buffdeck-msg mail read` during its own turn.
+    pub fn handle_mail_send(&self, to_raw: &str, text: &str, from_slot: Option<usize>) -> Value {
+        let text = truncate_chars(&collapse_text(text), crate::mail::MAX_MAIL_CHARS);
+        if text.is_empty() {
+            return err_json("missing mail text");
+        }
+        let targets: Vec<String> = to_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if targets.is_empty() {
+            return err_json("missing target (a1..a4 or <pc>/aN)");
+        }
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
+        let from_tail = from_slot
+            .map(crate::mail::slot_tag)
+            .unwrap_or_else(|| "user".into());
+        let from_label = format!("{}/{}", local_name, from_tail);
+        let mut sent: Vec<Value> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for t in &targets {
+            if let Some((pc, acct)) = t.split_once('/') {
+                let pc = pc.trim();
+                let acct = acct.trim();
+                let Some(peer) = routes.peers.iter().find(|p| {
+                    p.name.eq_ignore_ascii_case(pc) || p.hostname.eq_ignore_ascii_case(pc)
+                }) else {
+                    errors.push(format!(
+                        "unknown PC {} (add it to PEERS or turn on SHARE ON LAN)",
+                        pc
+                    ));
+                    continue;
+                };
+                let Some(slot) = crate::mail::parse_slot(acct).or_else(|| {
+                    peer.accounts
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(acct))
+                        .map(|a| a.slot)
+                }) else {
+                    errors.push(format!("{} has no account {}", pc, acct));
+                    continue;
+                };
+                let body = json!({
+                    "from": from_tail,
+                    "slot": slot,
+                    "text": text,
+                })
+                .to_string();
+                let url = format!("http://{}/mail", peer.addr);
+                match signed_post_json(&url, &body, 4000, &peer.name, &local_name) {
+                    Ok(_) => sent.push(json!({"to": t, "ok": true})),
+                    Err(e) => errors.push(format!("{}: {}", t, e)),
+                }
+            } else {
+                let slot = crate::mail::parse_slot(t).or_else(|| {
+                    routes
+                        .accounts
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(t))
+                        .map(|a| a.slot)
+                });
+                let Some(slot) = slot else {
+                    errors.push(format!("unknown target {} (use a1..a4 or <pc>/aN)", t));
+                    continue;
+                };
+                let logged_in = routes
+                    .accounts
+                    .iter()
+                    .find(|a| a.slot == slot)
+                    .is_some_and(|a| a.logged_in);
+                if !logged_in {
+                    errors.push(format!("a{} is not logged in", slot + 1));
+                    continue;
+                }
+                match crate::mail::deliver(&from_label, slot, &text, now_ms()) {
+                    Ok(m) => sent.push(json!({"to": t, "ok": true, "id": m.id})),
+                    Err(e) => errors.push(format!("{}: {}", t, e)),
+                }
+            }
+        }
+        if sent.is_empty() {
+            return err_json(&errors.join("; "));
+        }
+        json!({"ok": true, "sent": sent, "errors": errors})
+    }
+
+    /// `POST /ctl/mail-read`: unread mail for one slot (or all slots). Marks it
+    /// read unless `peek` is true.
+    pub fn handle_mail_read(&self, slot: Option<usize>, peek: bool) -> Value {
+        let list = crate::mail::unread(slot);
+        let ids: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
+        if !peek && !ids.is_empty() {
+            crate::mail::mark_read(&ids, now_ms());
+        }
+        json!({"ok": true, "messages": list, "count": list.len()})
+    }
+
+    /// `POST /ctl/mail-status`: unread mail count per slot.
+    pub fn handle_mail_status(&self) -> Value {
+        let counts = crate::mail::unread_counts();
+        let slots: Vec<Value> = counts
+            .iter()
+            .enumerate()
+            .map(|(s, n)| json!({"slot": s, "tag": crate::mail::slot_tag(s), "unread": n}))
+            .collect();
+        let total: usize = counts.iter().sum();
+        json!({"ok": true, "slots": slots, "total": total})
+    }
+
+    /// `POST /ctl/bus-post`: append one event to the shared bus and push it to
+    /// paired PCs (best effort). No chat start, no prompt, no LLM call.
+    pub fn handle_bus_post(&self, topic: &str, text: &str, from_slot: Option<usize>) -> Value {
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
+        let from_tail = from_slot
+            .map(crate::mail::slot_tag)
+            .unwrap_or_else(|| "user".into());
+        let from_label = format!("{}/{}", local_name, from_tail);
+        let at = now_ms();
+        let ev = match crate::bus::append("", topic, &from_label, text, at) {
+            Ok(ev) => ev,
+            Err(e) => return err_json(&e),
+        };
+        // Push to paired peers (best effort; a failure does not undo the post).
+        let mut pushed: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let list = peers::load_peers();
+        for p in &routes.peers {
+            if peers::find_peer(&list, &p.name).is_none() {
+                continue;
+            }
+            let body = json!({
+                "id": ev.id,
+                "topic": ev.topic,
+                "from": from_tail,
+                "text": ev.text,
+                "at": ev.at,
+            })
+            .to_string();
+            let url = format!("http://{}/bus", p.addr);
+            match signed_post_json(&url, &body, 2500, &p.name, &local_name) {
+                Ok(_) => pushed.push(p.name.clone()),
+                Err(e) => errors.push(format!("{}: {}", p.name, e)),
+            }
+        }
+        json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
+    }
+
+    /// `POST /ctl/bus-read`: events after `since`, optionally filtered by topic.
+    pub fn handle_bus_read(&self, topic: Option<&str>, since: u64, limit: usize) -> Value {
+        let evs = crate::bus::read(topic, since, limit);
+        json!({"ok": true, "events": evs, "head": crate::bus::head_seq()})
+    }
+
+    /// `POST /ctl/bus-wait`: block until a matching event arrives or the timeout ends.
+    pub fn handle_bus_wait(&self, topic: Option<&str>, since: u64, timeout_ms: u64) -> Value {
+        let evs = crate::bus::wait(topic, since, timeout_ms);
+        let timed_out = evs.is_empty();
+        json!({"ok": true, "events": evs, "head": crate::bus::head_seq(), "timed_out": timed_out})
+    }
+
+    /// `POST /ctl/bus-status`: event count per topic and the head sequence.
+    pub fn handle_bus_status(&self) -> Value {
+        let evs = crate::bus::events();
+        let mut topics: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for e in &evs {
+            *topics.entry(e.topic.clone()).or_insert(0) += 1;
+        }
+        let list: Vec<Value> = topics
+            .into_iter()
+            .map(|(t, n)| json!({"topic": t, "count": n}))
+            .collect();
+        json!({"ok": true, "total": evs.len(), "head": crate::bus::head_seq(), "topics": list})
     }
 
     /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
@@ -2550,6 +2900,8 @@ impl Control {
         let out = match path {
             "/msg" => self.handle_remote_msg(body),
             "/msg-reply" => self.handle_remote_reply(body),
+            "/mail" => self.handle_remote_mail(&peer, body),
+            "/bus" => self.handle_remote_bus(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };
@@ -2825,6 +3177,83 @@ impl Control {
         g.touch();
         persist_locked(&g);
         json!({"ok": true, "id": id})
+    }
+
+    /// `POST /mail` on this PC's fleet server: passive mail from a paired PC.
+    /// It is stored in the local mailbox; it never starts a chat or types a prompt.
+    pub fn handle_remote_mail(&self, peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct MailIn {
+            #[serde(default)]
+            from: String,
+            #[serde(default)]
+            slot: usize,
+            #[serde(default)]
+            text: String,
+        }
+        let Ok(m) = serde_json::from_str::<MailIn>(body) else {
+            return err_json("bad mail JSON");
+        };
+        if m.slot >= MAX_PROFILES {
+            return err_json("bad account slot");
+        }
+        let accepted = self.inner.lock().ok().is_some_and(|g| {
+            g.routes
+                .accounts
+                .iter()
+                .find(|a| a.slot == m.slot)
+                .is_some_and(|a| a.logged_in)
+        });
+        if !accepted {
+            return json!({
+                "ok": false,
+                "forbidden": true,
+                "error": format!("a{} is not logged in on this PC", m.slot + 1),
+            });
+        }
+        let from_tail: String = if m.from.trim().is_empty() {
+            "agent".into()
+        } else {
+            m.from.trim().chars().take(64).collect()
+        };
+        let from = format!("{}/{}", peer.trim(), from_tail);
+        match crate::mail::deliver(&from, m.slot, &m.text, now_ms()) {
+            Ok(msg) => json!({"ok": true, "id": msg.id}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /bus` on this PC's fleet server: one bus event from a paired PC.
+    /// It is appended to the local bus; it never starts a chat or types a prompt.
+    pub fn handle_remote_bus(&self, peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct BusIn {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            topic: String,
+            #[serde(default)]
+            from: String,
+            #[serde(default)]
+            text: String,
+            #[serde(default)]
+            at: i64,
+        }
+        let Ok(m) = serde_json::from_str::<BusIn>(body) else {
+            return err_json("bad bus JSON");
+        };
+        let from_tail: String = if m.from.trim().is_empty() {
+            "agent".into()
+        } else {
+            m.from.trim().chars().take(64).collect()
+        };
+        let from = format!("{}/{}", peer.trim(), from_tail);
+        let at = if m.at > 0 { m.at } else { now_ms() };
+        match crate::bus::append(&m.id, &m.topic, &from, &m.text, at) {
+            Ok(ev) => json!({"ok": true, "seq": ev.seq, "id": ev.id}),
+            Err(e) if e.contains("duplicate") => json!({"ok": true, "duplicate": true}),
+            Err(e) => err_json(&e),
+        }
     }
 
     /// `POST /msg-reply` on this PC's fleet server: a reply from another PC.
@@ -5400,6 +5829,67 @@ fn signed_post_json(
     Ok(b)
 }
 
+/// Auto-pair with a LAN peer without a code. The PC with the lower beacon id
+/// offers a fresh 256-bit key; the other PC asks it to start. The receiver
+/// verifies the sender through its `/fleet` snapshot before it stores the key.
+/// Returns Ok(true) when this PC stored the peer, Ok(false) when it only asked
+/// the other PC to start.
+pub fn auto_pair_initiate(
+    addr: &str,
+    peer_name: &str,
+    peer_beacon: &str,
+    own_name: &str,
+    own_beacon: &str,
+    own_addr: &str,
+) -> Result<bool, String> {
+    let lower = own_beacon < peer_beacon;
+    let key_hex = if lower {
+        peers::key_to_hex(&peers::random_key())
+    } else {
+        String::new()
+    };
+    let body = json!({
+        "name": own_name,
+        "beacon_id": own_beacon,
+        "addr": own_addr,
+        "key_hex": key_hex,
+    })
+    .to_string();
+    let url = format!("http://{}/pair/auto", addr.trim());
+    let (status, resp) = post_json_plain(&url, &body, 3000)?;
+    if status != 200 {
+        let msg = serde_json::from_str::<Value>(&resp)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or_else(|| format!("peer returned HTTP {}", status));
+        return Err(msg);
+    }
+    if !lower {
+        return Ok(false);
+    }
+    let name = serde_json::from_str::<Value>(&resp)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(String::from))
+        .map(|s| s.trim().chars().take(40).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| peer_name.trim().chars().take(40).collect());
+    let mut list = peers::load_peers();
+    peers::upsert_peer(
+        &mut list,
+        peers::Peer {
+            name: name.clone(),
+            key_hex,
+            trust: peers::TrustLevel::Messages,
+            paired_at: now_ms(),
+            auto: true,
+            beacon_id: peer_beacon.to_string(),
+        },
+    );
+    peers::save_peers(&list)?;
+    bd_log!(info, "control", "auto-paired with {}", name);
+    Ok(true)
+}
+
 /// Move an old shared `msg_key` from settings into `peers.json` as the paired peer
 /// `legacy` (one time), then clear it from settings. Returns true when settings
 /// changed and should be saved. No key material is logged.
@@ -5417,6 +5907,7 @@ pub fn migrate_legacy_msg_key(settings: &mut config::Settings) -> bool {
                 key_hex: peers::key_to_hex(&peers::legacy_key(&key)),
                 trust: peers::TrustLevel::Messages,
                 paired_at: now_ms(),
+                ..Default::default()
             },
         );
         if let Err(e) = peers::save_peers(&list) {
@@ -5580,6 +6071,7 @@ pub(crate) fn queue_command_from_json(body: &str) -> Result<Option<Value>, Strin
         }
         "off" | "disable" => json!({"action": "enable", "on": false}),
         "add" | "push" | "queue" => json!({"action": "add", "text": text()?}),
+        "assist" | "ai" => json!({"action": "assist", "text": text()?}),
         "edit" => json!({"action": "edit", "id": id(true)?, "text": text()?}),
         "fix" | "spellfix" => json!({"action": "fix", "id": id(false)?}),
         "undo" => json!({"action": "undo", "id": id(false)?}),
@@ -5660,6 +6152,12 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
             };
             json!({"action": "away", "on": on})
         }
+        "night" => {
+            let Some(on) = v.get("on").and_then(|x| x.as_bool()) else {
+                return Err("night needs on: true or on: false".into());
+            };
+            json!({"action": "night", "on": on})
+        }
         "ask" | "tell" => {
             let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
             let text = truncate_chars(&collapse_text(text), crate::brain::MAX_BRAIN_TEXT_CHARS);
@@ -5678,7 +6176,7 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
         "start" | "open" => json!({"action": "start"}),
         _ => {
             return Err(format!(
-                "unknown brain action '{}' (use status, on, off, away, ask, start, idle, wake)",
+                "unknown brain action '{}' (use status, on, off, away, night, ask, start, idle, wake)",
                 action
             ));
         }
@@ -6084,6 +6582,119 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/mail-send") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let to = v.get("to").and_then(|x| x.as_str()).unwrap_or("");
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_mail_send(to, text, from_slot);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/mail-read") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let slot = v
+                .get("slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let peek = v.get("peek").and_then(|x| x.as_bool()).unwrap_or(false);
+            let out = ctl.handle_mail_read(slot, peek);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/mail-status") => {
+            let out = ctl.handle_mail_status();
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/bus-post") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let topic = v.get("topic").and_then(|x| x.as_str()).unwrap_or("");
+            let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            let from_slot = v
+                .get("from_slot")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as usize)
+                .filter(|n| *n < MAX_PROFILES);
+            let out = ctl.handle_bus_post(topic, text, from_slot);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/bus-read") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let topic = v.get("topic").and_then(|x| x.as_str());
+            let since = v.get("since").and_then(|x| x.as_u64()).unwrap_or(0);
+            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let out = ctl.handle_bus_read(topic, since, limit);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/bus-wait") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let topic = v.get("topic").and_then(|x| x.as_str());
+            let since = v.get("since").and_then(|x| x.as_u64()).unwrap_or(0);
+            let timeout_ms = v
+                .get("timeout_ms")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(60_000)
+                .min(900_000);
+            let out = ctl.handle_bus_wait(topic, since, timeout_ms);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/bus-status") => {
+            let out = ctl.handle_bus_status();
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/pair-show") => {
             let out = ctl.handle_pair_show();
             write_http(&mut stream, 200, "application/json", &out.to_string());
@@ -6149,11 +6760,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
 mod tests {
     use super::*;
 
-    /// Serializes tests that change `BUFFDECK_HOME`.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
+    /// Serializes tests that change `BUFFDECK_HOME` (shared with mail tests).
     fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn acc(slot: usize, name: &str, live: bool, working: bool) -> RouteAccount {
@@ -6191,6 +6802,7 @@ mod tests {
                 key_hex: peers::key_to_hex(key),
                 trust: peers::TrustLevel::Messages,
                 paired_at: 1,
+                ..Default::default()
             },
         );
         peers::save_peers(&list).unwrap();
@@ -8863,6 +9475,16 @@ mod tests {
         assert!(queue_command_from_json(r#"{"action":"add","text":"   "}"#).is_err());
         assert!(queue_command_from_json(r#"{"action":"add","tab":12,"text":"x"}"#).is_err());
         assert!(queue_command_from_json(r#"{"action":"add","text":"x","tab":"1"}"#).is_err());
+        let assist = queue_command_from_json(
+            r#"{"action":"assist","tab":2,"text":"  plan the release  "}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            assist,
+            json!({"action": "assist", "tab": 2, "text": "plan the release"})
+        );
+        assert!(queue_command_from_json(r#"{"action":"assist","text":"   "}"#).is_err());
         let edit = queue_command_from_json(r#"{"action":"edit","id":2,"text":"new"}"#)
             .unwrap()
             .unwrap();
@@ -8991,6 +9613,194 @@ mod tests {
             "text is {}",
             reply.text
         );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn auto_pair_initiate_offers_key_and_stores_peer() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_autopair_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let req = read_http_request(&mut s, 64 * 1024).unwrap();
+            write_http(
+                &mut s,
+                200,
+                "application/json",
+                r#"{"ok":true,"name":"FAKE-PC"}"#,
+            );
+            req
+        });
+        let addr = format!("127.0.0.1:{}", port);
+        let r = auto_pair_initiate(
+            &addr,
+            "FAKE-PC",
+            "bd-ffffffffffffffff",
+            "pc-a",
+            "bd-0000000000000001",
+            "127.0.0.1:8791",
+        );
+        assert_eq!(r, Ok(true));
+        let req = peer.join().unwrap();
+        assert_eq!(req.path, "/pair/auto");
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["beacon_id"], "bd-0000000000000001");
+        assert_eq!(body["addr"], "127.0.0.1:8791");
+        let key_hex = body["key_hex"].as_str().unwrap();
+        assert_eq!(key_hex.len(), 64);
+        let list = peers::load_peers();
+        let p = peers::find_peer(&list, "FAKE-PC").expect("peer saved");
+        assert!(p.auto);
+        assert_eq!(p.key_hex, key_hex);
+        assert_eq!(p.beacon_id, "bd-ffffffffffffffff");
+        // Higher beacon id only asks the other PC to start: no key, no peer saved.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+            let req = read_http_request(&mut s, 64 * 1024).unwrap();
+            write_http(
+                &mut s,
+                200,
+                "application/json",
+                r#"{"ok":true,"ignored":true}"#,
+            );
+            req
+        });
+        let addr = format!("127.0.0.1:{}", port);
+        let r = auto_pair_initiate(
+            &addr,
+            "FAKE-PC2",
+            "bd-0000000000000001",
+            "pc-a",
+            "bd-ffffffffffffffff",
+            "127.0.0.1:8791",
+        );
+        assert_eq!(r, Ok(false));
+        let req = peer.join().unwrap();
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["key_hex"], "");
+        assert!(peers::find_peer(&peers::load_peers(), "FAKE-PC2").is_none());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pair_auto_rejects_bad_input() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_autopair_bad_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        let (st, _) = ctl.handle_pair_auto("not json", "127.0.0.1");
+        assert_eq!(st, 400);
+        let (st, _) = ctl.handle_pair_auto(
+            r#"{"beacon_id":"bd-1","addr":"127.0.0.1:1"}"#,
+            "10.0.0.9",
+        );
+        assert_eq!(st, 403);
+        let (st, _) = ctl.handle_pair_auto(
+            r#"{"beacon_id":"","addr":"127.0.0.1:1"}"#,
+            "127.0.0.1",
+        );
+        assert_eq!(st, 400);
+        let (st, _) = ctl.handle_pair_auto(
+            r#"{"beacon_id":"bd-1","addr":"nope"}"#,
+            "127.0.0.1",
+        );
+        assert_eq!(st, 400);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mail_send_and_read_through_control() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_mail_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        let mut routes = test_routes();
+        routes.accounts[2].logged_in = false;
+        ctl.set_routes(routes);
+        // Logged-in accounts accept mail; a held/logged-out account is refused.
+        let r = ctl.handle_mail_send("a2", "note for beta", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_mail_send("a3", "not logged in", Some(0));
+        assert_eq!(r["ok"], false, "logged-out account must be refused: {}", r);
+        let r = ctl.handle_mail_status();
+        assert_eq!(r["total"], 1);
+        let r = ctl.handle_mail_read(Some(1), true);
+        assert_eq!(r["count"], 1);
+        assert_eq!(r["messages"][0]["text"], "note for beta");
+        assert_eq!(r["messages"][0]["from"], "pc-a/a1");
+        // peek did not mark it read
+        assert_eq!(ctl.handle_mail_status()["total"], 1);
+        let r = ctl.handle_mail_read(Some(1), false);
+        assert_eq!(r["count"], 1);
+        assert_eq!(ctl.handle_mail_status()["total"], 0);
+        // Signed remote mail from a paired peer lands in the local mailbox.
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let body = json!({"from": "a2", "slot": 0, "text": "from linux"}).to_string();
+        let ts = now_ms();
+        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/mail", ts, "n-mail-1", &body);
+        let (st, out) = ctl.handle_fleet_post("/mail", &headers, &body);
+        assert_eq!(st, 200, "resp is {}", out);
+        let r = ctl.handle_mail_read(Some(0), false);
+        assert_eq!(r["count"], 1);
+        assert_eq!(r["messages"][0]["from"], "PC-B/a2");
+        assert_eq!(r["messages"][0]["text"], "from linux");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn bus_post_read_wait_and_remote() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_bus_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let r = ctl.handle_bus_post("build", "windows build green", Some(0));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["event"]["seq"], 1);
+        assert_eq!(r["event"]["from"], "pc-a/a1");
+        let r = ctl.handle_bus_read(Some("build"), 0, 0);
+        assert_eq!(r["events"].as_array().unwrap().len(), 1);
+        assert_eq!(r["head"], 1);
+        // wait with since=1 times out quickly when nothing new arrives.
+        let r = ctl.handle_bus_wait(Some("build"), 1, 150);
+        assert_eq!(r["timed_out"], true);
+        // Signed remote bus event from a paired peer lands in the local bus.
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let body = json!({
+            "id": "ev-remote-1",
+            "topic": "build",
+            "from": "a2",
+            "text": "linux build green",
+            "at": now_ms()
+        })
+        .to_string();
+        let ts = now_ms();
+        let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts, "n-bus-1", &body);
+        let (st, out) = ctl.handle_fleet_post("/bus", &headers, &body);
+        assert_eq!(st, 200, "resp is {}", out);
+        let r = ctl.handle_bus_read(Some("build"), 1, 0);
+        assert_eq!(r["events"].as_array().unwrap().len(), 1);
+        assert_eq!(r["events"][0]["from"], "PC-B/a2");
+        assert_eq!(r["events"][0]["text"], "linux build green");
+        // Duplicate remote event is accepted but not stored twice.
+        let ts2 = now_ms();
+        let headers2 = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts2, "n-bus-2", &body);
+        let (st, out) = ctl.handle_fleet_post("/bus", &headers2, &body);
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["duplicate"], true);
+        let r = ctl.handle_bus_status();
+        assert_eq!(r["total"], 2);
         let _ = fs::remove_dir_all(&home);
     }
 }

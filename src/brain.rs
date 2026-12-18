@@ -50,6 +50,8 @@ pub struct BrainContext {
     pub projects: Vec<String>,
     pub away: bool,
     pub sleeping: bool,
+    /// Night mode is on: the user is asleep and the brain works the task list.
+    pub night: bool,
 }
 
 /// The extra chat tab reserved for the brain of `account` (its first extra
@@ -86,6 +88,16 @@ You coordinate the user's projects and BuffDeck chat tabs.
 ## Tools (`buffdeck-msg` is on PATH)
 
 - `buffdeck-msg list` — show account chats and live state on this PC.
+- `buffdeck-msg mail read` — read mail from other accounts (passive: no chat
+  start, no prompt, no tokens on the other account). Check mail at the start
+  of each turn.
+- `buffdeck-msg mail send aN \"note\"` — leave a short note for another account
+  without waking it. Use mail for status and handoffs; use ask/send only when
+  the other account must act now.
+- `buffdeck-msg bus post <topic> \"note\"` — post one event to the shared
+  agent bus (every account on this PC and every paired PC). Passive and zero
+  cost. Use `buffdeck-msg bus read [--topic T] [--since N]` to read events and
+  `buffdeck-msg bus wait --since N --timeout 60` to block until one arrives.
 - `buffdeck-msg ask aN \"task\" --timeout 120` — give work to another
   account chat and wait for its answer.
 - `buffdeck-msg send aN \"task\"` — give work without waiting for the answer.
@@ -96,6 +108,15 @@ You coordinate the user's projects and BuffDeck chat tabs.
 - `buffdeck-msg projmap` — open or focus ProjMap.
 - `buffdeck-msg send-to-pc <path>` — put a folder on the Windows PC clipboard.
 - `buffdeck-msg brain status|idle|wake|away on|away off|ask \"text\"`.
+- `buffdeck-msg queue add [--tab N] \"text\"` — add a ready prompt to a tab's
+  prompt queue (tabs are 1-based: a1=1, a2=2 …). For a prompt assist request,
+  add each shaped prompt yourself with this command.
+- NIGHT MODE: when prompted that night mode is on, the user is asleep. Read
+  `<buffdeck repo>/docs/NIGHT-TASKS.md` and work through its tasks one at a
+  time with small safe steps. Check `buffdeck-msg mail read` and
+  `buffdeck-msg queue list`; dispatch work with send/ask. Never change
+  account, fleet, pairing, or remote-control settings and never approve
+  remote control.
 - You can also read and edit files inside project folders with your own tools.
 
 ## Rules
@@ -111,6 +132,8 @@ You coordinate the user's projects and BuffDeck chat tabs.
    BuffDeck's own config files.
 6. When a decision is risky or unclear, ask the user in this chat. In away
    mode, leave a short note and pick the safe option.
+7. Mail is passive and never wakes an account. Never use mail (or ask/send) to
+   move a task to another account after a limit or quota error.
 "
 }
 
@@ -207,11 +230,31 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
             )
         }
         BrainPrompt::AwayTick => format!(
-            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {} Do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
+            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} Do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
             tick.max(1),
-            state
+            state,
+            if ctx.night {
+                " NIGHT MODE is on: the user is asleep. Check mail and the prompt queue, keep useful work going in small safe steps, and work through docs/NIGHT-TASKS.md."
+            } else {
+                ""
+            }
         ),
     }
+}
+
+/// Longest rough prompt kept in a prompt-assist instruction (characters).
+/// Leaves room for the instruction inside the single-line brain prompt limit.
+const PROMPT_ASSIST_DRAFT_CHARS: usize = 420;
+
+/// Build the instruction for the brain to turn a rough prompt into concrete
+/// queued prompts for one tab. The brain adds each prompt itself with
+/// `buffdeck-msg queue add --tab N`.
+pub fn prompt_assist_instruction(tab_label: &str, tab_one_based: usize, draft: &str) -> String {
+    let label = collapse(&clip(tab_label, 40));
+    let draft = collapse(&clip(draft.trim(), PROMPT_ASSIST_DRAFT_CHARS));
+    format!(
+        "Prompt assist for tab {tab_one_based} ({label}). Rewrite my rough prompt into at most 3 concrete, self-contained prompts and add each one, in order, to that tab's prompt queue with: buffdeck-msg queue add --tab {tab_one_based} \"<prompt>\". Do not run or send them now. Then reply with one short line: how many prompts you queued for tab {tab_one_based}. My rough prompt: {draft}"
+    )
 }
 
 /// Pick the signed-in account with the most free usage (lowest prompt tokens
@@ -333,6 +376,7 @@ impl AppView {
             projects,
             away: self.brain_away,
             sleeping: self.brain_sleeping,
+            night: self.night_on,
         }
     }
 
@@ -356,6 +400,7 @@ impl AppView {
             "working": working,
             "away": self.brain_away,
             "sleeping": self.brain_sleeping,
+            "night": self.night_on,
             "pending": self.brain_pending.len(),
             "ticks": self.brain_ticks,
             "last_prompt_ms": self.brain_last_prompt_ms,
@@ -680,7 +725,12 @@ impl AppView {
         self.brain_sleeping = true;
         self.brain_pending
             .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
-        self.brain_last_note = "Brain idle: away ticks paused until woken".into();
+        if self.night_on {
+            self.night_wake_at = now_ms() + crate::night::NIGHT_RECHECK_MS;
+            self.brain_last_note = "Brain idle: night mode checks again later".into();
+        } else {
+            self.brain_last_note = "Brain idle: away ticks paused until woken".into();
+        }
         bd_log!(info, "brain", "sleeping (idle)");
         self.publish_brain_status();
         cx.notify();
@@ -783,6 +833,44 @@ impl AppView {
         true
     }
 
+    /// Ask the brain account to shape a rough draft into queued prompts for
+    /// `tab`. The brain adds them itself with `buffdeck-msg queue add --tab N`.
+    pub fn prompt_assist_for(&mut self, tab: usize, draft: &str, cx: &mut Context<Self>) -> bool {
+        let tab = tab.min(crate::config::MAX_CHAT_TABS - 1);
+        let text = draft.trim();
+        if text.is_empty() {
+            self.toast(
+                "Type a rough prompt first, then click AI ASSIST.",
+                pal().amber,
+            );
+            cx.notify();
+            return false;
+        }
+        let tab_label = self.tab_name(tab);
+        let instruction = prompt_assist_instruction(&tab_label, tab + 1, text);
+        if !self.brain_ask(&instruction, None, false, cx) {
+            return false;
+        }
+        let account = self.brain_account_index();
+        bd_log!(
+            info,
+            "brain",
+            "prompt assist requested for {} ({})",
+            tab_label,
+            self.brain_profile_name(account)
+        );
+        self.toast(
+            format!(
+                "AI assistant ({}) is shaping your draft into queued prompts for {}.",
+                self.brain_profile_name(account),
+                tab_label
+            ),
+            pal().violet,
+        );
+        cx.notify();
+        true
+    }
+
     /// Dialog submit: read the brain box, tell the brain, close the dialog.
     pub fn brain_tell_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input_text("braintell").trim().to_string();
@@ -852,7 +940,14 @@ impl AppView {
                 }
                 "off" | "disable" => {
                     self.brain_disable(cx);
+                    if self.night_on {
+                        self.night_set(false, cx);
+                    }
                     self.toast("Brain off.", pal().muted);
+                }
+                "night" => {
+                    let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                    self.night_set(on, cx);
                 }
                 "away" => {
                     let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1136,6 +1231,7 @@ mod tests {
             projects: vec!["deck (~/Projects/deck)".into()],
             away: true,
             sleeping: false,
+            night: false,
         }
     }
 
@@ -1182,6 +1278,27 @@ mod tests {
     }
 
     #[test]
+    fn night_sentence_only_appears_in_the_night_away_tick() {
+        let mut day = ctx();
+        day.night = false;
+        let day_prompt = build_prompt(&BrainPrompt::AwayTick, &day, 2);
+        assert!(!day_prompt.contains("NIGHT MODE"));
+        assert!(day_prompt.len() < 1400, "day tick stays compact: {}", day_prompt.len());
+
+        let mut night = ctx();
+        night.night = true;
+        let night_prompt = build_prompt(&BrainPrompt::AwayTick, &night, 2);
+        assert!(night_prompt.contains("NIGHT MODE is on"));
+        assert!(night_prompt.contains("docs/NIGHT-TASKS.md"));
+        assert!(!night_prompt.contains('\n'), "prompt must be one line");
+        assert!(
+            night_prompt.len() < 1400,
+            "night tick stays compact: {}",
+            night_prompt.len()
+        );
+    }
+
+    #[test]
     fn brain_prompt_clips_long_instructions_and_lists() {
         let mut c = ctx();
         c.tabs = (0..30)
@@ -1202,6 +1319,19 @@ mod tests {
     }
 
     #[test]
+    fn prompt_assist_names_the_tab_and_helper_and_clips_the_draft() {
+        let p = super::prompt_assist_instruction("Bindles2", 3, "  fix\nthe build  ");
+        assert!(p.contains("tab 3 (Bindles2)"));
+        assert!(p.contains("buffdeck-msg queue add --tab 3"));
+        assert!(p.contains("fix the build"));
+        assert!(!p.contains('\n'));
+        assert!(p.len() < 900, "assist stays compact: {}", p.len());
+        let long = super::prompt_assist_instruction("x", 1, &"word ".repeat(300));
+        assert!(long.len() < 900, "long assist stays compact: {}", long.len());
+        assert!(long.contains('…'));
+    }
+
+    #[test]
     fn playbook_names_the_helper_commands_and_safety_rules() {
         let text = playbook();
         for needle in [
@@ -1210,6 +1340,12 @@ mod tests {
             "buffdeck-msg open-folder",
             "buffdeck-msg new-project",
             "buffdeck-msg brain idle",
+            "buffdeck-msg queue add",
+            "buffdeck-msg mail read",
+            "buffdeck-msg mail send",
+            "buffdeck-msg bus post",
+            "buffdeck-msg bus read",
+            "buffdeck-msg bus wait",
             "[BuffDeck brain · user]",
             "[BuffDeck brain · away tick #N]",
             "secrets",
@@ -1256,6 +1392,9 @@ mod tests {
 
     #[test]
     fn office_folder_has_the_playbook() {
+        let _env_guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("bd_brain_office_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // SAFETY: test-only env override, restored at the end.

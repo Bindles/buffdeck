@@ -108,6 +108,8 @@ pub struct Settings {
     pub peers: Vec<String>,
     /// PCs the user removed by hand (address or beacon id); LAN discovery will not add them again.
     pub removed_peers: Vec<String>,
+    /// Pair with other BuffDeck PCs on the LAN automatically (no code). Off: manual pairing only.
+    pub auto_pair: bool,
     pub profile_names: Vec<String>,
     /// Old shared LAN message key. Migrated once into `peers.json` as the paired
     /// peer `legacy`; omitted from settings.json when empty.
@@ -158,6 +160,10 @@ pub struct Settings {
     /// after each turn finishes.
     #[serde(default)]
     pub queue_enabled: bool,
+    /// Paid-plan opt-in to more signed-in accounts (4 CLI + 2 desktop).
+    /// Ignored unless a paid plan is detected (see account_limits.rs).
+    #[serde(default)]
+    pub more_accounts: bool,
 }
 
 pub const DEFAULT_BRAIN_INTERVAL_SECS: u64 = 45;
@@ -177,6 +183,7 @@ impl Default for Settings {
             fleet_port: DEFAULT_FLEET_PORT,
             peers: Vec::new(),
             removed_peers: Vec::new(),
+            auto_pair: true,
             profile_names: Vec::new(),
             msg_key: String::new(),
             hide_fleet_prompts: false,
@@ -197,6 +204,7 @@ impl Default for Settings {
             brain_auto: false,
             brain_interval_secs: DEFAULT_BRAIN_INTERVAL_SECS,
             queue_enabled: false,
+            more_accounts: false,
         }
     }
 }
@@ -431,7 +439,21 @@ pub struct Profile {
     pub name: String,
     pub email: Option<String>,
     pub logged_in: bool,
+    /// Not signed in now, but a login file is kept in `held-accounts/`.
+    pub held: bool,
     pub config_dir: PathBuf,
+}
+
+/// Saved login file for a CLI slot that was signed out by the account limit.
+pub fn held_credentials_path(slot: usize) -> PathBuf {
+    buffdeck_home()
+        .join("held-accounts")
+        .join(format!("account-{}", slot + 1))
+        .join("credentials.json")
+}
+
+pub fn has_held_credentials(slot: usize) -> bool {
+    held_credentials_path(slot).is_file()
 }
 
 pub fn read_profile_email(cfg_dir: &Path) -> Option<String> {
@@ -476,6 +498,7 @@ pub fn detect_profiles(settings: &Settings) -> Vec<Profile> {
             let config_dir = profile_config_dir(slot);
             let email = read_profile_email(&config_dir);
             let logged_in = email.is_some();
+            let held = !logged_in && has_held_credentials(slot);
             let name =
                 profile_display_name(slot, settings.profile_names.get(slot), email.as_deref());
             Profile {
@@ -483,6 +506,7 @@ pub fn detect_profiles(settings: &Settings) -> Vec<Profile> {
                 name,
                 email,
                 logged_in,
+                held,
                 config_dir,
             }
         })

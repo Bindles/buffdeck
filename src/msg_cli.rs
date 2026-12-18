@@ -137,9 +137,34 @@ fn print_help() {
         "  buffdeck-msg queue add [--tab N] <text>     add a held prompt (--tab 1=a1, 2=a2, 5=a1 chat 2 …)"
     );
     println!(
+        "  buffdeck-msg queue assist [--tab N] <text>  ask the brain to shape a rough prompt into queued prompts for that tab"
+    );
+    println!(
         "  buffdeck-msg queue edit|move|delete <id> ... | fix [id] | undo [id] | clear | pause | resume"
     );
-    println!("  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]");
+        println!(
+        "  buffdeck-msg mail send <target[,target...]> <text>   passive mail: no chat start, no prompt, no tokens on the target"
+    );
+    println!(
+        "  buffdeck-msg mail read [--all] [--peek]    read unread mail for this account (marks it read)"
+    );
+    println!("  buffdeck-msg mail status                   show unread mail per account");
+    println!(
+        "  buffdeck-msg bus post <topic> <text>       post to the shared agent bus (all accounts and paired PCs)"
+    );
+    println!(
+        "  buffdeck-msg bus read [--topic T] [--since N] [--limit N]   read bus events (zero cost)"
+    );
+    println!(
+        "  buffdeck-msg bus wait [--topic T] [--since N] [--timeout N] block until a new event arrives (exit 2 on timeout)"
+    );
+    println!("  buffdeck-msg bus status                    show bus topics and head sequence");
+    println!(
+        "  buffdeck-msg night on|off|status           night mode: the brain takes over, PC stays awake, task list keeps agents working"
+    );
+    println!(
+        "  buffdeck-msg ask <target[,target...]> <text> [--timeout N] [--hold N]"
+    );
     println!(
         "                                             send and wait for the reply (default {}s, max {})",
         DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS
@@ -201,10 +226,10 @@ fn print_help() {
         "       (--hold N: 30s, 15m, 1h, or minutes; default 60m). Then it drops with the deadline"
     );
     println!(
-        "       reason. Other PCs need SHARE ON LAN and must be paired once (CONFIG → FLEET → PAIR PC,"
+        "       reason. Other PCs need SHARE ON LAN and pair automatically on the LAN (AUTO-PAIR on)."
     );
     println!(
-        "       or: buffdeck-msg pair-show here, then buffdeck-msg pair <this-pc> <code> there)."
+        "       Manual: CONFIG → FLEET → PAIR PC, or buffdeck-msg pair-show here, then pair <this-pc> <code> there."
     );
     println!("       exit codes: 0 ok, 1 error, 2 no reply yet.");
 }
@@ -419,6 +444,22 @@ fn queue_request(sub: &str, rest: &[String]) -> Result<Value, String> {
             }
             Ok(json!({"action": "add", "text": text}))
         }
+        "assist" | "ai" => {
+            let text = rest.join(" ").trim().to_string();
+            if text.is_empty() {
+                return Err(
+                    "missing rough prompt text. Try: buffdeck-msg queue assist \"plan the release\""
+                        .into(),
+                );
+            }
+            if text.chars().count() > crate::queue::MAX_PROMPT_CHARS {
+                return Err(format!(
+                    "prompt is too long (limit {} chars)",
+                    crate::queue::MAX_PROMPT_CHARS
+                ));
+            }
+            Ok(json!({"action": "assist", "text": text}))
+        }
         "edit" => {
             let Some(id) = rest.first().and_then(|s| parse_queue_id(s)) else {
                 return Err("usage: buffdeck-msg queue edit <id> <text>".into());
@@ -507,7 +548,7 @@ fn queue_request(sub: &str, rest: &[String]) -> Result<Value, String> {
         "pause" | "hold" => Ok(json!({"action": "pause", "on": true})),
         "resume" => Ok(json!({"action": "pause", "on": false})),
         other => Err(format!(
-            "unknown queue command '{}' (use list|on|off|add|edit|up|down|move|fix|undo|delete|clear|pause|resume)",
+            "unknown queue command '{}' (use list|on|off|add|assist|edit|up|down|move|fix|undo|delete|clear|pause|resume)",
             other
         )),
     }
@@ -548,7 +589,12 @@ fn queue_cli(env: &CtlEnv, raw: &[String]) -> i32 {
                 return 0;
             }
             if !is_status {
-                println!("queue: {}", sub);
+                let what = if matches!(sub.as_str(), "assist" | "ai") {
+                    "assist requested (the brain is shaping prompts for the queue)"
+                } else {
+                    sub.as_str()
+                };
+                println!("queue: {}", what);
                 return 0;
             }
             let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
@@ -1594,9 +1640,381 @@ pub fn cli(args: &[String]) -> i32 {
                 }
             }
         }
+        "night" => night_cli(&env, rest),
+        "bus" => bus_cli(&env, rest, from_slot),
+        "mail" => mail_cli(&env, rest, from_slot),
         other => {
             eprintln!("buffdeck-msg: unknown command '{}'", other);
             print_help();
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg night on|off|status`: opt-in night mode for the brain.
+fn night_cli(env: &CtlEnv, rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sub = if sub.is_empty() {
+        "status".to_string()
+    } else {
+        sub
+    };
+    let is_status = matches!(sub.as_str(), "status" | "show");
+    let req = match sub.as_str() {
+        "status" | "show" => json!({"action": "status"}),
+        "on" | "enable" | "start" => json!({"action": "night", "on": true}),
+        "off" | "disable" | "stop" => json!({"action": "night", "on": false}),
+        other => {
+            eprintln!(
+                "buffdeck-msg: unknown night command '{}' (use status|on|off)",
+                other
+            );
+            return 1;
+        }
+    };
+    match ctl_request(env, "POST", "/ctl/brain", Some(&req.to_string()), 5000) {
+        Ok(resp) => {
+            let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+            let on_off = |b: bool| if b { "on" } else { "off" };
+            let night = v
+                .get("night")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(matches!(sub.as_str(), "on" | "enable" | "start"));
+            if is_status {
+                println!("night: {}", on_off(night));
+                println!(
+                    "  brain: {}",
+                    on_off(v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false))
+                );
+                println!(
+                    "  away: {}  sleeping: {}",
+                    on_off(v.get("away").and_then(|x| x.as_bool()).unwrap_or(false)),
+                    if v.get("sleeping").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                );
+            } else {
+                println!("night: {}", on_off(night));
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg bus ...`: shared agent bus (topics + blocking wait). No chat
+/// start, no prompt, no LLM call.
+fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let flag = |name: &str| -> Option<String> {
+        rest.iter()
+            .position(|w| w == name)
+            .and_then(|i| rest.get(i + 1))
+            .map(|s| s.trim().to_string())
+    };
+    match sub.as_str() {
+        "" | "status" => match ctl_request(env, "POST", "/ctl/bus-status", Some("{}"), 4000) {
+            Ok(body) => {
+                let Ok(v) = serde_json::from_str::<Value>(&body) else {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    return 1;
+                };
+                println!(
+                    "Bus: {} events, head seq {}",
+                    v.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
+                    v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+                );
+                if let Some(topics) = v.get("topics").and_then(|x| x.as_array()) {
+                    for t in topics {
+                        println!(
+                            "  {}  {}",
+                            t.get("topic").and_then(|x| x.as_str()).unwrap_or("?"),
+                            t.get("count").and_then(|x| x.as_u64()).unwrap_or(0)
+                        );
+                    }
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                1
+            }
+        },
+        "post" | "pub" | "publish" => {
+            let Some(topic) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg bus post <topic> <text>");
+                return 1;
+            };
+            let text = rest[2..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("buffdeck-msg: missing bus text");
+                return 1;
+            }
+            let body = json!({"topic": topic, "text": text, "from_slot": from_slot}).to_string();
+            match ctl_request(env, "POST", "/ctl/bus-post", Some(&body), 8000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let seq = v
+                        .get("event")
+                        .and_then(|e| e.get("seq"))
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    let pushed = v
+                        .get("pushed")
+                        .and_then(|x| x.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    println!("posted seq {} (pushed to {} PC(s))", seq, pushed);
+                    if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
+                        for e in errs {
+                            if let Some(s) = e.as_str() {
+                                eprintln!("buffdeck-msg: {}", s);
+                            }
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "read" | "ls" | "list" => {
+            let topic = flag("--topic").or_else(|| flag("-t"));
+            let since: u64 = flag("--since").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let limit: u64 = flag("--limit").and_then(|s| s.parse().ok()).unwrap_or(20);
+            let body = json!({"topic": topic, "since": since, "limit": limit}).to_string();
+            match ctl_request(env, "POST", "/ctl/bus-read", Some(&body), 4000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let evs = v
+                        .get("events")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if evs.is_empty() {
+                        println!("No bus events.");
+                    }
+                    for e in &evs {
+                        print_bus_event(e);
+                    }
+                    println!(
+                        "head seq {}",
+                        v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "wait" => {
+            let topic = flag("--topic").or_else(|| flag("-t"));
+            let since: u64 = flag("--since").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let secs: u64 = flag("--timeout")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(crate::bus::DEFAULT_WAIT_SECS)
+                .clamp(1, crate::bus::MAX_WAIT_SECS);
+            let body = json!({"topic": topic, "since": since, "timeout_ms": secs * 1000})
+                .to_string();
+            match ctl_request(
+                env,
+                "POST",
+                "/ctl/bus-wait",
+                Some(&body),
+                secs * 1000 + 5000,
+            ) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let evs = v
+                        .get("events")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if evs.is_empty() {
+                        println!("No new bus events (timeout {}s).", secs);
+                        return 2;
+                    }
+                    for e in &evs {
+                        print_bus_event(e);
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown bus command '{}'", other);
+            eprintln!(
+                "usage: buffdeck-msg bus post <topic> <text> | read [--topic T] [--since N] [--limit N] | wait [--topic T] [--since N] [--timeout N] | status"
+            );
+            1
+        }
+    }
+}
+
+fn print_bus_event(e: &Value) {
+    let seq = e.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+    let topic = e.get("topic").and_then(|x| x.as_str()).unwrap_or("?");
+    let from = e.get("from").and_then(|x| x.as_str()).unwrap_or("?");
+    let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
+    println!("[{}] #{} {}: {}", seq, topic, from, text);
+}
+
+/// `buffdeck-msg mail ...`: passive cross-account mail. It never starts a chat
+/// or types a prompt; the target reads it during its own turn.
+fn mail_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match sub.as_str() {
+        "" | "status" | "list" => {
+            match ctl_request(env, "POST", "/ctl/mail-status", Some("{}"), 4000) {
+                Ok(body) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+                    println!("Mail: {} unread", total);
+                    if let Some(slots) = v.get("slots").and_then(|x| x.as_array()) {
+                        for s in slots {
+                            let n = s.get("unread").and_then(|x| x.as_u64()).unwrap_or(0);
+                            if n > 0 {
+                                println!(
+                                    "  {}  {} unread",
+                                    s.get("tag").and_then(|x| x.as_str()).unwrap_or("?"),
+                                    n
+                                );
+                            }
+                        }
+                    }
+                    println!("Read with: buffdeck-msg mail read [--all] [--peek]");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "read" | "inbox" => {
+            let peek = rest.iter().any(|w| w == "--peek");
+            let all = rest.iter().any(|w| w == "--all");
+            let slot = if all { None } else { from_slot };
+            let body = json!({"slot": slot, "peek": peek}).to_string();
+            match ctl_request(env, "POST", "/ctl/mail-read", Some(&body), 4000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let msgs = v
+                        .get("messages")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if msgs.is_empty() {
+                        println!("No unread mail.");
+                        return 0;
+                    }
+                    for m in &msgs {
+                        let id = m.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                        let from = m.get("from").and_then(|x| x.as_str()).unwrap_or("?");
+                        let to = m.get("to").and_then(|x| x.as_str()).unwrap_or("?");
+                        let text = m.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        println!("[{}] {} -> {}: {}", id, from, to, text);
+                    }
+                    if peek {
+                        println!("({} unread, not marked read)", msgs.len());
+                    } else {
+                        println!("({} marked read)", msgs.len());
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "send" | "to" => {
+            let Some(to) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg mail send <target[,target...]> <text>"
+                );
+                return 1;
+            };
+            let text = rest[2..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("buffdeck-msg: missing mail text");
+                return 1;
+            }
+            let body = json!({"to": to, "text": text, "from_slot": from_slot}).to_string();
+            match ctl_request(env, "POST", "/ctl/mail-send", Some(&body), 8000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    let sent = v
+                        .get("sent")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for s in &sent {
+                        println!(
+                            "mail sent to {}",
+                            s.get("to").and_then(|x| x.as_str()).unwrap_or("?")
+                        );
+                    }
+                    if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
+                        for e in errs {
+                            if let Some(s) = e.as_str() {
+                                eprintln!("buffdeck-msg: {}", s);
+                            }
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown mail command '{}'", other);
+            eprintln!(
+                "usage: buffdeck-msg mail send <target[,target...]> <text> | read [--all] [--peek] | status"
+            );
             1
         }
     }
@@ -1638,6 +2056,21 @@ mod queue_arg_tests {
         let c = parse_queue_args(&args(&["add", "print", "--json", "out"])).unwrap();
         assert!(!c.json);
         assert_eq!(c.rest, args(&["print", "--json", "out"]));
+    }
+
+    #[test]
+    fn queue_assist_builds_the_brain_request() {
+        let a =
+            parse_queue_args(&args(&["--tab", "2", "assist", "plan", "the", "release"])).unwrap();
+        assert_eq!(a.tab, Some(1));
+        assert_eq!(a.sub, "assist");
+        assert_eq!(a.rest, args(&["plan", "the", "release"]));
+        assert_eq!(
+            queue_request("assist", &a.rest).unwrap(),
+            json!({"action": "assist", "text": "plan the release"})
+        );
+        assert!(queue_request("assist", &[]).is_err());
+        assert!(queue_request("assist", &args(&["   "])).is_err());
     }
 
     #[test]

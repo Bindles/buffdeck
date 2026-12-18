@@ -253,6 +253,7 @@ impl AppView {
     fn render_tabbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let now = now_ms();
+        let cli_blocked = self.cli_login_block_reason().is_some();
         let mut tabs: Vec<AnyElement> = Vec::new();
         for account in 0..MAX_PROFILES {
             let view_tab = self.account_focus_tab(account);
@@ -306,6 +307,10 @@ impl AppView {
                         "ended · restart".to_string()
                     } else if profile.logged_in {
                         "not running".to_string()
+                    } else if profile.held {
+                        "signed out · held".to_string()
+                    } else if cli_blocked {
+                        "login blocked · limit".to_string()
                     } else {
                         "not logged in".to_string()
                     }
@@ -2029,6 +2034,12 @@ impl AppView {
         let profile = self.profiles[account].clone();
         let logged = profile.logged_in;
         let cli_ok = crate::config::cli_installed();
+        let limits = crate::account_limits::effective_limits(&self.settings);
+        let block_reason = if logged {
+            None
+        } else {
+            self.cli_login_block_reason()
+        };
 
         let recent: Vec<_> = self
             .chats
@@ -2082,6 +2093,10 @@ impl AppView {
                     )
                     .child(if logged {
                         pill("LOGGED IN", p.lime, 0.1, p.lime)
+                    } else if profile.held {
+                        pill("HELD · SIGNED OUT", p.muted, 0.1, p.muted)
+                    } else if block_reason.is_some() {
+                        pill(format!("LOGIN LIMIT {}/{}", limits.cli, limits.cli), p.amber, 0.1, p.amber)
                     } else {
                         pill("LOGIN NEEDED", p.amber, 0.1, p.amber)
                     }),
@@ -2095,6 +2110,17 @@ impl AppView {
                             "{} ({}) is ready. BuffDeck runs the official Freebuff CLI inside a real terminal for this account.",
                             profile.name,
                             profile.email.clone().unwrap_or_else(|| "no email".into())
+                        )
+                    } else if let Some(reason) = block_reason.clone() {
+                        format!(
+                            "{} Profile: {}",
+                            reason,
+                            profile.config_dir.to_string_lossy()
+                        )
+                    } else if profile.held {
+                        format!(
+                            "This account is signed out because the CLI login limit is full. Its login file is held safe in ~/.config/buffdeck/held-accounts. Free plan: {} CLI + {} desktop accounts signed in at once; more accounts need a paid plan.",
+                            limits.cli, limits.desktop
                         )
                     } else {
                         format!(
@@ -3260,6 +3286,18 @@ impl AppView {
         };
         let fix_draft = queue_btn("queue-fix-draft".to_string(), "FIX SPELLING", p.cyan, true)
             .on_click(cx.listener(|this, _, _, cx| this.queue_fix_composer(cx)));
+        let can_assist = editing.is_none() && !self.input_text("queue").trim().is_empty();
+        let mut assist_draft = queue_btn(
+            "queue-assist".to_string(),
+            "AI ASSIST",
+            p.violet,
+            can_assist,
+        );
+        if can_assist {
+            assist_draft = assist_draft.on_click(cx.listener(|this, _, window, cx| {
+                this.queue_assist(window, cx);
+            }));
+        }
         let mut undo_draft = queue_btn("queue-undo-draft".to_string(), "UNDO", p.lime, can_undo);
         if can_undo {
             undo_draft = undo_draft.on_click(cx.listener(|this, _, _, cx| {
@@ -3267,7 +3305,10 @@ impl AppView {
             }));
         }
         let mut tool_row = div().flex().items_center().gap_1().w_full().flex_wrap();
-        tool_row = tool_row.child(fix_draft).child(undo_draft);
+        tool_row = tool_row
+            .child(fix_draft)
+            .child(assist_draft)
+            .child(undo_draft);
         if items.len() > 1 {
             let fix_all = queue_btn("queue-fix-all".to_string(), "FIX ALL", p.cyan, true)
                 .on_click(cx.listener(|this, _, _, cx| this.queue_fix_all(cx)));
@@ -3292,7 +3333,7 @@ impl AppView {
                 .text_color(hx(p.faint))
                 .whitespace_normal()
                 .child(
-                    "Waits for the current turn to finish, then sends the top prompt. Spell fix is local (no API or model use); UNDO restores the exact earlier text for free.",
+                    "Waits for the current turn to finish, then sends the top prompt. Spell fix is local (no API or model use); UNDO restores the exact earlier text for free. AI ASSIST hands your draft to the brain account: it shapes up to 3 concrete prompts and queues them here.",
                 ),
         );
         col.into_any_element()

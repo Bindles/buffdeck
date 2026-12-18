@@ -1,0 +1,286 @@
+//! NIGHT MODE: an opt-in mode the user turns on when going to bed.
+//!
+//! It puts the brain account in away mode, sends it a task to take over the
+//! command center from `docs/NIGHT-TASKS.md`, keeps the PC awake while it works
+//! (best effort via systemd-inhibit), and rechecks every 10 minutes after the
+//! brain marks itself idle. It ends by itself after 10 hours or when the brain
+//! is turned off.
+
+use crate::app::AppView;
+use crate::log::bd_log;
+use crate::theme::pal;
+use crate::util::now_ms;
+use gpui_kit::Context;
+
+/// Night mode ends by itself after this long, so a forgotten mode cannot run
+/// forever.
+pub const NIGHT_MAX_MS: i64 = 10 * 60 * 60 * 1000;
+/// When the brain runs `buffdeck-msg brain idle` during night mode, BuffDeck
+/// wakes it again after this gap to look for new work.
+pub const NIGHT_RECHECK_MS: i64 = 10 * 60 * 1000;
+
+/// What `night_tick` should do on this tick. Pure decision, no side effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NightAction {
+    /// Night mode is off or nothing is due yet.
+    KeepGoing,
+    /// The brain said it was idle and the recheck gap has passed: wake it.
+    WakeBrain,
+    /// The 10-hour safety cap is reached: turn night mode off.
+    StopExpired,
+    /// The brain account was turned off: turn night mode off.
+    StopBrainOff,
+}
+
+/// Decide the next night-mode action from the current state.
+/// Order matches `night_tick`: off -> keep; expired -> stop; brain off ->
+/// stop; sleeping with a recheck time reached -> wake; else keep.
+pub fn next_night_action(
+    now_ms: i64,
+    night_on: bool,
+    night_started_ms: i64,
+    brain_enabled: bool,
+    brain_sleeping: bool,
+    night_wake_at: i64,
+) -> NightAction {
+    if !night_on {
+        return NightAction::KeepGoing;
+    }
+    if now_ms - night_started_ms >= NIGHT_MAX_MS {
+        return NightAction::StopExpired;
+    }
+    if !brain_enabled {
+        return NightAction::StopBrainOff;
+    }
+    if brain_sleeping && night_wake_at > 0 && now_ms >= night_wake_at {
+        return NightAction::WakeBrain;
+    }
+    NightAction::KeepGoing
+}
+
+/// First instruction sent to the brain when night mode starts. One line: the
+/// brain chat submits it as one turn.
+pub fn night_instruction() -> String {
+    format!(
+        "[BuffDeck night mode] I am going to sleep. Take over the command center until morning. Work through the task list in {}/docs/NIGHT-TASKS.md one small task at a time: read it first, do the next unchecked task, run its check, and keep a short note. Check state with buffdeck-msg list, buffdeck-msg mail read and buffdeck-msg queue list. Safety: no secrets; do not change account, fleet, pairing or remote-control settings; do not approve remote control; do not push git. If nothing useful can be done now, run buffdeck-msg brain idle; BuffDeck checks again in 10 minutes. Reply with one short line.",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[cfg(unix)]
+fn spawn_inhibit() -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    let pid = std::process::id();
+    Command::new("systemd-inhibit")
+        .args([
+            "--what=idle:sleep",
+            "--who=BuffDeck",
+            "--why=Night mode: the brain is working",
+            "sh",
+            "-c",
+            &format!("while kill -0 {pid} 2>/dev/null; do sleep 5; done"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+#[cfg(not(unix))]
+fn spawn_inhibit() -> Option<std::process::Child> {
+    None
+}
+
+impl AppView {
+    /// Stop the keep-awake helper if it is running. Safe to call more than once.
+    pub fn night_stop_inhibit(&mut self) {
+        if let Some(mut child) = self.night_inhibit.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Turn night mode on or off. Turning it on requires a signed-in brain
+    /// account (it enables the brain and away mode first). Turning it off also
+    /// ends away mode and stops the keep-awake helper.
+    pub fn night_set(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        if on == self.night_on {
+            return true;
+        }
+        if on {
+            if !self.brain_set_away(true, cx) {
+                return false;
+            }
+            self.night_on = true;
+            self.night_started_ms = now_ms();
+            self.night_wake_at = 0;
+            if self.night_inhibit.is_none() {
+                self.night_inhibit = spawn_inhibit();
+            }
+            let asked = self.brain_ask(&night_instruction(), None, false, cx);
+            self.publish_brain_status();
+            bd_log!(
+                info,
+                "night",
+                "night mode on (brain away, keep-awake {}, first instruction {})",
+                if self.night_inhibit.is_some() {
+                    "on"
+                } else {
+                    "unavailable"
+                },
+                if asked { "queued" } else { "not queued" }
+            );
+            self.toast(
+                if asked {
+                    "NIGHT MODE ON. The brain is in control and this PC stays awake. Click NIGHT MODE to end."
+                } else {
+                    "NIGHT MODE ON. The brain is working away; click NIGHT MODE to end."
+                },
+                pal().lime,
+            );
+        } else {
+            self.night_on = false;
+            self.night_started_ms = 0;
+            self.night_wake_at = 0;
+            self.night_stop_inhibit();
+            if self.brain_away {
+                self.brain_set_away(false, cx);
+            }
+            self.publish_brain_status();
+            bd_log!(info, "night", "night mode off");
+            self.toast(
+                "Night mode off. Away mode is off; the brain keeps its chat.",
+                pal().muted,
+            );
+        }
+        cx.notify();
+        true
+    }
+
+    /// Header chip / palette action: toggle night mode.
+    pub fn night_toggle(&mut self, cx: &mut Context<Self>) {
+        let on = !self.night_on;
+        self.night_set(on, cx);
+    }
+
+    /// Cheap tick work for night mode: the 10-hour safety stop, turning off
+    /// when the brain is disabled, and the periodic recheck after `brain idle`.
+    pub fn night_tick(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        match next_night_action(
+            now,
+            self.night_on,
+            self.night_started_ms,
+            self.settings.brain_enabled,
+            self.brain_sleeping,
+            self.night_wake_at,
+        ) {
+            NightAction::KeepGoing => false,
+            NightAction::StopExpired => {
+                bd_log!(info, "night", "night mode ended after 10 hours");
+                self.night_set(false, cx);
+                self.toast("Night mode ended after 10 hours.", pal().amber);
+                true
+            }
+            NightAction::StopBrainOff => {
+                self.night_set(false, cx);
+                true
+            }
+            NightAction::WakeBrain => {
+                self.brain_sleeping = false;
+                self.night_wake_at = 0;
+                self.brain_next_tick_ms = now + 400;
+                self.brain_last_note = "Night mode recheck: waking the brain".into();
+                self.publish_brain_status();
+                bd_log!(info, "night", "recheck: waking the brain");
+                cx.notify();
+                true
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn night_instruction_is_one_compact_line_with_safety_rules() {
+        let p = night_instruction();
+        assert!(p.starts_with("[BuffDeck night mode]"));
+        assert!(p.contains("docs/NIGHT-TASKS.md"));
+        assert!(p.contains("no secrets"));
+        assert!(p.contains("buffdeck-msg brain idle"));
+        assert!(!p.contains('\n'));
+        assert!(p.len() < 900, "night instruction must fit one brain prompt: {}", p.len());
+    }
+
+    #[test]
+    fn next_night_action_expires_after_ten_hours() {
+        let start = 1_700_000_000_000i64;
+        // Just before 10 hours: still going.
+        assert_eq!(
+            next_night_action(start + NIGHT_MAX_MS - 1, true, start, true, false, 0),
+            NightAction::KeepGoing
+        );
+        // Exactly at 10 hours: stop.
+        assert_eq!(
+            next_night_action(start + NIGHT_MAX_MS, true, start, true, false, 0),
+            NightAction::StopExpired
+        );
+        // Long after 10 hours: stop.
+        assert_eq!(
+            next_night_action(start + NIGHT_MAX_MS * 2, true, start, true, true, start + 5),
+            NightAction::StopExpired
+        );
+    }
+
+    #[test]
+    fn next_night_action_stops_when_brain_is_off() {
+        let start = 1_700_000_000_000i64;
+        assert_eq!(
+            next_night_action(start + 1_000, true, start, false, false, 0),
+            NightAction::StopBrainOff
+        );
+        // Off mode is a no-op even when the brain is off.
+        assert_eq!(
+            next_night_action(start + 1_000, false, start, false, false, 0),
+            NightAction::KeepGoing
+        );
+    }
+
+    #[test]
+    fn next_night_action_wakes_after_brain_idle() {
+        let start = 1_700_000_000_000i64;
+        let wake_at = start + NIGHT_RECHECK_MS;
+        // Sleeping, recheck time not reached yet.
+        assert_eq!(
+            next_night_action(wake_at - 1, true, start, true, true, wake_at),
+            NightAction::KeepGoing
+        );
+        // Sleeping, recheck time reached: wake the brain.
+        assert_eq!(
+            next_night_action(wake_at, true, start, true, true, wake_at),
+            NightAction::WakeBrain
+        );
+        // Woken (not sleeping) with a stale wake time: keep going.
+        assert_eq!(
+            next_night_action(wake_at + 1, true, start, true, false, wake_at),
+            NightAction::KeepGoing
+        );
+        // Sleeping but no recheck time set: no wake.
+        assert_eq!(
+            next_night_action(wake_at + 1, true, start, true, true, 0),
+            NightAction::KeepGoing
+        );
+    }
+
+    #[test]
+    fn next_night_action_keeps_going_by_default() {
+        let start = 1_700_000_000_000i64;
+        assert_eq!(
+            next_night_action(start + 5_000, true, start, true, false, 0),
+            NightAction::KeepGoing
+        );
+    }
+}

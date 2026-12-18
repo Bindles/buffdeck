@@ -39,6 +39,45 @@ impl AppView {
         crate::history::chat_external_pid(c, &own)
     }
 
+    /// FIND CURRENT CHAT: clear filters, select the open chat, and keep open
+    /// chats sorted to the front of the History list so they are easy to find.
+    pub fn history_find_current(&mut self, cx: &mut Context<Self>) {
+        let active_tab = self.active_tab_idx();
+        let mut key: Option<String> = None;
+        for pass in 0..2 {
+            for tab in 0..self.live.len() {
+                if (pass == 0) != (tab == active_tab) {
+                    continue;
+                }
+                if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+                    && let Some(chat) = &live.chat
+                {
+                    key = Some(chat.key());
+                    break;
+                }
+            }
+            if key.is_some() {
+                break;
+            }
+        }
+        let Some(key) = key else {
+            self.toast(
+                "No open chat tab right now. Start a session first.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        };
+        self.clear_input("search");
+        self.history_selected_tools_only = false;
+        self.history_ui.account = None;
+        self.history_ui.range = "all".into();
+        self.history_ui.show_current = true;
+        self.history_selected = Some(key);
+        self.toast("Found the open chat at the top of History.", pal().cyan);
+        cx.notify();
+    }
+
     pub fn render_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let live_running = self.live_running_dirs();
@@ -59,7 +98,7 @@ impl AppView {
         };
 
         let desktop_chats = self.chats.iter().filter(|c| c.is_desktop()).count();
-        let filtered = filter_chats(
+        let mut filtered = filter_chats(
             &self.chats,
             &query,
             tools_only,
@@ -67,6 +106,28 @@ impl AppView {
             cutoff,
             &meta,
         );
+        if self.history_ui.show_current {
+            let mut live_keys: Vec<String> = Vec::new();
+            let active_tab = self.active_tab_idx();
+            for pass in 0..2 {
+                for tab in 0..self.live.len() {
+                    if (pass == 0) != (tab == active_tab) {
+                        continue;
+                    }
+                    if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+                        && let Some(chat) = &live.chat
+                    {
+                        let key = chat.key();
+                        if !live_keys.contains(&key) {
+                            live_keys.push(key);
+                        }
+                    }
+                }
+            }
+            if !live_keys.is_empty() {
+                filtered = current_first(filtered, &live_keys);
+            }
+        }
         let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
             std::collections::HashMap::new()
         } else {
@@ -155,6 +216,25 @@ impl AppView {
                         ),
                 ),
         );
+
+        // FIND CURRENT CHAT: select the open chat and move open chats to the top.
+        let mut find_row = div().flex().items_center().gap_2().w_full().flex_none().child(
+            button_base("history-find-current", "FIND CURRENT CHAT", p.cyan, true).on_click(
+                cx.listener(|this, _, _, cx| this.history_find_current(cx)),
+            ),
+        );
+        if self.history_ui.show_current {
+            find_row = find_row.child(
+                button_base("history-show-all", "SHOW ALL", p.muted, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.history_ui.show_current = false;
+                        cx.notify();
+                    }),
+                ),
+            );
+            find_row = find_row.child(pill("OPEN CHATS FIRST", p.lime, 0.1, p.lime));
+        }
+        left = left.child(find_row);
 
         // Account / kind chips (CLI accounts and the desktop app) and date range.
         let chip_btn = |id: String, label: String, active: bool, color: u32| -> Stateful<Div> {
@@ -1941,6 +2021,19 @@ pub fn pinned_chats_with(
     out
 }
 
+/// Move chats whose key is in `keys` to the front, keeping the order of both
+/// groups. Used by FIND CURRENT CHAT so the open chat is easy to find.
+pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummary> {
+    if keys.is_empty() {
+        return chats;
+    }
+    let (mut open, rest): (Vec<_>, Vec<_>) = chats
+        .into_iter()
+        .partition(|c| keys.iter().any(|k| k == &c.key()));
+    open.extend(rest);
+    open
+}
+
 /// History filters, notes, pins, and export state (item 14).
 #[derive(Default)]
 pub struct HistoryUi {
@@ -1950,6 +2043,8 @@ pub struct HistoryUi {
     pub range: String,
     /// Chat key whose saved note is loaded in the `histnote` input.
     pub note_for: String,
+    /// FIND CURRENT CHAT is on: open chats sort first in the list.
+    pub show_current: bool,
 }
 
 #[cfg(test)]
