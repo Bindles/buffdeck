@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, tab_account};
 use crate::prompts::{self, RecoveryBatch};
-use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_common::page_header;
 use crate::widgets::*;
@@ -466,17 +466,30 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .p(px(9.))
-                    .rounded(px(10.))
+                    .p(px(10.))
+                    .rounded(px(12.))
                     .cursor_pointer()
-                    .bg(if is_sel {
-                        hxa(accent, 0.1)
-                    } else {
-                        hx(p.panel)
-                    })
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(
+                            hsa(
+                                if is_sel { p.cyan } else { p.panel },
+                                0.18,
+                            ),
+                            0.,
+                        ),
+                        linear_color_stop(
+                            hsa(
+                                if is_sel { p.panel_hi } else { p.panel },
+                                1.0,
+                            ),
+                            1.,
+                        ),
+                    ))
+                    .when(is_sel, |el| el.opacity(1.0))
                     .border_1()
                     .border_color(if is_sel {
-                        hxa(accent, 0.55)
+                        hxa(accent, 0.75)
                     } else {
                         hx(p.border)
                     })
@@ -575,17 +588,17 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .p(px(9.))
-                    .rounded(px(10.))
+                    .p(px(10.))
+                    .rounded(px(12.))
                     .cursor_pointer()
-                    .bg(if is_sel {
-                        hxa(p.amber, 0.1)
-                    } else {
-                        hx(p.panel)
-                    })
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(hsa(if is_sel { p.amber } else { p.panel }, 0.18), 0.),
+                        linear_color_stop(hsa(if is_sel { p.panel_hi } else { p.panel }, 1.0), 1.),
+                    ))
                     .border_1()
                     .border_color(if is_sel {
-                        hxa(p.amber, 0.55)
+                        hxa(p.amber, 0.75)
                     } else {
                         hx(p.border)
                     })
@@ -637,10 +650,14 @@ impl AppView {
             .flex_col()
             .gap_2()
             .p(px(14.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.card, 1.0), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border));
+            .border_color(hxa(p.amber, 0.22));
 
         let selected_tab = selected_key
             .as_deref()
@@ -869,7 +886,11 @@ impl AppView {
                                 .font_family(FONT_MONO)
                                 .text_size(px(8.5))
                                 .text_color(hx(p.faint))
-                                .child(format!("{} chars", item.text.chars().count())),
+                                .child(if is_next {
+                                    "next to send".to_string()
+                                } else {
+                                    format!("{} words", item.text.split_whitespace().count().max(1))
+                                }),
                         )
                         .child(
                             button_base(
@@ -925,10 +946,14 @@ impl AppView {
                         .flex_col()
                         .gap_2()
                         .p(px(10.))
-                        .rounded(px(10.))
-                        .bg(hx(p.bg_deep))
+                        .rounded(px(11.))
+                        .bg(linear_gradient(
+                            135.,
+                            linear_color_stop(hsa(p.bg_deep, 1.0), 0.),
+                            linear_color_stop(hsa(p.panel, 1.0), 1.),
+                        ))
                         .border_1()
-                        .border_color(hx(p.border))
+                        .border_color(hxa(if is_next { p.lime } else { p.cyan }, 0.22))
                         .child(buttons)
                         .child(
                             div()
@@ -1190,11 +1215,15 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .p(px(10.))
-                        .rounded(px(10.))
-                        .bg(hx(p.bg_deep))
+                        .p(px(11.))
+                        .rounded(px(11.))
+                        .bg(linear_gradient(
+                            135.,
+                            linear_color_stop(hsa(p.bg_deep, 1.0), 0.),
+                            linear_color_stop(hsa(p.panel, 1.0), 1.),
+                        ))
                         .border_1()
-                        .border_color(hx(p.border))
+                        .border_color(hxa(p.amber, 0.25))
                         .child(top)
                         .child(
                             div()
@@ -1216,8 +1245,23 @@ impl AppView {
                     .justify_center()
                     .gap_2()
                     .w_full()
-                    .py(px(40.))
-                    .child(icon(IconName::MessageSquare, p.cyan, 22.))
+                    .py(px(44.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(58.))
+                            .rounded(px(999.))
+                            .bg(linear_gradient(
+                                135.,
+                                linear_color_stop(hsa(p.cyan, 0.16), 0.),
+                                linear_color_stop(hsa(p.amber, 0.16), 1.),
+                            ))
+                            .border_1()
+                            .border_color(hxa(p.cyan, 0.35))
+                            .child(icon(IconName::MessageSquare, p.cyan, 24.)),
+                    )
                     .child(
                         div()
                             .font_family(FONT_MONO)
@@ -1242,6 +1286,17 @@ impl AppView {
                                 "Prompts you queue or remove stay here, even after a tab closes or the app exits. Use the queue panel in DECK, or type in VISUAL → CHAT."
                             } else {
                                 "Try another word, or clear the search box to see all saved queues and recovered prompts."
+                            }),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.cyan))
+                            .child(if query.is_empty() {
+                                "Tip: buffdeck-msg queue assist shapes a rough prompt for you."
+                            } else {
+                                "Tip: search looks in saved queues, recovered prompts, and tab names."
                             }),
                     ),
             );

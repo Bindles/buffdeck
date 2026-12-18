@@ -25,47 +25,47 @@ pub struct Palette {
 }
 
 pub const NEON: Palette = Palette {
-    bg: 0x05070F,
-    bg_deep: 0x03050B,
-    panel: 0x0A0F1E,
-    panel_hi: 0x0F162B,
-    card: 0x0C1224,
-    border: 0x1A2440,
-    border_hi: 0x2A3A63,
-    text: 0xE8EEF9,
-    text_soft: 0xB8C4DA,
-    muted: 0x8D98B2,
-    faint: 0x7684A7,
-    cyan: 0x22D3EE,
-    violet: 0xA78BFA,
-    lime: 0xA3E635,
-    pink: 0xF472B6,
-    amber: 0xFBBF24,
-    rose: 0xFB7185,
-    blue: 0x60A5FA,
-    term_bg: 0x070A14,
+    bg: 0x04060F,
+    bg_deep: 0x02030A,
+    panel: 0x0A1024,
+    panel_hi: 0x121A38,
+    card: 0x0B1229,
+    border: 0x22305A,
+    border_hi: 0x3A4F8A,
+    text: 0xEEF3FF,
+    text_soft: 0xC4D0E8,
+    muted: 0x9AA6C4,
+    faint: 0x808EB3,
+    cyan: 0x38DDF7,
+    violet: 0xB49CFF,
+    lime: 0xB4F23F,
+    pink: 0xFB82C2,
+    amber: 0xFFCB47,
+    rose: 0xFF8597,
+    blue: 0x76B5FF,
+    term_bg: 0x060912,
 };
 
 pub const MIDNIGHT: Palette = Palette {
-    bg: 0x0B1016,
-    bg_deep: 0x070B10,
-    panel: 0x111821,
-    panel_hi: 0x17212D,
-    card: 0x131B26,
-    border: 0x243140,
-    border_hi: 0x33475C,
-    text: 0xE6EDF3,
-    text_soft: 0xB6C2D0,
-    muted: 0x94A2B0,
-    faint: 0x7C8EA2,
-    cyan: 0x5CC8D7,
-    violet: 0x9CA8F5,
-    lime: 0xA8D46A,
-    pink: 0xE58BB8,
-    amber: 0xE8BF6A,
-    rose: 0xE87A8A,
-    blue: 0x6FA8E8,
-    term_bg: 0x0A0F15,
+    bg: 0x0A1017,
+    bg_deep: 0x060A10,
+    panel: 0x101824,
+    panel_hi: 0x182331,
+    card: 0x131C29,
+    border: 0x2A394C,
+    border_hi: 0x3E5570,
+    text: 0xEAF1F7,
+    text_soft: 0xBECAD8,
+    muted: 0x9DABB9,
+    faint: 0x8697AA,
+    cyan: 0x69D2E0,
+    violet: 0xAAB4FA,
+    lime: 0xB3DE76,
+    pink: 0xEB96C2,
+    amber: 0xEFC878,
+    rose: 0xEE8695,
+    blue: 0x7BB2EE,
+    term_bg: 0x090E15,
 };
 
 pub const DAYLIGHT: Palette = Palette {
@@ -121,6 +121,17 @@ pub fn hxa(c: u32, a: f32) -> Rgba {
 
 pub fn hsa(c: u32, a: f32) -> Hsla {
     rgb(c).alpha(a).into()
+}
+
+/// Blend two opaque colors: `t` = 0 gives `a`, `t` = 1 gives `b`.
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| {
+        let ca = ((a >> shift) & 0xff) as f32;
+        let cb = ((b >> shift) & 0xff) as f32;
+        ((ca * (1.0 - t) + cb * t).round() as u32) << shift
+    };
+    ch(16) | ch(8) | ch(0)
 }
 
 /// Accent color by account slot (the Freebuff desktop app has its own blue).

@@ -2,10 +2,30 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 
-use crate::theme::{hx, hxa, pal};
+use crate::theme::{hsa, hx, hxa, mix, pal};
 
 pub const FONT_UI: &str = "Adwaita Sans";
 pub const FONT_MONO: &str = "JetBrainsMono Nerd Font";
+
+/// Two-stop accent gradient helper (slightly lighter to slightly deeper accent).
+pub fn accent_gradient(accent: u32) -> Background {
+    let light = mix(accent, 0xFFFFFF, 0.16);
+    let deep = mix(accent, 0x000000, 0.14);
+    linear_gradient(
+        135.,
+        linear_color_stop(hsa(light, 1.0), 0.),
+        linear_color_stop(hsa(deep, 1.0), 1.),
+    )
+}
+
+/// Soft two-stop tint gradient for surfaces and pills.
+pub fn tint_gradient(color: u32, from: f32, to: f32) -> Background {
+    linear_gradient(
+        135.,
+        linear_color_stop(hsa(color, from), 0.),
+        linear_color_stop(hsa(color, to), 1.),
+    )
+}
 
 pub fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32) -> Div {
     let sc = crate::scale::current();
@@ -14,9 +34,13 @@ pub fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32
         .items_center()
         .gap_1()
         .h(px(crate::scale::hit_height(crate::scale::scale(20., sc))))
-        .px(px(crate::scale::scale(8., sc)))
+        .px(px(crate::scale::scale(9., sc)))
         .rounded(px(999.))
-        .bg(hxa(bg_color, bg_alpha))
+        .bg(tint_gradient(
+            bg_color,
+            (bg_alpha * 1.15).min(1.0),
+            (bg_alpha * 0.45).min(1.0),
+        ))
         .text_color(hx(fg))
         .font_family(FONT_MONO)
         .font_weight(FontWeight::SEMIBOLD)
@@ -24,23 +48,45 @@ pub fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32
         .whitespace_nowrap()
         .child(text.into())
         .border_1()
-        .border_color(hxa(bg_color, 0.45))
+        .border_color(hxa(bg_color, 0.55))
 }
 
 pub fn dot(color: u32, glow: bool) -> Div {
-    let base = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(if glow { 12. } else { 8. }))
-        .rounded(px(999.));
     if glow {
-        base.border_1()
-            .border_color(hxa(color, 0.9))
-            .bg(hxa(color, 0.28))
-            .child(div().size(px(5.)).rounded(px(999.)).bg(hx(color)))
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(14.))
+            .rounded(px(999.))
+            .border_1()
+            .border_color(hxa(color, 0.85))
+            .bg(hxa(color, 0.22))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(8.))
+                    .rounded(px(999.))
+                    .bg(hxa(color, 0.3))
+                    .child(div().size(px(5.)).rounded(px(999.)).bg(hx(color))),
+            )
     } else {
-        base.bg(hx(color))
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(14.))
+            .rounded(px(999.))
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded(px(999.))
+                    .bg(hx(color))
+                    .border_1()
+                    .border_color(hxa(color, 0.35)),
+            )
     }
 }
 
@@ -72,8 +118,8 @@ pub fn button_base(
         .justify_center()
         .gap_1()
         .h(px(crate::scale::hit_height(crate::scale::scale(28., sc))))
-        .px(px(crate::scale::scale(12., sc)))
-        .rounded(px(7.))
+        .px(px(crate::scale::scale(13., sc)))
+        .rounded(px(9.))
         .cursor_pointer()
         .font_family(FONT_MONO)
         .font_weight(FontWeight::SEMIBOLD)
@@ -82,16 +128,19 @@ pub fn button_base(
         .border_1();
     let label: SharedString = label.into();
     if filled {
-        base.bg(hx(accent))
+        let hover_bg = mix(accent, 0xFFFFFF, 0.12);
+        base.bg(accent_gradient(accent))
             .text_color(hx(p.bg_deep))
-            .border_color(hx(accent))
-            .hover(|s| s.bg(hxa(accent, 0.86)))
+            .border_color(hx(mix(accent, 0xFFFFFF, 0.25)))
+            .hover(move |s| s.bg(hx(hover_bg)))
             .child(label)
     } else {
-        base.bg(hxa(accent, 0.09))
+        let hover_from = 0.34;
+        let hover_to = 0.16;
+        base.bg(tint_gradient(accent, 0.16, 0.05))
             .text_color(hx(accent))
-            .border_color(hxa(accent, 0.6))
-            .hover(|s| s.bg(hxa(accent, 0.28)))
+            .border_color(hxa(accent, 0.55))
+            .hover(move |s| s.bg(tint_gradient(accent, hover_from, hover_to)))
             .child(label)
     }
 }
@@ -104,27 +153,32 @@ pub fn icon_btn(id: impl Into<ElementId>, name: IconName, color: u32) -> Statefu
         .items_center()
         .justify_center()
         .size(px(crate::scale::hit_height(crate::scale::scale(24., sc))))
-        .rounded(px(6.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .hover(|s| s.bg(hxa(color, 0.24)))
+        .hover(|s| s.bg(hxa(color, 0.26)))
         .child(icon(name, color, 13.))
 }
 
-/// Thin progress bar.
+/// Thin progress bar with a gradient fill.
 pub fn progress(frac: f32, color: u32, height: f32) -> Div {
     let p = pal();
     let f = frac.clamp(0.0, 1.0);
+    let light = mix(color, 0xFFFFFF, 0.22);
     div()
         .w_full()
         .h(px(height))
         .rounded(px(999.))
-        .bg(hxa(p.border_hi, 0.45))
+        .bg(hxa(p.border_hi, 0.35))
         .child(
             div()
                 .h(px(height))
                 .w(relative(f))
                 .rounded(px(999.))
-                .bg(hx(color)),
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(hsa(light, 1.0), 0.),
+                    linear_color_stop(hsa(color, 1.0), 1.),
+                )),
         )
 }
 
@@ -171,24 +225,34 @@ pub fn kpi(
         .flex_1()
         .min_w(px(150.))
         .px(px(16.))
-        .py(px(13.))
-        .rounded(px(12.))
-        .bg(hx(p.card))
+        .py(px(14.))
+        .rounded(px(14.))
+        .bg(linear_gradient(
+            160.,
+            linear_color_stop(hsa(mix(accent, p.card, 0.82), 1.0), 0.),
+            linear_color_stop(hsa(p.card, 1.0), 1.0),
+        ))
         .border_1()
-        .border_color(hxa(accent, 0.28))
+        .border_color(hxa(accent, 0.32))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(3.)).h(px(12.)).rounded(px(999.)).bg(hx(accent)))
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h(px(12.))
+                        .rounded(px(999.))
+                        .bg(accent_gradient(accent)),
+                )
                 .child(section_label(label.to_uppercase(), p.muted)),
         )
         .child(
             div()
                 .font_family(FONT_MONO)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(24.))
+                .text_size(px(27.))
                 .text_color(hx(p.text))
                 .child(value.into()),
         );
@@ -197,7 +261,7 @@ pub fn kpi(
             div()
                 .font_family(FONT_MONO)
                 .text_size(px(10.))
-                .text_color(hx(p.muted))
+                .text_color(hx(p.text_soft))
                 .child(sub),
         );
     }
@@ -211,8 +275,26 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap_2()
-        .p(px(24.))
+        .gap_3()
+        .p(px(28.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(40.))
+                .rounded(px(999.))
+                .border_1()
+                .border_color(hxa(accent, 0.55))
+                .bg(hxa(accent, 0.10))
+                .child(
+                    div()
+                        .w(px(4.))
+                        .h(px(16.))
+                        .rounded(px(999.))
+                        .bg(accent_gradient(accent)),
+                ),
+        )
         .child(
             div()
                 .font_family(FONT_MONO)
@@ -224,7 +306,7 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
         .child(
             div()
                 .text_size(px(12.))
-                .text_color(hx(p.muted))
+                .text_color(hx(p.text_soft))
                 .text_center()
                 .child(sub.to_string()),
         )

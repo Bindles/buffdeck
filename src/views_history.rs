@@ -8,7 +8,7 @@ use crate::config::account_tabs;
 use crate::history::ChatSummary;
 use crate::history_meta;
 use crate::stats::shorten_path;
-use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_common::page_header;
 use crate::widgets::*;
@@ -135,7 +135,8 @@ impl AppView {
             }
             if !live_keys.is_empty() {
                 filtered = current_first(filtered, &live_keys);
-                current_hint = current_chat_hint(live_keys.first().map(|s| s.as_str()), &self.chats);
+                current_hint =
+                    current_chat_hint(live_keys.first().map(|s| s.as_str()), &self.chats);
             }
         }
         let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
@@ -228,19 +229,24 @@ impl AppView {
         );
 
         // FIND CURRENT CHAT: select the open chat and move open chats to the top.
-        let mut find_row = div().flex().items_center().gap_2().w_full().flex_none().child(
-            button_base("history-find-current", "FIND CURRENT CHAT", p.cyan, true).on_click(
-                cx.listener(|this, _, _, cx| this.history_find_current(cx)),
-            ),
-        );
+        let mut find_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .child(
+                button_base("history-find-current", "FIND CURRENT CHAT", p.cyan, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.history_find_current(cx))),
+            );
         if self.history_ui.show_current {
             find_row = find_row.child(
-                button_base("history-show-all", "SHOW ALL", p.muted, false).on_click(
-                    cx.listener(|this, _, _, cx| {
+                button_base("history-show-all", "SHOW ALL", p.muted, false).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.history_ui.show_current = false;
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             );
             find_row = find_row.child(pill("OPEN CHATS FIRST", p.lime, 0.1, p.lime));
         }
@@ -498,17 +504,20 @@ impl AppView {
                 .flex_none()
                 .flex()
                 .gap_2()
-                .p(px(10.))
-                .rounded(px(11.))
+                .p(px(11.))
+                .rounded(px(12.))
                 .cursor_pointer()
-                .bg(if is_sel {
-                    hxa(accent, 0.1)
-                } else {
-                    hx(p.panel)
-                })
+                .bg(linear_gradient(
+                    135.,
+                    linear_color_stop(
+                        hsa(if is_sel { accent } else { p.panel }, if is_sel { 0.2 } else { 1.0 }),
+                        0.,
+                    ),
+                    linear_color_stop(hsa(p.panel, 1.0), 1.),
+                ))
                 .border_1()
                 .border_color(if is_sel {
-                    hxa(accent, 0.55)
+                    hxa(accent, 0.7)
                 } else {
                     hx(p.border)
                 })
@@ -522,10 +531,20 @@ impl AppView {
                 }))
                 .child(
                     div()
-                        .w(px(3.))
+                        .w(px(if is_sel { 4. } else { 3. }))
                         .flex_none()
                         .rounded(px(999.))
-                        .bg(hx(if is_sel { accent } else { p.border })),
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(
+                                hsa(if is_sel { accent } else { p.border }, 1.0),
+                                0.,
+                            ),
+                            linear_color_stop(
+                                hsa(if is_sel { p.violet } else { p.border }, 1.0),
+                                1.,
+                            ),
+                        )),
                 )
                 .child(
                     div()
@@ -641,14 +660,18 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .rounded(px(14.))
-                    .bg(hx(p.panel))
+                    .rounded(px(16.))
+                    .bg(linear_gradient(
+                        160.,
+                        linear_color_stop(hsa(p.panel, 1.0), 0.),
+                        linear_color_stop(hsa(p.card, 1.0), 1.),
+                    ))
                     .border_1()
-                    .border_color(hx(p.border))
+                    .border_color(hxa(p.amber, 0.22))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(empty_state(title, sub, p.muted))
+                    .child(empty_state(title, sub, p.amber))
                     .into_any_element()
             }
         };
@@ -1344,8 +1367,12 @@ impl AppView {
             .h_full()
             .overflow_y_scroll()
             .p(px(16.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.card, 1.0), 1.),
+            ))
             .border_1()
             .border_color(hxa(accent, 0.35))
             .child(col)
@@ -1653,8 +1680,12 @@ impl AppView {
             .h_full()
             .overflow_y_scroll()
             .p(px(16.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.card, 1.0), 1.),
+            ))
             .border_1()
             .border_color(hxa(accent, 0.35))
             .child(col)
@@ -2066,10 +2097,14 @@ pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummar
 pub fn current_chat_hint(active_key: Option<&str>, chats: &[ChatSummary]) -> Option<&'static str> {
     let key = active_key?;
     if chats.is_empty() {
-        return Some("SCANNING OR NO INDEXED CHATS YET. The open chat appears here after the scan finishes.");
+        return Some(
+            "SCANNING OR NO INDEXED CHATS YET. The open chat appears here after the scan finishes.",
+        );
     }
     if !chats.iter().any(|c| c.key() == key) {
-        return Some("OPEN CHAT IS NOT INDEXED YET. Send one prompt or wait for the next scan; it will sort to the top.");
+        return Some(
+            "OPEN CHAT IS NOT INDEXED YET. Send one prompt or wait for the next scan; it will sort to the top.",
+        );
     }
     None
 }
@@ -2090,8 +2125,8 @@ pub struct HistoryUi {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatSummary, current_chat_hint, current_first, filter_chats, history_meta, pinned_chats_with,
-        start_of_today_ms,
+        ChatSummary, current_chat_hint, current_first, filter_chats, history_meta,
+        pinned_chats_with, start_of_today_ms,
     };
     use crate::util::now_ms;
     use std::path::PathBuf;

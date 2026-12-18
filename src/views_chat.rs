@@ -10,7 +10,7 @@ use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, tab_account};
 use crate::history::{TranscriptEntry, TranscriptRole};
 use crate::stats::shorten_path;
-use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_overview::VisualMode;
 use crate::widgets::*;
@@ -336,12 +336,17 @@ impl AppView {
                 .cursor_pointer()
                 .border_1()
                 .when(t_sel, |el| {
-                    el.bg(hxa(t_accent, 0.14)).border_color(hxa(t_accent, 0.6))
+                    el.bg(linear_gradient(
+                            120.,
+                            linear_color_stop(hsa(t_accent, 0.22), 0.),
+                            linear_color_stop(hsa(p.violet, 0.12), 1.),
+                        ))
+                        .border_color(hxa(t_accent, 0.65))
                 })
                 .when(!t_sel, |el| {
                     el.bg(hx(p.panel))
                         .border_color(hx(p.border))
-                        .hover(|s| s.bg(hx(p.panel_hi)))
+                        .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(t_accent, 0.4)))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.active_tab = Some(t);
@@ -387,10 +392,14 @@ impl AppView {
             .gap_2()
             .w_full()
             .p(px(12.))
-            .rounded(px(12.))
-            .bg(hx(p.panel))
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(accent, if working { 0.14 } else { 0.06 }), 1.),
+            ))
             .border_1()
-            .border_color(hxa(accent, if working { 0.5 } else { 0.25 }))
+            .border_color(hxa(accent, if working { 0.55 } else { 0.3 }))
             .child(
                 div()
                     .flex()
@@ -519,10 +528,14 @@ impl AppView {
                 .flex_col()
                 .gap_3()
                 .p(px(14.))
-                .rounded(px(14.))
-                .bg(hx(p.term_bg))
+                .rounded(px(16.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(hsa(p.panel, 0.85), 0.),
+                    linear_color_stop(hsa(p.term_bg, 1.0), 1.),
+                ))
                 .border_1()
-                .border_color(hx(p.border));
+                .border_color(hxa(accent, 0.2));
 
             if transcript.is_empty() {
                 scroll = scroll.child(
@@ -575,11 +588,15 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .p(px(11.))
-                                    .rounded(px(12.))
-                                    .bg(hxa(accent, 0.13))
+                                    .p(px(12.))
+                                    .rounded(px(16.))
+                                    .bg(linear_gradient(
+                                        135.,
+                                        linear_color_stop(hsa(accent, 0.22), 0.),
+                                        linear_color_stop(hsa(p.violet, 0.12), 1.),
+                                    ))
                                     .border_1()
-                                    .border_color(hxa(accent, 0.4))
+                                    .border_color(hxa(accent, 0.55))
                                     .child(
                                         div()
                                             .flex()
@@ -622,14 +639,18 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .p(px(12.))
-                            .rounded(px(12.))
-                            .bg(hx(p.panel))
+                            .p(px(14.))
+                            .rounded(px(16.))
+                            .bg(linear_gradient(
+                                150.,
+                                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                                linear_color_stop(hsa(accent, 0.07), 1.),
+                            ))
                             .border_1()
                             .border_color(if entry.complete {
-                                hx(p.border)
+                                hxa(accent, 0.28)
                             } else {
-                                hxa(p.lime, 0.4)
+                                hxa(p.lime, 0.55)
                             })
                             .child(
                                 div()
@@ -702,11 +723,15 @@ impl AppView {
                                     .flex_col()
                                     .gap_1()
                                     .w_full()
-                                    .p(px(9.))
-                                    .rounded(px(8.))
-                                    .bg(hxa(p.violet, 0.05))
+                                    .p(px(10.))
+                                    .rounded(px(10.))
+                                    .bg(linear_gradient(
+                                        120.,
+                                        linear_color_stop(hsa(p.violet, 0.12), 0.),
+                                        linear_color_stop(hsa(p.blue, 0.05), 1.),
+                                    ))
                                     .border_1()
-                                    .border_color(hxa(p.violet, 0.2))
+                                    .border_color(hxa(p.violet, 0.28))
                                     .child(section_label("THINKING", p.violet))
                                     .child(
                                         div()
@@ -752,10 +777,14 @@ impl AppView {
                     .gap_2()
                     .w_full()
                     .p(px(10.))
-                    .rounded(px(10.))
-                    .bg(hxa(p.lime, 0.06))
+                    .rounded(px(12.))
+                    .bg(linear_gradient(
+                        120.,
+                        linear_color_stop(hsa(p.lime, 0.12), 0.),
+                        linear_color_stop(hsa(p.cyan, 0.04), 1.),
+                    ))
                     .border_1()
-                    .border_color(hxa(p.lime, 0.25))
+                    .border_color(hxa(p.lime, 0.35))
                     .child(dot(p.lime, true))
                     .child(
                         div()
@@ -800,11 +829,15 @@ impl AppView {
                 .flex_col()
                 .gap_1()
                 .w_full()
-                .p(px(10.))
-                .rounded(px(10.))
-                .bg(hxa(p.amber, 0.06))
+                .p(px(11.))
+                .rounded(px(12.))
+                .bg(linear_gradient(
+                    120.,
+                    linear_color_stop(hsa(p.amber, 0.12), 0.),
+                    linear_color_stop(hsa(p.card, 0.4), 1.),
+                ))
                 .border_1()
-                .border_color(hxa(p.amber, 0.28))
+                .border_color(hxa(p.amber, 0.35))
                 .child(
                     div()
                         .flex()
@@ -862,10 +895,14 @@ impl AppView {
             .gap_2()
             .w_full()
             .p(px(12.))
-            .rounded(px(12.))
-            .bg(hx(p.panel))
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(accent, 0.08), 1.),
+            ))
             .border_1()
-            .border_color(hxa(accent, 0.35));
+            .border_color(hxa(accent, 0.4));
         if alive {
             composer = composer
                 .child(
@@ -968,10 +1005,14 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .rounded(px(14.))
-            .bg(hx(p.term_bg))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 0.9), 0.),
+                linear_color_stop(hsa(p.term_bg, 1.0), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(p.cyan, 0.25))
             .child(icon(IconName::MessageSquare, p.cyan, 26.))
             .child(
                 div()

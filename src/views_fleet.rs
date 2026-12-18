@@ -7,7 +7,7 @@ use crate::config;
 use crate::fleet::MachineSnapshot;
 use crate::peers;
 use crate::stats;
-use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_common::page_header;
 use crate::widgets::*;
@@ -283,7 +283,9 @@ impl AppView {
         let p = pal();
         let targets = self.message_targets();
         let given_target = self.msg_target.clone();
-        let selected = self.selected_message_target(&targets).map(|t| t.target.clone());
+        let selected = self
+            .selected_message_target(&targets)
+            .map(|t| t.target.clone());
         let selected_label = self
             .selected_message_target(&targets)
             .map(|t| t.label.clone());
@@ -300,11 +302,26 @@ impl AppView {
             .gap_2()
             .w_full()
             .flex_none()
-            .p(px(12.))
-            .rounded(px(12.))
-            .bg(hx(p.panel))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 0.98), 0.),
+                linear_color_stop(hsa(p.violet, 0.10), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(p.violet, 0.34))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(2.))
+                    .rounded(px(999.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hsa(p.violet, 0.95), 0.),
+                        linear_color_stop(hsa(p.cyan, 0.55), 1.),
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -347,7 +364,12 @@ impl AppView {
                 .text_color(hx(p.text_soft));
             line = line.child(format!("SENDING TO: {}", label));
             if fell_back {
-                line = line.child(pill("PREVIOUS CHAT OFFLINE · USING THIS ONE", p.amber, 0.1, p.amber));
+                line = line.child(pill(
+                    "PREVIOUS CHAT OFFLINE · USING THIS ONE",
+                    p.amber,
+                    0.1,
+                    p.amber,
+                ));
             }
             card = card.child(line);
         }
@@ -372,7 +394,12 @@ impl AppView {
                     .cursor_pointer()
                     .border_1()
                     .when(is_sel, |el| {
-                        el.bg(hxa(accent, 0.16)).border_color(hxa(accent, 0.65))
+                        el.bg(linear_gradient(
+                            135.,
+                            linear_color_stop(hsa(accent, 0.28), 0.),
+                            linear_color_stop(hsa(accent, 0.10), 1.),
+                        ))
+                        .border_color(hxa(accent, 0.7))
                     })
                     .when(!is_sel, |el| {
                         el.bg(hx(p.bg_deep))
@@ -403,12 +430,10 @@ impl AppView {
         card = card.child(chips);
         if let Some(w) = &self.msg_wait {
             let elapsed = ((now_ms() - w.started_ms).max(0) + 500) / 1000;
-            let hide = button_base("fleet-wait-hide", "HIDE", p.muted, false).on_click(
-                cx.listener(|this, _, _, cx| this.cancel_ui_message_wait(cx)),
-            );
-            let cancel = button_base("fleet-wait-cancel", "CANCEL", p.rose, false).on_click(
-                cx.listener(|this, _, _, cx| this.fleet_prompt_cancel(cx)),
-            );
+            let hide = button_base("fleet-wait-hide", "HIDE", p.muted, false)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_ui_message_wait(cx)));
+            let cancel = button_base("fleet-wait-cancel", "CANCEL", p.rose, false)
+                .on_click(cx.listener(|this, _, _, cx| this.fleet_prompt_cancel(cx)));
             card = card.child(
                 div()
                     .flex()
@@ -459,9 +484,8 @@ impl AppView {
                     ),
             );
         }
-        let send = button_base("fleet-prompt-send", "SEND", p.violet, true).on_click(
-            cx.listener(|this, _, window, cx| this.fleet_prompt_send(window, cx)),
-        );
+        let send = button_base("fleet-prompt-send", "SEND", p.violet, true)
+            .on_click(cx.listener(|this, _, window, cx| this.fleet_prompt_send(window, cx)));
         card = card.child(
             div()
                 .flex()
@@ -511,11 +535,26 @@ impl AppView {
             .gap_2()
             .w_full()
             .flex_none()
-            .p(px(12.))
-            .rounded(px(12.))
-            .bg(hxa(accent, 0.06))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(accent, 0.14), 0.),
+                linear_color_stop(hsa(p.panel, 0.96), 0.55),
+            ))
             .border_1()
-            .border_color(hxa(accent, 0.3))
+            .border_color(hxa(accent, 0.42))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(2.))
+                    .rounded(px(999.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hsa(accent, 0.9), 0.),
+                        linear_color_stop(hsa(accent, 0.1), 1.),
+                    )),
+            )
             .child(section_label("PAIR A PC · PROMPTS BOTH WAYS", accent));
         if !unpaired.is_empty() {
             card = card.child(
@@ -575,8 +614,13 @@ impl AppView {
         } else {
             card = card.child(
                 div().flex().w_full().child(
-                    button_base("fleet-pair-start", "SHOW PAIRING CODE (5 MIN)", p.lime, true)
-                        .on_click(cx.listener(|this, _, _, cx| this.start_pairing(cx))),
+                    button_base(
+                        "fleet-pair-start",
+                        "SHOW PAIRING CODE (5 MIN)",
+                        p.lime,
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.start_pairing(cx))),
                 ),
             );
         }
@@ -585,9 +629,9 @@ impl AppView {
         let valid = crate::app::pair_code_valid(&pc_val, &code_val);
         let join: AnyElement = if valid {
             button_base("fleet-pair-join", "PAIR", p.cyan, true)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.input_submit("paircode", window, cx)
-                }))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.input_submit("paircode", window, cx)),
+                )
                 .into_any_element()
         } else {
             div()
@@ -667,12 +711,19 @@ impl AppView {
             .gap_3()
             .w_full()
             .flex_none()
-            .px(px(12.))
-            .py(px(9.))
-            .rounded(px(10.))
-            .bg(hxa(accent, if sharing && !failed { 0.07 } else { 0.06 }))
+            .px(px(14.))
+            .py(px(11.))
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                120.,
+                linear_color_stop(
+                    hsa(accent, if sharing && !failed { 0.14 } else { 0.10 }),
+                    0.,
+                ),
+                linear_color_stop(hsa(p.panel, 0.92), 1.),
+            ))
             .border_1()
-            .border_color(hxa(accent, if sharing && !failed { 0.3 } else { 0.28 }));
+            .border_color(hxa(accent, if sharing && !failed { 0.42 } else { 0.34 }));
         if failed {
             let err = self.fleet_error.clone().unwrap_or_default();
             row = row
@@ -825,7 +876,13 @@ impl AppView {
         } else {
             None
         };
-        let mut outer = div().flex().flex_col().gap_1().w_full().flex_none().child(row);
+        let mut outer = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .flex_none()
+            .child(row);
         if let Some(line) = status_line {
             outer = outer.child(line);
         }
@@ -1303,7 +1360,7 @@ impl AppView {
                     .font_family(FONT_MONO)
                     .text_size(px(10.5))
                     .text_color(hx(p.muted))
-                    .child("No agent messages yet. Messages sent from the INSPECT box or buffdeck-msg show here."),
+                    .child("No agent messages yet. Send one from DECK → AGENT MESSAGE, or let Buffy talk to other accounts."),
             );
         }
 
@@ -1356,16 +1413,32 @@ impl AppView {
             .gap_2()
             .w_full()
             .flex_none()
-            .p(px(12.))
-            .rounded(px(12.))
-            .bg(hxa(p.panel, 0.7))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                165.,
+                linear_color_stop(hsa(p.panel, 0.96), 0.),
+                linear_color_stop(
+                    hsa(
+                        if !dropped.is_empty() {
+                            p.rose
+                        } else if !pending.is_empty() {
+                            p.amber
+                        } else {
+                            p.cyan
+                        },
+                        0.08,
+                    ),
+                    1.,
+                ),
+            ))
             .border_1()
             .border_color(if !dropped.is_empty() {
-                hxa(p.rose, 0.35)
+                hxa(p.rose, 0.42)
             } else if !pending.is_empty() {
-                hxa(p.amber, 0.35)
+                hxa(p.amber, 0.42)
             } else {
-                hx(p.border)
+                hxa(p.cyan, 0.26)
             })
             .child(header)
             .child(body)
@@ -1782,14 +1855,21 @@ impl AppView {
                         .gap_2()
                         .flex_1()
                         .min_w(px(330.))
-                        .p(px(12.))
-                        .rounded(px(11.))
-                        .bg(hx(p.bg_deep))
+                        .p(px(13.))
+                        .rounded(px(14.))
+                        .bg(linear_gradient(
+                            160.,
+                            linear_color_stop(hsa(p.bg_deep, 0.98), 0.),
+                            linear_color_stop(
+                                hsa(if acc_working { p.lime } else { acc_accent }, 0.10),
+                                1.,
+                            ),
+                        ))
                         .border_1()
                         .border_color(if acc_working {
-                            hxa(p.lime, 0.45)
+                            hxa(p.lime, 0.55)
                         } else {
-                            hx(p.border)
+                            hxa(acc_accent, 0.28)
                         })
                         .when(!ok || stale, |el| el.opacity(0.82));
 
@@ -2124,21 +2204,72 @@ impl AppView {
             .gap_3()
             .w_full()
             .flex_none()
-            .p(px(14.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .p(px(16.))
+            .rounded(px(18.))
+            .bg(linear_gradient(
+                165.,
+                linear_color_stop(hsa(p.panel, 0.98), 0.),
+                linear_color_stop(
+                    hsa(
+                        if stale {
+                            p.rose
+                        } else if is_local {
+                            p.cyan
+                        } else {
+                            p.violet
+                        },
+                        0.09,
+                    ),
+                    1.,
+                ),
+            ))
             .border_1()
             .border_color(if busy {
-                hxa(p.lime, 0.42)
+                hxa(p.lime, 0.48)
             } else if stale {
-                hxa(p.rose, 0.35)
+                hxa(p.rose, 0.4)
             } else if is_local {
-                hxa(p.cyan, 0.3)
+                hxa(p.cyan, 0.36)
             } else {
-                hxa(p.violet, 0.3)
+                hxa(p.violet, 0.36)
             })
+            .child(
+                div()
+                    .w_full()
+                    .h(px(2.))
+                    .rounded(px(999.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(
+                            hsa(if busy { p.lime } else { accent }, 0.85), 0.,
+                        ),
+                        linear_color_stop(hsa(accent, 0.05), 1.),
+                    )),
+            )
             .child(header)
             .child(accounts_row)
+            .when(is_local && live == 0, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(10.))
+                        .bg(hxa(p.cyan, 0.05))
+                        .child(icon(IconName::Sparkles, p.cyan, 12.))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.text_soft))
+                                .whitespace_normal()
+                                .child("Everything is resting. Start any account below and Buffy routes each task to the least busy one."),
+                        ),
+                )
+            })
             .when(is_local, |el| {
                 let total: usize = self.mail_unread.iter().sum();
                 el.when(total > 0, |el| {

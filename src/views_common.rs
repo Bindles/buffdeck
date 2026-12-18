@@ -2,7 +2,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppView;
-use crate::theme::{hx, hxa, pal};
+use crate::theme::{hsa, hx, hxa, pal};
 use crate::widgets::*;
 
 pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
@@ -13,13 +13,22 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
         .items_center()
         .gap_3()
         .w_full()
-        .pb(px(14.))
+        .px(px(16.))
+        .py(px(12.))
+        .rounded(px(16.))
+        .bg(linear_gradient(
+            125.,
+            linear_color_stop(hsa(accent, 0.18), 0.),
+            linear_color_stop(hsa(p.panel, 0.96), 1.0),
+        ))
+        .border_1()
+        .border_color(hxa(accent, 0.30))
         .child(
             div()
                 .w(px(4.))
-                .h(px(crate::scale::scale(36., sc)))
+                .h(px(crate::scale::scale(38., sc)))
                 .rounded(px(999.))
-                .bg(hx(accent)),
+                .bg(accent_gradient(accent)),
         )
         .child(
             div()
@@ -32,7 +41,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(crate::scale::font(21., sc)))
+                        .text_size(px(crate::scale::font(22., sc)))
                         .text_color(hx(p.text))
                         .child(title.to_string()),
                 )
@@ -40,7 +49,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(crate::scale::font(10., sc)))
-                        .text_color(hx(p.muted))
+                        .text_color(hx(p.text_soft))
                         .child(subtitle.to_string()),
                 ),
         );
@@ -55,31 +64,53 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_3()
-        .p(px(16.))
-        .rounded(px(14.))
-        .bg(hx(p.panel))
+        .w_full()
+        .rounded(px(16.))
+        .bg(linear_gradient(
+            165.,
+            linear_color_stop(hsa(p.card, 1.0), 0.),
+            linear_color_stop(hsa(p.panel, 1.0), 1.0),
+        ))
         .border_1()
-        .border_color(hx(p.border))
-        .min_w_0()
+        .border_color(hxa(accent, 0.24))
+        .overflow_hidden()
+        .child(div().w_full().h(px(2.)).bg(linear_gradient(
+            90.,
+            linear_color_stop(hsa(accent, 0.95), 0.),
+            linear_color_stop(hsa(accent, 0.0), 0.7),
+        )))
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap_2()
-                .child(div().w(px(3.)).h(px(13.)).rounded(px(999.)).bg(hx(accent)))
-                .child(section_label(title.to_uppercase(), p.text_soft))
-                .when(!subtitle.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(p.muted))
-                            .child(subtitle.to_string()),
-                    )
-                }),
+                .flex_col()
+                .gap_3()
+                .p(px(16.))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(3.))
+                                .h(px(13.))
+                                .rounded(px(999.))
+                                .bg(accent_gradient(accent)),
+                        )
+                        .child(section_label(title.to_uppercase(), p.text_soft))
+                        .when(!subtitle.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.muted))
+                                    .child(subtitle.to_string()),
+                            )
+                        }),
+                )
+                .child(body),
         )
-        .child(body)
 }
 
 impl AppView {
@@ -102,9 +133,9 @@ impl AppView {
         div()
             .id(format!("input-{}", id))
             .track_focus(&focus)
-            .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
-            .px(px(crate::scale::scale(10., sc)))
-            .rounded(px(8.))
+            .h(px(crate::scale::hit_height(crate::scale::scale(32., sc))))
+            .px(px(crate::scale::scale(11., sc)))
+            .rounded(px(10.))
             .flex()
             .items_center()
             .bg(if focused {
@@ -114,7 +145,7 @@ impl AppView {
             })
             .border_1()
             .border_color(if focused {
-                hxa(p.cyan, 0.85)
+                hxa(p.cyan, 0.90)
             } else {
                 hx(p.border)
             })
@@ -149,7 +180,7 @@ impl AppView {
                                 .h(px(14.))
                                 .ml(px(1.))
                                 .flex_none()
-                                .bg(hx(p.cyan)),
+                                .bg(accent_gradient(p.cyan)),
                         )
                     }),
             )

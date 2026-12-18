@@ -11,7 +11,7 @@ use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, MAX_PROFILES, account_tabs, tab_account};
 use crate::history::{ChatSummary, TranscriptRole};
 use crate::stats::shorten_path;
-use crate::theme::{accent_for_slot, hx, hxa, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_common::page_header;
 use crate::widgets::*;
@@ -50,26 +50,32 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .p(px(11.))
-        .rounded(px(12.))
+        .p(px(14.))
+        .rounded(px(16.))
         .flex_1()
-        .min_w_0()
-        .bg(hx(p.panel))
+        .min_w(px(150.))
+        .bg(linear_gradient(
+            155.,
+            linear_color_stop(hsa(color, 0.18), 0.),
+            linear_color_stop(hsa(p.panel, 0.98), 1.),
+        ))
         .border_1()
-        .border_color(hxa(color, 0.25))
+        .border_color(hxa(color, 0.34))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_1()
                 .child(dot(color, false))
-                .child(section_label(label, p.muted)),
+                .child(section_label(label, p.text_soft))
+                .child(div().flex_1())
+                .child(div().w(px(22.)).h(px(3.)).rounded(px(999.)).bg(hx(color))),
         )
         .child(
             div()
                 .font_family(FONT_MONO)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(19.))
+                .text_size(px(25.))
                 .text_color(hx(color))
                 .truncate()
                 .child(value),
@@ -77,11 +83,39 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
         .child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(9.))
+                .text_size(px(9.5))
                 .text_color(hx(p.muted))
                 .truncate()
                 .child(sub),
         )
+}
+
+fn task_status_color(status: &str, p: &crate::theme::Palette) -> u32 {
+    match status {
+        "claimed" => p.cyan,
+        "done" => p.lime,
+        "failed" => p.rose,
+        _ => p.amber,
+    }
+}
+
+fn task_status_word(status: &str) -> &'static str {
+    match status {
+        "claimed" => "IN HAND",
+        "done" => "DONE",
+        "failed" => "FAILED",
+        _ => "WAITING",
+    }
+}
+
+fn memory_kind_color(kind: &str, p: &crate::theme::Palette) -> u32 {
+    match kind {
+        "decision" => p.cyan,
+        "status" => p.amber,
+        "handoff" => p.violet,
+        "note" => p.lime,
+        _ => p.blue,
+    }
 }
 
 impl AppView {
@@ -110,7 +144,7 @@ impl AppView {
             .into_any_element();
         let header = page_header(
             "VISUAL OVERVIEW",
-            "desktop-style control room · running chats, queues, and recent work at a glance",
+            "your calm command center · live chats, Buffy's work queue, and what it remembers — all at a glance",
             p.cyan,
             Some(toggle),
         );
@@ -176,6 +210,7 @@ impl AppView {
         let stats = self.stats.clone();
         let kpis = div()
             .flex()
+            .flex_wrap()
             .gap_3()
             .w_full()
             .child(kpi_card(
@@ -215,6 +250,252 @@ impl AppView {
                 p.amber,
             ));
         col = col.child(kpis);
+
+        // AUTOPILOT: what Buffy is working on and what it remembers.
+        let tasks = crate::autopilot::list(None, None);
+        let mem_notes = crate::memory::notes(None, None, 6);
+        let pending_n = tasks.iter().filter(|t| t.status == "pending").count();
+        let claimed_n = tasks.iter().filter(|t| t.status == "claimed").count();
+        let done_n = tasks.iter().filter(|t| t.status == "done").count();
+        let failed_n = tasks.iter().filter(|t| t.status == "failed").count();
+        let active_tasks: Vec<crate::autopilot::Task> = tasks
+            .iter()
+            .filter(|t| t.status == "pending" || t.status == "claimed")
+            .rev()
+            .take(4)
+            .cloned()
+            .collect();
+        let recent_notes: Vec<crate::memory::MemoryNote> =
+            mem_notes.iter().rev().take(4).cloned().collect();
+        let brain_on = self.settings.brain_enabled;
+        let auto_head = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(icon(IconName::Sparkles, p.violet, 16.))
+            .child(section_label("AUTOPILOT · BUFFY AT THE WHEEL", p.violet))
+            .child(div().flex_1())
+            .when(pending_n > 0, |el| {
+                el.child(pill(
+                    format!("{} WAITING", pending_n),
+                    p.amber,
+                    0.12,
+                    p.amber,
+                ))
+            })
+            .when(claimed_n > 0, |el| {
+                el.child(pill(format!("{} IN HAND", claimed_n), p.cyan, 0.12, p.cyan))
+            })
+            .when(done_n > 0, |el| {
+                el.child(pill(format!("{} DONE", done_n), p.lime, 0.12, p.lime))
+            })
+            .when(failed_n > 0, |el| {
+                el.child(pill(format!("{} FAILED", failed_n), p.rose, 0.12, p.rose))
+            })
+            .child(if brain_on {
+                pill("BUFFY ON", p.lime, 0.12, p.lime)
+            } else {
+                pill("BUFFY OFF", p.muted, 0.08, p.muted)
+            });
+
+        let mut work_col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(260.))
+            .child(section_label("WORK QUEUE", p.muted));
+        if active_tasks.is_empty() {
+            work_col = work_col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.bg_deep, 0.6))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .child("All quiet."),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("Add work in one line and Buffy spreads it across idle accounts: buffdeck-msg task add \"your task\""),
+                    ),
+            );
+        } else {
+            for t in &active_tasks {
+                let tcolor = task_status_color(&t.status, &p);
+                work_col = work_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .px(px(9.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .bg(hxa(p.bg_deep, 0.55))
+                        .border_1()
+                        .border_color(hxa(tcolor, 0.22))
+                        .child(dot(tcolor, t.status == "claimed"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.))
+                                .text_color(hx(p.text))
+                                .truncate()
+                                .child(one_line(&t.title, 64)),
+                        )
+                        .when(!t.project.trim().is_empty(), |el| {
+                            el.child(pill(one_line(&t.project, 16), p.violet, 0.1, p.violet))
+                        })
+                        .when(!t.account.trim().is_empty(), |el| {
+                            el.child(pill(t.account.to_uppercase(), p.cyan, 0.1, p.cyan))
+                        })
+                        .child(pill(task_status_word(&t.status), tcolor, 0.12, tcolor)),
+                );
+            }
+        }
+
+        let mut mem_col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(260.))
+            .child(section_label("WHAT BUFFY REMEMBERS", p.muted));
+        if recent_notes.is_empty() {
+            mem_col = mem_col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.bg_deep, 0.6))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child("Decisions, status and handoffs live here, so nobody has to remember them."),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("Save one with: buffdeck-msg memory add decision \"what we chose\""),
+                    ),
+            );
+        } else {
+            for n in &recent_notes {
+                let kcolor = memory_kind_color(&n.kind, &p);
+                mem_col = mem_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .px(px(9.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .bg(hxa(p.bg_deep, 0.55))
+                        .border_1()
+                        .border_color(hxa(kcolor, 0.20))
+                        .child(pill(n.kind.to_uppercase(), kcolor, 0.12, kcolor))
+                        .when(!n.project.trim().is_empty(), |el| {
+                            el.child(pill(one_line(&n.project, 14), p.violet, 0.1, p.violet))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.text_soft))
+                                .truncate()
+                                .child(one_line(&n.text, 92)),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(8.5))
+                                .text_color(hx(p.muted))
+                                .flex_none()
+                                .child(fmt_ago(n.at)),
+                        ),
+                );
+            }
+        }
+
+        let mut auto_card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsa(p.violet, 0.15), 0.),
+                linear_color_stop(hsa(p.panel, 0.98), 1.),
+            ))
+            .border_1()
+            .border_color(hxa(p.violet, 0.34))
+            .child(auto_head)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .w_full()
+                    .flex_wrap()
+                    .child(work_col)
+                    .child(mem_col),
+            );
+        if !brain_on {
+            auto_card = auto_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .pt(px(2.))
+                    .child(icon(IconName::Bed, p.muted, 12.))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("Buffy is resting. Turn on NIGHT MODE (or BRAIN in the top bar) and it will run this queue for you, even while you sleep."),
+                    ),
+            );
+        }
+        col = col.child(auto_card);
 
         // Saved prompt summary strip.
         if total_queued > 0 || recovered > 0 {
@@ -348,10 +629,14 @@ impl AppView {
                     .gap_2()
                     .w_full()
                     .py(px(34.))
-                    .rounded(px(14.))
-                    .bg(hx(p.panel))
+                    .rounded(px(16.))
+                    .bg(linear_gradient(
+                        160.,
+                        linear_color_stop(hsa(p.cyan, 0.10), 0.),
+                        linear_color_stop(hsa(p.panel, 0.98), 1.),
+                    ))
                     .border_1()
-                    .border_color(hx(p.border))
+                    .border_color(hxa(p.cyan, 0.26))
                     .child(icon(IconName::Monitor, p.cyan, 22.))
                     .child(
                         div()
@@ -369,7 +654,7 @@ impl AppView {
                             .text_center()
                             .max_w(px(460.))
                             .whitespace_normal()
-                            .child("Start an account below, or open DECK to choose a working folder. Every live chat appears here as a desktop-style window with status, model, context, tools, queue, and last prompt."),
+                            .child("Pick an account below and press START, or open DECK to choose a folder. Every live chat appears here as a friendly card with status, queue and its last reply."),
                     ),
             );
         } else {
@@ -551,12 +836,16 @@ impl AppView {
             .flex()
             .items_center()
             .gap_2()
-            .px(px(10.))
-            .py(px(7.))
+            .px(px(11.))
+            .py(px(8.))
             .w_full()
-            .bg(hxa(accent, 0.09))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(hsa(accent, 0.24), 0.),
+                linear_color_stop(hsa(accent, 0.03), 1.),
+            ))
             .border_b_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(accent, 0.28))
             .child(
                 div()
                     .flex()
@@ -660,11 +949,15 @@ impl AppView {
                 .flex_col()
                 .gap_1()
                 .w_full()
-                .p(px(8.))
-                .rounded(px(8.))
-                .bg(hx(p.bg_deep))
+                .p(px(9.))
+                .rounded(px(10.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(hsa(p.bg_deep, 0.92), 0.),
+                    linear_color_stop(hsa(p.panel, 0.92), 1.),
+                ))
                 .border_1()
-                .border_color(hx(p.border))
+                .border_color(hxa(accent, 0.16))
                 .child(section_label("LAST PROMPT", p.muted))
                 .child(
                     div()
@@ -860,14 +1153,18 @@ impl AppView {
             .min_w(px(260.))
             .flex()
             .flex_col()
-            .rounded(px(14.))
+            .rounded(px(16.))
             .overflow_hidden()
-            .bg(hx(p.panel))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsa(p.panel_hi, 0.98), 0.),
+                linear_color_stop(hsa(p.panel, 0.98), 1.),
+            ))
             .border_1()
             .border_color(if working {
-                hxa(p.lime, 0.5)
+                hxa(p.lime, 0.65)
             } else if has_live && alive {
-                hxa(accent, 0.32)
+                hxa(accent, 0.45)
             } else {
                 hx(p.border)
             })
@@ -889,7 +1186,8 @@ impl AppView {
             .get(account)
             .map(|p| (p.name.clone(), p.email.clone(), p.logged_in, p.held))
             .unwrap_or_else(|| (format!("Account {}", account + 1), None, false, false));
-        let login_blocked = !profile_logged_in && crate::account_limits::cli_cap_reached(&self.settings);
+        let login_blocked =
+            !profile_logged_in && crate::account_limits::cli_cap_reached(&self.settings);
         let tabs: Vec<usize> = account_tabs(account).collect();
         let live_n = tabs
             .iter()
@@ -932,13 +1230,17 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_1()
-            .p(px(10.))
-            .rounded(px(12.))
+            .p(px(11.))
+            .rounded(px(14.))
             .flex_1()
             .min_w(px(160.))
-            .bg(hx(p.panel))
+            .bg(linear_gradient(
+                165.,
+                linear_color_stop(hsa(accent, if live_n > 0 { 0.14 } else { 0.07 }), 0.),
+                linear_color_stop(hsa(p.panel, 0.98), 1.),
+            ))
             .border_1()
-            .border_color(hxa(accent, if live_n > 0 { 0.35 } else { 0.18 }))
+            .border_color(hxa(accent, if live_n > 0 { 0.48 } else { 0.22 }))
             .child(
                 div()
                     .flex()
@@ -1211,11 +1513,15 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .p(px(11.))
-            .rounded(px(12.))
-            .bg(hx(p.panel))
+            .p(px(12.))
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                165.,
+                linear_color_stop(hsa(accent, 0.10), 0.),
+                linear_color_stop(hsa(p.panel, 0.98), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(accent, 0.26))
             .child(
                 div()
                     .flex()
@@ -1248,9 +1554,13 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .w_full()
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .bg(hx(p.bg_deep))
+                    .p(px(9.))
+                    .rounded(px(10.))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(hsa(p.bg_deep, 0.92), 0.),
+                        linear_color_stop(hsa(p.panel, 0.92), 1.),
+                    ))
                     .child(
                         div()
                             .font_family(FONT_MONO)

@@ -3,7 +3,7 @@ use gpui_kit::*;
 
 use crate::app::{AppView, OUTER_PAD};
 use crate::charts::{Slice, area_chart, donut_card_body, hbar_rows, vbar_chart};
-use crate::theme::{accent_for_slot, hx, pal};
+use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
 use crate::views_common::{card, page_header};
 use crate::widgets::*;
@@ -27,27 +27,37 @@ impl AppView {
         let profiles = self.profiles.clone();
 
         let desktop_n = self.chats.iter().filter(|c| c.is_desktop()).count();
-        let mut range_row = div().flex().items_center().gap_1();
+        let mut range_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p(px(2.))
+            .rounded(px(999.))
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(hx(p.border));
         for d in [7u32, 14, 30] {
             let active = days == d;
             range_row = range_row.child(
                 div()
                     .id(format!("stats-range-{}", d))
                     .h(px(22.))
-                    .px(px(8.))
+                    .px(px(11.))
                     .rounded(px(999.))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .border_1()
                     .when(active, |el| {
-                        el.bg(crate::theme::hxa(p.cyan, 0.16))
-                            .border_color(crate::theme::hxa(p.cyan, 0.6))
+                        el.bg(linear_gradient(
+                                135.,
+                                linear_color_stop(hsa(p.cyan, 0.32), 0.),
+                                linear_color_stop(hsa(p.violet, 0.28), 1.),
+                            ))
+                            .border_1()
+                            .border_color(hxa(p.cyan, 0.7))
                     })
                     .when(!active, |el| {
-                        el.bg(hx(p.bg_deep))
-                            .border_color(hx(p.border))
-                            .hover(|s| s.border_color(crate::theme::hxa(p.cyan, 0.45)))
+                        el.hover(|s| s.bg(hxa(p.cyan, 0.10)))
                     })
                     .on_click(_cx.listener(move |this, _, _, cx| {
                         if this.stats_days != d {
@@ -63,9 +73,9 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .text_size(px(9.5))
-                            .text_color(hx(if active { p.cyan } else { p.muted }))
+                            .text_color(hx(if active { p.text } else { p.muted }))
                             .whitespace_nowrap()
                             .child(format!("{}D", d)),
                     ),
@@ -149,21 +159,32 @@ impl AppView {
             div()
                 .flex()
                 .flex_col()
-                .gap_0p5()
-                .min_w(px(118.))
+                .gap_1()
+                .min_w(px(132.))
+                .flex_1()
+                .p(px(10.))
+                .rounded(px(11.))
+                .bg(linear_gradient(
+                    160.,
+                    linear_color_stop(hsa(color, 0.13), 0.),
+                    linear_color_stop(hsa(p.card, 0.0), 1.),
+                ))
+                .border_1()
+                .border_color(hxa(color, 0.22))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(p.muted))
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(dot(color, false))
+                        .child(section_label(label, p.muted)),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.))
-                        .text_color(hx(color))
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(13.))
+                        .text_color(hx(p.text))
                         .truncate()
                         .child(value),
                 )
@@ -439,7 +460,7 @@ impl AppView {
         let accounts_body: AnyElement = if account_rows.is_empty() {
             empty_state(
                 "NO ACCOUNT DATA",
-                "Chats from every account show up here.",
+                "Start a chat in any account to see its tokens and tools here.",
                 p.muted,
             )
             .into_any_element()
@@ -473,11 +494,15 @@ impl AppView {
                     .w_full()
                     .px(px(10.))
                     .py(px(7.))
-                    .rounded(px(9.))
-                    .bg(hx(p.bg_deep))
+                    .rounded(px(10.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(hsa(accent, 0.12), 0.),
+                        linear_color_stop(hsa(p.bg_deep, 0.0), 1.),
+                    ))
                     .border_1()
                     .border_color(hx(p.border))
-                    .child(dot(accent, false))
+                    .child(dot(accent, true))
                     .child(
                         div()
                             .flex_1()
@@ -792,11 +817,15 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
         .gap_1()
         .w_full()
         .px(px(12.))
-        .py(px(8.))
-        .rounded(px(10.))
-        .bg(hx(p.card))
+        .py(px(9.))
+        .rounded(px(11.))
+        .bg(linear_gradient(
+            120.,
+            linear_color_stop(hsa(color, 0.10), 0.),
+            linear_color_stop(hsa(p.card, 0.0), 1.),
+        ))
         .border_1()
-        .border_color(hx(p.border))
+        .border_color(hxa(color, 0.28))
         .child(
             div()
                 .flex()

@@ -5,7 +5,7 @@ use gpui_kit::*;
 use crate::app::{AppView, OUTER_PAD};
 use crate::config;
 use crate::control::ThreadRow;
-use crate::theme::{hx, hxa, pal};
+use crate::theme::{hx, hsa, hxa, pal};
 use crate::threads::{self, EntryKind, ThreadState};
 use crate::util::*;
 use crate::views_common::page_header;
@@ -78,20 +78,26 @@ fn thread_row(
         .gap_2()
         .p(px(9.))
         .when(indented, |el| el.ml(px(14.)))
-        .rounded(px(10.))
+        .rounded(px(12.))
         .cursor_pointer()
-        .bg(if is_sel {
-            hxa(p.cyan, 0.1)
-        } else {
-            hx(p.panel)
+        .when(is_sel, |el| {
+            el.bg(linear_gradient(
+                    120.,
+                    linear_color_stop(hsa(p.cyan, 0.18), 0.),
+                    linear_color_stop(hsa(p.violet, 0.12), 1.),
+                ))
+                .border_color(hxa(p.cyan, 0.6))
+        })
+        .when(!is_sel, |el| {
+            el.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(hsa(p.panel, 1.0), 0.),
+                    linear_color_stop(hsa(p.card, 1.0), 1.),
+                ))
+                .border_color(hx(p.border))
+                .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(p.cyan, 0.35)))
         })
         .border_1()
-        .border_color(if is_sel {
-            hxa(p.cyan, 0.55)
-        } else {
-            hx(p.border)
-        })
-        .when(!is_sel, |el| el.hover(|s| s.bg(hx(p.panel_hi))))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.messages_selected = Some(tid.clone());
             this.messages_broadcast = None;
@@ -102,7 +108,14 @@ fn thread_row(
                 .w(px(3.))
                 .flex_none()
                 .rounded(px(999.))
-                .bg(hx(if is_sel { p.cyan } else { p.border })),
+                .when(is_sel, |el| {
+                    el.bg(linear_gradient(
+                        180.,
+                        linear_color_stop(hsa(p.cyan, 1.0), 0.),
+                        linear_color_stop(hsa(p.violet, 1.0), 1.),
+                    ))
+                })
+                .when(!is_sel, |el| el.bg(hxa(p.border_hi, 0.8))),
         )
         .child(
             div()
@@ -214,19 +227,15 @@ fn broadcast_header(
         .gap_2()
         .px(px(9.))
         .py(px(7.))
-        .rounded(px(9.))
+        .rounded(px(11.))
         .cursor_pointer()
-        .bg(if is_sel {
-            hxa(p.violet, 0.14)
-        } else {
-            hxa(p.violet, 0.05)
-        })
+        .bg(linear_gradient(
+            120.,
+            linear_color_stop(hsa(p.violet, if is_sel { 0.24 } else { 0.12 }), 0.),
+            linear_color_stop(hsa(p.pink, if is_sel { 0.14 } else { 0.06 }), 1.),
+        ))
         .border_1()
-        .border_color(if is_sel {
-            hxa(p.violet, 0.6)
-        } else {
-            hxa(p.violet, 0.28)
-        })
+        .border_color(hxa(p.violet, if is_sel { 0.7 } else { 0.35 }))
         .hover(|s| s.bg(hxa(p.violet, 0.16)))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.messages_broadcast = Some(bid_click.clone());
@@ -363,11 +372,15 @@ impl AppView {
             .gap_2()
             .w_full()
             .flex_none()
-            .p(px(10.))
-            .rounded(px(11.))
-            .bg(hx(p.panel))
+            .p(px(12.))
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.panel_hi, 1.0), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(p.cyan, 0.22))
             .child(
                 div()
                     .flex()
@@ -610,14 +623,18 @@ impl AppView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .rounded(px(14.))
-                .bg(hx(p.panel))
+                .rounded(px(16.))
+                .bg(linear_gradient(
+                    160.,
+                    linear_color_stop(hsa(p.panel, 1.0), 0.),
+                    linear_color_stop(hsa(p.bg_deep, 1.0), 1.),
+                ))
                 .border_1()
                 .border_color(hx(p.border))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(empty_state(title, sub, p.muted))
+                .child(empty_state(title, sub, p.cyan))
                 .into_any_element()
         };
 
@@ -758,12 +775,26 @@ impl AppView {
                     .flex_none()
                     .flex()
                     .gap_2()
-                    .p(px(9.))
-                    .rounded(px(9.))
-                    .bg(hx(p.bg_deep))
+                    .p(px(10.))
+                    .rounded(px(11.))
+                    .bg(linear_gradient(
+                        115.,
+                        linear_color_stop(hsa(ec, 0.12), 0.),
+                        linear_color_stop(hsa(p.bg_deep, 1.0), 0.55),
+                    ))
                     .border_1()
-                    .border_color(hxa(ec, 0.22))
-                    .child(div().w(px(3.)).flex_none().rounded(px(999.)).bg(hx(ec)))
+                    .border_color(hxa(ec, 0.3))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .flex_none()
+                            .rounded(px(999.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(hsa(ec, 1.0), 0.),
+                                linear_color_stop(hsa(ec, 0.35), 1.),
+                            )),
+                    )
                     .child(
                         div()
                             .flex()
@@ -922,11 +953,15 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .p(px(12.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.bg_deep, 1.0), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(p.cyan, 0.22))
             .child(head)
             .child(sub)
             .child(timeline)
@@ -1113,11 +1148,15 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .p(px(12.))
-            .rounded(px(14.))
-            .bg(hx(p.panel))
+            .p(px(14.))
+            .rounded(px(16.))
+            .bg(linear_gradient(
+                160.,
+                linear_color_stop(hsa(p.panel, 1.0), 0.),
+                linear_color_stop(hsa(p.bg_deep, 1.0), 1.),
+            ))
             .border_1()
-            .border_color(hx(p.border))
+            .border_color(hxa(p.violet, 0.28))
             .child(head)
             .child(
                 div()
