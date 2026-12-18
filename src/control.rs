@@ -2823,7 +2823,21 @@ impl Control {
 
     /// `POST /ctl/bus-post`: append one event to the shared bus and push it to
     /// paired PCs (best effort). No chat start, no prompt, no LLM call.
+    #[cfg(test)]
     pub fn handle_bus_post(&self, topic: &str, text: &str, from_slot: Option<usize>) -> Value {
+        self.handle_bus_post_from(topic, text, from_slot, None)
+    }
+
+    /// `POST /ctl/bus-post` with an optional provider alias (`from_agent`).
+    /// Provider tabs set `BUFFDECK_AGENT`, so notes show `pc/kilo` instead of
+    /// a Freebuff-only slot tag. Invalid aliases are refused.
+    pub fn handle_bus_post_from(
+        &self,
+        topic: &str,
+        text: &str,
+        from_slot: Option<usize>,
+        from_agent: Option<&str>,
+    ) -> Value {
         let text = redact_secrets(text);
         let (local_name, routes) = {
             let Ok(g) = self.inner.lock() else {
@@ -2836,9 +2850,15 @@ impl Control {
         } else {
             local_name.trim().to_string()
         };
-        let from_tail = from_slot
-            .map(crate::mail::slot_tag)
-            .unwrap_or_else(|| "user".into());
+        let from_tail = match from_agent.map(str::trim).filter(|a| !a.is_empty()) {
+            Some(raw) => match crate::agent_mesh::clean_sender(raw) {
+                Ok(a) => a,
+                Err(e) => return err_json(&e),
+            },
+            None => from_slot
+                .map(crate::mail::slot_tag)
+                .unwrap_or_else(|| "user".into()),
+        };
         let from_label = format!("{}/{}", local_name, from_tail);
         let at = now_ms();
         let ev = match crate::bus::append("", topic, &from_label, &text, at) {
@@ -8629,7 +8649,8 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 .and_then(|x| x.as_u64())
                 .map(|n| n as usize)
                 .filter(|n| *n < MAX_PROFILES);
-            let out = ctl.handle_bus_post(topic, text, from_slot);
+            let from_agent = v.get("from_agent").and_then(|x| x.as_str());
+            let out = ctl.handle_bus_post_from(topic, text, from_slot, from_agent);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -9525,9 +9546,9 @@ mod tests {
         ctl.set_routes(test_routes());
         let body = json!({
             "id": "r1",
-            "slot": 1,
+            "slot": 0,
             "text": "remote task",
-            "from_label": "Beta/a2",
+            "from_label": "Beta/a1",
             "from_pc": "PC-B",
             "reply_url": format!("http://127.0.0.1:{}", port),
         })
@@ -9542,13 +9563,13 @@ mod tests {
         assert_eq!(st, 200, "resp is {}", r);
         assert_eq!(r["ok"], true);
         let inj = wait_injection(&ctl);
-        assert_eq!(inj.slot, 1);
+        assert_eq!(inj.slot, 0);
         assert!(
-            inj.text.contains("from PC-B/Beta/a2 —"),
+            inj.text.contains("from PC-B/Beta/a1 —"),
             "prompt is {}",
             inj.text
         );
-        assert!(ctl.has_auto_pending(1));
+        assert!(ctl.has_auto_pending(0));
         let id = id_from(&inj.text);
         // A new id is required: "r1" is still pending and duplicate ids are refused.
         let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/msg", ts, "n-r2", &body);
@@ -9571,7 +9592,7 @@ mod tests {
             write_http(&mut s, 200, "application/json", r#"{"ok":true}"#);
             req
         });
-        let r = ctl.handle_local_reply(&id, "remote answer", Some(1));
+        let r = ctl.handle_local_reply(&id, "remote answer", Some(0));
         assert_eq!(r["ok"], true);
         assert_eq!(r["result"], "forwarded");
         let req = h.join().unwrap();
@@ -9583,9 +9604,9 @@ mod tests {
         );
         let v: Value = serde_json::from_str(&req.body).unwrap();
         assert_eq!(v["text"], "remote answer");
-        assert_eq!(v["from"], "pc-a/Beta/a2");
+        assert_eq!(v["from"], "pc-a/Alpha/a1");
         assert_eq!(v["id"], id);
-        assert!(!ctl.has_auto_pending(1));
+        assert!(!ctl.has_auto_pending(0));
 
         // 6) Pending and dropped message views.
         // 6a) A send waits as pending; when its tab dies before typing, the message is
@@ -9766,9 +9787,9 @@ mod tests {
         ctl.set_routes(test_routes());
         let body = json!({
             "id": "rdrop1",
-            "slot": 1,
+            "slot": 0,
             "text": "remote task to drop",
-            "from_label": "Beta/a2",
+            "from_label": "Beta/a1",
             "from_pc": "PC-B",
             "reply_url": format!("http://127.0.0.1:{}", port),
         })
@@ -9794,15 +9815,15 @@ mod tests {
         let v: Value = serde_json::from_str(&req.body).unwrap();
         assert_eq!(v["id"], "rdrop1");
         assert_eq!(v["dropped"], "the tab is not running");
-        assert_eq!(v["from"], "pc-a/Beta/a2");
+        assert_eq!(v["from"], "pc-a/Alpha/a1");
         let (pending, dropped) = ctl.message_rows();
         assert!(pending.iter().all(|row| row.id != "rdrop1"));
         let d = dropped
             .iter()
             .find(|row| row.id == "rdrop1")
             .expect("dropped remote-in row");
-        assert_eq!(d.from, "PC-B/Beta/a2");
-        assert_eq!(d.target, "a2");
+        assert_eq!(d.from, "PC-B/Beta/a1");
+        assert_eq!(d.target, "a1");
         assert_eq!(d.note, "the tab is not running");
 
         // 6g) A waiting ask on this PC gets the drop reason sent by the other PC.
@@ -10807,9 +10828,9 @@ mod tests {
         // A message from another PC whose reply address is closed for now.
         let body = json!({
             "id": "fwd1",
-            "slot": 1,
+            "slot": 0,
             "text": "remote task",
-            "from_label": "Beta/a2",
+            "from_label": "Beta/a1",
             "from_pc": "PC-B",
             "reply_url": format!("http://127.0.0.1:{}", port),
         })
@@ -10817,7 +10838,7 @@ mod tests {
         let r = ctl.handle_remote_msg(&body);
         assert_eq!(r["ok"], true, "resp is {}", r);
         let _ = wait_injection(&ctl);
-        let r = ctl.handle_local_reply("fwd1", "remote answer", Some(1));
+        let r = ctl.handle_local_reply("fwd1", "remote answer", Some(0));
         assert_eq!(r["result"], "forwarded");
         // First delivery fails: the job waits in the retry queue and is not dropped yet.
         let mut queued = false;
@@ -10864,7 +10885,7 @@ mod tests {
         ctl.set_routes(test_routes());
         let body = json!({
             "id": "sig1",
-            "slot": 1,
+            "slot": 0,
             "text": "signed task",
             "from_label": "Beta/a1",
             "from_pc": "PC-B",
@@ -11622,7 +11643,7 @@ mod tests {
         let now = now_ms();
         let msg_body = json!({
             "id": "mfile-1",
-            "slot": 1,
+            "slot": 0,
             "text": "remote file task",
             "from_label": "Beta/a1",
             "from_pc": "PC-B",
@@ -11705,7 +11726,7 @@ mod tests {
             .map(|i| json!({"name": format!("f{}.txt", i), "size": 1}))
             .collect();
         let bad_body = json!({
-            "id": "mfile-6", "slot": 1, "text": "too many",
+            "id": "mfile-6", "slot": 0, "text": "too many",
             "from_label": "Beta/a1", "from_pc": "PC-B",
             "reply_url": "http://127.0.0.1:1", "files": many,
         })
@@ -12337,7 +12358,7 @@ mod tests {
         routes.accounts[2].logged_in = false;
         ctl.set_routes(routes);
         // Logged-in accounts accept mail; a held/logged-out account is refused.
-        let r = ctl.handle_mail_send("a2", "note for beta", Some(0));
+        let r = ctl.handle_mail_send("a1", "note for alpha", Some(0));
         assert_eq!(r["ok"], true, "resp is {}", r);
         let r = ctl.handle_mail_send("a3", "not logged in", Some(0));
         assert_eq!(r["ok"], false, "logged-out account must be refused: {}", r);
@@ -12349,13 +12370,13 @@ mod tests {
         assert_eq!(r["ok"], false, "off account must be refused: {}", r);
         let r = ctl.handle_mail_status();
         assert_eq!(r["total"], 1);
-        let r = ctl.handle_mail_read(Some(1), true);
+        let r = ctl.handle_mail_read(Some(0), true);
         assert_eq!(r["count"], 1);
-        assert_eq!(r["messages"][0]["text"], "note for beta");
+        assert_eq!(r["messages"][0]["text"], "note for alpha");
         assert_eq!(r["messages"][0]["from"], "pc-a/a1");
         // peek did not mark it read
         assert_eq!(ctl.handle_mail_status()["total"], 1);
-        let r = ctl.handle_mail_read(Some(1), false);
+        let r = ctl.handle_mail_read(Some(0), false);
         assert_eq!(r["count"], 1);
         assert_eq!(ctl.handle_mail_status()["total"], 0);
         // Signed remote mail from a paired peer lands in the local mailbox.

@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 51] = [
+pub const INPUT_IDS: [&str; 60] = [
     "cwd",
     "codepath",
     "codecmd",
@@ -85,10 +85,43 @@ pub const INPUT_IDS: [&str; 51] = [
     "a2asubject",
     "a2atext",
     "a2areply",
+    "wbprompt",
+    "slot0",
+    "slot1",
+    "slot2",
+    "slot3",
+    "slot4",
+    "slot5",
+    "slot6",
+    "slot7",
 ];
+
+/// Inputs that hold prompts or notes and are autosaved to drafts.json on every
+/// change. A draft is cleared only after its action succeeds.
+pub fn is_draft_input(id: &str) -> bool {
+    matches!(
+        id,
+        "wbprompt"
+            | "chat"
+            | "queue"
+            | "msg"
+            | "msgq"
+            | "msgnewtext"
+            | "fleetprompt"
+            | "taskadd"
+            | "a2asubject"
+            | "a2atext"
+            | "a2areply"
+            | "newprojname"
+            | "newprojidea"
+            | "braintell"
+            | "tpltext"
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Nav {
+    Workbench,
     Deck,
     Code,
     Fleet,
@@ -103,7 +136,8 @@ pub enum Nav {
 
 impl Nav {
     /// Main rail items. The other screens live under MORE so the rail stays simple.
-    pub const PRIMARY: [Nav; 6] = [
+    pub const PRIMARY: [Nav; 7] = [
+        Nav::Workbench,
         Nav::Deck,
         Nav::Code,
         Nav::Fleet,
@@ -118,6 +152,7 @@ impl Nav {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Nav::Workbench => "WORKBENCH",
             Nav::Deck => "DECK",
             Nav::Code => "CODE",
             Nav::Fleet => "FLEET",
@@ -132,6 +167,7 @@ impl Nav {
     }
     pub fn icon(self) -> IconName {
         match self {
+            Nav::Workbench => IconName::Sparkles,
             Nav::Deck => IconName::Terminal,
             Nav::Code => IconName::FileText,
             Nav::Fleet => IconName::Monitor,
@@ -146,6 +182,7 @@ impl Nav {
     }
     pub fn idx(self) -> usize {
         match self {
+            Nav::Workbench => 10,
             Nav::Deck => 0,
             Nav::Code => 9,
             Nav::Fleet => 1,
@@ -161,6 +198,7 @@ impl Nav {
     /// Key stored in `ui_state.json`.
     pub fn key(self) -> &'static str {
         match self {
+            Nav::Workbench => "workbench",
             Nav::Deck => "deck",
             Nav::Code => "code",
             Nav::Fleet => "fleet",
@@ -175,6 +213,7 @@ impl Nav {
     }
     pub fn from_key(key: &str) -> Option<Nav> {
         match key {
+            "workbench" | "wb" => Some(Nav::Workbench),
             "deck" => Some(Nav::Deck),
             "code" | "workspace" => Some(Nav::Code),
             "fleet" => Some(Nav::Fleet),
@@ -442,6 +481,10 @@ pub struct AppView {
     pub visual_ui: crate::views_overview::VisualUi,
     /// CODE workspace state (files, git, command runner, worktrees).
     pub code_ui: crate::views_code::CodeUi,
+    /// WORKBENCH state: Chat/Code view, provider PTY sessions, grouped projects.
+    pub wb_ui: crate::views_workbench::WorkbenchUi,
+    /// Last draft-save error (shown once, never per keystroke).
+    pub draft_last_error: String,
     /// Prompts removed from a queue without being sent, newest first.
     /// Saved in prompt_queue_recovery.json so a lost queue can be restored.
     pub queue_recovery: Vec<crate::queue::RemovedPrompt>,
@@ -838,7 +881,7 @@ impl AppView {
         let saved_ui = ui_state::load_ui_state();
         // Tabs that were running at the last clean exit; offered on the Deck.
         let restore_offer = restore::load();
-        let start_nav = Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Deck);
+        let start_nav = Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Workbench);
         let mut start_tab = saved_ui.tab.min(MAX_CHAT_TABS - 1);
         // On launch, prefer a signed-in account over a signed-out or held one
         // so the first screen is ready to use (any slot can still be opened).
@@ -858,6 +901,9 @@ impl AppView {
             full: true,
             live: Vec::new(),
         });
+        // Restore any prompt/notes drafts before the UI is built. Drafts are
+        // cleared only after a successful send, so nothing is lost on restart.
+        let saved_drafts = crate::drafts::recover();
         let mut inputs: HashMap<&'static str, InputState> = HashMap::new();
         for id in INPUT_IDS {
             let text = match id {
@@ -874,6 +920,22 @@ impl AppView {
                     .parse::<usize>()
                     .ok()
                     .and_then(|i| settings.profile_names.get(i).cloned())
+                    .unwrap_or_default(),
+                _ if id.starts_with("slot") => id[4..]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| settings.provider_slots.get(i))
+                    .map(|s| {
+                        if s.provider == crate::providers::ProviderId::LocalByok {
+                            s.command_override.clone()
+                        } else {
+                            s.model_preference.clone()
+                        }
+                    })
+                    .unwrap_or_default(),
+                _ if is_draft_input(id) => saved_drafts
+                    .get(id)
+                    .map(|d| d.text.clone())
                     .unwrap_or_default(),
                 _ => String::new(),
             };
@@ -937,6 +999,8 @@ impl AppView {
             prompts_ui: Default::default(),
             visual_ui: Default::default(),
             code_ui: Default::default(),
+            wb_ui: crate::views_workbench::WorkbenchUi::new(cx.focus_handle()),
+            draft_last_error: String::new(),
             queue_recovery,
             next_recovery_batch,
             last_queue_status_ms: 0,
@@ -1142,6 +1206,7 @@ impl AppView {
                     "messages" => Nav::Messages,
                     "prompts" => Nav::Prompts,
                     "visual" => Nav::Visual,
+                    "workbench" | "wb" => Nav::Workbench,
                     _ => Nav::Deck,
                 };
             }
@@ -2134,11 +2199,58 @@ impl AppView {
         if let Some(s) = self.inputs.get_mut(id) {
             s.text = text.into();
         }
+        self.autosave_draft(id);
     }
 
+    /// Clear the visible input. Prompt drafts are kept until a send succeeds.
     pub fn clear_input(&mut self, id: &'static str) {
         if let Some(s) = self.inputs.get_mut(id) {
             s.text.clear();
+        }
+    }
+
+    /// Clear an input after its prompt was accepted or queued successfully.
+    pub fn clear_input_sent(&mut self, id: &'static str) {
+        self.clear_input(id);
+        if is_draft_input(id) {
+            let _ = crate::drafts::clear_draft(id);
+        }
+    }
+
+    /// Autosave one prompt/notes input. Never called for empty non-draft inputs.
+    pub fn autosave_draft(&mut self, id: &'static str) {
+        if !is_draft_input(id) {
+            return;
+        }
+        let Some(text) = self.inputs.get(id).map(|s| s.text.clone()) else {
+            return;
+        };
+        if let Err(e) = crate::drafts::save_draft(id, &text, now_ms()) {
+            if self.draft_last_error != e {
+                self.draft_last_error = e.clone();
+                self.toast(format!("Draft save failed: {}", e), pal().rose);
+            }
+        } else {
+            self.draft_last_error.clear();
+        }
+    }
+
+    /// Freebuff automatic sends (away, night, queue, auto-dispatch, remote/agent
+    /// prompt injection) are OFF unless the fair-use ack and explicit automation
+    /// opt-in are both on, and never while 2 Desktop accounts are detected.
+    pub fn freebuff_auto_allowed(&self) -> bool {
+        self.settings.freebuff_ack
+            && self.settings.freebuff_automation_ack
+            && crate::account_limits::desktop_signed_in() <= crate::providers::MAX_FREEBUFF_DESKTOP
+    }
+
+    pub fn freebuff_auto_block_message(&self) -> &'static str {
+        if crate::account_limits::desktop_signed_in() > crate::providers::MAX_FREEBUFF_DESKTOP {
+            crate::providers::TWO_DESKTOP_WARNING
+        } else if !self.settings.freebuff_ack || !self.settings.freebuff_automation_ack {
+            "Freebuff automatic sends are off. Freebuff is manual-only by default. Use non-Freebuff providers for away/night work, or turn on Freebuff automation in CONFIG → ACCOUNTS only if you accept the ban risk."
+        } else {
+            ""
         }
     }
 
@@ -2155,13 +2267,20 @@ impl AppView {
             .read_from_clipboard()
             .and_then(|item| item.text().map(|t| t.to_string()));
         if let Some(text) = pasted {
-            let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            // Prompt inputs keep newlines (a 1000-word prompt can be many
+            // paragraphs). Single-line config inputs stay flat.
+            let clean: String = if is_draft_input(id) {
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                text.chars().filter(|c| *c != '\n' && *c != '\r').collect()
+            };
             if let Some(s) = self.inputs.get_mut(id) {
                 s.text.push_str(&clean);
             }
             if id == "queue" {
                 self.queue_draft_edited();
             }
+            self.autosave_draft(id);
             cx.notify();
         }
     }
@@ -2305,6 +2424,7 @@ impl AppView {
                 if id == "queue" {
                     self.queue_draft_edited();
                 }
+                self.autosave_draft(id);
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -2339,6 +2459,7 @@ impl AppView {
             if id == "queue" {
                 self.queue_draft_edited();
             }
+            self.autosave_draft(id);
             cx.notify();
         }
         cx.stop_propagation();
@@ -2363,6 +2484,27 @@ impl AppView {
                 }
             }
             "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
+            "wbprompt" => self.wb_prompt_submit(window, cx),
+            id if id.starts_with("slot") => {
+                let idx = id[4..].parse::<usize>().ok();
+                if let Some(idx) = idx
+                    && let Some(slot) = self.settings.provider_slots.get_mut(idx)
+                {
+                    let val = self
+                        .inputs
+                        .get(id)
+                        .map(|s| s.text.trim().chars().take(200).collect::<String>())
+                        .unwrap_or_default();
+                    if slot.provider == crate::providers::ProviderId::LocalByok {
+                        slot.command_override = val;
+                    } else if !val.is_empty() {
+                        slot.model_preference = val.chars().take(96).collect();
+                    }
+                    self.save_settings();
+                    self.toast("Provider slot saved.", pal().cyan);
+                }
+                cx.notify();
+            }
             "braintell" => self.brain_tell_submit(window, cx),
             "chat" => self.chat_submit(window, cx),
             "fleetprompt" => self.fleet_prompt_send(window, cx),
@@ -3162,6 +3304,18 @@ impl AppView {
         if slot >= MAX_CHAT_TABS {
             return false;
         }
+        // Freebuff sign-in and launch require the fair-use acknowledgement, and
+        // are blocked while 2 Desktop accounts are detected.
+        if let Err(msg) = crate::workbench::freebuff_gate(
+            self.settings.freebuff_ack,
+            crate::account_limits::desktop_signed_in(),
+        ) {
+            if focus {
+                self.toast(msg, pal().rose);
+                cx.notify();
+            }
+            return false;
+        }
         let account = tab_account(slot);
         let label = self.tab_name(slot);
         if let Some(reason) = self.account_block_reason(account) {
@@ -3813,6 +3967,53 @@ impl AppView {
         cx.stop_propagation();
     }
 
+    /// Keyboard handler for the WORKBENCH provider terminal. Global shortcuts
+    /// work first, then keys are encoded into the provider PTY.
+    pub fn wb_terminal_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        if self.handle_shortcut(ks, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        let Some(slot) = self.wb_ui.active_slot else {
+            return;
+        };
+        let Some(run) = self.wb_ui.sessions.get(slot).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if !run.session.alive() {
+            return;
+        }
+        let ctrl = ks.modifiers.control;
+        let shift = ks.modifiers.shift;
+        if ctrl && shift && ks.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+            {
+                run.session.send_text(&text);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(bytes) = crate::pty_session::encode_key(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ctrl,
+            ks.modifiers.alt,
+            shift,
+            false,
+        ) {
+            run.session.write_bytes(&bytes);
+        }
+        cx.stop_propagation();
+    }
+
     // ------------------------------------------------------------------ fleet + snapshot
 
     pub fn sync_fleet_server(&mut self) {
@@ -4371,6 +4572,14 @@ impl AppView {
         let mut changed = false;
         let mut requeue: Vec<control::Injection> = Vec::new();
         for inj in injs {
+            // No automatic or remote prompt may be typed into a Freebuff tab
+            // unless the user explicitly enabled Freebuff automation.
+            if !self.freebuff_auto_allowed() {
+                self.control
+                    .drop_injection(&inj, self.freebuff_auto_block_message());
+                changed = true;
+                continue;
+            }
             let slot = inj.slot;
             let target_tab = inj.tab;
             if target_tab.is_none() && slot >= MAX_PROFILES {
@@ -4898,6 +5107,11 @@ impl AppView {
     /// Type queued user prompts one at a time, only after the current turn ends.
     pub fn deliver_prompt_queues(&mut self, now: i64) -> bool {
         if !self.settings.queue_enabled {
+            return false;
+        }
+        // Prompt queues type into Freebuff terminals automatically. Hold them
+        // unless Freebuff automation is explicitly enabled.
+        if !self.freebuff_auto_allowed() {
             return false;
         }
         let editing = self.queue_ui.edit;
@@ -6375,6 +6589,7 @@ impl AppView {
                 screen.label()
             );
             self.nav = match screen {
+                ActionScreen::Workbench => Nav::Workbench,
                 ActionScreen::Deck => Nav::Deck,
                 ActionScreen::Code => Nav::Code,
                 ActionScreen::Fleet => Nav::Fleet,
@@ -6579,6 +6794,9 @@ impl AppView {
         let now = now_ms();
         let mut dirty = false;
         if self.code_poll() {
+            dirty = true;
+        }
+        if self.wb_poll() {
             dirty = true;
         }
 
@@ -8764,6 +8982,7 @@ impl Render for AppView {
         let vw = f32::from(vp.width);
 
         let content = match self.nav {
+            Nav::Workbench => self.render_workbench(window, cx).into_any_element(),
             Nav::Deck => self.render_deck(window, cx).into_any_element(),
             Nav::Code => self.render_code(window, cx).into_any_element(),
             Nav::Fleet => self.render_fleet(window, cx).into_any_element(),

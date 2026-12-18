@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Screen {
+    Workbench,
     Deck,
     Fleet,
     Stats,
@@ -25,6 +26,7 @@ pub enum Screen {
 impl Screen {
     pub fn id(self) -> &'static str {
         match self {
+            Screen::Workbench => "workbench",
             Screen::Deck => "deck",
             Screen::Fleet => "fleet",
             Screen::Stats => "stats",
@@ -40,6 +42,7 @@ impl Screen {
 
     pub fn label(self) -> &'static str {
         match self {
+            Screen::Workbench => "Workbench",
             Screen::Deck => "Deck",
             Screen::Fleet => "Fleet",
             Screen::Stats => "Stats",
@@ -54,7 +57,7 @@ impl Screen {
     }
 }
 
-static SCREENS: [Screen; 10] = [
+static SCREENS: [Screen; 11] = [
     Screen::Deck,
     Screen::Fleet,
     Screen::Stats,
@@ -65,6 +68,7 @@ static SCREENS: [Screen; 10] = [
     Screen::Visual,
     Screen::A2a,
     Screen::Code,
+    Screen::Workbench,
 ];
 
 /// The screens in rail order.
@@ -87,7 +91,14 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 39] = [
+static ACTIONS: [Action; 40] = [
+    Action {
+        id: "go-workbench",
+        title: "Go to Workbench (all agents, grouped projects, Chat/Code)",
+        group: "Screens",
+        key: Some("ctrl-shift-w"),
+        screen: Some(Screen::Workbench),
+    },
     Action {
         id: "go-deck",
         title: "Go to Deck",
@@ -470,13 +481,18 @@ mod tests {
             assert_eq!(action.screen, Some(*screen));
             let key = if *screen == Screen::Code {
                 "ctrl-0".to_string()
+            } else if *screen == Screen::Workbench {
+                "ctrl-shift-w".to_string()
             } else {
                 format!("ctrl-{}", i + 1)
             };
             assert_eq!(action.key.map(normalize_key), Some(key.clone()));
             assert_eq!(by_key(&key).map(|a| a.id), Some(id.as_str()));
         }
-        assert_eq!(screens().len(), 10);
+        assert_eq!(screens().len(), 11);
+        assert_eq!(Screen::Workbench.label(), "Workbench");
+        assert_eq!(Screen::Workbench.id(), "workbench");
+        assert_eq!(by_key("ctrl-shift-w").map(|a| a.id), Some("go-workbench"));
         assert_eq!(Screen::Deck.label(), "Deck");
         assert_eq!(Screen::Config.id(), "config");
         assert_eq!(Screen::Messages.id(), "messages");
@@ -525,7 +541,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 39);
+        assert_eq!(actions().len(), 40);
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");

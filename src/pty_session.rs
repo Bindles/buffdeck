@@ -313,18 +313,6 @@ impl PtySession {
         slot: usize,
         tab: usize,
     ) -> Result<Arc<PtySession>, String> {
-        let rows = rows.max(8);
-        let cols = cols.max(20);
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("openpty failed: {}", e))?;
-
         let mut cmd = CommandBuilder::new(cli_bin);
         if login_command {
             cmd.arg("login");
@@ -339,6 +327,8 @@ impl PtySession {
         cmd.env("FREEBUFF_CONFIG_DIR", config_dir);
         // Agent messaging helper: `buffdeck-msg` is on PATH and knows which tab called it.
         cmd.env("BUFFDECK_SLOT", (slot + 1).to_string());
+        // Agent mesh identity for Freebuff tabs (human-started, passive notes only).
+        cmd.env("BUFFDECK_AGENT", "freebuff");
         // Exact chat tab (0-based) so an extra chat gets its own replies.
         cmd.env("BUFFDECK_TAB", tab.to_string());
         let bd_home = crate::config::buffdeck_home();
@@ -367,10 +357,71 @@ impl PtySession {
             cmd.env("LANG", lang);
         }
 
+        Self::spawn_with_cmd(cmd, cwd, rows, cols)
+    }
+
+    /// Generic PTY launch for non-Freebuff provider adapters. `env` is applied
+    /// on top of the normal environment; BuffDeck's helper folder is put on
+    /// PATH so `buffdeck-msg mesh` works in every provider tab.
+    pub fn spawn_program(
+        program: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        cwd: &str,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Arc<PtySession>, String> {
+        let mut cmd = CommandBuilder::new(program);
+        for a in args {
+            cmd.arg(a);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "BuffDeck");
+        let bd_home = crate::config::buffdeck_home();
+        cmd.env("BUFFDECK_HOME", bd_home.to_string_lossy().to_string());
+        let helper_dir = bd_home.join("bin");
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let new_path = if old_path.is_empty() {
+            helper_dir.to_string_lossy().to_string()
+        } else {
+            format!("{}{}{}", helper_dir.to_string_lossy(), sep, old_path)
+        };
+        cmd.env("PATH", new_path);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if let Ok(lang) = std::env::var("LANG")
+            && !lang.is_empty()
+        {
+            cmd.env("LANG", lang);
+        }
+        Self::spawn_with_cmd(cmd, cwd, rows, cols)
+    }
+
+    fn spawn_with_cmd(
+        mut cmd: CommandBuilder,
+        cwd: &str,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Arc<PtySession>, String> {
+        let rows = rows.max(8);
+        let cols = cols.max(20);
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("openpty failed: {}", e))?;
+        cmd.cwd(crate::platform::strip_win_prefix_str(cwd));
         let mut child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|e| format!("could not start freebuff CLI: {}", e))?;
+            .map_err(|e| format!("could not start program: {}", e))?;
         drop(pair.slave);
 
         let pid = child.process_id();

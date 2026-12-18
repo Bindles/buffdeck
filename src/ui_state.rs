@@ -18,8 +18,15 @@ pub const DEFAULT_WINDOW: WindowRect = WindowRect {
 pub const MIN_VISIBLE_W: f32 = 120.0;
 pub const MIN_VISIBLE_H: f32 = 40.0;
 /// Screen keys accepted in `ui_state.json`.
-pub const SCREENS: [&str; 7] = [
-    "deck", "code", "fleet", "stats", "history", "settings", "messages",
+pub const SCREENS: [&str; 8] = [
+    "workbench",
+    "deck",
+    "code",
+    "fleet",
+    "stats",
+    "history",
+    "settings",
+    "messages",
 ];
 /// Time without a change before the state is written (milliseconds).
 pub const SAVE_DEBOUNCE_MS: i64 = 900;
@@ -72,7 +79,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             window: None,
-            screen: "deck".into(),
+            screen: "workbench".into(),
             tab: 0,
         }
     }
@@ -100,7 +107,7 @@ fn sanitize(mut s: UiState) -> UiState {
     s.screen = if SCREENS.contains(&screen.as_str()) {
         screen
     } else {
-        "deck".into()
+        "workbench".into()
     };
     if s.tab >= crate::config::MAX_CHAT_TABS {
         s.tab = 0;
@@ -241,7 +248,7 @@ mod tests {
         .unwrap();
         let loaded = load_from(&p);
         assert_eq!(loaded.window, None);
-        assert_eq!(loaded.screen, "deck");
+        assert_eq!(loaded.screen, "workbench");
         assert_eq!(loaded.tab, 0);
         let _ = fs::remove_file(&p);
     }

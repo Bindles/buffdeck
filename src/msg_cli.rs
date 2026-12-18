@@ -167,6 +167,18 @@ fn print_help() {
     );
     println!("  buffdeck-msg bus status                    show bus topics and head sequence");
     println!(
+        "  buffdeck-msg mesh list                     show the 8 agent aliases (freebuff, opencode, kilo, antigravity, luna, local ...)"
+    );
+    println!(
+        "  buffdeck-msg mesh send <to|all> <text>    send a zero-token note to another agent (passive, no prompt injection)"
+    );
+    println!(
+        "  buffdeck-msg mesh inbox [--peek]           read new notes for this agent (cursor moves; --peek keeps it)"
+    );
+    println!(
+        "  buffdeck-msg mesh wait [--timeout N]       wait for the next note (exit 2 on timeout)"
+    );
+    println!(
         "  buffdeck-msg bus pull [<peer>]             catch up on bus events from paired PCs (no peer = all)"
     );
     println!(
@@ -1043,6 +1055,11 @@ pub fn cli(args: &[String]) -> i32 {
     }
     if cmd == "worktree" {
         return worktree_cli(rest);
+    }
+    // Agent mesh notes are local file operations on the shared bus, so they
+    // work for every provider tab even when BuffDeck is closed.
+    if cmd == "mesh" {
+        return mesh_cli(rest);
     }
     let env = match read_ctl_env() {
         Ok(e) => e,
@@ -2303,6 +2320,167 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
     lines
 }
 
+/// `buffdeck-msg mesh ...`: provider-neutral, zero-token agent notes on top of
+/// the shared bus. No chat start, no prompt injection, no LLM call. Works for
+/// every provider alias without needing the BuffDeck app to be open.
+fn mesh_cli(rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let flag = |name: &str| -> Option<String> {
+        rest.iter()
+            .position(|w| w == name)
+            .and_then(|i| rest.get(i + 1))
+            .map(|s| s.trim().to_string())
+    };
+    let me = || -> Result<String, String> {
+        match crate::agent_mesh::agent_from_env() {
+            Some(a) if a != "user" => Ok(a),
+            _ => Err("this agent needs a BUFFDECK_AGENT alias (BuffDeck sets it automatically in provider tabs)".into()),
+        }
+    };
+    let sender =
+        || -> String { crate::agent_mesh::agent_from_env().unwrap_or_else(|| "user".into()) };
+    match sub.as_str() {
+        "" | "help" | "list" | "agents" | "roster" => {
+            println!(
+                "Agent mesh · simple zero-token notes between agents (no prompts, no LLM calls)"
+            );
+            println!("  alias       role");
+            for (alias, note, active) in crate::agent_mesh::roster() {
+                if !active {
+                    continue;
+                }
+                println!("  {:<11} {}", alias, note);
+            }
+            println!("  all         broadcast to every agent inbox");
+            println!();
+            println!("usage: buffdeck-msg mesh send <to|all> <text>");
+            println!("       buffdeck-msg mesh inbox [--peek]");
+            println!("       buffdeck-msg mesh wait [--timeout N]");
+            println!("       buffdeck-msg mesh status");
+            println!("       buffdeck-msg mesh whoami");
+            println!("your alias comes from BUFFDECK_AGENT (set automatically in provider tabs).");
+            0
+        }
+        "whoami" => {
+            let s = sender();
+            println!("{}", s);
+            0
+        }
+        "send" | "say" | "note" => {
+            let Some(to) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg mesh send <to|all> <text>");
+                return 1;
+            };
+            let text = rest[2..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("buffdeck-msg: missing note text");
+                return 1;
+            }
+            match crate::agent_mesh::send(&sender(), to, &text, now_ms()) {
+                Ok(ev) => {
+                    println!("sent seq {} to {}", ev.seq, to.to_ascii_lowercase());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "inbox" | "read" | "ls" => {
+            let alias = match me() {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let peek = rest.iter().any(|w| w == "--peek" || w == "-p");
+            match crate::agent_mesh::inbox(&alias, peek) {
+                Ok((msgs, _)) => {
+                    if msgs.is_empty() {
+                        println!("no new mesh notes for {}", alias);
+                    } else {
+                        for m in &msgs {
+                            println!("{}", crate::agent_mesh::format_message(m));
+                        }
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "wait" => {
+            let alias = match me() {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let secs: u64 = flag("--timeout")
+                .or_else(|| flag("-t"))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(crate::agent_mesh::DEFAULT_WAIT_SECS)
+                .min(crate::agent_mesh::MAX_WAIT_SECS);
+            match crate::agent_mesh::wait(&alias, secs * 1000) {
+                Ok((msgs, _)) => {
+                    if msgs.is_empty() {
+                        println!("no mesh notes for {} within {}s", alias, secs);
+                        return 2;
+                    }
+                    for m in &msgs {
+                        println!("{}", crate::agent_mesh::format_message(m));
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "status" => {
+            let alias = match me() {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let cursor = crate::agent_mesh::read_cursor(&alias);
+            let (msgs, _) = match crate::agent_mesh::inbox(&alias, true) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            println!(
+                "mesh: {} · cursor seq {} · {} unread · bus head {}",
+                alias,
+                cursor,
+                msgs.len(),
+                crate::bus::head_seq()
+            );
+            0
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown mesh command '{}'", other);
+            eprintln!(
+                "usage: buffdeck-msg mesh send <to|all> <text> | inbox [--peek] | wait [--timeout N] | status | list | whoami"
+            );
+            1
+        }
+    }
+}
+
 /// `buffdeck-msg bus ...`: shared agent bus (topics + blocking wait). No chat
 /// start, no prompt, no LLM call.
 fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
@@ -2354,7 +2532,20 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 eprintln!("buffdeck-msg: missing bus text");
                 return 1;
             }
-            let body = json!({"topic": topic, "text": text, "from_slot": from_slot}).to_string();
+            // Freebuff tabs keep their slot labels (a1..a4) on the shared bus;
+            // provider tabs have no slot and use their mesh alias instead.
+            let from_agent = if from_slot.is_some() {
+                None
+            } else {
+                crate::agent_mesh::agent_from_env()
+            };
+            let body = json!({
+                "topic": topic,
+                "text": text,
+                "from_slot": from_slot,
+                "from_agent": from_agent
+            })
+            .to_string();
             match ctl_request(env, "POST", "/ctl/bus-post", Some(&body), 8000) {
                 Ok(resp) => {
                     let Ok(v) = serde_json::from_str::<Value>(&resp) else {

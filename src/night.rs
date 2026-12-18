@@ -3,7 +3,7 @@
 //! It puts the brain account in away mode, sends it a task to take over the
 //! command center from `docs/NIGHT-TASKS.md`, keeps the PC awake while it works
 //! (best effort via systemd-inhibit), and rechecks every 10 minutes after the
-//! brain marks itself idle. It ends by itself after 10 hours or when the brain
+//! brain marks itself idle. It ends by itself after 6 hours or when the brain
 //! is turned off.
 
 use crate::app::AppView;
@@ -14,7 +14,8 @@ use gpui_kit::Context;
 
 /// Night mode ends by itself after this long, so a forgotten mode cannot run
 /// forever.
-pub const NIGHT_MAX_MS: i64 = 10 * 60 * 60 * 1000;
+/// Hard safety cap for the night away window: 6 hours.
+pub const NIGHT_MAX_MS: i64 = 6 * 60 * 60 * 1000;
 /// When the brain runs `buffdeck-msg brain idle` during night mode, BuffDeck
 /// wakes it again after this gap to look for new work.
 pub const NIGHT_RECHECK_MS: i64 = 10 * 60 * 1000;
@@ -103,7 +104,7 @@ pub enum NightAction {
     KeepGoing,
     /// The brain said it was idle and the recheck gap has passed: wake it.
     WakeBrain,
-    /// The 10-hour safety cap is reached: turn night mode off.
+    /// The 6-hour safety cap is reached: turn night mode off.
     StopExpired,
     /// The brain account was turned off: turn night mode off.
     StopBrainOff,
@@ -178,7 +179,7 @@ pub fn report_is_fresh(started_ms: i64) -> bool {
 /// Write a simple MORNING.md from the task list and recent memory when the
 /// brain did not write a fresh one for this night (missing, empty, or older
 /// than `started_ms`). Returns true when a report was written. `reason` is the
-/// short end reason (for example "10h limit" or "you turned it off").
+/// short end reason (for example "6h limit" or "you turned it off").
 pub fn write_morning_fallback(started_ms: i64, ended_ms: i64, reason: &str) -> bool {
     let path = morning_report_path();
     if report_is_fresh(started_ms) {
@@ -345,7 +346,14 @@ impl AppView {
             return true;
         }
         if on {
-            // Night mode is powered by a signed-in agent. If the current brain
+            if !self.freebuff_auto_allowed() {
+                let msg = self.freebuff_auto_block_message().to_string();
+                self.brain_last_note = msg.clone();
+                self.toast(msg, pal().amber);
+                cx.notify();
+                return false;
+            }
+            // Night mode is powered by a signed-in agent. Away/night is capped at 6 hours. If the current brain
             // slot cannot run, pick the signed-in slot with the most free usage.
             let cur = self.brain_account_index();
             let cur_ok = self.profiles.get(cur).is_some_and(|p| p.logged_in);
@@ -474,7 +482,7 @@ impl AppView {
         self.night_set(on, cx);
     }
 
-    /// Cheap tick work for night mode: the 10-hour safety stop, turning off
+    /// Cheap tick work for night mode: the 6-hour safety stop, turning off
     /// when the brain is disabled, and the periodic recheck after `brain idle`.
     pub fn night_tick(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         // Scheduled night mode: start and stop from the local clock. Try at
@@ -511,22 +519,22 @@ impl AppView {
         ) {
             NightAction::KeepGoing => false,
             NightAction::StopExpired => {
-                self.night_end_reason = "10h limit".into();
+                self.night_end_reason = "6h limit".into();
                 if self.night_started_ms > 0 {
                     write_morning_fallback(self.night_started_ms, now, &self.night_end_reason);
                 }
                 let report = morning_report_path();
                 let report_ready = report_is_fresh(self.night_started_ms);
-                bd_log!(info, "night", "night mode ended after 10 hours");
+                bd_log!(info, "night", "night mode ended after 6 hours");
                 self.night_clear(cx);
                 self.toast(
                     if report_ready {
                         format!(
-                            "Night mode ended after 10 hours. Morning report: {}",
+                            "Night mode ended after 6 hours. Morning report: {}",
                             report.display()
                         )
                     } else {
-                        "Night mode ended after 10 hours.".to_string()
+                        "Night mode ended after 6 hours.".to_string()
                     },
                     pal().amber,
                 );
@@ -685,11 +693,11 @@ mod tests {
         unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
         let started = crate::util::now_ms() - 60_000;
         let ended = crate::util::now_ms();
-        let wrote = write_morning_fallback(started, ended, "10h limit");
+        let wrote = write_morning_fallback(started, ended, "6h limit");
         let path = morning_report_path();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         // A fresh report from the brain is kept.
-        let kept = write_morning_fallback(started, ended, "10h limit");
+        let kept = write_morning_fallback(started, ended, "6h limit");
         assert!(report_is_fresh(started));
         // A report older than this night is replaced.
         let replaced = write_morning_fallback(ended + 60_000, ended + 120_000, "brain chat ended");
@@ -701,7 +709,7 @@ mod tests {
         assert!(wrote, "fallback must write a missing report");
         assert!(text.contains("# Morning report"));
         assert!(text.contains("## Pending"));
-        assert!(text.contains("Night ended: 10h limit"));
+        assert!(text.contains("Night ended: 6h limit"));
         assert!(!kept, "a fresh brain report must be kept");
         assert!(replaced, "a stale report must be replaced");
     }
@@ -709,17 +717,17 @@ mod tests {
     #[test]
     fn next_night_action_expires_after_ten_hours() {
         let start = 1_700_000_000_000i64;
-        // Just before 10 hours: still going.
+        // Just before 6 hours: still going.
         assert_eq!(
             next_night_action(start + NIGHT_MAX_MS - 1, true, start, true, false, 0),
             NightAction::KeepGoing
         );
-        // Exactly at 10 hours: stop.
+        // Exactly at 6 hours: stop.
         assert_eq!(
             next_night_action(start + NIGHT_MAX_MS, true, start, true, false, 0),
             NightAction::StopExpired
         );
-        // Long after 10 hours: stop.
+        // Long after 6 hours: stop.
         assert_eq!(
             next_night_action(start + NIGHT_MAX_MS * 2, true, start, true, true, start + 5),
             NightAction::StopExpired

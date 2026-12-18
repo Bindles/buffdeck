@@ -168,7 +168,7 @@ impl AppView {
                             .get(slot)
                             .and_then(|l| l.as_ref())
                             .is_some_and(|l| l.working && l.session.alive());
-                        self.clear_input("chat");
+                        self.clear_input_sent("chat");
                         self.queue_ui.clear_armed = false;
                         self.save_queues();
                         let note = if paused {
@@ -210,7 +210,7 @@ impl AppView {
                     l.last_activity_at = now;
                     l.last_inject_at = now;
                 }
-                self.clear_input("chat");
+                self.clear_input_sent("chat");
                 let note = match plan {
                     ChatSendPlan::CliBypass => {
                         format!("Sent to {} now (bypass · Alt+Enter).", name)

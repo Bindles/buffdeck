@@ -126,6 +126,14 @@ impl AppView {
     /// Turn AUTONOMOUS MODE on: pick a signed-in brain if needed, enable away
     /// mode, AUTO-DISPATCH, and a2a auto-import when a hub exists.
     pub fn autonomy_enable(&mut self, cx: &mut gpui_kit::Context<Self>) -> bool {
+        if !self.freebuff_auto_allowed() {
+            let msg = self.freebuff_auto_block_message().to_string();
+            self.autonomy_last_action = msg.clone();
+            self.toast(msg, pal().amber);
+            self.publish_brain_status();
+            cx.notify();
+            return false;
+        }
         let account = self.brain_account_index();
         let cur_ok = self.autonomy_brain_ok(account);
         if (!self.settings.brain_enabled || !cur_ok) && !self.brain_enable_auto(cx) {

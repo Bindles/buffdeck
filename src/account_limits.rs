@@ -1,21 +1,26 @@
-//! Account login limits.
+//! Account login limits (hard safety caps).
 //!
-//! The free plan allows at most 2 CLI accounts and 1 Freebuff Desktop account
-//! signed in at once. A paid plan can opt in to more accounts: up to 4 CLI
-//! accounts and 2 desktop accounts.
+//! Freebuff allows one account per person. BuffDeck therefore enforces a hard
+//! cap of **1 Freebuff CLI** and **1 Freebuff Desktop** account signed in on
+//! every plan. Two Freebuff Desktop accounts are NEVER allowed. The old paid
+//! opt-in ("more accounts") is ignored and kept only for settings compatibility.
 //!
 //! CLI logins that do not fit under the cap are signed out by moving their
 //! `credentials.json` into `<buffdeck-home>/held-accounts/account-N/` (0600).
-//! The file is kept safe and moved back when "more accounts" is enabled.
+//! BuffDeck never edits Freebuff Desktop sign-in files and never signs out
+//! Desktop automatically; when 2 Desktop accounts are detected it warns and
+//! refuses to launch Freebuff slots until the user fixes it.
 
 use crate::config::{self, MAX_PROFILES, Settings};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const FREE_CLI_LIMIT: usize = 2;
+pub const FREE_CLI_LIMIT: usize = 1;
 pub const FREE_DESKTOP_LIMIT: usize = 1;
-pub const PAID_CLI_LIMIT: usize = MAX_PROFILES;
-pub const PAID_DESKTOP_LIMIT: usize = 2;
+/// Kept equal to the free cap: there is no higher account tier.
+pub const PAID_CLI_LIMIT: usize = 1;
+/// Hard ceiling. 2 Freebuff Desktop accounts are NEVER allowed.
+pub const PAID_DESKTOP_LIMIT: usize = 1;
 
 /// Signed-in account caps for the current plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,19 +55,20 @@ pub fn paid_plan_active() -> bool {
     config::buffdeck_home().join("paid_plan").is_file()
 }
 
-/// Limits for `settings`, ignoring the paid gate unless `paid` is true.
-pub fn limits(settings: &Settings, paid: bool) -> LoginLimits {
-    if settings.more_accounts && paid {
-        LoginLimits {
-            cli: PAID_CLI_LIMIT,
-            desktop: PAID_DESKTOP_LIMIT,
-        }
-    } else {
-        LoginLimits {
-            cli: FREE_CLI_LIMIT,
-            desktop: FREE_DESKTOP_LIMIT,
-        }
+/// Hard limits. `_settings` and `_paid` are accepted for call-site
+/// compatibility; the caps never rise above 1 CLI + 1 Desktop.
+pub fn limits(_settings: &Settings, _paid: bool) -> LoginLimits {
+    LoginLimits {
+        cli: FREE_CLI_LIMIT,
+        desktop: FREE_DESKTOP_LIMIT,
     }
+}
+
+/// Warning for the Freebuff workflow: CLI + Desktop signed in together is
+/// allowed but not the default; 2 Desktop accounts are never allowed.
+#[allow(dead_code)]
+pub fn freebuff_workflow_warning(cli_signed: usize, desktop_signed: usize) -> Option<String> {
+    crate::providers::freebuff_account_warning(cli_signed, desktop_signed)
 }
 
 pub fn effective_limits(settings: &Settings) -> LoginLimits {
@@ -142,7 +148,7 @@ fn move_file(src: &Path, dst: &Path) -> bool {
 
 /// Apply the CLI cap using explicit folders (tests use temporary folders).
 ///
-/// - With a paid opt-in (`limits.cli > FREE_CLI_LIMIT`), held logins move back.
+/// - Held logins never restore automatically.
 /// - When more CLI accounts are signed in than allowed, extra logins are
 ///   signed out and held. Live slots are kept first, then the lowest slots.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -186,9 +192,11 @@ pub fn enforce_cli_in_on(
         }
     }
 
-    // Held logins come back under a paid opt-in, or for an account that is on.
+    // Held logins never come back automatically. With guardrails, an account
+    // the user explicitly turned back on gets its held login restored (still
+    // subject to the hard CLI cap below).
     for slot in 0..MAX_PROFILES {
-        if cap > FREE_CLI_LIMIT || (on_slots.is_some() && is_on(slot)) {
+        if on_slots.is_some() && is_on(slot) {
             let cred = credentials_path(home, deck_home, slot);
             let held = held_path(deck_home, slot);
             if !cred.is_file() && held.is_file() && move_file(&held, &cred) {
@@ -490,18 +498,27 @@ mod tests {
     }
 
     #[test]
-    fn free_plan_limits_are_two_cli_and_one_desktop() {
-        let l = limits(&settings(false), true);
-        assert_eq!(l, LoginLimits { cli: 2, desktop: 1 });
-        // Paid plan without the opt-in stays at the free caps.
-        let l = limits(&settings(false), true);
-        assert_eq!(l.cli, 2);
-        // Opt-in without a paid plan stays at the free caps.
-        let l = limits(&settings(true), false);
-        assert_eq!(l, LoginLimits { cli: 2, desktop: 1 });
-        // Paid plan with opt-in raises both caps.
-        let l = limits(&settings(true), true);
-        assert_eq!(l, LoginLimits { cli: 4, desktop: 2 });
+    fn hard_caps_are_one_cli_and_one_desktop_on_every_plan() {
+        for more in [false, true] {
+            for paid in [false, true] {
+                let l = limits(&settings(more), paid);
+                assert_eq!(l, LoginLimits { cli: 1, desktop: 1 });
+            }
+        }
+        assert_eq!(PAID_CLI_LIMIT, 1);
+        assert_eq!(PAID_DESKTOP_LIMIT, 1);
+        // CLI + Desktop together is warned; 2 Desktop is a hard error.
+        assert!(
+            freebuff_workflow_warning(1, 1)
+                .unwrap()
+                .contains("not the default workflow")
+        );
+        assert!(
+            freebuff_workflow_warning(1, 2)
+                .unwrap()
+                .contains("CAP EXCEEDED")
+        );
+        assert!(freebuff_workflow_warning(1, 0).is_none());
     }
 
     #[test]
@@ -565,8 +582,8 @@ mod tests {
     }
 
     #[test]
-    fn paid_opt_in_restores_held_logins_and_off_holds_them_again() {
-        let base = std::env::temp_dir().join(format!("bd_limits_paid_{}", std::process::id()));
+    fn held_logins_never_auto_restore_and_on_slots_are_capped_again() {
+        let base = std::env::temp_dir().join(format!("bd_limits_held_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let home = base.join("home");
         let deck = base.join("deck");
@@ -581,27 +598,43 @@ mod tests {
         );
         assert_eq!(res.held, vec![2, 3]);
 
+        // Even with a higher explicit cap and no guardrails, held logins stay
+        // held: there is no paid unlock and no automatic restore.
         let res = enforce_cli_in(
             &home,
             &deck,
-            LoginLimits { cli: 4, desktop: 2 },
+            LoginLimits { cli: 4, desktop: 1 },
             &[false; 4],
         );
-        assert_eq!(res.restored, vec![2, 3]);
+        assert!(res.restored.is_empty());
         assert!(res.held.is_empty());
-        for slot in 0..4 {
-            assert!(credentials_path(&home, &deck, slot).is_file());
-            assert!(!held_path(&deck, slot).is_file());
+        for slot in [2, 3] {
+            assert!(held_path(&deck, slot).is_file());
+            assert!(!credentials_path(&home, &deck, slot).is_file());
         }
 
-        // Turning the opt-in off holds the extra two again.
-        let res = enforce_cli_in(
+        // Guardrails: turning account 3 on restores its held login, then the
+        // cap (same as before) holds it again because accounts 1+2 are on too.
+        let res = enforce_cli_in_on(
+            &home,
+            &deck,
+            LoginLimits { cli: 3, desktop: 1 },
+            &[false; 4],
+            Some(&[true, true, true, false]),
+        );
+        assert_eq!(res.restored, vec![2]);
+        assert!(res.held.is_empty());
+        assert!(credentials_path(&home, &deck, 2).is_file());
+
+        let res = enforce_cli_in_on(
             &home,
             &deck,
             LoginLimits { cli: 2, desktop: 1 },
             &[false; 4],
+            Some(&[true, true, false, false]),
         );
-        assert_eq!(res.held, vec![2, 3]);
+        assert_eq!(res.held, vec![2]);
+        assert!(!credentials_path(&home, &deck, 2).is_file());
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -664,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn paid_flag_allows_four_cli_and_two_desktop() {
+    fn paid_flag_never_raises_the_hard_caps() {
         let _guard = crate::util::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -681,12 +714,13 @@ mod tests {
         assert!(!paid_plan_active());
         assert_eq!(
             effective_limits(&settings(true)),
-            LoginLimits { cli: 2, desktop: 1 }
+            LoginLimits { cli: 1, desktop: 1 }
         );
-        // Marker file `<home>/paid_plan` turns the paid plan on.
+        // Marker file `<home>/paid_plan` still keeps the hard caps.
         fs::write(deck.join("paid_plan"), "1").unwrap();
         assert!(paid_plan_active());
         let paid = effective_limits(&settings(true));
+        assert_eq!(paid, LoginLimits { cli: 1, desktop: 1 });
         assert_eq!(
             paid,
             LoginLimits {
@@ -694,24 +728,23 @@ mod tests {
                 desktop: PAID_DESKTOP_LIMIT
             }
         );
-        assert_eq!((paid.cli, paid.desktop), (4, 2));
-        // Without the opt-in, even a paid plan stays at the free caps.
+        // Without the opt-in, even a paid plan stays at the hard caps.
         assert_eq!(
             effective_limits(&settings(false)),
-            LoginLimits { cli: 2, desktop: 1 }
+            LoginLimits { cli: 1, desktop: 1 }
         );
-        // The env flag also turns the paid plan on.
+        // The env flag also turns the paid plan on, without raising caps.
         let _ = fs::remove_file(deck.join("paid_plan"));
         assert!(!paid_plan_active());
         unsafe { std::env::set_var("BUFFDECK_PAID_PLAN", "1") };
         assert!(paid_plan_active());
-        // Up to 4 CLI logins are allowed under the paid caps.
+        // Extra CLI logins are held on every plan: one live login remains.
         for slot in 0..4 {
             write_creds(&home, &deck, slot);
         }
         let res = enforce_cli_in(&home, &deck, paid, &[false; 4]);
-        assert!(res.held.is_empty());
-        assert_eq!(signed_in_creds(&home, &deck).len(), 4);
+        assert_eq!(res.held, vec![1, 2, 3]);
+        assert_eq!(signed_in_creds(&home, &deck), vec![0]);
         // Restore the environment.
         match prev_home {
             Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },

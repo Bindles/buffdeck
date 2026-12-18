@@ -875,6 +875,13 @@ impl AppView {
     /// Turn away mode on or off. Turning it on enables the brain first.
     pub fn brain_set_away(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
         if on {
+            if !self.freebuff_auto_allowed() {
+                let msg = self.freebuff_auto_block_message().to_string();
+                self.brain_last_note = msg.clone();
+                self.toast(msg, pal().amber);
+                cx.notify();
+                return false;
+            }
             let account = self.brain_account_index();
             if !self.brain_require_login(account, cx) {
                 return false;
@@ -1013,6 +1020,10 @@ impl AppView {
         // auto-dispatch or away mode is off. Control throttles and allows one
         // background step at a time.
         let _ = self.control.build_step_in_background();
+        // Freebuff auto-dispatch is off unless Freebuff automation is on.
+        if !self.freebuff_auto_allowed() {
+            return false;
+        }
         if !self.settings.auto_dispatch || !self.settings.brain_enabled {
             return false;
         }

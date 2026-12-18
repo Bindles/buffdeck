@@ -14,14 +14,14 @@ use crate::widgets::*;
 
 /// Label, enabled state, and short inline hint for the ALLOW MORE ACCOUNTS
 /// control. `paid` is the plan gate; `more_on` is the saved opt-in.
-fn more_accounts_control(paid: bool, more_on: bool) -> (&'static str, bool, &'static str) {
-    if !paid {
-        ("ALLOW MORE ACCOUNTS", false, "locked · needs a paid plan")
-    } else if more_on {
-        ("MORE ACCOUNTS · ON", true, "paid plan · on")
-    } else {
-        ("ALLOW MORE ACCOUNTS", true, "paid plan detected")
-    }
+fn more_accounts_control(_paid: bool, _more_on: bool) -> (&'static str, bool, &'static str) {
+    // Hard safety cap: Freebuff allows one account per person. This control is
+    // kept only so settings tests and old screens explain the cap clearly.
+    (
+        "HARD CAP · 1 CLI + 1 DESKTOP",
+        false,
+        "more accounts are never unlocked",
+    )
 }
 
 impl AppView {
@@ -766,6 +766,7 @@ impl AppView {
             p.cyan,
             cli_body.into_any_element(),
         ));
+        scroll = scroll.child(self.render_providers_card(window, cx));
 
         // ---------------------------------------------------------------- Freebuff desktop app
         let desk = &self.desktop;
@@ -2052,7 +2053,7 @@ pub struct SettingsUi {
 }
 
 /// One colored message line used by the CONFIG cards.
-fn msg_row(text: String, color: u32) -> Div {
+pub(crate) fn msg_row(text: String, color: u32) -> Div {
     div()
         .w_full()
         .p(px(9.))
@@ -4210,22 +4211,12 @@ mod tests {
     use super::more_accounts_control;
 
     #[test]
-    fn more_accounts_control_locks_free_and_shows_paid_state() {
-        let (label, enabled, hint) = more_accounts_control(false, false);
-        assert_eq!(label, "ALLOW MORE ACCOUNTS");
-        assert!(!enabled, "free plan control must be disabled");
-        assert!(hint.contains("paid plan"), "hint is {hint}");
-        // A saved opt-in cannot unlock a free plan.
-        let (_, enabled, _) = more_accounts_control(false, true);
-        assert!(!enabled);
-        // Paid plan: the control is enabled and names the paid state.
-        let (label, enabled, hint) = more_accounts_control(true, false);
-        assert_eq!(label, "ALLOW MORE ACCOUNTS");
-        assert!(enabled);
-        assert!(hint.contains("paid plan"), "hint is {hint}");
-        let (label, enabled, hint) = more_accounts_control(true, true);
-        assert_eq!(label, "MORE ACCOUNTS · ON");
-        assert!(enabled);
-        assert!(hint.contains("paid plan"), "hint is {hint}");
+    fn more_accounts_control_always_shows_the_hard_cap() {
+        for (paid, more) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (label, enabled, hint) = more_accounts_control(paid, more);
+            assert_eq!(label, "HARD CAP · 1 CLI + 1 DESKTOP");
+            assert!(!enabled, "more accounts must never unlock");
+            assert!(hint.contains("never unlocked"), "hint is {hint}");
+        }
     }
 }

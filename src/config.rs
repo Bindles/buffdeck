@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_PROFILES: usize = 4;
 /// Accounts that can be on at the same time (normal use is two accounts).
-pub const MAX_ENABLED_ACCOUNTS: usize = 2;
+pub const MAX_ENABLED_ACCOUNTS: usize = 1;
 /// Pseudo-slot for chats from the Freebuff desktop app (unified into history and stats).
 pub const DESKTOP_SLOT: usize = MAX_PROFILES;
 pub const PROFILE_INPUT_IDS: [&str; MAX_PROFILES] =
@@ -113,8 +113,9 @@ pub struct Settings {
     /// Pair with other BuffDeck PCs on the LAN automatically (no code). Off: manual pairing only.
     pub auto_pair: bool,
     pub profile_names: Vec<String>,
-    /// Account slots that are on. Accounts 1 and 2 are on by default; accounts 3
-    /// and 4 are opt-in (off, greyed out). At most `MAX_ENABLED_ACCOUNTS` are on.
+    /// Account slots that are on. Only account 1 is on by default; the Freebuff
+    /// account hard cap is 1 CLI + 1 Desktop, and the Desktop slot is separate.
+    /// At most `MAX_ENABLED_ACCOUNTS` Freebuff CLI slots are on.
     #[serde(default = "default_enabled_accounts")]
     pub enabled_accounts: [bool; MAX_PROFILES],
     /// Optional lock: this account slot cannot start or get messages until unlocked.
@@ -184,10 +185,23 @@ pub struct Settings {
     /// after each turn finishes.
     #[serde(default)]
     pub queue_enabled: bool,
-    /// Paid-plan opt-in to more signed-in accounts (4 CLI + 2 desktop).
-    /// Ignored unless a paid plan is detected (see account_limits.rs).
+    /// Legacy paid-plan opt-in. Ignored: BuffDeck enforces a hard cap of one
+    /// Freebuff CLI and one Freebuff Desktop account on every plan.
     #[serde(default)]
     pub more_accounts: bool,
+    /// The 8 provider slots (CLI, Desktop monitor, OpenCode, Kilo,
+    /// Antigravity, Junie Lite, Local/BYOK, Reserved). Holds no secrets.
+    #[serde(default)]
+    pub provider_slots: Vec<crate::providers::ProviderSlot>,
+    /// The user has read and accepted the Freebuff fair-use warning. Required
+    /// before Freebuff sign-in, launch, or any Freebuff automation opt-in.
+    #[serde(default)]
+    pub freebuff_ack: bool,
+    /// Explicit opt-in to automatic sends on Freebuff (away/night/auto-dispatch/
+    /// prompt queue). Off by default. This can break Freebuff's terms and get
+    /// the account suspended; use non-Freebuff providers for away mode.
+    #[serde(default)]
+    pub freebuff_automation_ack: bool,
 }
 
 pub const DEFAULT_BRAIN_INTERVAL_SECS: u64 = 45;
@@ -202,9 +216,10 @@ fn default_true() -> bool {
     true
 }
 
-/// Accounts 1 and 2 are on by default; accounts 3 and 4 are opt-in.
+/// Only account 1 is on by default. Freebuff allows one CLI account per
+/// person; Desktop is a separate read-only monitor and never a second CLI slot.
 fn default_enabled_accounts() -> [bool; MAX_PROFILES] {
-    [true, true, false, false]
+    [true, false, false, false]
 }
 
 impl Default for Settings {
@@ -245,6 +260,9 @@ impl Default for Settings {
             night_schedule_end: String::new(),
             queue_enabled: false,
             more_accounts: false,
+            provider_slots: crate::providers::default_slots(),
+            freebuff_ack: false,
+            freebuff_automation_ack: false,
         }
     }
 }
@@ -346,6 +364,15 @@ fn sanitize_account_settings(s: &mut Settings) {
     // An off account must not stay the brain account (no background use).
     if s.brain_enabled && !s.enabled_accounts[s.brain_account.min(MAX_PROFILES - 1)] {
         s.brain_enabled = false;
+    }
+    // The 8 provider slots are fixed and secret-free. Normalize always enforces
+    // one slot per non-Freebuff provider and Reserved off.
+    let saved = std::mem::take(&mut s.provider_slots);
+    s.provider_slots = crate::providers::normalize_slots(saved);
+    // Automatic Freebuff sends require both the fair-use ack and the explicit
+    // automation opt-in. Without them, throw the switch off for safety.
+    if !s.freebuff_ack || !s.freebuff_automation_ack {
+        s.auto_dispatch = false;
     }
 }
 
@@ -896,42 +923,62 @@ mod tests {
     #[test]
     fn account_guard_defaults_and_limit() {
         let s = Settings::default();
-        assert_eq!(s.enabled_accounts, [true, true, false, false]);
+        assert_eq!(s.enabled_accounts, [true, false, false, false]);
         assert_eq!(s.locked_account, None);
-        assert!(s.account_on(0) && s.account_on(1));
-        assert!(!s.account_on(2) && !s.account_on(3));
+        assert!(s.account_on(0));
+        assert!(!s.account_on(1) && !s.account_on(2) && !s.account_on(3));
         assert!(!s.account_locked(0));
-        // Old settings files without account keys load with accounts 3 and 4 off.
+        // Old settings files without account keys load with only account 1 on.
         let mut old = settings_from(r#"{"theme":"neon"}"#);
         sanitize_account_settings(&mut old);
-        assert_eq!(old.enabled_accounts, [true, true, false, false]);
-        // A file with all four on is cut to two.
+        assert_eq!(old.enabled_accounts, [true, false, false, false]);
+        // A file with all four on is cut to one Freebuff CLI account.
         let mut all =
             settings_from(r#"{"enabled_accounts":[true,true,true,true],"locked_account":3}"#);
         sanitize_account_settings(&mut all);
-        assert_eq!(all.enabled_accounts, [true, true, false, false]);
+        assert_eq!(all.enabled_accounts, [true, false, false, false]);
         assert_eq!(all.locked_account, None, "a lock on an off slot is dropped");
-        // A lock on an on slot stays.
-        let mut locked = settings_from(r#"{"locked_account":1}"#);
+        // A lock on account 1 stays.
+        let mut locked = settings_from(r#"{"locked_account":0}"#);
         sanitize_account_settings(&mut locked);
-        assert_eq!(locked.locked_account, Some(1));
-        assert!(locked.account_locked(1));
-        assert!(!locked.account_locked(0));
+        assert_eq!(locked.locked_account, Some(0));
+        assert!(locked.account_locked(0));
+        // A lock on an off account is dropped.
+        let mut locked_off = settings_from(r#"{"locked_account":1}"#);
+        sanitize_account_settings(&mut locked_off);
+        assert_eq!(locked_off.locked_account, None);
         // Out-of-range locks are dropped.
         let mut wild = settings_from(r#"{"locked_account":99}"#);
         sanitize_account_settings(&mut wild);
         assert_eq!(wild.locked_account, None);
         // A brain on an off account is turned off when settings load.
         let mut brain = settings_from(
-            r#"{"enabled_accounts":[false,true,true,false],"brain_enabled":true,"brain_account":0}"#,
+            r#"{"enabled_accounts":[false,true,false,false],"brain_enabled":true,"brain_account":0}"#,
         );
         sanitize_account_settings(&mut brain);
         assert!(!brain.brain_enabled, "brain on an off account must be off");
         let mut brain_on = settings_from(
-            r#"{"enabled_accounts":[false,true,true,false],"brain_enabled":true,"brain_account":2}"#,
+            r#"{"enabled_accounts":[false,true,false,false],"brain_enabled":true,"brain_account":1}"#,
         );
         sanitize_account_settings(&mut brain_on);
-        assert!(brain_on.brain_enabled, "brain on an on account stays on");
+        assert!(
+            brain_on.brain_enabled,
+            "brain on the one on account stays on"
+        );
+        // The 8 provider slots and safety switches get safe defaults.
+        let mut loaded = settings_from(r#"{"theme":"neon"}"#);
+        sanitize_account_settings(&mut loaded);
+        assert_eq!(loaded.provider_slots.len(), 8);
+        assert!(!loaded.freebuff_ack);
+        assert!(!loaded.freebuff_automation_ack);
+        let mut acked = settings_from(
+            r#"{"freebuff_ack":false,"freebuff_automation_ack":true,"auto_dispatch":true}"#,
+        );
+        sanitize_account_settings(&mut acked);
+        assert!(
+            !acked.auto_dispatch,
+            "Freebuff auto-dispatch needs the ack too"
+        );
     }
 
     #[test]

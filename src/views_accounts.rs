@@ -1,0 +1,402 @@
+//! CONFIG → PROVIDERS & FAIR USE card, plus the 8-slot editor. The WORKBENCH
+//! and the safety gates read the same `ProviderSlot` data.
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::AppView;
+use crate::providers::{self, ProviderId, SLOT_INPUT_IDS, SlotRole};
+use crate::theme::{hx, hxa, pal};
+use crate::views_common::card;
+use crate::views_settings::msg_row;
+use crate::widgets::*;
+
+fn role_label(role: SlotRole) -> &'static str {
+    match role {
+        SlotRole::Heavy => "HEAVY",
+        SlotRole::Support => "SUPPORT",
+        SlotRole::Monitor => "MONITOR",
+    }
+}
+
+fn provider_note(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::FreebuffCli => {
+            "Human-started only. One CLI account. No automatic sends by default. Terminal host may be viewed as a wrapper: stay passive."
+        }
+        ProviderId::FreebuffDesktop => {
+            "Read-only monitor. Off by default. BuffDeck never launches it, never edits its sign-in files, and never allows 2 Desktop accounts."
+        }
+        ProviderId::OpenCode => {
+            "Support. Free models are promotional; use the official client and verify third-party host rules, or use BYOK/local."
+        }
+        ProviderId::Kilo => {
+            "Heavy. Kilo Auto Free routes some free models; free routes may log data. 1 slot max."
+        }
+        ProviderId::Antigravity => {
+            "Heavy. Quota unpublished and refreshed weekly; verify login and terms before relying on it. 1 slot max."
+        }
+        ProviderId::JunieLite => {
+            "Support. Choose Junie Lite / GPT-6 Luna in the TUI. Offer page said valid until 31 Dec 2026 (checked 2026-12-18). Interactive only."
+        }
+        ProviderId::LocalByok => {
+            "Support. Your own local command or endpoint. BuffDeck never stores API keys for it. Safe for unattended work."
+        }
+        ProviderId::Reserved => "Off until a future verified provider is added.",
+    }
+}
+
+impl AppView {
+    /// CONFIG card: fair-use acknowledgement, hard caps, Freebuff automation
+    /// opt-in, the 8 provider slots, and the disabled-by-default Hermes trial.
+    pub fn render_providers_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let compact = f32::from(window.viewport_size().width) < 900.0;
+        let cli_signed = self
+            .profiles
+            .iter()
+            .filter(|pr| pr.logged_in)
+            .count()
+            .min(1);
+        let desktop_emails = crate::account_limits::desktop_signed_in_emails();
+        let desktop_signed = desktop_emails.len();
+        let mut body = div().flex().flex_col().gap_2().w_full();
+
+        // Fair use + Freebuff rules.
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(hxa(p.amber, 0.07))
+                .border_1()
+                .border_color(hxa(p.amber, 0.32))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .child(pill("FAIR USE", p.amber, 0.16, p.amber))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.))
+                                .text_color(hx(p.text_soft))
+                                .whitespace_normal()
+                                .child(providers::FAIR_USE_WARNING),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .when(compact, |el| el.flex_col())
+                        .child(
+                            button_base(
+                                "fair-ack-toggle",
+                                if self.settings.freebuff_ack {
+                                    "FAIR USE ACKNOWLEDGED · ON"
+                                } else {
+                                    "I UNDERSTAND · ONE FREEBUFF ACCOUNT ONLY"
+                                },
+                                if self.settings.freebuff_ack { p.lime } else { p.amber },
+                                self.settings.freebuff_ack,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_freebuff_ack(cx))),
+                        )
+                        .child(pill(
+                            format!(
+                                "CLI {}/{} · DESKTOP {}/{}",
+                                cli_signed.min(providers::MAX_FREEBUFF_CLI),
+                                providers::MAX_FREEBUFF_CLI,
+                                desktop_signed.min(2),
+                                providers::MAX_FREEBUFF_DESKTOP
+                            ),
+                            if desktop_signed > 1 { p.rose } else { p.cyan },
+                            0.10,
+                            if desktop_signed > 1 { p.rose } else { p.cyan },
+                        )),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(format!(
+                            "Hard caps: 1 Freebuff CLI + 1 Freebuff Desktop account ({}/2 on this PC). Extra CLI logins are held out of the way, never auto-restored. Desktop is never signed out or edited by BuffDeck. Freebuff automation requires this acknowledgement plus the explicit opt-in below.",
+                            if desktop_signed > 1 { desktop_signed } else { cli_signed.min(1) + desktop_signed }
+                        )),
+                )
+                .when_some(providers::freebuff_account_warning(cli_signed, desktop_signed), |el, w| {
+                    el.child(msg_row(w, p.rose))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .child(
+                            button_base(
+                                "freebuff-auto-toggle",
+                                if self.settings.freebuff_automation_ack {
+                                    "FREEBUFF AUTOMATION · ON (BAN RISK)"
+                                } else {
+                                    "FREEBUFF AUTOMATION · OFF"
+                                },
+                                if self.settings.freebuff_automation_ack { p.rose } else { p.cyan },
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_freebuff_automation(cx)
+                            })),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.))
+                                .text_color(hx(p.muted))
+                                .whitespace_normal()
+                                .child("Off by default. Away/night, auto-dispatch, prompt queue and agent/remote prompt injection to Freebuff stay blocked unless this is ON and the fair-use box is acknowledged. Leave it OFF; use Kilo, OpenCode, Junie or Local/BYOK for unattended work. Night/away window is capped at 6 hours."),
+                        ),
+                ),
+        );
+
+        // 8-slot map.
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(section_label("AGENT SLOTS · 1 SLOT PER PROVIDER", p.muted))
+                .child(pill("MAX 8 SLOTS", p.cyan, 0.10, p.cyan))
+                .child(pill("HERMES ACP TRIAL · OFF", p.muted, 0.10, p.muted)),
+        );
+        for (i, slot) in self
+            .settings
+            .provider_slots
+            .iter()
+            .enumerate()
+            .take(providers::MAX_SLOTS)
+        {
+            let accent = if slot.enabled { p.cyan } else { p.muted };
+            let can_toggle = slot.provider != ProviderId::Reserved;
+            let note = provider_note(slot.provider);
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .p(px(9.))
+                .rounded(px(9.))
+                .bg(if slot.enabled {
+                    hx(p.bg_deep)
+                } else {
+                    hxa(p.bg, 0.55)
+                })
+                .border_1()
+                .border_color(hxa(if slot.enabled { p.cyan } else { p.border }, 0.28));
+            let mut head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(pill(format!("{}", i + 1), accent, 0.12, accent))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.))
+                        .text_color(hx(p.text))
+                        .child(slot.label.clone()),
+                )
+                .child(pill(slot.provider.alias(), p.muted, 0.10, p.muted))
+                .child(pill(role_label(slot.role), p.violet, 0.10, p.violet))
+                .child(div().flex_1())
+                .when(can_toggle, |el| {
+                    el.child(
+                        button_base(
+                            format!("slot-toggle-{}", i),
+                            if slot.enabled { "ON" } else { "OFF" },
+                            if slot.enabled { p.lime } else { p.muted },
+                            slot.enabled,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_provider_slot(i, cx)),
+                        ),
+                    )
+                });
+            if slot.provider == ProviderId::Reserved {
+                head = head.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.muted))
+                        .child("RESERVED"),
+                );
+            }
+            row = row.child(head).child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(note),
+            );
+            if slot.provider == ProviderId::FreebuffCli
+                || slot.provider == ProviderId::FreebuffDesktop
+            {
+                row = row.child(msg_row(
+                    if slot.provider == ProviderId::FreebuffCli {
+                        providers::SIMULTANEOUS_WARNING.to_string()
+                    } else {
+                        providers::TWO_DESKTOP_WARNING.to_string()
+                    },
+                    p.amber,
+                ));
+            }
+            if slot.provider != ProviderId::Reserved && slot.enabled {
+                let placeholder = if slot.provider == ProviderId::LocalByok {
+                    "command: ollama run llama3.2"
+                } else {
+                    "model hint / note (e.g. Kilo Auto Free)"
+                };
+                let id = SLOT_INPUT_IDS[i];
+                row = row.child(
+                    div()
+                        .w_full()
+                        .child(self.input_box(id, placeholder, window, cx)),
+                );
+            }
+            body = body.child(row);
+        }
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(pill(format!("{} enabled", providers::freebuff_account_count(&self.settings.provider_slots)), p.cyan, 0.10, p.cyan))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.faint))
+                        .whitespace_normal()
+                        .child(format!(
+                            "Roles: heavy → {} · support → {} · provider CLIs use isolated config folders under buffdeck-home/providers/. Docs: docs/USING-PROVIDERS.md",
+                            providers::target_for_role(SlotRole::Heavy, &self.settings.provider_slots, false)
+                                .map(|i| self.settings.provider_slots[i].provider.alias())
+                                .unwrap_or("none"),
+                            providers::target_for_role(SlotRole::Support, &self.settings.provider_slots, false)
+                                .map(|i| self.settings.provider_slots[i].provider.alias())
+                                .unwrap_or("none"),
+                        )),
+                ),
+        );
+
+        card(
+            "PROVIDERS & FAIR USE",
+            "8 agent slots · safe caps · no secrets stored",
+            p.violet,
+            body.into_any_element(),
+        )
+        .into_any_element()
+    }
+
+    /// Toggle the fair-use acknowledgement. Turning it off also turns off the
+    /// Freebuff automation opt-in and auto-dispatch.
+    pub fn toggle_freebuff_ack(&mut self, cx: &mut Context<Self>) {
+        let on = !self.settings.freebuff_ack;
+        self.settings.freebuff_ack = on;
+        if !on {
+            self.settings.freebuff_automation_ack = false;
+            self.settings.auto_dispatch = false;
+        }
+        self.save_settings();
+        self.toast(
+            if on {
+                "Fair-use acknowledged. Freebuff stays manual-only unless you enable Freebuff automation."
+            } else {
+                "Fair-use acknowledgement removed. Freebuff launch and sign-in are blocked."
+            },
+            if on { pal().lime } else { pal().amber },
+        );
+        cx.notify();
+    }
+
+    /// Toggle the risky Freebuff automation opt-in. Requires the fair-use ack.
+    pub fn toggle_freebuff_automation(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.freebuff_ack {
+            self.toast(
+                "Acknowledge the Freebuff fair-use warning first. Freebuff automation is off by default and can get the account suspended.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        let on = !self.settings.freebuff_automation_ack;
+        self.settings.freebuff_automation_ack = on;
+        if !on {
+            self.settings.auto_dispatch = false;
+        }
+        self.save_settings();
+        self.toast(
+            if on {
+                "Freebuff automation ON (ban risk). Freebuff can now receive background/remote prompts. Prefer non-Freebuff providers for away mode."
+            } else {
+                "Freebuff automation off. Freebuff is manual-only again."
+            },
+            if on { pal().rose } else { pal().lime },
+        );
+        cx.notify();
+    }
+
+    /// Turn one provider slot on or off. Hard caps: Reserved is always off,
+    /// Freebuff Desktop monitor is allowed but warned, one slot per provider.
+    pub fn toggle_provider_slot(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(slot) = self.settings.provider_slots.get(index).cloned() else {
+            return;
+        };
+        if slot.provider == ProviderId::Reserved {
+            self.toast(
+                "The reserved slot stays off until a verified provider is added.",
+                pal().muted,
+            );
+            cx.notify();
+            return;
+        }
+        let on = !slot.enabled;
+        if slot.provider == ProviderId::FreebuffCli && on && !self.settings.freebuff_ack {
+            self.toast("Acknowledge the Freebuff fair-use warning before turning the Freebuff CLI slot on.", pal().amber);
+            cx.notify();
+            return;
+        }
+        if slot.provider == ProviderId::FreebuffDesktop && on {
+            self.toast("Desktop monitor on. It stays read-only and is never the default workflow. 2 Desktop accounts are never allowed.", pal().amber);
+        }
+        if let Some(s) = self.settings.provider_slots.get_mut(index) {
+            s.enabled = on;
+        }
+        self.save_settings();
+        self.toast(
+            format!("{} {}", slot.label, if on { "on" } else { "off" }),
+            if on { pal().cyan } else { pal().muted },
+        );
+        cx.notify();
+    }
+}
