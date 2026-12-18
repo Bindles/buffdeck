@@ -36,6 +36,9 @@ pub struct Task {
     pub result: String,
     #[serde(default)]
     pub from: String,
+    /// `high`, `normal` or `low`. `task next` picks high first, then oldest.
+    #[serde(default = "default_priority")]
+    pub priority: String,
     #[serde(default)]
     pub tries: u32,
     pub created_at: i64,
@@ -81,12 +84,45 @@ fn save_file(f: &TasksFile) -> Result<(), String> {
     })
 }
 
+fn default_priority() -> String {
+    "normal".into()
+}
+
+/// Clean a task priority: `high`, `normal` or `low`; anything else is `normal`.
+pub fn clean_priority(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "high" | "h" | "urgent" | "1" => "high".into(),
+        "low" | "l" | "3" => "low".into(),
+        _ => "normal".into(),
+    }
+}
+
+fn priority_rank(p: &str) -> u8 {
+    match p {
+        "high" => 0,
+        "low" => 2,
+        _ => 1,
+    }
+}
+
 fn one_line(raw: &str, max: usize) -> String {
     crate::control::truncate_chars(&crate::control::collapse_text(raw), max)
 }
 
-/// Add a pending task. The title must not be empty.
+/// Add a pending task with normal priority. The title must not be empty.
 pub fn add(title: &str, detail: &str, project: &str, from: &str, at: i64) -> Result<Task, String> {
+    add_with_priority(title, detail, project, from, "normal", at)
+}
+
+/// Add a pending task with a priority (`high`, `normal` or `low`).
+pub fn add_with_priority(
+    title: &str,
+    detail: &str,
+    project: &str,
+    from: &str,
+    priority: &str,
+    at: i64,
+) -> Result<Task, String> {
     let title = one_line(title, MAX_TITLE_CHARS);
     if title.is_empty() {
         return Err("empty task title".into());
@@ -108,6 +144,7 @@ pub fn add(title: &str, detail: &str, project: &str, from: &str, at: i64) -> Res
         account: String::new(),
         result: String::new(),
         from,
+        priority: clean_priority(priority),
         tries: 0,
         created_at: at,
         updated_at: at,
@@ -166,13 +203,29 @@ pub fn list(status: Option<&str>, project: Option<&str>) -> Vec<Task> {
         .collect()
 }
 
-/// First pending task, oldest first.
+/// Next pending task: high priority first, then normal, then low; oldest
+/// first inside the same priority.
 pub fn next_pending() -> Option<Task> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_file()
         .tasks
         .into_iter()
-        .find(|t| t.status == "pending")
+        .filter(|t| t.status == "pending")
+        .min_by_key(|t| (priority_rank(&t.priority), t.created_at, t.id.clone()))
+}
+
+/// Prompt sent to an account that takes a dispatched task. It names the task
+/// and the exact commands that close it.
+pub fn task_prompt(t: &Task) -> String {
+    let mut s = format!("Task {}: {}", t.id, t.title);
+    if !t.detail.trim().is_empty() {
+        s.push_str(&format!(". {}", t.detail.trim()));
+    }
+    s.push_str(&format!(
+        ". Do this task now. When done, run: buffdeck-msg task done {} \"<one-line result>\". If blocked, run: buffdeck-msg task fail {} \"<why>\".",
+        t.id, t.id
+    ));
+    s
 }
 
 /// Claim a pending task for one account.
@@ -421,6 +474,34 @@ mod tests {
             titles.sort();
             titles.dedup();
             assert_eq!(titles.len(), 40);
+        });
+    }
+
+    #[test]
+    fn priority_orders_next_pending_and_prompt_names_close_commands() {
+        with_home("priority", || {
+            let now = 1_700_000_000_000i64;
+            let low = add_with_priority("low one", "", "", "pc/a1", "low", now).unwrap();
+            let normal =
+                add_with_priority("normal one", "", "", "pc/a1", "normal", now + 1).unwrap();
+            let high = add_with_priority("high one", "detail here", "", "pc/a1", "urgent", now + 2)
+                .unwrap();
+            assert_eq!(high.priority, "high");
+            assert_eq!(low.priority, "low");
+            assert_eq!(clean_priority("nonsense"), "normal");
+            // High goes first even when it is newest.
+            assert_eq!(next_pending().unwrap().id, high.id);
+            claim(&high.id, "a1", now + 3).unwrap();
+            // Then normal before low.
+            assert_eq!(next_pending().unwrap().id, normal.id);
+            claim(&normal.id, "a1", now + 4).unwrap();
+            assert_eq!(next_pending().unwrap().id, low.id);
+            let prompt = task_prompt(&high);
+            assert!(prompt.contains("Task "));
+            assert!(prompt.contains("high one"));
+            assert!(prompt.contains("detail here"));
+            assert!(prompt.contains(&format!("buffdeck-msg task done {}", high.id)));
+            assert!(prompt.contains(&format!("buffdeck-msg task fail {}", high.id)));
         });
     }
 }

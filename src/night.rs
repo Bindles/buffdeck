@@ -85,6 +85,69 @@ pub fn morning_report_path() -> std::path::PathBuf {
     crate::brain::office_dir().join("MORNING.md")
 }
 
+/// Write a simple MORNING.md from the task list and recent memory when the
+/// brain did not write a fresh one for this night (missing, empty, or older
+/// than `started_ms`). Returns true when a report was written.
+pub fn write_morning_fallback(started_ms: i64, ended_ms: i64) -> bool {
+    let path = morning_report_path();
+    let fresh = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64 >= started_ms)
+        .unwrap_or(false);
+    if fresh
+        && std::fs::read_to_string(&path)
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    let tasks = crate::autopilot::list(None, None);
+    let mut s = String::new();
+    s.push_str("# Morning report\n\n");
+    s.push_str(&format!(
+        "_BuffDeck wrote this summary at {} because the brain did not write MORNING.md._\n\n",
+        crate::util::fmt_datetime(ended_ms)
+    ));
+    let section = |title: &str, status: &str, s: &mut String| {
+        let rows: Vec<_> = tasks.iter().filter(|t| t.status == status).collect();
+        s.push_str(&format!("## {} ({})\n", title, rows.len()));
+        if rows.is_empty() {
+            s.push_str("- none\n");
+        }
+        for t in rows {
+            let acct = if t.account.is_empty() {
+                "-"
+            } else {
+                t.account.as_str()
+            };
+            s.push_str(&format!("- [{}] {} ({})", t.id, t.title, acct));
+            if !t.result.trim().is_empty() {
+                s.push_str(&format!(": {}", t.result.trim()));
+            }
+            s.push('\n');
+        }
+        s.push('\n');
+    };
+    section("Done", "done", &mut s);
+    section("In progress", "claimed", &mut s);
+    section("Pending", "pending", &mut s);
+    section("Failed", "failed", &mut s);
+    let notes = crate::memory::notes(None, None, 5);
+    s.push_str(&format!("## Recent memory ({})\n", notes.len()));
+    if notes.is_empty() {
+        s.push_str("- none\n");
+    }
+    for n in &notes {
+        s.push_str(&format!("- {}: {}\n", n.kind, n.text));
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, s).is_ok()
+}
+
 /// A short preview of MORNING.md when it was written in the last 24 hours.
 /// Returns None when there is no fresh report.
 pub fn morning_report_preview() -> Option<String> {
@@ -258,6 +321,9 @@ impl AppView {
                 pal().lime,
             );
         } else {
+            if self.night_started_ms > 0 {
+                write_morning_fallback(self.night_started_ms, now_ms());
+            }
             let report = morning_report_path();
             let report_ready = std::fs::read_to_string(&report)
                 .map(|t| !t.trim().is_empty())
@@ -315,6 +381,9 @@ impl AppView {
         ) {
             NightAction::KeepGoing => false,
             NightAction::StopExpired => {
+                if self.night_started_ms > 0 {
+                    write_morning_fallback(self.night_started_ms, now);
+                }
                 let report = morning_report_path();
                 let report_ready = std::fs::read_to_string(&report)
                     .map(|t| !t.trim().is_empty())
@@ -409,6 +478,43 @@ mod tests {
         assert!(text.contains("BuffDeck night tasks"));
         assert!(p.contains(&path.display().to_string()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn morning_fallback_writes_report_only_when_missing_or_stale() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "bd_night_fallback_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let started = crate::util::now_ms() - 60_000;
+        let ended = crate::util::now_ms();
+        let wrote = write_morning_fallback(started, ended);
+        let path = morning_report_path();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // A fresh report from the brain is kept.
+        let kept = write_morning_fallback(started, ended);
+        // A report older than this night is replaced.
+        let replaced = write_morning_fallback(ended + 60_000, ended + 120_000);
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(wrote, "fallback must write a missing report");
+        assert!(text.contains("# Morning report"));
+        assert!(text.contains("## Pending"));
+        assert!(!kept, "a fresh brain report must be kept");
+        assert!(replaced, "a stale report must be replaced");
     }
 
     #[test]

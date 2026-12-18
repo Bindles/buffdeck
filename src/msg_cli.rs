@@ -167,11 +167,14 @@ fn print_help() {
     );
     println!("  buffdeck-msg memory search <words> [--project P]   search shared memory");
     println!(
-        "  buffdeck-msg task add <title> [--detail <text>] [--project P]   add an autopilot task"
+        "  buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low]   add an autopilot task"
     );
     println!("  buffdeck-msg task list [--status S] [--project P]   list autopilot tasks");
     println!(
         "  buffdeck-msg task next                      claim the next pending task for the best idle signed-in account"
+    );
+    println!(
+        "  buffdeck-msg task dispatch [--to aN]        claim the next task and send it to an idle account"
     );
     println!(
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
@@ -891,6 +894,22 @@ pub fn cli(args: &[String]) -> i32 {
                             yes_no(get_bool("sleeping")),
                             v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0),
                             v.get("ticks").and_then(|x| x.as_u64()).unwrap_or(0)
+                        );
+                        println!(
+                            "  work: tasks {} pending / {} claimed; mail {} unread; queue {}; idle accounts {}",
+                            v.get("tasks_pending").and_then(|x| x.as_u64()).unwrap_or(0),
+                            v.get("tasks_claimed").and_then(|x| x.as_u64()).unwrap_or(0),
+                            v.get("mail_unread").and_then(|x| x.as_u64()).unwrap_or(0),
+                            v.get("queue_waiting").and_then(|x| x.as_u64()).unwrap_or(0),
+                            v.get("idle_accounts")
+                                .and_then(|x| x.as_array())
+                                .map(|a| a
+                                    .iter()
+                                    .filter_map(|x| x.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(","))
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "none".into())
                         );
                         let note = get_str("note");
                         if !note.is_empty() {
@@ -2075,9 +2094,18 @@ fn print_task_row(t: &Value) {
     let account = t.get("account").and_then(|x| x.as_str()).unwrap_or("");
     let project = t.get("project").and_then(|x| x.as_str()).unwrap_or("");
     let title = t.get("title").and_then(|x| x.as_str()).unwrap_or("");
+    let priority = t
+        .get("priority")
+        .and_then(|x| x.as_str())
+        .unwrap_or("normal");
     let acct = if account.is_empty() { "-" } else { account };
     let proj = if project.is_empty() { "-" } else { project };
-    println!("[{}] {} {} {}: {}", id, status, acct, proj, title);
+    let pri = if priority == "normal" {
+        String::new()
+    } else {
+        format!(" [{}]", priority)
+    };
+    println!("[{}] {}{} {} {}: {}", id, status, pri, acct, proj, title);
 }
 
 /// `buffdeck-msg task ...`: autopilot task list. Zero cost: file-only.
@@ -2112,10 +2140,11 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         "add" => {
             let (detail, words) = take_flag(&rest[1..], "--detail");
             let (project, words) = take_flag(&words, "--project");
+            let (priority, words) = take_flag(&words, "--priority");
             let title = words.join(" ");
             if title.trim().is_empty() {
                 eprintln!(
-                    "buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P]"
+                    "buffdeck-msg: usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low]"
                 );
                 return 1;
             }
@@ -2123,6 +2152,7 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 "title": title,
                 "detail": detail.unwrap_or_default(),
                 "project": project.unwrap_or_default(),
+                "priority": priority.unwrap_or_else(|| "normal".into()),
                 "from_slot": from_slot
             });
             match call("/ctl/task-add", &body) {
@@ -2181,6 +2211,26 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                     0
                 }
                 Ok(v) => fail(&v, "task next failed"),
+                Err(c) => c,
+            }
+        }
+        "dispatch" => {
+            let (to, _) = take_flag(&rest[1..], "--to");
+            let body = json!({"to": to});
+            match call("/ctl/task-dispatch", &body) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    let task = &v["task"];
+                    if task.is_null() {
+                        println!("No pending tasks.");
+                        return 0;
+                    }
+                    let id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let acct = v.get("account").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                    println!("dispatched {} to {}: {}", id, acct, title);
+                    0
+                }
+                Ok(v) => fail(&v, "task dispatch failed"),
                 Err(c) => c,
             }
         }
@@ -2259,7 +2309,7 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] | list [--status S] [--project P] | next | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] | list [--status S] [--project P] | next | dispatch [--to aN] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
             );
             1
         }

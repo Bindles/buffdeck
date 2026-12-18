@@ -43,15 +43,29 @@ Buffy works one step per turn (away tick, night tick, or a direct ask):
 Away mode sends a tick while the brain is idle. Night mode keeps the PC awake
 and rechecks after `brain idle`. See [NIGHT-MODE.md](NIGHT-MODE.md).
 
+Each tick prompt carries a compact `Work:` block (pending and claimed tasks,
+the next task, unread mail, queued prompts, idle accounts, recent memory), so
+the brain starts with the current state. The tick points at tasks first, then
+mail, then the general next step.
+
+A sleeping brain (`brain idle`) wakes by itself when new work arrives: a new
+pending task, unread mail for its account, or a new bus message. When night
+mode ends without a fresh `MORNING.md`, BuffDeck writes a simple report from
+the task list and recent memory so there is always a summary to read.
+
+The brain dialog shows the same work state with **WAKE BRAIN** and **RUN NEXT
+TASK** buttons; `buffdeck-msg brain status` prints the work line too.
+
 ## 3. Tasks: one line from the human, closed by Buffy
 
 File: `<buffdeck_home>/tasks.json`. Status values: `pending`, `claimed`,
 `done`, `failed`.
 
 ```text
-buffdeck-msg task add <title> [--detail <text>] [--project <name>]
+buffdeck-msg task add <title> [--detail <text>] [--project <name>] [--priority high|normal|low]
 buffdeck-msg task list [--status pending|claimed|done|failed] [--project P]
 buffdeck-msg task next
+buffdeck-msg task dispatch [--to aN]
 buffdeck-msg task done <id> [result]
 buffdeck-msg task fail <id> [result]
 buffdeck-msg task reopen <id>
@@ -60,8 +74,15 @@ buffdeck-msg task rm <id>
 
 - A new task starts `pending`. `claim` moves a pending task to `claimed`,
   sets its account, and raises its try count.
-- `task next` claims the oldest pending task for an idle signed-in account
+- `priority` is `high`, `normal` (default) or `low`. `task next` and `task
+  dispatch` pick high first, then normal, then low; oldest first inside the
+  same priority. `task list` marks non-normal tasks with `[high]` or `[low]`.
+- `task next` claims the next pending task for an idle signed-in account
   and prints it. See section 5 for how the account is picked.
+- `task dispatch [--to aN]` claims the next pending task and sends it to the
+  best idle signed-in account (or `aN`) as a prompt that names the task and
+  the `task done` / `task fail` commands. If the send fails, the task goes
+  back to `pending`.
 - `task done` / `task fail` close a claimed or pending task with a short one
   line result. `task reopen` puts it back to `pending` and clears account and
   result.

@@ -423,6 +423,10 @@ pub struct AppView {
     pub brain_ticks: u32,
     /// Consecutive ticks that saw a quota or rate-limit error on the brain screen.
     pub brain_quota_hits: u32,
+    /// Work counters the brain saw when it went idle; new work wakes it.
+    pub brain_seen_tasks: usize,
+    pub brain_seen_mail: usize,
+    pub brain_seen_bus: u64,
     pub brain_next_tick_ms: i64,
     pub brain_last_prompt_ms: i64,
     /// The brain chat was started for this away session (no restart loops).
@@ -860,6 +864,9 @@ impl AppView {
             brain_sleeping: false,
             brain_ticks: 0,
             brain_quota_hits: 0,
+            brain_seen_tasks: 0,
+            brain_seen_mail: 0,
+            brain_seen_bus: 0,
             brain_next_tick_ms: 0,
             brain_last_prompt_ms: 0,
             brain_auto_started: false,

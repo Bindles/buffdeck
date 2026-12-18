@@ -38,6 +38,17 @@ paired loopback instances.
 
 ### Added
 
+- Brain power wave: tick prompts carry a compact `Work:` block (tasks, next
+  task, unread mail, queue, idle accounts, recent memory) and point at tasks
+  or mail first; a sleeping brain wakes on a new task, unread mail, or a new
+  bus message; night mode writes a fallback `MORNING.md` from tasks and memory
+  when the brain did not; the brain dialog shows the work state with **WAKE
+  BRAIN** and **RUN NEXT TASK**; `buffdeck-msg brain status` prints the work
+  line.
+- Task priority and dispatch: `task add --priority high|normal|low`, priority
+  order in `task next`, and `buffdeck-msg task dispatch [--to aN]`
+  (`POST /ctl/task-dispatch`) that claims the next task and sends it to an
+  idle signed-in account with the `task done` / `task fail` commands.
 - Prompt recovery for lost or removed queues: prompts that leave a queue without
   being sent (CLEAR, DELETE, tab close, STOP) are saved in
   `prompt_queue_recovery.json` and can be restored. The **PROMPTS** screen

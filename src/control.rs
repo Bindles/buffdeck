@@ -2880,6 +2880,7 @@ impl Control {
     }
 
     /// `POST /ctl/task-add`: add one pending task to the autopilot task list.
+    #[cfg(test)]
     pub fn handle_task_add(
         &self,
         title: &str,
@@ -2887,8 +2888,27 @@ impl Control {
         project: &str,
         from_slot: Option<usize>,
     ) -> Value {
+        self.handle_task_add_priority(title, detail, project, from_slot, "normal")
+    }
+
+    /// `POST /ctl/task-add` with a priority (`high`, `normal` or `low`).
+    pub fn handle_task_add_priority(
+        &self,
+        title: &str,
+        detail: &str,
+        project: &str,
+        from_slot: Option<usize>,
+        priority: &str,
+    ) -> Value {
         let label = self.local_actor_label(from_slot);
-        match crate::autopilot::add(title, detail, project, &label, now_ms()) {
+        match crate::autopilot::add_with_priority(
+            title,
+            detail,
+            project,
+            &label,
+            priority,
+            now_ms(),
+        ) {
             Ok(task) => json!({"ok": true, "task": task}),
             Err(e) => err_json(&e),
         }
@@ -2927,6 +2947,65 @@ impl Control {
             Ok(claimed) => json!({"ok": true, "task": claimed, "account": tag}),
             Err(e) => json!({"ok": false, "error": e, "task": task}),
         }
+    }
+
+    /// `POST /ctl/task-dispatch`: claim the next pending task for the best idle
+    /// signed-in account (or the account named in `to`), then send it the task
+    /// prompt. The account closes the task with `buffdeck-msg task done|fail`.
+    /// If the send fails, the task goes back to pending.
+    pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
+        let Some(task) = crate::autopilot::next_pending() else {
+            return json!({"ok": true, "task": Value::Null});
+        };
+        let accounts = self
+            .inner
+            .lock()
+            .map(|g| g.routes.accounts.clone())
+            .unwrap_or_default();
+        let slot = if let Some(raw) = to.map(str::trim).filter(|s| !s.is_empty()) {
+            let Some(slot) = crate::mail::parse_slot(raw) else {
+                return json!({"ok": false, "error": "bad account (use a1..a4)", "task": task});
+            };
+            let row = accounts.iter().find(|a| a.slot == slot);
+            let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
+            let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(slot);
+            if !logged_in {
+                return json!({"ok": false, "error": format!("a{} is not logged in", slot + 1), "task": task});
+            }
+            if busy {
+                return json!({"ok": false, "error": format!("a{} is busy", slot + 1), "task": task});
+            }
+            slot
+        } else {
+            let mut cands: Vec<(usize, bool, bool, u64)> = Vec::with_capacity(MAX_PROFILES);
+            for s in 0..MAX_PROFILES {
+                let row = accounts.iter().find(|a| a.slot == s);
+                let logged_in = row.map(|a| a.logged_in).unwrap_or(false);
+                let busy = row.map(|a| a.working).unwrap_or(false) || self.has_auto_pending(s);
+                cands.push((s, logged_in, busy, 0));
+            }
+            let Some(slot) = crate::autopilot::pick_account(&cands) else {
+                return json!({"ok": false, "error": "no idle signed-in account", "task": task});
+            };
+            slot
+        };
+        let tag = crate::mail::slot_tag(slot);
+        let claimed = match crate::autopilot::claim(&task.id, &tag, now_ms()) {
+            Ok(t) => t,
+            Err(e) => return json!({"ok": false, "error": e, "task": task}),
+        };
+        let prompt = crate::autopilot::task_prompt(&claimed);
+        let sent = self.handle_send(&tag, &prompt, None, false, 0);
+        if sent.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+            let _ = crate::autopilot::reopen(&claimed.id, now_ms());
+            let err = sent
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("send failed");
+            return json!({"ok": false, "error": format!("could not send task: {}", err), "task": task});
+        }
+        let msg_id = sent.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        json!({"ok": true, "task": claimed, "account": tag, "message": msg_id})
     }
 
     /// `POST /ctl/task-claim`: claim a pending task for a named account.
@@ -6940,7 +7019,11 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 .and_then(|x| x.as_u64())
                 .map(|n| n as usize)
                 .filter(|n| *n < MAX_PROFILES);
-            let out = ctl.handle_task_add(title, detail, project, from_slot);
+            let priority = v
+                .get("priority")
+                .and_then(|x| x.as_str())
+                .unwrap_or("normal");
+            let out = ctl.handle_task_add_priority(title, detail, project, from_slot, priority);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -6965,6 +7048,17 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
         }
         ("POST", "/ctl/task-next") => {
             let out = ctl.handle_task_next();
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-dispatch") => {
+            let v: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let to = v.get("to").and_then(|x| x.as_str());
+            let out = ctl.handle_task_dispatch(to);
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {

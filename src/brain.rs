@@ -52,6 +52,20 @@ pub struct BrainContext {
     pub sleeping: bool,
     /// Night mode is on: the user is asleep and the brain works the task list.
     pub night: bool,
+    /// Pending tasks in the autopilot list.
+    pub tasks_pending: usize,
+    /// Claimed tasks in the autopilot list.
+    pub tasks_claimed: usize,
+    /// Title of the next pending task (highest priority, oldest first).
+    pub next_task: Option<String>,
+    /// Unread mail for the brain account.
+    pub mail_unread: usize,
+    /// Prompts waiting in the prompt queues across tabs.
+    pub queue_waiting: usize,
+    /// Signed-in accounts with no working chat, as `aN` labels.
+    pub idle_accounts: Vec<String>,
+    /// The newest memory notes, `kind: text`.
+    pub memory_recent: Vec<String>,
 }
 
 /// The extra chat tab reserved for the brain of `account` (its first extra
@@ -206,6 +220,27 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
+/// Why a sleeping brain should wake, if anything new arrived since it went
+/// idle. `seen_*` are the counters saved when it went idle.
+pub fn wake_reason(
+    tasks_pending: usize,
+    mail_unread: usize,
+    bus_seq: u64,
+    seen_tasks: usize,
+    seen_mail: usize,
+    seen_bus: u64,
+) -> Option<&'static str> {
+    if tasks_pending > seen_tasks {
+        Some("new task")
+    } else if mail_unread > seen_mail {
+        Some("new mail")
+    } else if bus_seq > seen_bus {
+        Some("new bus message")
+    } else {
+        None
+    }
+}
+
 /// Build the one-line prompt typed into the brain chat. It stays single-line so
 /// the CLI submits it as one turn even when bracketed paste is off.
 pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> String {
@@ -219,34 +254,72 @@ pub fn build_prompt(prompt: &BrainPrompt, ctx: &BrainContext, tick: u32) -> Stri
     } else {
         ctx.projects.join("; ")
     };
+    let mut work = format!(
+        "Work: tasks {} pending/{} claimed",
+        ctx.tasks_pending, ctx.tasks_claimed
+    );
+    if let Some(t) = &ctx.next_task {
+        work.push_str(&format!(" (next: \"{}\")", collapse(&clip(t, 44))));
+    }
+    work.push_str(&format!(
+        "; mail {} unread; queue {}; idle accounts {}",
+        ctx.mail_unread,
+        ctx.queue_waiting,
+        if ctx.idle_accounts.is_empty() {
+            "none".to_string()
+        } else {
+            ctx.idle_accounts.join(",")
+        }
+    ));
+    if !ctx.memory_recent.is_empty() {
+        let mem: Vec<String> = ctx
+            .memory_recent
+            .iter()
+            .take(2)
+            .map(|m| collapse(&clip(m, 48)))
+            .collect();
+        work.push_str(&format!("; memory: {}", mem.join(" | ")));
+    }
+    work.push('.');
     let state = format!(
-        "State: account {}; away {}; sleeping {}; live chats: {}; projects: {}.",
+        "State: account {}; away {}; sleeping {}; live chats: {}; projects: {}. {}",
         collapse(&ctx.account_name),
         if ctx.away { "on" } else { "off" },
         if ctx.sleeping { "yes" } else { "no" },
-        collapse(&clip(&tabs, 420)),
-        collapse(&clip(&projects, 220)),
+        collapse(&clip(&tabs, 340)),
+        collapse(&clip(&projects, 160)),
+        work,
     );
     match prompt {
         BrainPrompt::User(text) => {
             let text = collapse(text);
             format!(
-                "[BuffDeck brain · user] {} {} Do this now. Use buffdeck-msg (list, ask/send aN, open-folder, new-project, projmap, brain idle/wake/status) to coordinate work. Keep your reply short.",
+                "[BuffDeck brain · user] {} {} Do this now. Use buffdeck-msg (list, ask/send aN, open-folder, new-project, projmap, task dispatch, brain idle/wake/status) to coordinate work. Keep your reply short.",
                 // Keep room for the state block inside one compact line.
                 clip(&text, 900),
                 state
             )
         }
-        BrainPrompt::AwayTick => format!(
-            "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} Check buffdeck-msg task next for a queued task first; otherwise do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
-            tick.max(1),
-            state,
-            if ctx.night {
-                " NIGHT MODE is on: the user is asleep. Lead the other agents: check mail, bus and the prompt queue, keep useful work going in safe steps, and keep NIGHT-TASKS.md and MORNING.md in this brain folder up to date."
+        BrainPrompt::AwayTick => {
+            let first = if ctx.tasks_pending > 0 {
+                "Start with buffdeck-msg task next (or task dispatch) for the queued task first;"
+            } else if ctx.mail_unread > 0 {
+                "Read buffdeck-msg mail read first;"
             } else {
-                ""
-            }
-        ),
+                "Check buffdeck-msg task next for a queued task first;"
+            };
+            format!(
+                "[BuffDeck brain · away tick #{}] Away mode is on: the user is gone. {}{} {} otherwise do the single most useful next step for these projects, or dispatch it with buffdeck-msg ask/send. Do not repeat work already in progress. If nothing is useful right now, run: buffdeck-msg brain idle. Keep your reply short.",
+                tick.max(1),
+                state,
+                first,
+                if ctx.night {
+                    " NIGHT MODE is on: the user is asleep. Lead the other agents: check mail, bus and the prompt queue, keep useful work going in safe steps, and keep NIGHT-TASKS.md and MORNING.md in this brain folder up to date."
+                } else {
+                    ""
+                }
+            )
+        }
     }
 }
 
@@ -382,6 +455,37 @@ impl AppView {
                 break;
             }
         }
+        let tasks = crate::autopilot::list(None, None);
+        let tasks_pending = tasks.iter().filter(|t| t.status == "pending").count();
+        let tasks_claimed = tasks.iter().filter(|t| t.status == "claimed").count();
+        let next_task = crate::autopilot::next_pending().map(|t| t.title);
+        let mail_unread = crate::mail::unread_counts()
+            .get(account)
+            .copied()
+            .unwrap_or(0);
+        let queue_waiting: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+        let mut idle_accounts = Vec::new();
+        for a in 0..MAX_PROFILES {
+            if !self.settings.account_on(a)
+                || self.settings.account_locked(a)
+                || !self.profiles.get(a).is_some_and(|p| p.logged_in)
+            {
+                continue;
+            }
+            let busy = account_tabs(a).any(|t| {
+                self.live
+                    .get(t)
+                    .and_then(|l| l.as_ref())
+                    .is_some_and(|l| l.session.alive() && l.working)
+            });
+            if !busy {
+                idle_accounts.push(format!("a{}", a + 1));
+            }
+        }
+        let memory_recent: Vec<String> = crate::memory::notes(None, None, 2)
+            .iter()
+            .map(|n| format!("{}: {}", n.kind, n.text))
+            .collect();
         BrainContext {
             account_name: self.brain_profile_name(account),
             tabs,
@@ -389,6 +493,13 @@ impl AppView {
             away: self.brain_away,
             sleeping: self.brain_sleeping,
             night: self.night_on,
+            tasks_pending,
+            tasks_claimed,
+            next_task,
+            mail_unread,
+            queue_waiting,
+            idle_accounts,
+            memory_recent,
         }
     }
 
@@ -399,6 +510,12 @@ impl AppView {
         let live = self.live.get(tab).and_then(|l| l.as_ref());
         let alive = live.is_some_and(|l| l.session.alive());
         let working = live.is_some_and(|l| l.working && l.session.alive());
+        let ctx = self.brain_context();
+        let night_left_ms = if self.night_on && self.night_started_ms > 0 {
+            (self.night_started_ms + crate::night::NIGHT_MAX_MS - now_ms()).max(0)
+        } else {
+            0
+        };
         json!({
             "ok": true,
             "enabled": self.settings.brain_enabled,
@@ -417,6 +534,13 @@ impl AppView {
             "ticks": self.brain_ticks,
             "last_prompt_ms": self.brain_last_prompt_ms,
             "note": self.brain_last_note,
+            "tasks_pending": ctx.tasks_pending,
+            "tasks_claimed": ctx.tasks_claimed,
+            "next_task": ctx.next_task,
+            "mail_unread": ctx.mail_unread,
+            "queue_waiting": ctx.queue_waiting,
+            "idle_accounts": ctx.idle_accounts,
+            "night_left_ms": night_left_ms,
         })
     }
 
@@ -737,11 +861,28 @@ impl AppView {
         true
     }
 
+    /// Counters used to wake a sleeping brain when new work arrives:
+    /// (pending tasks, unread mail for the brain account, bus head seq).
+    fn brain_work_snapshot(&self) -> (usize, usize, u64) {
+        let account = self.brain_account_index();
+        let tasks = crate::autopilot::list(Some("pending"), None).len();
+        let mail = crate::mail::unread_counts()
+            .get(account)
+            .copied()
+            .unwrap_or(0);
+        let bus = crate::bus::head_seq();
+        (tasks, mail, bus)
+    }
+
     /// Pause away ticks (also called by the brain itself).
     pub fn brain_idle(&mut self, cx: &mut Context<Self>) {
         if !self.settings.brain_enabled {
             return;
         }
+        let (tasks, mail, bus) = self.brain_work_snapshot();
+        self.brain_seen_tasks = tasks;
+        self.brain_seen_mail = mail;
+        self.brain_seen_bus = bus;
         self.brain_sleeping = true;
         self.brain_pending
             .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
@@ -769,6 +910,56 @@ impl AppView {
         if was {
             self.brain_last_note = "Brain awake".into();
             bd_log!(info, "brain", "woken");
+        }
+        self.publish_brain_status();
+        cx.notify();
+    }
+
+    /// Brain dialog: wake a sleeping brain now.
+    pub fn brain_wake_now(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.brain_enabled {
+            self.toast("Brain is off.", pal().muted);
+            return;
+        }
+        self.brain_sleeping = false;
+        if self.brain_away {
+            self.brain_next_tick_ms = now_ms() + 500;
+        }
+        self.brain_last_note = "Brain awake".into();
+        bd_log!(info, "brain", "woken from the brain dialog");
+        self.publish_brain_status();
+        self.toast("Brain awake.", pal().lime);
+        cx.notify();
+    }
+
+    /// Brain dialog: claim the next pending task and send it to the best idle
+    /// signed-in account.
+    pub fn brain_dispatch_next(&mut self, cx: &mut Context<Self>) {
+        let out = self.control.handle_task_dispatch(None);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let task = &out["task"];
+            if task.is_null() {
+                self.toast("No pending tasks.", pal().muted);
+            } else {
+                let id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                let acct = out.get("account").and_then(|x| x.as_str()).unwrap_or("?");
+                let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                self.toast(
+                    format!(
+                        "Dispatched {} to {}: {}",
+                        id,
+                        acct,
+                        crate::util::one_line(title, 40)
+                    ),
+                    pal().lime,
+                );
+            }
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("dispatch failed");
+            self.toast(format!("Task dispatch: {}", err), pal().amber);
         }
         self.publish_brain_status();
         cx.notify();
@@ -1070,6 +1261,26 @@ impl AppView {
             }
         }
 
+        // Auto-wake: a sleeping brain wakes when new work arrives (a pending
+        // task, unread mail for its account, or a new bus message).
+        if self.brain_away && self.brain_sleeping {
+            let (tasks, mail, bus) = self.brain_work_snapshot();
+            if let Some(reason) = wake_reason(
+                tasks,
+                mail,
+                bus,
+                self.brain_seen_tasks,
+                self.brain_seen_mail,
+                self.brain_seen_bus,
+            ) {
+                self.brain_sleeping = false;
+                self.brain_next_tick_ms = now + 500;
+                self.brain_last_note = format!("Brain woken: {}", reason);
+                bd_log!(info, "brain", "woken by {}", reason);
+                changed = true;
+            }
+        }
+
         // A brain chat that ends while away turns away mode off (no restart
         // loop), except in night mode: there BuffDeck restarts it a few times
         // so one crash does not stop the whole night.
@@ -1325,7 +1536,7 @@ pub fn quota_error_in(text: &str) -> Option<&'static str> {
 mod tests {
     use super::{
         BrainContext, BrainPrompt, brain_tab_for, build_prompt, ensure_office, interval_ms,
-        parse_account_token, pick_auto_account, playbook, quota_error_in,
+        parse_account_token, pick_auto_account, playbook, quota_error_in, wake_reason,
     };
     use crate::config::{EXTRA_CHAT_TABS, MAX_PROFILES, Settings};
 
@@ -1340,6 +1551,13 @@ mod tests {
             away: true,
             sleeping: false,
             night: false,
+            tasks_pending: 0,
+            tasks_claimed: 0,
+            next_task: None,
+            mail_unread: 0,
+            queue_waiting: 0,
+            idle_accounts: vec!["a2".into()],
+            memory_recent: Vec::new(),
         }
     }
 
@@ -1408,6 +1626,47 @@ mod tests {
             "night tick stays compact: {}",
             night_prompt.len()
         );
+    }
+
+    #[test]
+    fn wake_reason_fires_only_on_new_work() {
+        assert_eq!(wake_reason(0, 0, 10, 0, 0, 10), None);
+        assert_eq!(wake_reason(1, 0, 10, 0, 0, 10), Some("new task"));
+        assert_eq!(wake_reason(0, 2, 10, 0, 1, 10), Some("new mail"));
+        assert_eq!(wake_reason(0, 0, 11, 0, 0, 10), Some("new bus message"));
+        // A task wins over mail and bus when several arrive together.
+        assert_eq!(wake_reason(2, 2, 12, 1, 1, 10), Some("new task"));
+        // Counters that went down (task done, mail read) do not wake.
+        assert_eq!(wake_reason(0, 0, 5, 3, 4, 10), None);
+    }
+
+    #[test]
+    fn prompt_carries_work_state_and_adapts_the_tick() {
+        let mut c = ctx();
+        c.tasks_pending = 2;
+        c.tasks_claimed = 1;
+        c.next_task = Some("Fix the login flow".into());
+        c.mail_unread = 3;
+        c.queue_waiting = 1;
+        c.idle_accounts = vec!["a2".into(), "a3".into()];
+        c.memory_recent = vec!["decision: use hold".into()];
+        let p = build_prompt(&BrainPrompt::AwayTick, &c, 1);
+        assert!(p.contains("tasks 2 pending/1 claimed"));
+        assert!(p.contains("next: \"Fix the login flow\""));
+        assert!(p.contains("mail 3 unread"));
+        assert!(p.contains("queue 1"));
+        assert!(p.contains("idle accounts a2,a3"));
+        assert!(p.contains("memory: decision: use hold"));
+        assert!(p.contains("Start with buffdeck-msg task next"));
+        assert!(p.len() < 1400, "tick stays compact: {}", p.len());
+        // No tasks, mail waiting: the tick points at mail first.
+        let mut m = ctx();
+        m.mail_unread = 2;
+        let pm = build_prompt(&BrainPrompt::AwayTick, &m, 1);
+        assert!(pm.contains("Read buffdeck-msg mail read first"));
+        // Nothing waiting: the tick keeps the generic task check.
+        let pn = build_prompt(&BrainPrompt::AwayTick, &ctx(), 1);
+        assert!(pn.contains("Check buffdeck-msg task next"));
     }
 
     #[test]

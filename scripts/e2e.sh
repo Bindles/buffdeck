@@ -3018,6 +3018,34 @@ suite_autopilot() {
     fail "task next with no pending tasks was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
+
+  # 4) Priority + dispatch: high goes first, dispatch claims and sends it to an idle account.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "e2e low" --priority low --project e2e 2>&1)"
+  id="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "e2e high" --priority high --project e2e 2>&1)"
+  id2="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ -z "$id" ] || [ -z "$id2" ]; then
+    fail "priority task add failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --status pending --project e2e 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "[$id2] pending [high]"; then
+    fail "task list did not show the high priority marker: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task dispatch 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Eq "^dispatched $id2 to a[1-4]: e2e high$"; then
+    fail "task dispatch did not send the high task first (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task list --status claimed --project e2e 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "[$id2] claimed [high]"; then
+    fail "dispatched task was not claimed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" task done "$id2" "e2e dispatched" >/dev/null 2>&1
+  msg_cmd "$D/home" "$D/cfg" task rm "$id" >/dev/null 2>&1
   return 0
 }
 

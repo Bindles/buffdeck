@@ -1234,6 +1234,84 @@ impl AppView {
         }
         panel = panel.child(facts);
 
+        // Work panel: what the brain sees right now, with WAKE and RUN NEXT TASK.
+        let tasks = crate::autopilot::list(None, None);
+        let tasks_pending = tasks.iter().filter(|t| t.status == "pending").count();
+        let tasks_claimed = tasks.iter().filter(|t| t.status == "claimed").count();
+        let next_task = crate::autopilot::next_pending().map(|t| t.title);
+        let mail_unread = crate::mail::unread_counts()
+            .get(account)
+            .copied()
+            .unwrap_or(0);
+        let queue_waiting: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+        let idle_accounts: Vec<String> = (0..MAX_PROFILES)
+            .filter(|a| {
+                self.settings.account_on(*a)
+                    && !self.settings.account_locked(*a)
+                    && self.profiles.get(*a).is_some_and(|p| p.logged_in)
+            })
+            .filter(|a| {
+                !account_tabs(*a).any(|t| {
+                    self.live
+                        .get(t)
+                        .and_then(|l| l.as_ref())
+                        .is_some_and(|l| l.session.alive() && l.working)
+                })
+            })
+            .map(|a| format!("a{}", a + 1))
+            .collect();
+        let work_line = format!(
+            "TASKS {} pending · {} claimed   MAIL {} unread   QUEUE {}   IDLE {}",
+            tasks_pending,
+            tasks_claimed,
+            mail_unread,
+            queue_waiting,
+            if idle_accounts.is_empty() {
+                "none".to_string()
+            } else {
+                idle_accounts.join(" ")
+            }
+        );
+        let mut work = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(hx(p.border))
+            .child(section_label("WORK", p.text_soft))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .child(work_line),
+            );
+        if let Some(t) = &next_task {
+            work = work.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .child(format!("NEXT: {}", one_line(t, 60))),
+            );
+        }
+        let mut work_btns = div().flex().items_center().gap_2();
+        if self.brain_away && self.brain_sleeping {
+            work_btns = work_btns.child(
+                button_base("brain-wake", "WAKE BRAIN", p.amber, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.brain_wake_now(cx))),
+            );
+        }
+        work_btns = work_btns.child(
+            button_base("brain-dispatch", "RUN NEXT TASK", accent, false)
+                .on_click(cx.listener(|this, _, _, cx| this.brain_dispatch_next(cx))),
+        );
+        work = work.child(work_btns);
+        panel = panel.child(work);
+
         panel = panel.child(
             div()
                 .flex()
