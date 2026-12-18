@@ -1156,18 +1156,12 @@ pub fn stop_external_cli(pid: u32) -> bool {
     if pid <= 1 || pid == std::process::id() || !pid_is_freebuff_cli(pid) {
         return false;
     }
-    // SAFETY: plain libc signal call; pid was checked as a Freebuff CLI above.
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
+    crate::platform::terminate_pid(pid);
     if wait_pid_gone(pid, 1_200) {
         return true;
     }
     if pid_is_freebuff_cli(pid) {
-        // SAFETY: plain libc signal call; pid is still a Freebuff CLI.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
-        }
+        crate::platform::kill_pid(pid);
     }
     wait_pid_gone(pid, 800)
 }
@@ -1880,6 +1874,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_external_cli_stops_a_freebuff_process_only() {
         use std::process::{Command, Stdio};

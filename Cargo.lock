@@ -765,7 +765,9 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "socket2",
  "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

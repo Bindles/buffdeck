@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_PROFILES: usize = 4;
+/// Accounts that can be on at the same time (normal use is two accounts).
+pub const MAX_ENABLED_ACCOUNTS: usize = 2;
 /// Pseudo-slot for chats from the Freebuff desktop app (unified into history and stats).
 pub const DESKTOP_SLOT: usize = MAX_PROFILES;
 pub const PROFILE_INPUT_IDS: [&str; MAX_PROFILES] =
@@ -111,6 +113,13 @@ pub struct Settings {
     /// Pair with other BuffDeck PCs on the LAN automatically (no code). Off: manual pairing only.
     pub auto_pair: bool,
     pub profile_names: Vec<String>,
+    /// Account slots that are on. Accounts 1 and 2 are on by default; accounts 3
+    /// and 4 are opt-in (off, greyed out). At most `MAX_ENABLED_ACCOUNTS` are on.
+    #[serde(default = "default_enabled_accounts")]
+    pub enabled_accounts: [bool; MAX_PROFILES],
+    /// Optional lock: this account slot cannot start or get messages until unlocked.
+    #[serde(default)]
+    pub locked_account: Option<usize>,
     /// Old shared LAN message key. Migrated once into `peers.json` as the paired
     /// peer `legacy`; omitted from settings.json when empty.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -174,6 +183,11 @@ fn default_brain_interval_secs() -> u64 {
     DEFAULT_BRAIN_INTERVAL_SECS
 }
 
+/// Accounts 1 and 2 are on by default; accounts 3 and 4 are opt-in.
+fn default_enabled_accounts() -> [bool; MAX_PROFILES] {
+    [true, true, false, false]
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -185,6 +199,8 @@ impl Default for Settings {
             removed_peers: Vec::new(),
             auto_pair: true,
             profile_names: Vec::new(),
+            enabled_accounts: default_enabled_accounts(),
+            locked_account: None,
             msg_key: String::new(),
             hide_fleet_prompts: false,
             layout: LayoutCfg::default(),
@@ -210,9 +226,19 @@ impl Default for Settings {
 }
 
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    if let Some(v) = std::env::var_os("HOME")
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
+    }
+    // Windows desktop launches have no HOME; use the profile folder.
+    #[cfg(windows)]
+    if let Some(v) = std::env::var_os("USERPROFILE")
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
+    }
+    PathBuf::from("/")
 }
 
 pub fn buffdeck_home() -> PathBuf {
@@ -249,6 +275,7 @@ pub fn load_settings() -> Settings {
         s.fleet_port = DEFAULT_FLEET_PORT;
     }
     sanitize_brain_settings(&mut s);
+    sanitize_account_settings(&mut s);
     migrate_layout(&mut s, had_layout_version);
     s
 }
@@ -262,6 +289,40 @@ fn sanitize_brain_settings(s: &mut Settings) {
     s.brain_interval_secs = s
         .brain_interval_secs
         .clamp(MIN_BRAIN_INTERVAL_SECS, MAX_BRAIN_INTERVAL_SECS);
+}
+
+/// Keep at most `MAX_ENABLED_ACCOUNTS` accounts on; drop a lock on an off slot.
+fn sanitize_account_settings(s: &mut Settings) {
+    let mut on = 0usize;
+    for slot in 0..MAX_PROFILES {
+        if s.enabled_accounts[slot] {
+            on += 1;
+            if on > MAX_ENABLED_ACCOUNTS {
+                s.enabled_accounts[slot] = false;
+            }
+        }
+    }
+    if s.locked_account
+        .is_some_and(|slot| slot >= MAX_PROFILES || !s.enabled_accounts[slot])
+    {
+        s.locked_account = None;
+    }
+    // An off account must not stay the brain account (no background use).
+    if s.brain_enabled && !s.enabled_accounts[s.brain_account.min(MAX_PROFILES - 1)] {
+        s.brain_enabled = false;
+    }
+}
+
+impl Settings {
+    /// True when an account slot is on (not greyed out).
+    pub fn account_on(&self, slot: usize) -> bool {
+        slot < MAX_PROFILES && self.enabled_accounts.get(slot).copied().unwrap_or(false)
+    }
+
+    /// True when an on account slot is locked.
+    pub fn account_locked(&self, slot: usize) -> bool {
+        self.account_on(slot) && self.locked_account == Some(slot)
+    }
 }
 
 /// Migrate old sidebar layouts and drop unknown panel ids.
@@ -341,6 +402,11 @@ pub fn hostname() -> String {
     {
         return v.trim().to_string();
     }
+    if let Ok(v) = std::env::var("COMPUTERNAME")
+        && !v.trim().is_empty()
+    {
+        return v.trim().to_string();
+    }
     for p in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
         if let Ok(t) = fs::read_to_string(p) {
             let t = t.trim();
@@ -414,7 +480,18 @@ pub fn cli_bin() -> PathBuf {
     {
         return PathBuf::from(v);
     }
-    default_cli_dir().join("freebuff")
+    let p = default_cli_dir().join("freebuff");
+    if p.is_file() {
+        return p;
+    }
+    #[cfg(windows)]
+    {
+        let exe = default_cli_dir().join("freebuff.exe");
+        if exe.is_file() {
+            return exe;
+        }
+    }
+    p
 }
 
 pub fn cli_installed() -> bool {
@@ -525,7 +602,7 @@ pub fn clean_cwd(input: &str) -> String {
         s = home_dir().join(rest).to_string_lossy().to_string();
     }
     let p = PathBuf::from(&s);
-    let p = fs::canonicalize(&p).unwrap_or(p);
+    let p = crate::platform::strip_win_prefix(fs::canonicalize(&p).unwrap_or(p));
     p.to_string_lossy().to_string()
 }
 
@@ -681,6 +758,48 @@ mod tests {
         };
         migrate_layout(&mut on, false);
         assert!(!on.layout.collapsed.iter().any(|c| c == "queue"));
+    }
+
+    #[test]
+    fn account_guard_defaults_and_limit() {
+        let s = Settings::default();
+        assert_eq!(s.enabled_accounts, [true, true, false, false]);
+        assert_eq!(s.locked_account, None);
+        assert!(s.account_on(0) && s.account_on(1));
+        assert!(!s.account_on(2) && !s.account_on(3));
+        assert!(!s.account_locked(0));
+        // Old settings files without account keys load with accounts 3 and 4 off.
+        let mut old = settings_from(r#"{"theme":"neon"}"#);
+        sanitize_account_settings(&mut old);
+        assert_eq!(old.enabled_accounts, [true, true, false, false]);
+        // A file with all four on is cut to two.
+        let mut all = settings_from(
+            r#"{"enabled_accounts":[true,true,true,true],"locked_account":3}"#,
+        );
+        sanitize_account_settings(&mut all);
+        assert_eq!(all.enabled_accounts, [true, true, false, false]);
+        assert_eq!(all.locked_account, None, "a lock on an off slot is dropped");
+        // A lock on an on slot stays.
+        let mut locked = settings_from(r#"{"locked_account":1}"#);
+        sanitize_account_settings(&mut locked);
+        assert_eq!(locked.locked_account, Some(1));
+        assert!(locked.account_locked(1));
+        assert!(!locked.account_locked(0));
+        // Out-of-range locks are dropped.
+        let mut wild = settings_from(r#"{"locked_account":99}"#);
+        sanitize_account_settings(&mut wild);
+        assert_eq!(wild.locked_account, None);
+        // A brain on an off account is turned off when settings load.
+        let mut brain = settings_from(
+            r#"{"enabled_accounts":[false,true,true,false],"brain_enabled":true,"brain_account":0}"#,
+        );
+        sanitize_account_settings(&mut brain);
+        assert!(!brain.brain_enabled, "brain on an off account must be off");
+        let mut brain_on = settings_from(
+            r#"{"enabled_accounts":[false,true,true,false],"brain_enabled":true,"brain_account":2}"#,
+        );
+        sanitize_account_settings(&mut brain_on);
+        assert!(brain_on.brain_enabled, "brain on an on account stays on");
     }
 
     #[test]

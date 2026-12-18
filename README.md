@@ -636,6 +636,13 @@ buffdeck-msg pair-show
 buffdeck-msg pair <pc> <code>
 buffdeck-msg retry <id>
 buffdeck-msg cancel <id>
+buffdeck-msg mail send <target[,target...]> <text>
+buffdeck-msg mail read [--all] [--peek]
+buffdeck-msg mail status
+buffdeck-msg bus post <topic> <text>
+buffdeck-msg bus read [--topic T] [--since N] [--limit N]
+buffdeck-msg bus wait [--topic T] [--since N] [--timeout N]
+buffdeck-msg bus status
 buffdeck-msg help
 ```
 
@@ -651,6 +658,9 @@ buffdeck-msg help
 - `pair-show` starts (or shows) this PC's pairing offer and prints the 6-digit code, the seconds left, and this PC's label. `pair <pc> <code>` sends that code to `<pc>` (a known peer name) and stores the shared per-peer key on both PCs; an unknown PC, a wrong code, or an expired code exits 1 with the reason.
 - `retry` sends a dropped message again with a new ID, from the text saved in the message log. It works for messages that started on this PC, and only once: the old entry is marked as retried.
 - `cancel` stops waiting for a pending message, cancels a queued message, and moves it to the dropped list with reason `cancelled by sender`.
+- `mail send <target> <text>` writes a passive note to `<buffdeck-home>/mail.json` (local slot) or sends it to a paired PC over signed `POST /mail`. `mail read [--all] [--peek]` shows unread mail for the calling account and marks it read; `mail status` shows unread counts. Mail never starts a chat, never types a prompt, and never calls an LLM. Limits: one line, 2000 chars, 30 per minute per sender, 100 unread per slot, 500 saved. Off and locked accounts are refused.
+- `bus post <topic> <text>` appends one event to the shared agent bus (`<buffdeck-home>/bus.json`) and pushes it to paired PCs over signed `POST /bus`. `bus read [--topic T] [--since N] [--limit N]` prints events after sequence `N`; `bus wait [--topic T] [--since N] [--timeout N]` blocks in the caller's shell until a matching event arrives (exit 2 on timeout); `bus status` shows topics and the head sequence. The bus is passive and costs no tokens on other accounts. Limits: one line, 2000 chars, 60 per minute per sender, 1000 saved events, topics up to 32 chars (`a-z 0-9 . _ -`).
+- LAN auto-pair: with SHARE ON LAN on both PCs and AUTO-PAIR on (default), BuffDeck pairs with other BuffDeck PCs on the LAN without a code. Each side proves it is the BuffDeck instance at its address (its `/fleet` snapshot carries the same beacon id) before it stores the key. Manual pairing (6-digit code) still works and is never overwritten by auto-pair. UNPAIR adds the PC to `removed_peers`, so auto-pair does not pair it again.
 - Queue commands (`buffdeck-msg queue ...`) are listed in [Prompt queue](#prompt-queue-opt-in).
 - Brain commands (`buffdeck-msg brain ...`) are listed in [Brain mode](#brain-mode).
 - Mail commands (`buffdeck-msg mail ...`) and bus commands (`buffdeck-msg bus ...`) are described in [Use Fleet and agent messages on a LAN](#use-fleet-and-agent-messages-on-a-lan-optional) and [docs/CROSS-PC.md](docs/CROSS-PC.md).

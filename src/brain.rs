@@ -286,7 +286,11 @@ impl AppView {
     pub fn brain_auto_candidate(&self) -> Option<usize> {
         let today = crate::stats::today_tokens_by_slot(&self.chats);
         let candidates: Vec<(usize, u64)> = (0..MAX_PROFILES)
-            .filter(|a| self.profiles.get(*a).is_some_and(|p| p.logged_in))
+            .filter(|a| {
+                self.settings.account_on(*a)
+                    && !self.settings.account_locked(*a)
+                    && self.profiles.get(*a).is_some_and(|p| p.logged_in)
+            })
             .map(|a| (a, today.get(a).copied().unwrap_or(0)))
             .collect();
         pick_auto_account(&candidates)
@@ -435,6 +439,14 @@ impl AppView {
 
     /// Refuse a logged-out account with one clear toast and note.
     fn brain_require_login(&mut self, account: usize, cx: &mut Context<Self>) -> bool {
+        if let Some(reason) = self.account_block_reason(account) {
+            self.toast(reason.clone(), pal().amber);
+            self.brain_last_note = reason.clone();
+            bd_log!(info, "brain", "blocked: {}", reason);
+            self.publish_brain_status();
+            cx.notify();
+            return false;
+        }
         if self.profiles.get(account).is_some_and(|p| p.logged_in) {
             return true;
         }

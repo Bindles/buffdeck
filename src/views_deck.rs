@@ -262,6 +262,8 @@ impl AppView {
         for account in 0..MAX_PROFILES {
             let view_tab = self.account_focus_tab(account);
             let profile = self.profiles[account].clone();
+            let on = self.settings.account_on(account);
+            let locked = self.settings.account_locked(account);
             let has_session = account_tabs(account).any(|t| self.sessions[t].is_some());
             let extra_live = account_tabs(account)
                 .skip(1)
@@ -284,7 +286,11 @@ impl AppView {
             let live_alive = live.map(|l| l.session.alive()).unwrap_or(false);
             let active = tab_account(self.active_tab_idx()) == account;
             let accent = accent_for_slot(account);
-            let status_color = if !has_session {
+            let status_color = if !on {
+                p.faint
+            } else if locked {
+                p.amber
+            } else if !has_session {
                 p.faint
             } else if !alive {
                 p.rose
@@ -293,7 +299,12 @@ impl AppView {
             } else {
                 accent
             };
-            let sub_text = match live {
+            let sub_text = if !on {
+                "off · opt-in".to_string()
+            } else if locked {
+                "locked".to_string()
+            } else {
+                match live {
                 Some(_) if !live_alive => "ended · restart".to_string(),
                 Some(l) if working => {
                     format!("working · {}", fmt_elapsed((now - l.working_since).max(0)))
@@ -319,6 +330,7 @@ impl AppView {
                         "not logged in".to_string()
                     }
                 }
+                }
             };
 
             let mut tab = div()
@@ -333,17 +345,34 @@ impl AppView {
                 .items_center()
                 .gap(if compact { px(4.) } else { px(8.) })
                 .cursor_pointer()
-                .when(active, |el| {
+                .when(active && on, |el| {
                     el.bg(hx(p.panel)).border_1().border_color(hxa(accent, 0.6))
                 })
-                .when(!active, |el| {
+                .when(!active && on, |el| {
                     el.bg(hxa(p.panel, 0.45))
                         .border_1()
                         .border_color(hx(p.border))
                         .hover(|s| s.bg(hx(p.panel)))
                 })
+                .when(!on, |el| {
+                    el.bg(hxa(p.bg_deep, 0.6))
+                        .border_1()
+                        .border_color(hx(p.border))
+                })
+                .when(locked, |el| el.border_color(hxa(p.amber, 0.5)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_account(account, window, cx);
+                    if !this.settings.account_on(account) {
+                        this.toast(
+                            format!(
+                                "Account {} is off (opt-in). Turn it on in CONFIG → CLI ACCOUNTS.",
+                                account + 1
+                            ),
+                            pal().amber,
+                        );
+                        cx.notify();
+                    } else {
+                        this.select_account(account, window, cx);
+                    }
                 }))
                 .child(dot(status_color, working))
                 .child(
@@ -357,7 +386,13 @@ impl AppView {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(if compact { 10.5 } else { 12. }))
-                                .text_color(hx(if active { p.text } else { p.text_soft }))
+                                .text_color(hx(if !on {
+                                    p.faint
+                                } else if active {
+                                    p.text
+                                } else {
+                                    p.text_soft
+                                }))
                                 .truncate()
                                 .child(if compact {
                                     format!("A{}", account + 1)
@@ -370,7 +405,15 @@ impl AppView {
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(9.))
-                                    .text_color(hx(if working { p.lime } else { p.muted }))
+                                    .text_color(hx(if working && on {
+                                        p.lime
+                                    } else if locked {
+                                        p.amber
+                                    } else if !on {
+                                        p.faint
+                                    } else {
+                                        p.muted
+                                    }))
                                     .truncate()
                                     .child(sub_text),
                             )
@@ -390,15 +433,31 @@ impl AppView {
                         .child(format!("+{}", extra_live)),
                 );
             }
+            if locked {
+                tab = tab.child(
+                    div()
+                        .flex_none()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(hxa(p.amber, 0.14))
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.amber))
+                        .child("LOCK"),
+                );
+            }
             tabs.push(tab.into_any_element());
         }
 
         // Start button: starts the active account's primary tab, or the next free account.
         let active_account = self.active_account();
-        let free_slot = if self.sessions[active_account].is_none() {
+        let can_start =
+            |s: usize| self.settings.account_on(s) && !self.settings.account_locked(s);
+        let free_slot = if self.sessions[active_account].is_none() && can_start(active_account) {
             Some(active_account)
         } else {
-            (0..MAX_PROFILES).find(|s| self.sessions[*s].is_none())
+            (0..MAX_PROFILES).find(|s| can_start(*s) && self.sessions[*s].is_none())
         };
         if let Some(account) = free_slot.filter(|_| !compact) {
             let name = self.profiles[account].name.clone();
@@ -574,6 +633,33 @@ impl AppView {
                     .child("DESK"),
             );
 
+        // Opt-in: a second Freebuff Desktop window with its own profile folder.
+        let desk2_btn = div()
+            .id("deck-desk2")
+            .h(px(28.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .border_1()
+            .bg(hx(p.bg_deep))
+            .border_color(hx(p.border))
+            .text_color(hx(p.muted))
+            .hover(|s| s.border_color(hxa(p.amber, 0.45)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run_action("desk-two-open", window, cx);
+            }))
+            .child(icon(IconName::Monitor, p.amber, 13.))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.))
+                    .child("DESK 2"),
+            );
+
         div()
             .h(px(TABBAR_H))
             .flex_none()
@@ -596,6 +682,7 @@ impl AppView {
             .when(!compact, |el| el.child(projmap_btn))
             .when(!compact, |el| el.child(send_btn))
             .when(!compact, |el| el.child(desk_btn))
+            .when(!compact, |el| el.child(desk2_btn))
             .child(toggle_panels)
             .into_any_element()
     }
@@ -951,7 +1038,9 @@ impl AppView {
                     .child("least used today"),
             )
             .into_any_element();
-        let accounts = (0..MAX_PROFILES).map(|a| {
+        let accounts = (0..MAX_PROFILES)
+            .filter(|a| self.settings.account_on(*a) && !self.settings.account_locked(*a))
+            .map(|a| {
             let prof = self.profiles[a].clone();
             let selected = a == account && !auto_on;
             let a_accent = accent_for_slot(a);
@@ -2073,6 +2162,8 @@ impl AppView {
         let accent = accent_for_slot(account);
         let profile = self.profiles[account].clone();
         let logged = profile.logged_in;
+        let off = !self.settings.account_on(account);
+        let locked = self.settings.account_locked(account);
         let cli_ok = crate::config::cli_installed();
         let limits = crate::account_limits::effective_limits(&self.settings);
         let block_reason = if logged {
@@ -2146,7 +2237,13 @@ impl AppView {
                     } else {
                         pill("LOGIN NEEDED", p.amber, 0.1, p.amber)
                     })
-                    .when(!logged, |el| {
+                    .when(off, |el| {
+                        el.child(pill("OFF · OPT-IN", p.muted, 0.08, p.border_hi))
+                    })
+                    .when(locked, |el| {
+                        el.child(pill("LOCKED", p.amber, 0.1, p.amber))
+                    })
+                    .when(!logged && !off && !locked, |el| {
                         el.child(div().flex_1()).child(
                             button_base(
                                 ("launch-use-top", slot),
@@ -2192,8 +2289,50 @@ impl AppView {
                             profile.config_dir.to_string_lossy()
                         )
                     }),
-            )
-            .child(
+            );
+        if off {
+            col = col.child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.muted, 0.08))
+                    .border_1()
+                    .border_color(hxa(p.muted, 0.35))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child(format!(
+                                "Account {} is off (opt-in). Turn it on in CONFIG → CLI ACCOUNTS. Accounts 1 and 2 are on by default; at most {} accounts can be on at the same time.",
+                                account + 1,
+                                crate::config::MAX_ENABLED_ACCOUNTS
+                            )),
+                    ),
+            );
+        } else if locked {
+            col = col.child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.amber, 0.08))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.4))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.))
+                            .text_color(hx(p.amber))
+                            .whitespace_normal()
+                            .child(format!(
+                                "{} is locked. Unlock it in CONFIG → CLI ACCOUNTS before it can start or get messages.",
+                                profile.name
+                            )),
+                    ),
+            );
+        }
+        col = col.child(
                 div()
                     .flex()
                     .flex_col()
@@ -5594,7 +5733,11 @@ impl AppView {
         match step {
             onboarding::Step::CliInstalled => self.install_cli(cx),
             onboarding::Step::SignedIn => {
-                let slot = self.profiles.iter().position(|p| !p.logged_in).unwrap_or(0);
+                let slot = self
+                    .profiles
+                    .iter()
+                    .position(|p| self.settings.account_on(p.slot) && !p.logged_in)
+                    .unwrap_or(0);
                 self.active_tab = Some(slot);
                 if self.live[slot].is_none() {
                     self.start_session(slot, None, window, cx);
@@ -5607,7 +5750,15 @@ impl AppView {
                 self.focus_input("cwd", window, cx);
             }
             onboarding::Step::FirstSession => {
-                let slot = self.profiles.iter().position(|p| p.logged_in).unwrap_or(0);
+                let slot = self
+                    .profiles
+                    .iter()
+                    .position(|p| {
+                        self.settings.account_on(p.slot)
+                            && !self.settings.account_locked(p.slot)
+                            && p.logged_in
+                    })
+                    .unwrap_or(0);
                 self.active_tab = Some(slot);
                 self.start_session(slot, None, window, cx);
             }

@@ -1100,12 +1100,11 @@ pub fn helper_dir() -> std::path::PathBuf {
 }
 
 fn write_executable(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
     if let Ok(mut f) = fs::File::create(path) {
         let _ = f.write_all(text.as_bytes());
         let _ = f.flush();
     }
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    crate::platform::make_executable(path);
 }
 
 /// Install the `buffdeck-msg` wrapper for the agent shells. It finds `buffdeck` through
@@ -1122,6 +1121,16 @@ pub fn install_helper() {
     let dir = helper_dir();
     let _ = fs::create_dir_all(&dir);
     write_executable(&dir.join(HELPER_NAME), &script);
+    // Windows shells (cmd, PowerShell) look for .cmd/.exe, not the extensionless sh script.
+    #[cfg(windows)]
+    {
+        let exe_win = exe.to_string_lossy().replace('%', "%%");
+        let cmd_script = format!(
+            "@echo off\r\nrem BuffDeck agent message helper (installed by BuffDeck).\r\nif defined BUFFDECK_BIN if exist \"%BUFFDECK_BIN%\" (\r\n  \"%BUFFDECK_BIN%\" msg %*\r\n  exit /b %errorlevel%\r\n)\r\n\"{}\" msg %*\r\n",
+            exe_win
+        );
+        write_executable(&dir.join("buffdeck-msg.cmd"), &cmd_script);
+    }
     // Also expose it in ~/.local/bin (usually on PATH) for shells outside BuffDeck tabs.
     // Skipped for test homes (BUFFDECK_HOME set) so tests never touch the user's home.
     if std::env::var_os("BUFFDECK_HOME").is_none() {
@@ -1164,8 +1173,7 @@ impl Control {
             let path = ctl_env_path();
             let text = format!("BUFFDECK_CTL_PORT={}\nBUFFDECK_CTL_TOKEN={}\n", port, token);
             if fs::write(&path, text).is_ok() {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                crate::platform::set_private(&path);
             }
         }
         let (out_tx, out_rx) = mpsc::channel::<Outbound>();
@@ -2649,6 +2657,7 @@ impl Control {
             .map(crate::mail::slot_tag)
             .unwrap_or_else(|| "user".into());
         let from_label = format!("{}/{}", local_name, from_tail);
+        let settings = config::load_settings();
         let mut sent: Vec<Value> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for t in &targets {
@@ -2703,6 +2712,10 @@ impl Control {
                     .is_some_and(|a| a.logged_in);
                 if !logged_in {
                     errors.push(format!("a{} is not logged in", slot + 1));
+                    continue;
+                }
+                if !settings.account_on(slot) || settings.account_locked(slot) {
+                    errors.push(format!("a{} is off or locked", slot + 1));
                     continue;
                 }
                 match crate::mail::deliver(&from_label, slot, &text, now_ms()) {
@@ -3359,7 +3372,15 @@ impl Control {
             return json!({
                 "ok": false,
                 "forbidden": true,
-                "error": format!("a{} is not logged in on this PC", m.slot + 1),
+                "error": format!("a{} is not logged in on this PC", m.slot + 1)
+            });
+        }
+        let settings = config::load_settings();
+        if !settings.account_on(m.slot) || settings.account_locked(m.slot) {
+            return json!({
+                "ok": false,
+                "forbidden": true,
+                "error": format!("a{} is off or locked on this PC", m.slot + 1),
             });
         }
         let from_tail: String = if m.from.trim().is_empty() {
@@ -4823,18 +4844,12 @@ fn url_decode(s: &str) -> String {
 /// Write bytes to `path` (creating folders) with mode 0600.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut f = crate::platform::create_private(path)?;
     f.write_all(bytes)?;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    crate::platform::set_private(path);
     Ok(())
 }
 
@@ -6109,8 +6124,8 @@ fn open_folder_path_in(raw: &str, home: Option<&std::path::Path>) -> Option<Stri
 }
 
 fn open_folder_path(raw: &str) -> Option<String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    open_folder_path_in(raw, home.as_deref())
+    let home = crate::config::home_dir();
+    open_folder_path_in(raw, Some(home.as_path()))
 }
 
 /// `POST /ctl/new-project`: run the preflight checks, create `root/name`
@@ -7939,17 +7954,18 @@ mod tests {
     #[test]
     fn open_folder_validates_and_queues() {
         let _guard = lock_env();
-        let home = format!("/tmp/bd_ctl_open_folder_{}", std::process::id());
+        let home = std::env::temp_dir().join(format!("bd_ctl_open_folder_{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let dir = format!("{}/proj one", home);
-        fs::create_dir_all(&dir).unwrap();
-        unsafe { std::env::set_var("BUFFDECK_HOME", format!("{}/cfg", home)) };
+        let dir_path = home.join("proj one");
+        fs::create_dir_all(&dir_path).unwrap();
+        let dir = dir_path.to_string_lossy().into_owned();
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
 
-        let home_path = std::path::Path::new(&home);
+        let home_path = home.as_path();
         assert_eq!(open_folder_path_in("", Some(home_path)), None);
         assert_eq!(open_folder_path_in("relative/dir", Some(home_path)), None);
         assert_eq!(
-            open_folder_path_in(&format!("{}/missing", home), Some(home_path)),
+            open_folder_path_in(&home.join("missing").to_string_lossy(), Some(home_path)),
             None
         );
         assert_eq!(
@@ -7978,11 +7994,11 @@ mod tests {
     #[test]
     fn new_project_creates_structure_map_and_queues_open() {
         let _guard = lock_env();
-        let home = format!("/tmp/bd_ctl_new_project_{}", std::process::id());
+        let home = std::env::temp_dir().join(format!("bd_ctl_new_project_{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let root = std::path::Path::new(&home).join("projects");
+        let root = home.join("projects");
         fs::create_dir_all(&root).unwrap();
-        unsafe { std::env::set_var("BUFFDECK_HOME", format!("{}/cfg", home)) };
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
         let ctl = Control::start();
 
         let bad = new_project_response(&ctl, &root, ".hidden", "", false);
@@ -8951,13 +8967,16 @@ mod tests {
         assert_eq!(legacy.key_hex, peers::key_to_hex(&expected));
         assert_eq!(legacy.trust, peers::TrustLevel::Messages);
         // peers.json is private.
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(peers::peers_path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(peers::peers_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         // A second run keeps one legacy peer.
         settings.msg_key = "old-shared-secret".into();
         assert!(migrate_legacy_msg_key(&mut settings));
@@ -9399,12 +9418,10 @@ mod tests {
 
     #[test]
     fn attachments_roundtrip_local_and_remote() {
-        use std::os::unix::fs::PermissionsExt;
         let _guard = lock_env();
-        let home = format!("/tmp/bd_ctl_files_{}", std::process::id());
-        let _ = fs::remove_dir_all(&home);
-        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
-        let home_dir = std::path::PathBuf::from(&home);
+        let home_dir = std::env::temp_dir().join(format!("bd_ctl_files_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home_dir);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home_dir) };
         let _ = fs::create_dir_all(home_dir.join("sub"));
         fs::write(home_dir.join("sub").join("note.txt"), b"hello file").unwrap();
         let ctl = Control::start();
@@ -9439,8 +9456,12 @@ mod tests {
             inj.text
         );
         assert_eq!(fs::read(&dest).unwrap(), b"hello file");
-        let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         assert!(ctl.finish_turn(1, "answer with file", &inj.text));
         let _ = ctl.take_injections();
         let t = ctl
@@ -9515,8 +9536,12 @@ mod tests {
         let (st, out) = ctl.handle_fleet_file("message=mfile-1&name=reported.log", &h, b"12345");
         assert_eq!(st, 200, "out is {}", out);
         assert_eq!(fs::read(&real).unwrap(), b"12345");
-        let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         // An undeclared file and a wrong size are refused.
         let h = signed_headers(
             "PC-B",
@@ -9576,7 +9601,7 @@ mod tests {
             "text is {}",
             text
         );
-        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&home_dir);
     }
 
     #[test]
@@ -10125,6 +10150,12 @@ mod tests {
         assert_eq!(r["ok"], true, "resp is {}", r);
         let r = ctl.handle_mail_send("a3", "not logged in", Some(0));
         assert_eq!(r["ok"], false, "logged-out account must be refused: {}", r);
+        // A logged-in account that is off (opt-in) is refused too.
+        let mut routes = test_routes();
+        routes.accounts[2].logged_in = true;
+        ctl.set_routes(routes);
+        let r = ctl.handle_mail_send("a3", "off account", Some(0));
+        assert_eq!(r["ok"], false, "off account must be refused: {}", r);
         let r = ctl.handle_mail_status();
         assert_eq!(r["total"], 1);
         let r = ctl.handle_mail_read(Some(1), true);

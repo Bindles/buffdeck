@@ -690,6 +690,9 @@ mod tests {
         assert_eq!(b, a);
         assert_eq!(cache.db_reads, 1, "unchanged db must not be reopened");
         // Add a row: the db file changes, so it is read once more.
+        // Windows file times tick in ~15 ms steps; wait one tick so the
+        // modification time of the db differs from the first scan.
+        std::thread::sleep(Duration::from_millis(30));
         {
             let conn = Connection::open(&db_path).unwrap();
             conn.execute_batch(

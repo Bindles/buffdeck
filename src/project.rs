@@ -947,6 +947,7 @@ fn lan_peer_status_with(bin: &Path) -> Result<LanPeer, String> {
 }
 
 /// One `file://` URI per line for `wl-copy --type text/uri-list`.
+#[cfg(not(windows))]
 pub fn uri_list_for(path: &Path) -> Result<String, String> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -971,21 +972,48 @@ pub fn uri_list_for(path: &Path) -> Result<String, String> {
     Ok(format!("file://{}\n", enc))
 }
 
+/// Windows: `file:///C:/Users/...` with forward slashes and `:` kept for the drive.
+#[cfg(windows)]
+pub fn uri_list_for(path: &Path) -> Result<String, String> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("Cannot read current directory: {e}"))?
+            .join(path)
+    };
+    let abs = fs::canonicalize(&abs).unwrap_or(abs);
+    if !abs.is_absolute() {
+        return Err("Path must be absolute.".to_string());
+    }
+    let mut text = abs.to_string_lossy().into_owned();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        text = format!(r"\\{}", rest);
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        text = rest.to_string();
+    }
+    let text = text.replace('\\', "/");
+    let mut enc = String::from("file:///");
+    for b in text.trim_start_matches('/').as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            enc.push(*b as char);
+        } else {
+            enc.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Ok(format!("{}\n", enc))
+}
+
 fn expand_tilde(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("path is required".to_string());
     }
     if raw == "~" {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "HOME is not set.".to_string());
+        return Ok(crate::config::home_dir());
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "HOME is not set.".to_string())?;
-        return Ok(home.join(rest));
+        return Ok(crate::config::home_dir().join(rest));
     }
     Ok(PathBuf::from(raw))
 }
@@ -1335,10 +1363,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     fn write_script(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(path);
     }
 
     #[test]
@@ -1452,6 +1480,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn projmap_bin_and_running_helpers() {
         let root = temp_root("projmap");
@@ -1524,6 +1553,7 @@ mod tests {
         assert!(parse_lan_status("not json").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn send_to_pc_puts_uri_list_on_shared_clipboard() {
         let root = temp_root("send");

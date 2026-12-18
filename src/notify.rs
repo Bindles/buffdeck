@@ -237,9 +237,10 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -312,6 +313,7 @@ mod tests {
         assert!(!should_notify(true, false));
     }
 
+    #[cfg(unix)]
     #[test]
     fn notify_runs_fake_command_once() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -329,7 +331,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s|%s\\n' \"$1\" \"$2\" >> \"$BD_NOTIFY_RECORD\"\n",
         )
         .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&script);
 
         let old_cmd = std::env::var_os("BUFFDECK_NOTIFY_CMD");
         let old_rec = std::env::var_os("BD_NOTIFY_RECORD");

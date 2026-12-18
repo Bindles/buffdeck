@@ -31,6 +31,7 @@ mod notify;
 mod onboarding;
 mod panel;
 mod peers;
+mod platform;
 mod project;
 mod prompts;
 mod pty_session;

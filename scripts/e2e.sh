@@ -587,20 +587,18 @@ suite_chats() {
     return 1
   fi
 
-  # 2. All 4 account primaries busy: open-folder fills the extra chat tabs,
-  #    2 per account, then fails cleanly when the 12-chat pool is full.
+  # 2. Both on accounts busy: open-folder fills the extra chat tabs, 2 per
+  #    account, then fails cleanly when the 6-chat pool is full (2 on accounts
+  #    x 3 chats; accounts 3 and 4 are off by default under the guardrails).
   local D2="$D/full"
   mkdir -p "$D2/work"
   start_sway "$D2" || return 1
   seed_login "$D2/home" "$D2/cfg" "alpha"
-  mkdir -p "$D2/cfg/profiles/account-3/freebuff" "$D2/cfg/profiles/account-4/freebuff"
-  printf '{"email":"alpha-3@e2e.test"}\n' > "$D2/cfg/profiles/account-3/freebuff/credentials.json"
-  printf '{"email":"alpha-4@e2e.test"}\n' > "$D2/cfg/profiles/account-4/freebuff/credentials.json"
   write_settings "$D2/cfg" "{\"machine_name\":\"FULL-PC\",\"last_cwd\":\"$D2/work\",\"share_fleet\":false}"
-  launch_app "$D2/home" "$D2/cfg" "$D2/app.log" BUFFDECK_DEV_START=all "${env_fast[@]}"
+  launch_app "$D2/home" "$D2/cfg" "$D2/app.log" BUFFDECK_DEV_START=both "${env_fast[@]}"
   wait_ctl "$D2/cfg" 12 || { fail "app did not start (full pool): $(head -c 300 "$D2/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
   local s
-  for s in 1 2 3 4; do
+  for s in 1 2; do
     if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E "^  FULL-PC/a${s}  .*\[(idle|working)\]"; then
       dump_list "$D2/home" "$D2/cfg"
       fail "a$s primary chat did not become live"
@@ -608,7 +606,7 @@ suite_chats() {
     fi
   done
   local k folder
-  for k in 1 2 3 4 5 6 7 8; do
+  for k in 1 2 3 4; do
     folder="$D2/folder-$k"
     mkdir -p "$folder"
     if ! out="$(msg_cmd "$D2/home" "$D2/cfg" open-folder "$folder" 2>&1)"; then
@@ -616,11 +614,10 @@ suite_chats() {
       return 1
     fi
   done
-  # DEV_START=all leaves a4 active, so active-account-first fills a4's two
-  # extra chats, then a1, a2, a3 in account order.
-  local expect=("a4 chat 2" "a4 chat 3" "a1 chat 2" "a1 chat 3" "a2 chat 2" "a2 chat 3" "a3 chat 2" "a3 chat 3")
+  # DEV_START=both fills a1's two extra chats, then a2's two extra chats.
+  local expect=("a1 chat 2" "a1 chat 3" "a2 chat 2" "a2 chat 3")
   local idx
-  for idx in 0 1 2 3 4 5 6 7; do
+  for idx in 0 1 2 3; do
     k=$((idx + 1))
     folder="$D2/folder-$k"
     if ! wait_log_grep "$D2/app.log" 15 "opened folder $folder in ${expect[$idx]} (open-folder)"; then
@@ -630,16 +627,16 @@ suite_chats() {
   done
   for i in $(seq 1 100); do
     n="$(wc -l < "$D2/cfg/fake-pids" 2>/dev/null | tr -d ' ')"
-    [ "${n:-0}" -ge 12 ] && break
+    [ "${n:-0}" -ge 6 ] && break
     sleep 0.1
   done
-  if [ "${n:-0}" -ne 12 ]; then
-    fail "expected 12 live chats (4 primaries + 8 extra), got ${n:-0}"
+  if [ "${n:-0}" -ne 6 ]; then
+    fail "expected 6 live chats (2 primaries + 4 extra), got ${n:-0}"
     return 1
   fi
-  # Extra chats of a1..a4 use their own account profiles (a1 lives under HOME).
+  # Extra chats of a1 and a2 use their own account profiles (a1 lives under HOME).
   local spec acct proj pdir
-  for spec in "home:.config/manicode:folder-3" "home:.config/manicode:folder-4" "cfg:profiles/account-2/freebuff:folder-5" "cfg:profiles/account-2/freebuff:folder-6" "cfg:profiles/account-3/freebuff:folder-7" "cfg:profiles/account-3/freebuff:folder-8" "cfg:profiles/account-4/freebuff:folder-1" "cfg:profiles/account-4/freebuff:folder-2"; do
+  for spec in "home:.config/manicode:folder-1" "home:.config/manicode:folder-2" "cfg:profiles/account-2/freebuff:folder-3" "cfg:profiles/account-2/freebuff:folder-4"; do
     IFS=: read -r acct pdir proj <<< "$spec"
     if [ "$acct" = "home" ]; then
       pdir="$D2/home/$pdir"
@@ -655,9 +652,9 @@ suite_chats() {
       return 1
     fi
   done
-  mkdir -p "$D2/folder-9"
-  msg_cmd "$D2/home" "$D2/cfg" open-folder "$D2/folder-9" >/dev/null 2>&1 || true
-  if ! wait_log_grep "$D2/app.log" 8 "no free chat tab to open folder $D2/folder-9 (open-folder)"; then
+  mkdir -p "$D2/folder-5"
+  msg_cmd "$D2/home" "$D2/cfg" open-folder "$D2/folder-5" >/dev/null 2>&1 || true
+  if ! wait_log_grep "$D2/app.log" 8 "no free chat tab to open folder $D2/folder-5 (open-folder)"; then
     fail "open-folder with a full chat pool did not fail cleanly"
     return 1
   fi
@@ -676,16 +673,13 @@ suite_brain() {
   mkdir -p "$D/work" "$D/other"
   start_sway "$D" || return 1
   seed_login "$D/home" "$D/cfg" "alpha"
-  mkdir -p "$D/cfg/profiles/account-3/freebuff" "$D/cfg/profiles/account-4/freebuff"
-  printf '{"email":"alpha-3@e2e.test"}\n' > "$D/cfg/profiles/account-3/freebuff/credentials.json"
-  printf '{"email":"alpha-4@e2e.test"}\n' > "$D/cfg/profiles/account-4/freebuff/credentials.json"
   write_settings "$D/cfg" "{\"machine_name\":\"BRAIN-PC\",\"last_cwd\":\"$D/work\",\"share_fleet\":false}"
   local env_fast=(FAKE_FREEBUFF_READY_MS=300 FAKE_FREEBUFF_THINK_MS=150 FAKE_FREEBUFF_SLOW_MS=2000 FAKE_FREEBUFF_TURN_LOG="$D/turns.log")
   local out rc i n before after s
 
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=all BUFFDECK_BRAIN_TICK_MS=500 "${env_fast[@]}"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=both BUFFDECK_BRAIN_TICK_MS=500 "${env_fast[@]}"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  for s in 1 2 3 4; do
+  for s in 1 2; do
     if ! wait_in_list 20 "$D/home" "$D/cfg" -E "^  BRAIN-PC/a${s}  .*\[(idle|working)\]"; then
       dump_list "$D/home" "$D/cfg"
       fail "a$s primary chat did not become live"
@@ -831,8 +825,8 @@ PY
     return 1
   fi
 
-  # 3. The brain tab stays reserved: with a4 active, open-folder fills a4's two
-  #    extra chats, then a1 chat 3, skipping the reserved a1 chat 2.
+  # 3. The brain tab stays reserved: open-folder fills a1 chat 3 (skipping the
+  #    reserved a1 chat 2), then a2's two extra chats.
   local k folder expect
   for k in 1 2 3; do
     folder="$D/other-$k"
@@ -842,9 +836,9 @@ PY
       return 1
     fi
     case "$k" in
-      1) expect="a4 chat 2" ;;
-      2) expect="a4 chat 3" ;;
-      *) expect="a1 chat 3" ;;
+      1) expect="a1 chat 3" ;;
+      2) expect="a2 chat 2" ;;
+      *) expect="a2 chat 3" ;;
     esac
     if ! wait_log_grep "$D/app.log" 15 "opened folder $folder in $expect (open-folder)"; then
       fail "open-folder $k did not land in $expect (reserved brain tab check): $(grep -F 'open-folder' "$D/app.log" | tail -3 | tr '\n' '|')"
