@@ -169,6 +169,13 @@ fn print_help() {
         "  buffdeck-msg coord claim|renew|status|release [--ttl N]   coordinator lease: one PC/brain in control"
     );
     println!(
+        "  buffdeck-msg claim <path> [--note text] [--ttl N] [--owner NAME]   claim a file so two agents do not edit it at once"
+    );
+    println!("  buffdeck-msg claim list | claims       show active file claims with time left");
+    println!(
+        "  buffdeck-msg claim release <path> [--owner NAME] | unclaim <path>   release a file claim"
+    );
+    println!(
         "  buffdeck-msg memory add <kind> <text> [--project P]   save a decision, status, handoff or note"
     );
     println!(
@@ -1703,6 +1710,9 @@ pub fn cli(args: &[String]) -> i32 {
         "night" => night_cli(&env, rest),
         "bus" => bus_cli(&env, rest, from_slot),
         "coord" => coord_cli(&env, rest),
+        "claim" => claims_cli(&env, rest, "claim"),
+        "claims" => claims_cli(&env, rest, "claims"),
+        "unclaim" => claims_cli(&env, rest, "unclaim"),
         "memory" => memory_cli(&env, rest, from_slot),
         "task" => task_cli(&env, rest, from_slot),
         "mail" => mail_cli(&env, rest, from_slot),
@@ -2147,6 +2157,175 @@ fn coord_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                     0
                 }
             }
+        }
+        Err(e) => {
+            eprintln!("buffdeck-msg: {}", e);
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg claim ...`: shared file claims with expiry so two agents do
+/// not edit the same file. `claim` / `claims` (list) / `unclaim` aliases.
+fn claims_cli(env: &CtlEnv, rest: &[String], cmd: &str) -> i32 {
+    let flag_val = |name: &str| -> Option<String> {
+        rest.iter()
+            .position(|w| w == name)
+            .and_then(|i| rest.get(i + 1))
+            .map(|s| s.trim().to_string())
+    };
+    let is_list = cmd == "claims"
+        || (cmd == "claim"
+            && rest
+                .first()
+                .map(|s| {
+                    matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "list" | "ls" | "status"
+                    )
+                })
+                .unwrap_or(false));
+    if is_list {
+        return match ctl_request(env, "POST", "/ctl/claims", Some("{}"), 4000) {
+            Ok(resp) => {
+                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    return 1;
+                };
+                let list = v
+                    .get("claims")
+                    .and_then(|x| x.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if list.is_empty() {
+                    println!("No active claims.");
+                    return 0;
+                }
+                let now = now_ms();
+                for c in &list {
+                    let path = c.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+                    let owner = c.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
+                    let note = c.get("note").and_then(|x| x.as_str()).unwrap_or("");
+                    let until = c.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let secs = ((until - now).max(0) + 999) / 1000;
+                    if note.is_empty() {
+                        println!("[{}s] {}  {}", secs, path, owner);
+                    } else {
+                        println!("[{}s] {}  {}  {}", secs, path, owner, note);
+                    }
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                1
+            }
+        };
+    }
+    let is_release = cmd == "unclaim"
+        || (cmd == "claim"
+            && rest
+                .first()
+                .map(|s| {
+                    matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "release" | "rm" | "unclaim" | "drop"
+                    )
+                })
+                .unwrap_or(false));
+    if is_release {
+        let path = if cmd == "unclaim" {
+            rest.first().map(|s| s.trim().to_string())
+        } else {
+            rest.get(1).map(|s| s.trim().to_string())
+        };
+        let Some(path) = path.filter(|s| !s.is_empty()) else {
+            eprintln!("buffdeck-msg: usage: buffdeck-msg claim release <path> [--owner NAME]");
+            return 1;
+        };
+        let mut body = json!({"path": path});
+        if let Some(o) = flag_val("--owner") {
+            body["owner"] = json!(o);
+        }
+        return match ctl_request(
+            env,
+            "POST",
+            "/ctl/claim-release",
+            Some(&body.to_string()),
+            4000,
+        ) {
+            Ok(resp) => {
+                let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                    eprintln!("buffdeck-msg: bad response from BuffDeck");
+                    return 1;
+                };
+                if v.get("released").and_then(|x| x.as_bool()) == Some(true) {
+                    println!("released {}", path);
+                } else {
+                    println!("claim on {} was not held by you", path);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                1
+            }
+        };
+    }
+    // New claim.
+    let Some(path) = rest
+        .first()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        eprintln!(
+            "buffdeck-msg: usage: buffdeck-msg claim <path> [--note text] [--ttl N] [--owner NAME]"
+        );
+        return 1;
+    };
+    // `--note` takes every following word until the next `--flag`.
+    let mut note = String::new();
+    if let Some(i) = rest.iter().position(|w| w == "--note") {
+        for w in &rest[i + 1..] {
+            if w.starts_with("--") {
+                break;
+            }
+            if !note.is_empty() {
+                note.push(' ');
+            }
+            note.push_str(w);
+        }
+    }
+    let mut body = json!({"path": path, "note": note});
+    if let Some(ttl) = flag_val("--ttl").and_then(|s| s.parse::<u64>().ok()) {
+        body["ttl_ms"] = json!(ttl.saturating_mul(1000));
+    }
+    if let Some(o) = flag_val("--owner") {
+        body["owner"] = json!(o);
+    }
+    match ctl_request(env, "POST", "/ctl/claim", Some(&body.to_string()), 4000) {
+        Ok(resp) => {
+            let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                eprintln!("buffdeck-msg: bad response from BuffDeck");
+                return 1;
+            };
+            if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                eprintln!(
+                    "buffdeck-msg: {}",
+                    v.get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("claim error")
+                );
+                return 1;
+            }
+            let now = now_ms();
+            let claim = &v["claim"];
+            let path = claim.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+            let owner = claim.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
+            let until = claim.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+            let secs = ((until - now).max(0) + 999) / 1000;
+            println!("claimed {} by {} until {}s", path, owner, secs);
+            0
         }
         Err(e) => {
             eprintln!("buffdeck-msg: {}", e);

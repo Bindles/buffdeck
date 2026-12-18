@@ -11,7 +11,7 @@ use crate::config::{MAX_CHAT_TABS, tab_account};
 use crate::prompts::{self, RecoveryBatch};
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
-use crate::views_common::page_header;
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
 use crate::widgets::*;
 
 #[derive(Default)]
@@ -404,7 +404,7 @@ impl AppView {
             list = list.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .pb(px(6.))
@@ -491,7 +491,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.text_soft))
                             .truncate()
                             .child(preview),
@@ -529,7 +529,7 @@ impl AppView {
             list = list.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .pb(px(6.))
@@ -600,7 +600,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.text_soft))
                             .truncate()
                             .child(
@@ -734,7 +734,7 @@ impl AppView {
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(9.5))
+                                        .text_size(px(10.))
                                         .text_color(hx(p.muted))
                                         .child(format!(
                                             "Saved queue · {} prompt{}",
@@ -829,7 +829,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.amber))
                                 .whitespace_normal()
                                 .child("The prompt queue is off. Saved prompts wait here and do not send; edit or add prompts in DECK after you turn the queue on."),
@@ -1047,7 +1047,7 @@ impl AppView {
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(9.5))
+                                        .text_size(px(10.))
                                         .text_color(hx(p.muted))
                                         .child(format!(
                                             "{} prompt{} · {}",
@@ -1119,7 +1119,7 @@ impl AppView {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .whitespace_normal()
                         .child(format!(
@@ -1281,7 +1281,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.cyan))
                             .child(if query.is_empty() {
                                 "Tip: buffdeck-msg queue assist shapes a rough prompt for you."
@@ -1308,8 +1308,8 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(18.))
-            .py(px(14.))
+            .px(px(PAGE_PAD_X))
+            .py(px(PAGE_PAD_Y))
             .child(page_header(
                 "PROMPTS",
                 "saved queues · recovered prompts · edit, restore, copy, dismiss",

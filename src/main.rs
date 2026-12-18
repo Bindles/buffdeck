@@ -9,6 +9,7 @@ mod budgets;
 mod bus;
 mod charts;
 mod checks;
+mod claims;
 mod cli_release;
 mod compare;
 mod config;

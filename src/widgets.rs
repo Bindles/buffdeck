@@ -117,7 +117,7 @@ pub fn button_base(
         .items_center()
         .justify_center()
         .gap_1()
-        .h(px(crate::scale::hit_height(crate::scale::scale(28., sc))))
+        .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
         .px(px(crate::scale::scale(13., sc)))
         .rounded(px(9.))
         .cursor_pointer()
@@ -223,10 +223,10 @@ pub fn kpi(
         .flex_col()
         .gap_1()
         .flex_1()
-        .min_w(px(150.))
+        .min_w(px(160.))
         .px(px(16.))
         .py(px(14.))
-        .rounded(px(14.))
+        .rounded(px(16.))
         .bg(linear_gradient(
             160.,
             linear_color_stop(hsa(mix(accent, p.card, 0.82), 1.0), 0.),
@@ -276,7 +276,7 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
         .items_center()
         .justify_center()
         .gap_3()
-        .p(px(28.))
+        .p(px(24.))
         .child(
             div()
                 .flex()

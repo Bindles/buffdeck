@@ -2,13 +2,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, OUTER_PAD};
+use crate::app::AppView;
 use crate::config;
 use crate::control::ThreadRow;
 use crate::theme::{hsa, hx, hxa, pal};
 use crate::threads::{self, EntryKind, ThreadState};
 use crate::util::*;
-use crate::views_common::page_header;
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
 use crate::widgets::*;
 
 fn state_color(state: ThreadState) -> u32 {
@@ -146,7 +146,7 @@ fn thread_row(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.text_soft))
                         .truncate()
                         .child(people),
@@ -154,7 +154,7 @@ fn thread_row(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .truncate()
                         .child(last_text),
@@ -249,7 +249,7 @@ fn broadcast_header(
                 .min_w_0()
                 .font_family(FONT_MONO)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.5))
+                .text_size(px(10.))
                 .text_color(hx(p.violet))
                 .truncate()
                 .child(label),
@@ -646,8 +646,8 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .px(px(OUTER_PAD + 4.))
-            .pt(px(14.))
+            .px(px(PAGE_PAD_X))
+            .pt(px(PAGE_PAD_Y))
             .child(header)
             .child(
                 div()
@@ -656,7 +656,7 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pb(px(OUTER_PAD))
+                    .pb(px(PAGE_PAD_Y))
                     .child(left)
                     .child(detail),
             )
@@ -717,7 +717,7 @@ impl AppView {
             .w_full()
             .flex_none()
             .font_family(FONT_MONO)
-            .text_size(px(9.5))
+            .text_size(px(10.))
             .text_color(hx(p.muted))
             .child(div().flex_1().min_w_0().truncate().child(format!(
                 "{} · {} · {} entries · {}",
@@ -1136,7 +1136,7 @@ impl AppView {
                             .w(px(104.))
                             .flex_none()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.cyan))
                             .truncate()
                             .child(format!("#{}", one_line(&m.id, 18))),
@@ -1163,7 +1163,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child("One request went to each target, with one thread per target. The table shows each target's state, latest answer, and thread id. Open a row to see its timeline, follow up, or export it."),

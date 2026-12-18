@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, OUTER_PAD};
+use crate::app::AppView;
 use crate::charts::{hbar_rows, sparkline};
 use crate::config::account_tabs;
 use crate::history::ChatSummary;
@@ -10,7 +10,7 @@ use crate::history_meta;
 use crate::stats::shorten_path;
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
-use crate::views_common::page_header;
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, page_header};
 use crate::widgets::*;
 
 impl AppView {
@@ -224,7 +224,7 @@ impl AppView {
                             div()
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .child("TOOLS"),
                         ),
                 ),
@@ -591,7 +591,7 @@ impl AppView {
                             el.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.))
                                     .text_color(hx(p.cyan))
                                     .truncate()
                                     .child(format!("answer: {}", answer_hit)),
@@ -608,7 +608,7 @@ impl AppView {
                             el.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.))
                                     .text_color(hx(p.amber))
                                     .truncate()
                                     .child(line),
@@ -684,8 +684,8 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .px(px(OUTER_PAD + 4.))
-            .pt(px(14.))
+            .px(px(PAGE_PAD_X))
+            .pt(px(PAGE_PAD_Y))
             .child(page_header(
                 "HISTORY",
                 "every chat from every account and the Freebuff desktop app · search prompts and answers · pins, notes, export",
@@ -709,7 +709,7 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pb(px(OUTER_PAD))
+                    .pb(px(PAGE_PAD_Y))
                     .child(left)
                     .child(detail),
             )
@@ -876,7 +876,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.faint))
                                 .child(format!(
                                     "id {} · {}",
@@ -998,7 +998,7 @@ impl AppView {
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.))
                                     .text_color(hx(p.cyan))
                                     .child(format!(
                                         "{} → {} · peak {}",
@@ -1203,7 +1203,7 @@ impl AppView {
                                     el.child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.5))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.muted))
                                             .truncate()
                                             .child(one_line(
@@ -1220,7 +1220,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.text_soft))
                                 .child(format!(
                                     "{} steps · {} tools · {} · {}",
@@ -1313,7 +1313,7 @@ impl AppView {
                             div()
                                 .w(px(26.))
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.faint))
                                 .child(format!("#{}", i + 1)),
                         )
@@ -1321,7 +1321,7 @@ impl AppView {
                             div()
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(if st.running { p.lime } else { p.cyan }))
                                 .child(if st.template.is_empty() {
                                     "agent".to_string()
@@ -1511,7 +1511,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.faint))
                                 .truncate()
                                 .child(if d.project_path.is_empty() {

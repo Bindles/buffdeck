@@ -1,11 +1,11 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, OUTER_PAD};
+use crate::app::AppView;
 use crate::charts::{Slice, area_chart, donut_card_body, hbar_rows, vbar_chart};
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
-use crate::views_common::{card, page_header};
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, SECTION_GAP, card, page_header};
 use crate::widgets::*;
 
 impl AppView {
@@ -72,7 +72,7 @@ impl AppView {
                         div()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(if active { p.text } else { p.muted }))
                             .whitespace_nowrap()
                             .child(format!("{}D", d)),
@@ -406,7 +406,7 @@ impl AppView {
                                 .items_center()
                                 .gap_3()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.muted))
                                 .child(format!(
                                     "today {} tokens · {} messages",
@@ -418,12 +418,19 @@ impl AppView {
                         .into_any_element()
                     },
                 )))
-                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                    "TOOLS MIX",
-                    "which tools do the most work",
-                    p.violet,
-                    tools_donut,
-                ))),
+                .child(
+                    div()
+                        .w(relative(0.36))
+                        .min_w(px(250.))
+                        .max_w(px(430.))
+                        .flex_none()
+                        .child(card(
+                            "TOOLS MIX",
+                            "which tools do the most work",
+                            p.violet,
+                            tools_donut,
+                        )),
+                ),
         );
 
         // Row 2: account split + projects.
@@ -622,12 +629,19 @@ impl AppView {
                 .gap_3()
                 .w_full()
                 .flex_none()
-                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                    "ACCOUNT SPLIT",
-                    "prompt tokens per account",
-                    p.cyan,
-                    accounts_body,
-                )))
+                .child(
+                    div()
+                        .w(relative(0.36))
+                        .min_w(px(250.))
+                        .max_w(px(430.))
+                        .flex_none()
+                        .child(card(
+                            "ACCOUNT SPLIT",
+                            "prompt tokens per account",
+                            p.cyan,
+                            accounts_body,
+                        )),
+                )
                 .child(div().flex_1().min_w_0().child(card(
                     "PROJECTS BY TOKENS",
                     "where the work happens",
@@ -694,7 +708,7 @@ impl AppView {
                         .items_center()
                         .gap_3()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .child(format!("{} → {}", fmt_k(first), fmt_k(last)))
                         .child(format!("· peak {}", fmt_k(peak)))
@@ -754,12 +768,19 @@ impl AppView {
                     p.pink,
                     ctx_body,
                 )))
-                .child(div().w(relative(0.36)).min_w(px(250.)).max_w(px(430.)).flex_none().child(card(
-                    "TOOL BREAKDOWN",
-                    "total calls per tool",
-                    p.cyan,
-                    tool_rows_body,
-                ))),
+                .child(
+                    div()
+                        .w(relative(0.36))
+                        .min_w(px(250.))
+                        .max_w(px(430.))
+                        .flex_none()
+                        .child(card(
+                            "TOOL BREAKDOWN",
+                            "total calls per tool",
+                            p.cyan,
+                            tool_rows_body,
+                        )),
+                ),
         );
 
         // Compact daily activity strip (one small chart, not three).
@@ -777,8 +798,8 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .px(px(OUTER_PAD + 4.))
-            .pt(px(14.))
+            .px(px(PAGE_PAD_X))
+            .pt(px(PAGE_PAD_Y))
             .child(page_header(
                 "STATS",
                 "tokens, tools, sessions and context for every account and the Freebuff desktop app",
@@ -787,7 +808,9 @@ impl AppView {
             ))
             .child(kpis);
         if any_budget {
-            root = root.child(div().h(px(10.)).flex_none()).child(budget_strip);
+            root = root
+                .child(div().h(px(SECTION_GAP)).flex_none())
+                .child(budget_strip);
         }
         root.child(div().h(px(12.)).flex_none())
             .child(scroll)
@@ -835,7 +858,7 @@ fn budget_bar(label: &str, text: &str, frac: f32, color: u32) -> Div {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(color))
                         .whitespace_nowrap()
                         .child(text.to_string()),

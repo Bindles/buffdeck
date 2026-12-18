@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -20,6 +20,7 @@
 #   login    a logged-out tab signs in by itself (auto Enter, browser link, one toast)
 #   project-tools new-project checks (overlap + machine fit), ProjMap launch, send-to-pc via Lan Mouse clipboard
 #   ui       open each screen (incl. MESSAGES), take a grim screenshot, check the app is alive
+#   narrow   open the main screens at 960x700, take a grim screenshot, check sizes
 #   threads  follow-ups stay in one thread; timeline; --with-context; @team broadcast
 #   restart  a pending message becomes dropped on restart; retry gets an answer
 #   lan      two instances on loopback: poll, ask both ways, busy pair, cancel,
@@ -33,6 +34,8 @@
 #   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
 #   coord    coordinator lease claim/renew/status/release, bus pull with no
 #            peers, signed /bus-pull route present
+#   claims   shared file claims: claim, conflict refused, list, wrong-owner
+#            release refused, owner release, list empty
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -151,11 +154,14 @@ ensure_binary() {
   fi
 }
 
-start_sway() { # start_sway <dir>: sets SWAY_PID, SWAY_WD, SWAY_RT
-  local d="$1" i
+start_sway() { # start_sway <dir> [WxH]: sets SWAY_PID, SWAY_WD, SWAY_RT
+  local d="$1" res="${2:-}" i
   mkdir -p "$d/run"
   chmod 700 "$d/run"
   printf 'output * bg #000000 solid_color\n' > "$d/sway.conf"
+  if [ -n "$res" ]; then
+    printf 'output * resolution %s\n' "$res" >> "$d/sway.conf"
+  fi
   XDG_RUNTIME_DIR="$d/run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     sway -c "$d/sway.conf" > "$d/sway.log" 2>&1 &
   SWAY_PID=$!
@@ -2896,6 +2902,136 @@ PY
   return 0
 }
 
+suite_claims() {
+  local D="$WORK/claims"
+  mkdir -p "$D/work"
+  start_sway "$D" || return 1
+  seed_login "$D/home" "$D/cfg" "alpha"
+  write_settings "$D/cfg" "{\"machine_name\":\"CLAIMS-PC\",\"last_cwd\":\"$D/work\"}"
+  local out rc
+
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
+  wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+
+  # 1) No claims yet.
+  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "No active claims."; then
+    fail "claims was not empty (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 2) Claim a file with a note and a TTL.
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" claim src/demo.rs --note test --ttl 60 --owner pc-a/a1 2>&1)"; then
+    fail "claim failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -Eq '^claimed src/demo\.rs by pc-a/a1 until [0-9]+s$'; then
+    fail "claim output was wrong: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 3) Another owner is refused while the claim is active.
+  out="$(msg_cmd "$D/home" "$D/cfg" claim src/demo.rs --owner pc-b/a2 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "src/demo.rs is claimed by pc-a/a1"; then
+    fail "second claim by another owner was not refused (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 4) List shows the claim with its owner and note.
+  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "src/demo.rs" \
+    || ! printf '%s\n' "$out" | grep -Fq "pc-a/a1" \
+    || ! printf '%s\n' "$out" | grep -Fq "test"; then
+    fail "claims list did not show the claim (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 5) Another owner cannot release it; the holder can.
+  out="$(msg_cmd "$D/home" "$D/cfg" claim release src/demo.rs --owner pc-b/a2 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claim on src/demo.rs was not held by you"; then
+    fail "wrong-owner release output was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "src/demo.rs"; then
+    fail "claim disappeared after a wrong-owner release: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" claim release src/demo.rs --owner pc-a/a1 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "released src/demo.rs"; then
+    fail "owner release failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" claims 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "No active claims."; then
+    fail "claims list was not empty after release: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  return 0
+}
+
+suite_narrow() {
+  local D="$WORK/narrow"
+  mkdir -p "$D"
+  start_sway "$D" "960x700" || return 1
+  local screen info png main_pid
+  for screen in deck fleet history messages visual settings; do
+    local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
+    mkdir -p "$h" "$c"
+    if [ "$screen" = "visual" ]; then
+      cat > "$c/prompt_queue.json" <<'JSON'
+{"version":1,"queues":[{"tab":0,"paused":false,"items":[{"id":1,"text":"audit the login flow and list the edge cases"},{"id":2,"text":"write the release notes"}]}]}
+JSON
+      cat > "$c/prompt_queue_recovery.json" <<'JSON'
+{"version":1,"items":[{"text":"polish the README snippets and commit locally","removed_at":1797359354597,"tab":"a1 chat 2","reason":"cleared","batch":2}]}
+JSON
+    fi
+    if [ "$screen" = "messages" ]; then
+      cat > "$c/messages.json" <<'JSON'
+{"log":[{"id":"mseed1","from":"TAB-PC/a1","target":"a2","preview":"first seeded prompt","state":"answered","note":"first seeded answer","at":1700000002000,"auto":true,"text":"first seeded prompt","target_raw":"a2","from_slot":0,"local_origin":true,"thread_id":"tseed-1","broadcast_id":"","created_ms":1700000000000}],"pending":[]}
+JSON
+    fi
+    launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+    main_pid="$LAST_PID"
+    if ! wait_ctl "$c" 12; then
+      fail "narrow app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    sleep 1.5
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "narrow app exited on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    png="$D/narrow-$screen.png"
+    if ! take_shot "$png"; then
+      fail "grim failed on narrow screen $screen"
+      return 1
+    fi
+    if ! info="$(check_png "$png" 5000 2>&1)"; then
+      fail "narrow screenshot for $screen is not usable: $info"
+      return 1
+    fi
+    case "$info" in
+      960x700*) ;;
+      *) fail "narrow screenshot for $screen is $info (want 960x700, ...)"; return 1 ;;
+    esac
+    printf '  %-9s %s\n' "$screen" "$info"
+    kill "$main_pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do
+      kill -0 "$main_pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    kill -9 "$main_pid" 2>/dev/null || true
+    wait "$main_pid" 2>/dev/null || true
+  done
+  return 0
+}
+
 suite_link() {
   local D="$WORK/link"
   mkdir -p "$D/a/work" "$D/b/work"
@@ -3195,13 +3331,13 @@ suite_autopilot() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all) ;;
   -h|--help|help)
-    sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|threads|restart|lan|lifecycle|autonomy|autopilot|link|coord|claims|all)" >&2
     exit 2
     ;;
 esac
@@ -3230,7 +3366,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui threads restart lan lifecycle autonomy autopilot link coord; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow threads restart lan lifecycle autonomy autopilot link coord claims; do
     run_suite "$s"
   done
 else

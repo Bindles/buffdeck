@@ -13,7 +13,9 @@ use crate::history::{ChatSummary, TranscriptRole};
 use crate::stats::shorten_path;
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
-use crate::views_common::page_header;
+use crate::views_common::{
+    CARD_PAD, CARD_RADIUS, PAGE_PAD_X, PAGE_PAD_Y, TILE_RADIUS, page_header,
+};
 use crate::widgets::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,10 +52,11 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .p(px(14.))
-        .rounded(px(16.))
+        .px(px(CARD_PAD))
+        .py(px(PAGE_PAD_Y))
+        .rounded(px(CARD_RADIUS))
         .flex_1()
-        .min_w(px(150.))
+        .min_w(px(160.))
         .bg(linear_gradient(
             155.,
             linear_color_stop(hsa(color, 0.18), 0.),
@@ -83,7 +86,7 @@ fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {
         .child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(9.5))
+                .text_size(px(10.))
                 .text_color(hx(p.muted))
                 .truncate()
                 .child(sub),
@@ -160,8 +163,8 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(18.))
-            .py(px(14.))
+            .px(px(PAGE_PAD_X))
+            .py(px(PAGE_PAD_Y))
             .child(header)
             .child(body)
             .into_any_element()
@@ -319,8 +322,9 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .w_full()
-                    .p(px(10.))
-                    .rounded(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(TILE_RADIUS))
                     .bg(hxa(p.bg_deep, 0.6))
                     .border_1()
                     .border_color(hx(p.border))
@@ -335,7 +339,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child("Add work in one line and Buffy spreads it across idle accounts: buffdeck-msg task add \"your task\""),
@@ -433,15 +437,16 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .w_full()
-                    .p(px(10.))
-                    .rounded(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(TILE_RADIUS))
                     .bg(hxa(p.bg_deep, 0.6))
                     .border_1()
                     .border_color(hx(p.border))
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.text_soft))
                             .whitespace_normal()
                             .child("Decisions, status and handoffs live here, so nobody has to remember them."),
@@ -449,7 +454,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child("Save one with: buffdeck-msg memory add decision \"what we chose\""),
@@ -479,7 +484,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.text_soft))
                                 .truncate()
                                 .child(one_line(&n.text, 92)),
@@ -581,8 +586,9 @@ impl AppView {
                 .items_center()
                 .gap_2()
                 .w_full()
-                .p(px(10.))
-                .rounded(px(12.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(TILE_RADIUS))
                 .bg(hxa(p.amber, 0.06))
                 .border_1()
                 .border_color(hxa(p.amber, 0.28))
@@ -604,7 +610,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.text_soft))
                                 .truncate()
                                 .child(latest),
@@ -1007,7 +1013,7 @@ impl AppView {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .line_height(px(14.))
                         .text_color(hx(if last_prompt.trim().is_empty() {
                             p.faint
@@ -1029,7 +1035,7 @@ impl AppView {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .line_height(px(14.))
                         .text_color(hx(if last_answer.trim().is_empty() {
                             p.faint

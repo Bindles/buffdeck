@@ -2,14 +2,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppView, Nav, OUTER_PAD};
+use crate::app::{AppView, Nav};
 use crate::config;
 use crate::fleet::MachineSnapshot;
 use crate::peers;
 use crate::stats;
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
-use crate::views_common::page_header;
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, SECTION_GAP, page_header};
 use crate::widgets::*;
 
 fn age_short(ms: i64) -> String {
@@ -33,7 +33,7 @@ fn more_messages(n: usize, word: &str, cx: &mut Context<AppView>) -> Stateful<Di
         .rounded(px(5.))
         .cursor_pointer()
         .font_family(FONT_MONO)
-        .text_size(px(9.5))
+        .text_size(px(10.))
         .text_color(hx(p.cyan))
         .hover(|s| s.bg(hxa(p.cyan, 0.1)))
         .child(format!("+{} more {} · open MESSAGES →", n, word))
@@ -255,8 +255,9 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .px(px(OUTER_PAD + 4.))
-            .pt(px(14.))
+            .px(px(PAGE_PAD_X))
+            .pt(px(PAGE_PAD_Y))
+            .pb(px(PAGE_PAD_Y))
             .child(page_header(
                 "FLEET",
                 "every PC, account and the Freebuff desktop app in one place: live status, last prompt, context",
@@ -264,7 +265,7 @@ impl AppView {
                 Some(header_right.into_any_element()),
             ))
             .child(kpis)
-            .child(div().h(px(12.)).flex_none())
+            .child(div().h(px(SECTION_GAP)).flex_none())
             .child(scroll)
             .into_any_element()
     }
@@ -336,7 +337,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child("Pick a chat on this PC or on an online paired PC, type a prompt, and press Enter or SEND. The answer shows in MESSAGES and DECK → AGENT MESSAGE."),
@@ -360,7 +361,7 @@ impl AppView {
                 .gap_2()
                 .w_full()
                 .font_family(FONT_MONO)
-                .text_size(px(9.5))
+                .text_size(px(10.))
                 .text_color(hx(p.text_soft));
             line = line.child(format!("SENDING TO: {}", label));
             if fell_back {
@@ -408,7 +409,7 @@ impl AppView {
                     })
                     .font_family(FONT_MONO)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(if is_sel { accent } else { p.muted }))
                     .child(dot(
                         if t.working {
@@ -469,7 +470,7 @@ impl AppView {
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child(format!("to {} · \"{}\"", w.label, w.preview)),
@@ -560,7 +561,7 @@ impl AppView {
             card = card.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.text_soft))
                     .whitespace_normal()
                     .child(format!(
@@ -597,7 +598,7 @@ impl AppView {
                             .flex_1()
                             .min_w(px(140.))
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child(format!(
@@ -684,7 +685,7 @@ impl AppView {
             card = card.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.amber))
                     .whitespace_normal()
                     .child(hint),
@@ -867,7 +868,7 @@ impl AppView {
                     .w_full()
                     .px(px(2.))
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .child(auto_txt)
                     .child(ports)
@@ -967,7 +968,7 @@ impl AppView {
             card = card.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child("Paired PCs with trust CONTROL can ask this PC to start, restart, or stop an account. With approval on, nothing runs before APPROVE."),
@@ -1296,7 +1297,7 @@ impl AppView {
                         .w_full()
                         .min_w_0()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.muted))
                         .truncate()
                         .child(format!("was: \"{}\"", one_line(&r.preview, 88))),
@@ -1328,7 +1329,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.muted))
                     .truncate()
                     .child("waiting for a reply, dropped messages, and recent replies saved to messages.json"),
@@ -1511,7 +1512,7 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
+                    .text_size(px(10.))
                     .text_color(hx(p.faint))
                     .child("retrying every 2s"),
             )
@@ -1609,7 +1610,7 @@ impl AppView {
                                 el.child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(9.5))
+                                        .text_size(px(10.))
                                         .text_color(hx(p.muted))
                                         .truncate()
                                         .child(d.email.clone()),
@@ -1636,7 +1637,7 @@ impl AppView {
                                     el.child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.5))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.muted))
                                             .truncate()
                                             .child(format!("· {}", meta.join(" · "))),
@@ -1747,7 +1748,7 @@ impl AppView {
                             .items_center()
                             .gap_2()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.muted))
                             .child(if let Some(a) = addr {
                                 format!("{} · host {}", a, snap.hostname)
@@ -1913,7 +1914,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.5))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.muted))
                                             .truncate()
                                             .child(acc.email.clone().unwrap_or_else(|| {
@@ -2066,7 +2067,7 @@ impl AppView {
                                             .flex_1()
                                             .min_w_0()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.5))
+                                            .text_size(px(10.))
                                             .text_color(hx(p.text_soft))
                                             .truncate()
                                             .child(if a.is_sub {
@@ -2263,7 +2264,7 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.text_soft))
                                 .whitespace_normal()
                                 .child("Everything is resting. Start any account below and Buffy routes each task to the least busy one."),
@@ -2281,7 +2282,7 @@ impl AppView {
                             .gap_2()
                             .w_full()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.amber))
                             .child(format!("{} unread mail for local accounts", total))
                             .child(

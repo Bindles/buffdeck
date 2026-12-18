@@ -375,7 +375,7 @@ impl AppView {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(if t_sel { p.text } else { p.text_soft }))
                         .child(format!("{} · {}", t_name, one_line(&t_title, 18))),
                 );
@@ -736,7 +736,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(9.5))
+                                            .text_size(px(10.))
                                             .line_height(px(14.))
                                             .text_color(hx(p.muted))
                                             .whitespace_normal()
@@ -801,7 +801,7 @@ impl AppView {
                     line = line.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
+                            .text_size(px(10.))
                             .text_color(hx(p.text_soft))
                             .child(format!("last tool: {}", t)),
                     );
@@ -848,7 +848,7 @@ impl AppView {
                             div()
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(9.5))
+                                .text_size(px(10.))
                                 .text_color(hx(p.amber))
                                 .child(format!(
                                     "QUEUED HERE · {}{}",
@@ -870,7 +870,7 @@ impl AppView {
                 qcol = qcol.child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
+                        .text_size(px(10.))
                         .text_color(hx(p.text_soft))
                         .truncate()
                         .child(format!("{}. {}", i + 1, one_line(text, 110))),

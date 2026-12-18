@@ -3005,6 +3005,44 @@ impl Control {
         }
     }
 
+    /// `POST /ctl/claim`: claim a file path with expiry so two agents do not
+    /// edit the same file. `owner` defaults to this PC/account label.
+    pub fn handle_claim(
+        &self,
+        path: &str,
+        owner: Option<&str>,
+        note: &str,
+        ttl_ms: Option<u64>,
+    ) -> Value {
+        let owner = owner
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.local_actor_label(None));
+        let ttl = ttl_ms
+            .unwrap_or(crate::claims::DEFAULT_CLAIM_TTL_MS as u64)
+            .clamp(1_000, crate::claims::MAX_CLAIM_TTL_MS as u64) as i64;
+        match crate::claims::claim(path, &owner, note, now_ms(), ttl) {
+            Ok(claim) => json!({"ok": true, "claim": claim}),
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/claim-release`: release a claim held by `owner` (default label).
+    pub fn handle_claim_release(&self, path: &str, owner: Option<&str>) -> Value {
+        let owner = owner
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.local_actor_label(None));
+        let released = crate::claims::release(path, &owner, now_ms());
+        json!({"ok": true, "released": released, "owner": owner})
+    }
+
+    /// `POST /ctl/claims`: active file claims, sorted by path.
+    pub fn handle_claims(&self) -> Value {
+        let claims = crate::claims::active(now_ms());
+        json!({"ok": true, "claims": claims})
+    }
+
     /// Local sender label `{pc_name}/{aN|user}` for memory and task records.
     fn local_actor_label(&self, from_slot: Option<usize>) -> String {
         let name = self
@@ -7219,6 +7257,39 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/claim") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            let owner = v.get("owner").and_then(|x| x.as_str());
+            let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
+            let ttl_ms = v.get("ttl_ms").and_then(|x| x.as_u64());
+            let out = ctl.handle_claim(path, owner, note, ttl_ms);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/claim-release") => {
+            let v = serde_json::from_str::<Value>(&req.body).unwrap_or(Value::Null);
+            let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            let owner = v.get("owner").and_then(|x| x.as_str());
+            let out = ctl.handle_claim_release(path, owner);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/claims") => {
+            let out = ctl.handle_claims();
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/memory-add") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -10813,6 +10884,48 @@ mod tests {
         let r = ctl.handle_coord("status", None, None);
         assert_eq!(r["active"], true, "resp is {}", r);
         assert_eq!(r["lease"]["owner"], "PC-B/a1");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn claim_flow_blocks_other_owner_and_releases() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_claim_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        // First owner claims the path.
+        let r = ctl.handle_claim("src/app.rs", Some("linux/a1"), "layout", Some(60_000));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["claim"]["path"], "src/app.rs");
+        assert_eq!(r["claim"]["owner"], "linux/a1");
+        // The list shows it.
+        let r = ctl.handle_claims();
+        assert_eq!(r["claims"].as_array().unwrap().len(), 1);
+        assert_eq!(r["claims"][0]["owner"], "linux/a1");
+        // A second owner is refused.
+        let r = ctl.handle_claim("./src//app.rs", Some("windows/a2"), "", Some(60_000));
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("claimed by linux/a1"),
+            "resp is {}",
+            r
+        );
+        // Release by the wrong owner does nothing.
+        let r = ctl.handle_claim_release("src/app.rs", Some("windows/a2"));
+        assert_eq!(r["released"], false, "resp is {}", r);
+        // Correct owner releases it.
+        let r = ctl.handle_claim_release("src/app.rs", Some("linux/a1"));
+        assert_eq!(r["released"], true, "resp is {}", r);
+        assert!(ctl.handle_claims()["claims"].as_array().unwrap().is_empty());
+        // Now the second owner can claim it.
+        let r = ctl.handle_claim("src/app.rs", Some("windows/a2"), "", Some(60_000));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["claim"]["owner"], "windows/a2");
         let _ = fs::remove_dir_all(&home);
     }
 }

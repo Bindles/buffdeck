@@ -5,6 +5,15 @@ use crate::app::AppView;
 use crate::theme::{hsa, hx, hxa, pal};
 use crate::widgets::*;
 
+/// Shared layout scale for every screen. Keep these values in one place so
+/// page padding, section gaps, cards, tiles and control heights match.
+pub const PAGE_PAD_X: f32 = 18.0;
+pub const PAGE_PAD_Y: f32 = 14.0;
+pub const SECTION_GAP: f32 = 12.0;
+pub const CARD_PAD: f32 = 16.0;
+pub const CARD_RADIUS: f32 = 16.0;
+pub const TILE_RADIUS: f32 = 12.0;
+
 pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
     let p = pal();
     let sc = crate::scale::current();
@@ -13,9 +22,10 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
         .items_center()
         .gap_3()
         .w_full()
+        .min_h(px(64.))
         .px(px(16.))
         .py(px(12.))
-        .rounded(px(16.))
+        .rounded(px(CARD_RADIUS))
         .bg(linear_gradient(
             125.,
             linear_color_stop(hsa(accent, 0.18), 0.),
@@ -27,6 +37,7 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
             div()
                 .w(px(4.))
                 .h(px(crate::scale::scale(38., sc)))
+                .flex_none()
                 .rounded(px(999.))
                 .bg(accent_gradient(accent)),
         )
@@ -43,6 +54,8 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(crate::scale::font(22., sc)))
                         .text_color(hx(p.text))
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(title.to_string()),
                 )
                 .child(
@@ -50,11 +63,13 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
                         .font_family(FONT_MONO)
                         .text_size(px(crate::scale::font(10., sc)))
                         .text_color(hx(p.text_soft))
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(subtitle.to_string()),
                 ),
         );
     if let Some(r) = right {
-        row = row.child(r);
+        row = row.child(div().flex().items_center().gap_2().flex_none().child(r));
     }
     row
 }
@@ -65,7 +80,7 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(16.))
+        .rounded(px(CARD_RADIUS))
         .bg(linear_gradient(
             165.,
             linear_color_stop(hsa(p.card, 1.0), 0.),
@@ -74,7 +89,7 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
         .border_1()
         .border_color(hxa(accent, 0.24))
         .overflow_hidden()
-        .child(div().w_full().h(px(2.)).bg(linear_gradient(
+        .child(div().w_full().h(px(2.)).flex_none().bg(linear_gradient(
             90.,
             linear_color_stop(hsa(accent, 0.95), 0.),
             linear_color_stop(hsa(accent, 0.0), 0.7),
@@ -84,17 +99,19 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .p(px(16.))
+                .p(px(CARD_PAD))
                 .min_w_0()
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
+                        .h(px(16.))
                         .child(
                             div()
                                 .w(px(3.))
                                 .h(px(13.))
+                                .flex_none()
                                 .rounded(px(999.))
                                 .bg(accent_gradient(accent)),
                         )
@@ -103,8 +120,9 @@ pub fn card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
                             el.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.))
                                     .text_color(hx(p.muted))
+                                    .truncate()
                                     .child(subtitle.to_string()),
                             )
                         }),
@@ -133,9 +151,9 @@ impl AppView {
         div()
             .id(format!("input-{}", id))
             .track_focus(&focus)
-            .h(px(crate::scale::hit_height(crate::scale::scale(32., sc))))
-            .px(px(crate::scale::scale(11., sc)))
-            .rounded(px(10.))
+            .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
+            .px(px(crate::scale::scale(10., sc)))
+            .rounded(px(9.))
             .flex()
             .items_center()
             .bg(if focused {
@@ -145,7 +163,7 @@ impl AppView {
             })
             .border_1()
             .border_color(if focused {
-                hxa(p.cyan, 0.90)
+                hxa(p.cyan, 0.85)
             } else {
                 hx(p.border)
             })
