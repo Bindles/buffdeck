@@ -1,0 +1,146 @@
+# Project context and architecture (2026-12-18)
+
+This is the compact handoff record for future work, including the planned
+Astra 6.3 UI pass. The master task board is [TASKS.md](../TASKS.md); the
+workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
+provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
+[AGENTS.md](../AGENTS.md).
+
+## Current state (commit e07a3a2 plus this documentation pass)
+
+- **8-slot multi-provider workbench** is implemented and tested with unit
+  tests; the app's default screen is WORKBENCH.
+- **Agent communication** has two layers:
+  1. Existing BuffDeck chat mailbox/router (`control.rs`, `mail.rs`,
+     `msg_cli.rs`) for prompt-based messages, replies, Fleet, and LAN peers.
+  2. New zero-token **agent mesh** (`agent_mesh.rs`) for passive notes between
+     provider agents on the existing shared bus. No LLM call, no prompt
+     injection, no extra API, no cost.
+- **Durable prompt drafts** (`drafts.rs`) protect long prompts against loss,
+  crashes, and failed sends.
+- **Freebuff safety** is enforced in config sanitization, account limits, app
+  spawn gates, night/away/autonomy/queue paths, and the Providers & Fair Use
+  card.
+- **Not yet verified:** live GUI rendering of the new Workbench/Accounts cards
+  was not visually inspected; real third-party CLIs (OpenCode, Kilo,
+  Antigravity, Junie, Hermes) were not launched in this environment; e2e
+  legacy suites were not updated/run; screenshots were not captured.
+
+## Source map
+
+| Area | Files | Notes |
+| --- | --- | --- |
+| Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
+| Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |
+| Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting |
+| Mesh CLI + bus bridge | `src/msg_cli.rs`, `src/control.rs` | `buffdeck-msg mesh ...`; `/ctl/bus-post` accepts `from_agent` |
+| Durable drafts | `src/drafts.rs` | Atomic JSON + `.bak` + flushed journal; `recover`, `save_draft`, `clear_draft` |
+| Workbench model | `src/workbench.rs` | Project groups, provider rows, `WbView`, Freebuff gate helper |
+| Workbench UI | `src/views_workbench.rs` | Grouped sidebar, Chat/Code switch, built-in provider PTY, `wbprompt` composer |
+| Accounts UI | `src/views_accounts.rs`, `src/views_settings.rs` | Providers & Fair Use card, 8-slot toggles, ack toggles |
+| App wiring | `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`, `src/main.rs` | `Nav::Workbench`, 40 actions/11 screens, draft autosave/restore, slot editing, guards, spawn gates |
+| Freebuff limits | `src/config.rs`, `src/account_limits.rs`, `src/night.rs`, `src/brain.rs`, `src/autonomy.rs` | Hard cap 1 CLI + 1 Desktop; 6 h night max; opt-in automation gates |
+| PTY | `src/pty_session.rs` | `spawn_program`, `spawn_with_cmd`, `BUFFDECK_AGENT` env |
+
+## 8-slot model
+
+| Index | Provider | Alias | Role | Default | Launch behavior |
+| --- | --- | --- | --- | --- | --- |
+| 0 | Freebuff CLI | `freebuff` | Heavy | Enabled | Existing official PTY flow; requires `freebuff_ack`; human-started only by default |
+| 1 | Freebuff Desktop | `freebuff-desktop` | Monitor | Off | Read-only monitor; never spawns by BuffDeck; 2 Desktop accounts never allowed |
+| 2 | OpenCode | `opencode` | Support | Off until configured | Official `opencode` binary; isolated XDG dirs; `BUFFDECK_AGENT=opencode` |
+| 3 | Kilo Code | `kilo` | Heavy | Off until configured | `kilo`/`kilocode`; isolated dirs |
+| 4 | Antigravity CLI | `antigravity` | Heavy | Off until configured | `antigravity`/`antigravity-cli`/`agy`; isolated dirs |
+| 5 | Junie Lite | `luna` | Support | Off until configured | `junie`; isolated dirs; Lite/Luna offer caveat |
+| 6 | Local / BYOK | `local` | Support | Off until configured | User command or local endpoint; BuffDeck stores no keys |
+| 7 | Reserved | `reserved` | Parked | Off | Disabled; never launches |
+
+- `normalize_slots` repairs/migrates-keeps 8 slots, maps legacy Freebuff
+  profiles to slot 0 and holds extra credentials without deleting them.
+- Non-Freebuff providers: max 1 slot per PC (`NON_FREEBUFF_SLOT_CAP = 1`).
+- Freebuff: hard `MAX_FREEBUFF_CLI = 1`, `MAX_FREEBUFF_DESKTOP = 1`,
+  `MAX_FREEBUFF_ACCOUNTS = 2`; `MAX_ENABLED_ACCOUNTS = 1`; default enabled
+  accounts `[true, false, false, false]`.
+
+## Freebuff safety flow
+
+1. **Fair-use ack** (`settings.freebuff_ack`, default false): required before
+   Freebuff launch/sign-in and before enabling risky automation.
+2. **Automation ack** (`settings.freebuff_automation_ack`, default false):
+   required together with `freebuff_ack` for `autonomy`, `brain_set_away`,
+   `night_set`, `tick_auto_dispatch`, `deliver_prompt_queues`,
+   `deliver_injections`. `sanitize_account_settings` forces
+   `auto_dispatch = false` unless both are true.
+3. **Simultaneous 1 CLI + 1 Desktop:** allowed at the hard cap but warned as
+   not the default workflow. Turning the Desktop monitor on is off by default.
+4. **2 Desktop accounts:** CAP EXCEEDED warning; launch/promote refused; user
+   must sign out inside Freebuff Desktop; BuffDeck never edits Desktop files.
+5. **Night mode max 6 hours** (`NIGHT_MAX_MS = 6 * 60 * 60 * 1000`).
+6. **Mesh/Freebuff:** mesh notes are bus files only and never auto-inject
+   prompts into Freebuff. Freebuff tabs post with `from_slot`; provider tabs
+   post with `from_agent` from `BUFFDECK_AGENT`.
+
+## Agent mesh protocol
+
+- Bus topics: `agent.<alias>` (direct) and `agent.all` (broadcast).
+- Valid aliases: the 8 provider aliases plus `all` where allowed; sender comes
+  from `BUFFDECK_AGENT` or `mesh send` fallback/user.
+- Cursors: `<buffdeck-home>/mesh-cursors.json` (per alias, last seen `seq`).
+- Commands (work with no running app):
+  - `buffdeck-msg mesh list`
+  - `buffdeck-msg mesh whoami`
+  - `buffdeck-msg mesh send <to|all> <text>`
+  - `buffdeck-msg mesh inbox [--peek]`
+  - `buffdeck-msg mesh wait [--timeout N]`
+  - `buffdeck-msg mesh status`
+- Inbox excludes the reader's own messages (including its own broadcasts).
+- Direct notes and broadcasts are delivered by seq; no replay after cursor
+  advance; `--peek` does not move the cursor.
+- Zero tokens, zero API calls, zero extra service cost; suitable for handoffs
+  like "tests pass" or "step 1 done" without user clutter.
+
+## Durable drafts
+
+- File: `<buffdeck-home>/drafts.json`, mode 0600; backup `drafts.json.bak`;
+  journal `drafts.journal` appended and flushed on each save.
+- Recovery order: main JSON → backup → journal; a failed/corrupt main file is
+  rewritten from recovered data at startup.
+- Limit: 100,000 chars per draft, 160 drafts; journal folds at 512 KB.
+- Autosaved inputs: `wbprompt`, `chat`, `queue`, `msg`, `msgq`, `msgnewtext`,
+  `fleetprompt`, `taskadd`, `a2asubject`, `a2atext`, `a2areply`,
+  `newprojname`, `newprojidea`, `braintell`, `tpltext`.
+- Cleared only on successful send (`clear_input_sent` / workbench submit /
+  chat success). Copy/templates do not clear a draft.
+- Multiline paste is preserved for draft inputs.
+
+## UI surface and Astra 6.3 notes
+
+- `Nav`: Workbench, Deck, Code, Fleet, Agents, History, Config, Stats,
+  Messages, Prompts, Visual Overview (11 screens; 40 registered actions).
+- Default screen is stored in `ui_state` as `"workbench"`.
+- WORKBENCH: left project sidebar (collapsed groups, Working/Settled via
+  `workbench.rs`), main pane Chat (active chat/terminal) or Code (existing
+  CODE workspace), provider strip for non-Freebuff slots, primary rail actions.
+- The Providers & Fair Use card lives in CONFIG and shows: fair-use text, ack
+  button, CLI/Desktop counters, simultaneous warning, CAP EXCEEDED when 2
+  Desktop emails, automation opt-in, 8 slot rows with ON/OFF toggles, primary
+  role targets, and Hermes-disabled note.
+- Stable names to preserve in a future UI rewrite: `INPUT_IDS` (`wbprompt`,
+  `slot0..slot7`), action ids (e.g. `go-workbench`), `Nav` variants, and the
+  pure model functions above. Rendering is isolated in `views_*.rs`.
+
+## Known gaps / next work
+
+1. **WB8 e2e migration and visual verification:** update `scripts/e2e.sh`
+   legacy suites from 4 Freebuff CLI accounts/10 h/night paid uplift to the
+   hard caps and 6 h limit; add provider/workbench/mesh/drafts cases; run in a
+   graphical environment; capture 1280×720 and 420×800 screenshots.
+2. **Real provider spikes:** verify current install/login commands, quotas,
+   and third-party PTY host rules for OpenCode, Kilo, Antigravity, Junie Lite
+   (Lite offer validity), and Hermes ACP (`docs/spikes/` not yet created).
+3. **Model preference editing UI:** slots carry `model_preference`; a compact
+   per-slot editor (no secrets) is future work.
+4. **Mesh ergonomics for Astra:** optional subtle unread indicator; never
+   auto-inject into Freebuff; keep CLI primary.
+5. **Docs hygiene:** historical `docs/NIGHT-LOG.md` entries mention 10 h tests;
+   they are kept as history with a note that the live limit is now 6 h.

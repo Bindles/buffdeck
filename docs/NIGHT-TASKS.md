@@ -63,12 +63,12 @@ a time while the user sleeps. Each task is small, file-scoped, and has a check.
       characters. Check: `cargo test brain`.
 - [x] **B3. Night timer core (35 min).** Extract a pure helper in
       `src/night.rs` (for example `next_night_action`) that decides: expire at
-      10 hours, stop when the brain is disabled, wake at `night_wake_at` after
+      6 hours, stop when the brain is disabled, wake at `night_wake_at` after
       `brain idle`. Add unit tests for each case and use it from `night_tick`.
       Check: `cargo test night`.
 - [x] **B4. Night mode docs (25 min).** Add `docs/NIGHT-MODE.md` covering the
       top-bar chip, `buffdeck-msg night on|off|status`, what it does (away mode,
-      task list, keep-awake via `systemd-inhibit`, 10 h auto-off, 10 min
+      task list, keep-awake via `systemd-inhibit`, 6 h auto-off, 10 min
       recheck), and safety limits (no secrets, no remote approval, no account
       or fleet setting changes). Link it from `README.md`. Check: read-through.
 

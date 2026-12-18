@@ -9,6 +9,35 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- Multi-provider 8-slot workbench: `src/providers/` registry and adapters for
+  Freebuff CLI, Freebuff Desktop (read-only monitor), OpenCode, Kilo Code,
+  Antigravity CLI, Junie Lite (GPT-6 Luna), Local/BYOK, and one reserved slot;
+  every non-Freebuff provider max 1 slot per PC. New default **WORKBENCH**
+  screen with grouped project sidebar, Chat/Code switch, provider strip and
+  built-in provider PTY, and autosaved `wbprompt` composer. CONFIG gains a
+  **PROVIDERS & FAIR USE** card with the 8-slot toggles, role targets, and
+  warnings. Hermes ACP trial helper for non-Freebuff ACP providers only,
+  disabled by default (not wired to launch).
+- Zero-token **agent mesh**: `buffdeck-msg mesh send <to|all> <text>`,
+  `inbox [--peek]`, `wait [--timeout N]`, `list`, `whoami`, `status` on shared
+  bus topics `agent.<alias>` / `agent.all` with per-agent cursors, own-note
+  exclusion, no prompt injection, and no app required. `/ctl/bus-post` accepts
+  `from_agent`; provider PTY tabs set `BUFFDECK_AGENT`.
+- **Durable prompt drafts**: atomic `drafts.json` (0600) + `.bak` + flushed
+  `drafts.journal`; restores 15 prompt/notes inputs at startup; clears only
+  after a successful send; preserves multiline paste and long prompts.
+- Hard Freebuff caps on every plan: max **1 CLI + 1 Desktop** account per PC;
+  `more_accounts`/paid uplift ignored; extra CLI logins held, never deleted,
+  never auto-restored; **2 Desktop accounts NEVER**; CLI + Desktop together
+  warns and is not the default workflow; Desktop monitor off by default.
+  Freebuff launch/sign-in requires `freebuff_ack`; all automatic sends need
+  both `freebuff_ack` and `freebuff_automation_ack` (default off). Night mode
+  maximum reduced to **6 hours**.
+- Repo context and roadmap records: `AGENTS.md`, `docs/PROJECT-CONTEXT.md`,
+  `docs/USING-PROVIDERS.md`; `TASKS.md`, `docs/WORKBENCH-ROADMAP.md`, README,
+  night docs, and account guardrails updated for the 8-slot state and Astra
+  6.3 handoff. Unit tests: 459 passed + 3 ignored (main) and 10 passed
+  (helper).
 - Code workspace: a tenth screen, **CODE** (`Ctrl+0`, rail item after DECK),
   follows the project folder and shows a sorted file tree with a read-only
   preview (line numbers, 200 KB cap, binary notice, path-safe reads), git branch
@@ -192,6 +221,15 @@ release tags use semantic versioning (`vX.Y.Z`).
   brain quota errors pause task dispatch to that account for 15 minutes;
   new installs hide prompts and titles on `/fleet` by default; task rows
   record why an account was picked.
+
+### Changed
+
+- Freebuff caps are now hard 1 CLI + 1 Desktop on every plan; the paid
+  "more accounts" uplift is ignored. Night mode auto-off is 6 hours (was 10).
+- Freebuff away/night/auto-dispatch/queue/injection automation is off by
+  default and requires explicit fair-use and automation acknowledgements.
+- Default screen is WORKBENCH; existing screens remain reachable and `DECK`
+  is kept.
 
 ### Fixed
 

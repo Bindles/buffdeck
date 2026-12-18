@@ -1,0 +1,105 @@
+# Using multiple providers in BuffDeck
+
+BuffDeck runs coding agents through their official CLIs. It does not proxy
+provider APIs, does not store API keys, and never reads token files during
+detection or launch.
+
+## The 8 fixed slots
+
+Open **CONFIG → PROVIDERS & FAIR USE** to see and toggle the slots.
+
+| Slot | Provider | Default | What to install / use |
+| --- | --- | --- | --- |
+| 1 | Freebuff CLI | On | Official Freebuff CLI (existing login flow). Hard max 1 CLI account. |
+| 2 | Freebuff Desktop | Off | Read-only monitor of the official Desktop app. Never launched by BuffDeck. Hard max 1 Desktop account; 2 Desktop accounts are never allowed. |
+| 3 | OpenCode | Off until used | Official `opencode` binary on PATH. Isolated per-slot config folder. Free models are promotional; verify third-party host rules or use BYOK/local. |
+| 4 | Kilo Code | Off until used | `kilo` or `kilocode` binary on PATH. Kilo Auto Free routes some free models; free routes may log data. |
+| 5 | Antigravity CLI | Off until used | `antigravity`, `antigravity-cli`, or `agy` on PATH. Quota is unpublished; verify login/terms before relying on it. |
+| 6 | Junie Lite | Off until used | `junie` on PATH. Choose Junie Lite / GPT-6 Luna in the TUI. Interactive only; Lite offer availability can change. |
+| 7 | Local / BYOK | Off until used | Your own local command/endpoint (Ollama, llama.cpp, OpenAI-compatible). BuffDeck stores no keys. Safe for unattended work. |
+| 8 | Reserved | Off | Disabled future slot. No ChatGPT slot now (plan only: `docs/CONNECT-CHATGPT.md`). |
+
+Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
+8 slots. There is no consumer Gemini CLI, Qwen Code, or OmniRush free slot.
+
+## Freebuff rules (strict, by design)
+
+- **Hard caps on every plan:** 1 Freebuff CLI login + 1 Freebuff Desktop
+  sign-in per PC. Extra CLI logins are held, not deleted, and are never
+  restored automatically. Paid/more-accounts no longer raises the cap.
+- **2 Freebuff Desktop accounts: NEVER.** BuffDeck shows CAP EXCEEDED and
+  refuses launch; sign out the extra account in Freebuff Desktop yourself.
+  BuffDeck never edits Desktop sign-in files.
+- **1 CLI + 1 Desktop at the same time:** allowed at the hard cap but shown
+  as a warning and not the default workflow. Prefer one at a time.
+- **Fair-use acknowledgement:** required before Freebuff launch/sign-in.
+- **Automatic sends are blocked by default** (away, night, auto-dispatch,
+  prompt queues, Fleet/agent injections). Enabling the separate Freebuff
+  automation opt-in accepts the ban risk; leave it off unless you understand
+  the risk. Use OpenCode/Kilo/Antigravity/Junie/Local for unattended work.
+- A third-party terminal host may itself be viewed as a wrapper by Freebuff.
+  BuffDeck stays passive for Freebuff: human-started prompts in a real PTY,
+  no API calls, no automatic prompt injection.
+
+## Working in WORKBENCH
+
+WORKBENCH is the default screen:
+
+- **Left sidebar:** projects grouped by folder with Working/Settled counts.
+- **Chat / Code switch:** Chat shows the active chat or provider terminal;
+  Code opens the existing CODE workspace.
+- **Provider strip:** launch or focus a configured non-Freebuff provider.
+  The provider runs in a built-in PTY with isolated config folders and
+  `BUFFDECK_AGENT=<alias>` set.
+- **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`). It
+  autosaves as a draft; a failed send keeps the text. Enter sends; newlines from
+  multiline paste are preserved.
+
+## Talking between agents (agent mesh)
+
+The agent mesh is a zero-token, zero-API, passive note bus on the shared
+BuffDeck bus. Notes never inject prompts into Freebuff slots and cost nothing.
+
+```sh
+buffdeck-msg mesh list
+buffdeck-msg mesh whoami
+buffdeck-msg mesh send opencode "task 1 done; files touched: src/app.rs"
+buffdeck-msg mesh send all "tests are green on main"
+buffdeck-msg mesh inbox          # new notes for this agent; moves cursor
+buffdeck-msg mesh inbox --peek   # read without moving cursor
+buffdeck-msg mesh wait --timeout 30
+buffdeck-msg mesh status
+```
+
+- Addressable aliases: `freebuff`, `opencode`, `kilo`, `antigravity`, `luna`,
+  `local`; `all` broadcasts. `desktop` (read-only monitor) and `reserved`
+  cannot send or receive mesh notes. Freebuff notes are passive only and are
+  never auto-injected as prompts.
+- The sender is taken from `BUFFDECK_AGENT` when running inside a provider tab
+  (or set `BUFFDECK_AGENT=<alias>` in your shell); otherwise it is `user`.
+- Commands work with or without the BuffDeck app running; state is files under
+  `BUFFDECK_HOME`.
+- Inbox shows direct notes for your alias plus broadcasts, oldest first, and
+  never your own notes. Each alias has its own cursor, so nothing is replayed.
+- For structured handoff that needs a prompt or reply, use the existing
+  `buffdeck-msg send` mailbox/router (Freebuff targets remain guarded).
+
+## Night and away use
+
+- Night mode turns itself off after at most **6 hours**.
+- Freebuff automation requires both acknowledgements and is off by default.
+- Unattended work is best routed to non-Freebuff providers; 1 CLI + 1 Desktop
+  signed in together is warned and non-default.
+
+## Drafts: no lost prompts
+
+Every prompt/notes input autosaves to `<buffdeck-home>/drafts.json` with a
+backup and an append-only journal, and is restored on startup. A draft is
+cleared only after its message/action succeeds. A crash or failed send keeps
+the text. Files are owner-only (`0600`).
+
+## Future ChatGPT / Codex
+
+There is no ChatGPT slot and no usage now. The future plan is in
+[docs/CONNECT-CHATGPT.md](CONNECT-CHATGPT.md); enabling it later requires a new
+decision and slot-cap review.

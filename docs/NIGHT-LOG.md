@@ -3,6 +3,10 @@
 Manual checks for the desktop build. Record only pass/fail lines and short
 notes. **No secrets, tokens, pairing codes, or emails.**
 
+Note (2026-12-18): the live night limit is now **6 hours** (`NIGHT_MAX_MS`)
+and Freebuff automation needs the explicit double opt-in. Entries below are
+historical smoke-test records made under the earlier 10-hour limit.
+
 Status: these checks are not all run yet. Every line starts as "not run".
 Change a line to pass or fail only after you run it and see the result.
 

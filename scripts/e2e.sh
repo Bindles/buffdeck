@@ -329,11 +329,15 @@ seed_login() { # seed_login <home> <cfg> <name>: slot a1 and a2 logged in (fake 
 
 write_settings() { # write_settings <cfg> <json>
   mkdir -p "$1"
-  # E2E suites run as a paid plan with more accounts on so 4-account tests stay valid.
+  # Legacy e2e suites exercise Freebuff automation explicitly, so opt in to the
+  # fair-use and automation acknowledgements. The hard 1 CLI + 1 Desktop caps
+  # still apply; legacy 4-account fixtures are not migrated yet (WB8).
   python3 - "$2" "$1/settings.json" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
 d.setdefault("more_accounts", True)
+d.setdefault("freebuff_ack", True)
+d.setdefault("freebuff_automation_ack", True)
 open(sys.argv[2], "w").write(json.dumps(d))
 PY
 }

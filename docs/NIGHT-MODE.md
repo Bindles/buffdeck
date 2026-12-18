@@ -69,7 +69,7 @@ keep-awake is unavailable.
   report from the task list and recent memory when night mode ends. The report
   is only treated as ready when it is non-empty and was written at or after
   the night started, and the fallback names why the night ended.
-- Night mode ends by itself after 10 hours, when the brain is disabled, when
+- Night mode ends by itself after 6 hours, when the brain is disabled, when
   the quota guard has no account left, when the brain chat ends, or when the
   user turns it off. The reason is stored (`night_end_reason`), shown in
   `buffdeck-msg night status` as `last ended: ...`, and the fallback report

@@ -1,12 +1,15 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
-Status date: **2026-12-18**. **Planning complete — decisions locked (see
-[TASKS.md](../TASKS.md#decision-log-locked-2026-12-18)).** WB0 is DONE; **WB1 is
-READY**. No feature code has changed yet. This board owns the next workbench
-pass; the master index, goals, guardrails, and decision log are in
-[TASKS.md](../TASKS.md). Checked provider evidence and sources are in
-[PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md). The future paid ChatGPT plan is
-[CONNECT-CHATGPT.md](CONNECT-CHATGPT.md) (plan only; no slot now).
+Status date: **2026-12-18**. **WB1–WB7 are implemented in commit `e07a3a2`**
+(459 + 10 unit tests green); **WB8 is IN PROGRESS** (docs/context written,
+legacy e2e migration and visual screenshots still open). This board owns the
+workbench pass; the master index, goals, guardrails, and decision log are in
+[TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
+[PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
+plain user guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Checked provider
+evidence and sources are in [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md). The
+future paid ChatGPT plan is [CONNECT-CHATGPT.md](CONNECT-CHATGPT.md) (plan
+only; no slot now).
 
 ## North star
 
@@ -178,7 +181,7 @@ Rules for waves:
   reported `none`; `git diff --check` exit 0. One audit ran; fixes applied and
   verified by reading/checks.
 
-### WB1 — Provider registry and 8-slot contract (M) — READY
+### WB1 — Provider registry and 8-slot contract (M) — DONE
 
 - **Owns:** `src/providers/` (new dir: `mod.rs` and one stub per provider),
   `src/config.rs`, `src/main.rs`
@@ -220,7 +223,7 @@ Rules for waves:
 - **Do not touch:** other `src/*.rs` implementation files, views, docs.
 - **Status:** READY (W1).
 
-### WB2 — Caps, fair-use gate, account limits (M) — NEXT
+### WB2 — Caps, fair-use gate, account limits (M) — DONE
 
 - **Owns:** `src/account_limits.rs`
 - **Reads:** `src/providers/mod.rs`, `src/config.rs`, `src/pty_session.rs`,
@@ -248,7 +251,7 @@ Rules for waves:
 - **Do not touch:** `src/providers/*`, `config.rs` (report gap to integrator),
   `app.rs`, views.
 
-### WB3 — Simple Accounts manager UI (M) — NEXT
+### WB3 — Simple Accounts manager UI (M) — DONE
 
 - **Owns:** `src/views_accounts.rs` (new), `src/views_settings.rs`
 - **Reads:** `src/providers/mod.rs`, `src/widgets.rs`, `src/theme.rs`,
@@ -277,7 +280,7 @@ Rules for waves:
 - **Do not touch:** `src/views_workbench.rs`, `src/app.rs`, `src/config.rs`,
   `src/providers/*`, `src/account_limits.rs`.
 
-### WB4 — Workbench grouping and model-role model (M) — NEXT
+### WB4 — Workbench grouping and model-role model (M) — DONE
 
 - **Owns:** `src/workbench.rs` (new)
 - **Reads:** `src/providers/mod.rs`, `src/config.rs`, `src/history.rs`,
@@ -301,7 +304,7 @@ Rules for waves:
 - **Do not touch:** `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`,
   `src/views_*.rs`, `src/config.rs`, `src/providers/*`.
 
-### WB5 — WORKBENCH screen with grouped sidebar (L) — NEXT
+### WB5 — WORKBENCH screen with grouped sidebar (L) — DONE (unit-tested)
 
 - **Owns:** `src/views_workbench.rs` (new), `src/actions.rs`,
   `src/ui_state.rs`, `src/app.rs`, `src/main.rs`
@@ -335,7 +338,7 @@ Rules for waves:
   `src/workbench.rs`, `src/providers/*`, `src/pty_session.rs`, `src/login.rs`,
   `src/account_limits.rs`, `src/config.rs`, `src/control.rs`, `src/brain.rs`.
 
-### WB6.0 — Provider launch and slot gate (M) — NEXT
+### WB6.0 — Provider launch and slot gate (M) — DONE
 
 - **Owns:** `src/pty_session.rs`, `src/login.rs`
 - **Reads:** `src/providers/mod.rs`, `src/providers/*.rs`,
@@ -357,7 +360,7 @@ Rules for waves:
 - **Do not touch:** `src/providers/*.rs`, `src/account_limits.rs`,
   `src/config.rs`, `src/app.rs`, `src/views_*.rs`.
 
-### WB6.1 — OpenCode adapter (M) — NEXT
+### WB6.1 — OpenCode adapter (M) — DONE (unit-tested)
 
 - **Owns:** `src/providers/opencode.rs` (new; replaces WB1 stub)
 - **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
@@ -376,7 +379,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
   `pty_session.rs`.
 
-### WB6.2 — Kilo Code adapter (M) — NEXT
+### WB6.2 — Kilo Code adapter (M) — DONE (unit-tested)
 
 - **Owns:** `src/providers/kilo.rs` (new; replaces WB1 stub)
 - **Reads:** `src/providers/mod.rs`, `docs/PROVIDER-RESEARCH.md`
@@ -391,7 +394,7 @@ Rules for waves:
   binary/temp home; no network in detection; no credential read.
 - **Do not touch:** other provider files, `config.rs`, `app.rs`, views.
 
-### WB6.3 — Antigravity CLI adapter (M) — NEXT (spike first)
+### WB6.3 — Antigravity CLI adapter (M) — DONE (unit-tested; live spike pending)
 
 - **Owns:** `src/providers/antigravity.rs` (new; replaces WB1 stub),
   `docs/spikes/antigravity.md` (new)
@@ -407,7 +410,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
   `PROVIDER-RESEARCH.md`.
 
-### WB6.4 — Junie Lite / GPT-6 Luna adapter (M) — NEXT (spike first)
+### WB6.4 — Junie Lite / GPT-6 Luna adapter (M) — DONE (unit-tested; live spike pending)
 
 - **Owns:** `src/providers/junie.rs` (new; replaces WB1 stub),
   `docs/spikes/junie.md` (new)
@@ -422,7 +425,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `config.rs`, `app.rs`, views,
   `PROVIDER-RESEARCH.md`.
 
-### WB6.6 — Freebuff adapter and human-in-loop guard (M) — NEXT
+### WB6.6 — Freebuff adapter and human-in-loop guard (M) — DONE
 
 - **Owns:** `src/providers/freebuff.rs` (new; replaces WB1 stub),
   `src/autonomy.rs`
@@ -446,7 +449,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `config.rs`, `account_limits.rs`,
   `app.rs`, views, `queue.rs`, `control.rs`, `msg_cli.rs`.
 
-### WB6.7 — Hermes ACP trial for non-Freebuff providers (M) — NEXT (spike first)
+### WB6.7 — Hermes ACP trial for non-Freebuff providers (M) — DONE (helper only; live spike pending)
 
 - **Owns:** `docs/spikes/hermes-acp.md` (new), `src/providers/hermes_acp.rs`
   (new, disabled-by-default helper; not a new slot/provider)
@@ -471,7 +474,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `pty_session.rs`, `login.rs`,
   `config.rs`, `app.rs`, views, `Cargo.toml`/lockfile.
 
-### WB7 — Slots across app, CLI, control, brain, fleet (L) — NEXT (serial after WB5/WB6.6)
+### WB7 — Slots across app, CLI, control, brain, fleet (L) — DONE
 
 - **Owns:** `src/app.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/brain.rs`,
   `src/mail.rs`, `src/stats.rs`, `src/checks.rs`, `src/views_history.rs`,
@@ -505,7 +508,7 @@ Rules for waves:
   `src/account_limits.rs`, `src/pty_session.rs`, `src/login.rs` (report
   contract gaps to integrator).
 
-### WB8 — e2e, docs, and migration proof (M) — NEXT (serial after WB7)
+### WB8 — e2e, docs, and migration proof (M) — IN PROGRESS
 
 - **Owns:** `scripts/e2e.sh`, `README.md`, `CHANGELOG.md`,
   `docs/ACCOUNT-GUARDRAILS.md`, `docs/USING-PROVIDERS.md` (new)
@@ -527,6 +530,26 @@ Rules for waves:
   warnings`, `cargo test`, `cargo build --release`, `./scripts/e2e.sh all`
   (includes the new suites) pass, and README/docs claims match the tree.
 - **Do not touch:** `src/**`, `TASKS.md`, `docs/WORKBENCH-ROADMAP.md`.
+
+## Implementation notes and evidence (2026-12-18, commit e07a3a2)
+
+- **Delivered in code:** `src/providers/` registry + 7 adapters + disabled
+  Hermes helper; `src/agent_mesh.rs` and `buffdeck-msg mesh` CLI; `src/drafts.rs`
+  durable drafts; `src/workbench.rs` grouping/rows/roles; `src/views_workbench.rs`
+  default WORKBENCH screen with provider PTY and `wbprompt`; `src/views_accounts.rs`
+  Providers & Fair Use card; hard 1 CLI + 1 Desktop caps on every plan; 6 h night;
+  double-ack Freebuff automation guards; app-level draft autosave/restore and
+  slot editing. `cargo check` clean (no warnings); `cargo test --quiet` 459
+  passed, 3 ignored (main) + 10 passed (helper).
+- **Latest user additions folded in:** seamless mostly-hidden agent
+  communication via zero-token mesh; 6 h night ceiling; 1 CLI + 1 Desktop
+  simultaneous warning and non-default workflow; Desktop off by default; 2
+  Desktop never; durable prompt drafts; repo roadmap/context update ritual and
+  Astra 6.3 handoff docs.
+- **Not verified yet:** live GUI look of WORKBENCH/Accounts card; real CLI
+  spikes for OpenCode/Kilo/Antigravity/Junie/Hermes; legacy `scripts/e2e.sh`
+  suites (they still assume 4 CLI accounts and 10 h night) were not migrated or
+  run; screenshots not captured. These remain in WB8.
 
 ## Backlog
 

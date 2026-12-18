@@ -295,7 +295,7 @@ pub fn roster() -> Vec<(&'static str, &'static str, bool)> {
 
 /// One-line human summary of a mesh note (no secrets; already redacted).
 pub fn format_message(m: &MeshMessage) -> String {
-    let scope = if m.broadcast { "all" } else { "me" };
+    let scope = if m.broadcast { "broadcast" } else { "direct" };
     format!(
         "#{} [{}] {} ({}): {}",
         m.seq, scope, m.from_alias, m.from, m.text
