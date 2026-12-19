@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-19; AM1–AM10 are DONE; optional AM-B1–AM-B4 remain in the backlog). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM1–AM10 and AM-B1 are DONE; optional AM-B2–AM-B4 remain in the backlog). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -356,13 +356,68 @@ only, and the sibling paths it must not touch.
   `goal-demo` under a temp projects root and checks the folder,
   `.projmap.json`, active build, pending plan task, plus traversal and
   duplicate refusals. **Limits:** goal is plain short text (no goals store or
-  templates); the UI row is not pointer-clicked in e2e; the duplicate/refusal
-  and build paths run through the CLI/control route.
+  templates at AM10; AM-B1 below adds saved goal templates); the UI row is not
+  pointer-clicked in e2e; the duplicate/refusal and build paths run through
+  the CLI/control route.
+
+- **AM-B1 — Goal templates (DONE 2026-12-19, with DP-B5).** `src/goal_templates.rs`
+  stores saved goals and task lists in local `<home>/goal_templates.json`
+  (0600, atomic temp+rename, process lock; max 50 templates, id <= 32
+  `[a-z0-9][a-z0-9_-]*`, name <= 60, goal <= 1,000, up to 12 task titles x 120
+  chars; whitespace collapse, case-insensitive task de-duplication, secret
+  redaction before the length checks so save and load always agree;
+  corrupt/missing file reads empty and invalid/duplicate entries are dropped;
+  updates keep `created_at`; new ids are refused at the cap while updates
+  still work). `buffdeck-msg goal template list [--json] | save <id> [--name
+  <label>] --goal "<text>" [--task "<title>"]... | rm <id>` works when
+  BuffDeck is closed; `POST /ctl/goal-templates` exposes list,
+  save/add/upsert/set, and rm/remove/delete. `autonomy goal <name> --template
+  <id>` (and `POST /ctl/autonomy` with `template`) makes the new project
+  folder, uses the template goal when `--idea` is empty (explicit idea wins),
+  and adds each template task as a pending `stage:"build"` task on the build
+  via `handle_task_add_full` with detail `From goal template <name> (<id>)`,
+  source `goal-template:<id>:<build>:<n>`, folder, project, and `depends_on`
+  set to the build's plan task so template work stays blocked until the plan
+  is done and verified; a missing or bad template is refused before any
+  folder exists, and the folder rollback on build-create failure is unchanged.
+  `handle_build_from_template` and `build create --template` do the same in an
+  existing folder (project from the canonical folder; `from_slot` forwarded;
+  a missing, empty, or invalid template id is refused by the CLI). The VISUAL
+  AUTONOMY card adds a wrapping `GOAL TEMPLATES` row after `GOAL → PROJECT`:
+  a button for every saved template (`autonomy-goal-tpl-<id>`) fills the goal
+  input and prefills the project name when empty (or still the previous
+  template id), START FROM GOAL applies the selected template, and CLEAR
+  TEMPLATE (`autonomy-goal-template-clear`) drops the selection and stays
+  visible with a `<id> MISSING` pill when the saved template was removed; an
+  empty store shows the save command hint. Evidence: seven new unit tests
+  (store validation/redaction including a redaction-before-limits disk round
+  trip, save/update/remove/cap + 0600, corrupt/partial load, control
+  save/list/apply/override/build-from-template/PLAN refusal plus template
+  tasks blocked until the plan is done, the `/ctl/goal-templates` HTTP route,
+  and CLI/autonomy parsing); `autonomy` e2e saves, lists (text + JSON),
+  applies `notes` to `tpl-demo` (checks folder, build goal, plan task, 2
+  pending build tasks chained after the plan task, log `template=notes
+  template_tasks=2`), runs `build create --template notes` in a second folder
+  (2 chained tasks, goal/project checked), refuses missing/bad templates and
+  a bare `--template`, updates, removes, and checks store mode 0600; `code`
+  e2e exercises `code_goal_template_use` via
+  `BUFFDECK_DEV_CODE_GOAL_TEMPLATE` (build, plan task, 2 pending tasks chained
+  after the plan task, screenshot viewed); `autonomy-mode` visual check
+  passed. **Audit hardening (after one audit pass):** redaction before store
+  limits, plan-task dependency for template tasks, stale-selection MISSING
+  pill + always-visible CLEAR TEMPLATE, all templates listed in both UI rows
+  (no 6-template cutoff), `build create --template` value/id validation,
+  canonical project derivation, `from_slot` forwarding, and the HTTP route
+  test. **Limits:** UI template buttons are driven by the dev hook/render
+  checks, not pointer-clicked; templates are authored through the CLI or
+  `/ctl/goal-templates` (no in-card editor); CODE starts builds only in the
+  already-open folder; templates are local to this PC with no LAN sync; task
+  entries are titles only; if a template task add fails after the build
+  exists (disk error), the build stays and an error naming the build is
+  returned.
 
 ## BACKLOG (later)
 
-- **AM-B1 — Goal templates.** Saved short goals that prefill a new build and
-  task list (templates store plus the autonomy card).
 - **AM-B2 — Notification hooks.** Optional bell or desktop notice when the
   mode stops on a cap or reaches NEEDS YOU (reuse the existing notifier, never
   put task text in a notice).

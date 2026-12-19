@@ -3487,6 +3487,166 @@ PY
     return 1
   fi
   printf '  %-12s %s\n' "goal-project" "autonomy goal created goal-demo under the projects root with a build and pending plan task; bad and duplicate names were refused"
+
+  # 6b) AM-B1 / DP-B5 goal templates: save, list, apply to a goal project
+  #     (template goal + pending build tasks), refuse a missing template,
+  #     update, and remove. The local store must stay mode 0600.
+  local tproj="$ld/projects/tpl-demo"
+  gout="$(msg_cmd "$lh" "$lc" goal template save notes --name "Notes App" --goal "make a small notes app from a template" --task "Add note list" --task "Add save button" 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "goal template saved notes: Notes App (2 tasks)"; then
+    fail "goal template save failed (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  if [ ! -f "$lc/goal_templates.json" ] || [ "$(stat -c %a "$lc/goal_templates.json" 2>/dev/null)" != "600" ]; then
+    fail "goal_templates.json is missing or not mode 0600 (got $(stat -c %a "$lc/goal_templates.json" 2>/dev/null))"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template list 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "notes  Notes App" \
+    || ! printf '%s\n' "$gout" | grep -Fq "(2 tasks)"; then
+    fail "goal template list did not show notes: $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template list --json 2>&1)"
+  if ! python3 - "$gout" <<'PY'
+import json, sys
+v = json.loads(sys.argv[1])
+assert v.get("ok") is True, v
+t = next((x for x in v.get("templates", []) if x.get("id") == "notes"), None)
+assert t is not None, v
+assert t.get("name") == "Notes App", t
+assert t.get("tasks") == ["Add note list", "Add save button"], t
+assert t.get("created_at") and t.get("updated_at"), t
+PY
+  then
+    fail "goal template list --json was wrong: $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" autonomy goal tpl-demo --template notes 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "goal project: created tpl-demo" \
+    || ! printf '%s\n' "$gout" | grep -Fq "template: notes (2 template tasks)"; then
+    fail "autonomy goal --template did not create the project (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  if [ ! -d "$tproj" ]; then
+    fail "goal template project folder is missing under $tproj"
+    return 1
+  fi
+  if ! python3 - "$lc/tasks.json" "$lc/builds.json" "$tproj" <<'PY'
+import json, os, sys
+tasks = json.load(open(sys.argv[1])).get("tasks", [])
+builds = json.load(open(sys.argv[2])).get("builds", [])
+b = next((x for x in builds if x.get("project") == "tpl-demo"), None)
+assert b is not None, builds
+assert "notes app from a template" in (b.get("goal") or ""), b
+assert b.get("status") == "active" and b.get("phase") == "plan", b
+assert os.path.realpath(b.get("folder")) == os.path.realpath(sys.argv[3]), b
+plan = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "plan"]
+work = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "build"]
+assert len(plan) == 1, plan
+assert b.get("plan_task_id") == plan[0]["id"], b
+assert [t["title"] for t in work] == ["Add note list", "Add save button"], work
+for t in work:
+    assert t.get("status") == "pending", t
+    assert t.get("project") == "tpl-demo", t
+    assert os.path.realpath(t.get("folder")) == os.path.realpath(sys.argv[3]), t
+    assert t.get("source", "").startswith("goal-template:notes:"), t
+    assert "Notes App" in (t.get("detail") or ""), t
+    assert plan[0]["id"] in t.get("depends_on", []), t
+PY
+  then
+    fail "goal template build/tasks were wrong: tasks=$(head -c 400 "$lc/tasks.json" 2>/dev/null | tr '\n' ' ') builds=$(head -c 400 "$lc/builds.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$llog" 5 "goal project: created tpl-demo folder=$tproj build="; then
+    fail "goal template project creation was not logged: $(tail -c 400 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Fq "template=notes template_tasks=2" "$llog" 2>/dev/null; then
+    fail "goal template apply was not logged with template=notes template_tasks=2: $(tail -c 400 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" autonomy goal tpl-missing --template nope 2>&1)"
+  grc=$?
+  if [ "$grc" -eq 0 ] || [ -e "$ld/projects/tpl-missing" ] \
+    || ! printf '%s\n' "$gout" | grep -Fq "not found"; then
+    fail "autonomy goal --template did not refuse a missing template (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  # CODE path through the CLI: build create --template in an existing folder.
+  local tproj2="$ld/projects/tpl-code-demo"
+  mkdir -p "$tproj2"
+  gout="$(msg_cmd "$lh" "$lc" build create "Template Code Build" --folder "$tproj2" --template notes 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "2 template tasks from notes"; then
+    fail "build create --template failed (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  if ! python3 - "$lc/tasks.json" "$lc/builds.json" "$tproj2" <<'PY'
+import json, os, sys
+tasks = json.load(open(sys.argv[1])).get("tasks", [])
+builds = json.load(open(sys.argv[2])).get("builds", [])
+b = next((x for x in builds if x.get("title") == "Template Code Build"), None)
+assert b is not None, builds
+assert b.get("project") == "tpl-code-demo", b
+assert b.get("goal") == "make a small notes app from a template", b
+assert os.path.realpath(b.get("folder")) == os.path.realpath(sys.argv[3]), b
+plan = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "plan"]
+work = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "build"]
+assert len(plan) == 1, plan
+assert b.get("plan_task_id") == plan[0]["id"], b
+assert [t["title"] for t in work] == ["Add note list", "Add save button"], work
+for t in work:
+    assert plan[0]["id"] in t.get("depends_on", []), t
+    assert t.get("source", "").startswith("goal-template:notes:"), t
+PY
+  then
+    fail "build create --template tasks were wrong: $(head -c 400 "$lc/tasks.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" build create "Bad Template" --folder "$tproj2" --template 2>&1)"
+  grc=$?
+  if [ "$grc" -eq 0 ] || ! printf '%s\n' "$gout" | grep -Fq -- "--template needs a goal template id"; then
+    fail "build create --template with no value was not refused (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template save notes --name "Notes App v2" --goal "make a better notes app" --task "Add search" 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "goal template updated notes: Notes App v2 (1 task)"; then
+    fail "goal template update failed (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template list --json 2>&1)"
+  if ! python3 - "$gout" <<'PY'
+import json, sys
+v = json.loads(sys.argv[1])
+assert len(v.get("templates", [])) == 1, v
+t = v["templates"][0]
+assert t.get("id") == "notes" and t.get("name") == "Notes App v2", t
+assert t.get("goal") == "make a better notes app", t
+assert t.get("tasks") == ["Add search"], t
+assert t.get("updated_at", 0) >= t.get("created_at", 0), t
+PY
+  then
+    fail "goal template update left the wrong list: $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template rm notes 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "goal template removed notes"; then
+    fail "goal template rm failed (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" goal template rm notes 2>&1)"
+  grc=$?
+  if [ "$grc" -eq 0 ] || ! printf '%s\n' "$gout" | grep -Fq "not found"; then
+    fail "goal template rm did not refuse a missing id: $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "goal-template" "saved, listed, applied from a template (goal project + build create, pending tasks chained after the plan task), refused missing/bad input, updated, and removed; store mode 0600"
   kill "$lpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$lpid" 2>/dev/null || break
@@ -6172,6 +6332,82 @@ suite_code() {
   done
   kill -9 "$spid" 2>/dev/null || true
   wait "$spid" 2>/dev/null || true
+
+  # 7b2) Goal templates from CODE (DP-B5 / AM-B1): save a template with the
+  #      local CLI, open CODE in the repo with the template hook (same handler
+  #      as the GOAL TEMPLATES row), and verify the build plus its plan task
+  #      and pending template tasks on the board for this folder.
+  local th="$D/tpl-home" tc="$D/tpl-cfg" tlog="$D/tpl.log" tpid tpl_ok=""
+  mkdir -p "$th" "$tc"
+  seed_login "$th" "$tc" "alpha"
+  write_settings "$tc" "{\"machine_name\":\"CODE-TPL\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  out="$(msg_cmd "$th" "$tc" goal template save code-tpl --name "Code Template" --goal "add a template feature" --task "Template task one" --task "Template task two" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "goal template saved code-tpl: Code Template (2 tasks)"; then
+    fail "CODE goal template save failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  launch_app "$th" "$tc" "$tlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 BUFFDECK_DEV_CODE_GOAL_TEMPLATE=code-tpl
+  tpid="$LAST_PID"
+  if ! wait_ctl "$tc" 12; then
+    fail "code goal template app did not start: $(head -c 300 "$tlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 40); do
+    if grep -Fq "code goal template: started build=" "$tlog" 2>/dev/null \
+      && grep -Fq "template=code-tpl template_tasks=2" "$tlog" 2>/dev/null; then
+      tpl_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$tpl_ok" ]; then
+    fail "CODE goal template did not start a build: $(tail -c 500 "$tlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! python3 - "$tc/tasks.json" "$tc/builds.json" "$REPO" <<'PY'
+import json, os, sys
+tasks = json.load(open(sys.argv[1])).get("tasks", [])
+builds = json.load(open(sys.argv[2])).get("builds", [])
+b = next((x for x in builds if x.get("title") == "Code Template"), None)
+assert b is not None, builds
+assert b.get("status") == "active" and b.get("phase") == "plan", b
+assert b.get("goal") == "add a template feature", b
+assert b.get("project") == "repo", b
+assert os.path.realpath(b.get("folder")) == os.path.realpath(sys.argv[3]), b
+plan = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "plan"]
+work = [t for t in tasks if t.get("build_id") == b["id"] and t.get("stage") == "build"]
+assert len(plan) == 1, plan
+assert b.get("plan_task_id") == plan[0]["id"], b
+assert [t["title"] for t in work] == ["Template task one", "Template task two"], work
+for t in work:
+    assert t.get("status") == "pending", t
+    assert t.get("project") == "repo", t
+    assert os.path.realpath(t.get("folder")) == os.path.realpath(sys.argv[3]), t
+    assert t.get("source", "").startswith("goal-template:code-tpl:"), t
+    assert plan[0]["id"] in t.get("depends_on", []), t
+PY
+  then
+    fail "CODE goal template build/tasks were wrong: tasks=$(head -c 400 "$tc/tasks.json" 2>/dev/null | tr '\n' ' ') builds=$(head -c 400 "$tc/builds.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.5
+  if ! take_shot "$D/goal-template.png"; then
+    fail "grim failed on the CODE goal template row"
+    return 1
+  fi
+  if ! info="$(check_png "$D/goal-template.png" 5000 1280 720 2>&1)"; then
+    fail "CODE goal template screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "goal-template" "CODE started a build from a saved template with plan + 2 pending tasks in the open folder ($info)"
+  kill "$tpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$tpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$tpid" 2>/dev/null || true
+  wait "$tpid" 2>/dev/null || true
 
   # 7c) Safe file editing through the real edit/save path (dev hook):
   #     open README.md, replace the buffer, save, and verify disk + preview.

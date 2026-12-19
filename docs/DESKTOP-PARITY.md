@@ -1,6 +1,6 @@
 # Freebuff Desktop parity roadmap: kanban cards
 
-Status: active board (2026-12-19; DP6, DP7, DP8, DP9, DP10, DP11, DP12, DP-B1, DP-B2, DP-B3, and DP-B4 are DONE; DP-B5 is backlog). This is the plan to make BuffDeck the
+Status: active board (2026-12-19; DP1–DP12 and DP-B1–DP-B5 are all DONE; no DP cards remain open). This is the plan to make BuffDeck the
 stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
 Autonomy, and history strengths, and close the code-workspace gap against
 Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
@@ -25,8 +25,7 @@ BuffDeck is stronger for many accounts, team-style handoffs, local history,
 LAN Fleet, and unattended work. The CODE workspace closes the first workspace
 gap; PLAN/BUILD, incognito chats, MCP, shell tabs, packaging, and project-wide
 search, browser preview (DP6), per-turn snapshots/undo (DP7), file editing,
-shortcut remapping, and launcher polish are DONE; goal templates (DP-B5) stay
-in the backlog.
+shortcut remapping, launcher polish, and goal templates (DP-B5) are all DONE.
 
 ## Board rules
 
@@ -514,10 +513,52 @@ only, and the sibling paths it must not touch.
   PROJECTS, the WT pill, and CODE buttons; it does not pointer-click the CODE
   buttons (they share `open_folder_in_code` with the existing CODE flow).
 
+- **DP-B5 — Goal templates (DONE 2026-12-19, with AM-B1).** Saved goal
+  templates live in the local 0600 `<home>/goal_templates.json` store
+  (`src/goal_templates.rs`; max 50, up to 12 task titles x 120 chars, id <= 32,
+  name <= 60, goal <= 1,000, secret redaction before length checks, atomic
+  temp+rename, forgiving load that drops invalid entries). `buffdeck-msg goal
+  template list [--json] | save <id> [--name <label>] --goal "<text>" [--task
+  "<title>"]... | rm <id>` works with BuffDeck closed; `POST
+  /ctl/goal-templates` exposes the same list/save/rm actions. The CODE FILES
+  tab shows a bottom `GOAL TEMPLATES` row when templates exist (a button for
+  every saved template, `code-goal-tpl-<id>`); clicking one calls
+  `code_goal_template_use`, which creates a build in the open folder from the
+  template goal/title (title falls back to the template name, project from
+  the canonical folder), adds its plan task, and adds every template task as
+  a pending `stage:"build"` task on that build/folder/project with source
+  `goal-template:<id>:<build>:<n>` and `depends_on` set to the build's plan
+  task (so template work waits until the plan is done and verified). `build
+  create --template <id>` and `POST /ctl/build-create` use the same
+  `handle_build_from_template` path in an existing folder; `autonomy goal
+  <name> --template <id>` creates a new project folder and adds the same
+  tasks. Clicking never writes outside the open folder and never touches
+  login, pairing, trust, or remote settings. Evidence: `code` e2e saves a
+  template with the local CLI, launches CODE in the seeded repo with
+  `BUFFDECK_DEV_CODE_GOAL_TEMPLATE=code-tpl` (the same handler as the row
+  click), checks the active plan build and its plan task plus 2 pending
+  template tasks chained after the plan task, logs `code goal template:
+  started build=...`, and takes `goal-template.png` (viewed: GOAL TEMPLATES row
+  + USE CODE TEMPLATE (2) + success toast); `autonomy` e2e also runs `build
+  create --template notes` in an existing folder and checks the build, goal,
+  project, and 2 chained tasks, and refuses a bare `--template`. Seven unit
+  tests cover the store caps/redaction round trip, save/list/apply/build-
+  template paths, plan-task dependency, the HTTP route, and CLI parsing.
+  **Audit hardening (after one audit pass):** redaction before store limits,
+  plan-task dependency for template tasks, all templates listed (no
+  6-template cutoff), `build create --template` missing/empty/invalid value
+  refusal, canonical project derivation, `from_slot` forwarding, and the HTTP
+  route test. **Limits:** the row button is driven through the dev hook and
+  screenshot, not pointer-clicked; templates are authored through the CLI or
+  `/ctl/goal-templates` (no in-card editor); there is no new-folder form in
+  CODE (use the autonomy card or `autonomy goal --template`); templates are
+  local-only with no LAN sync; task entries are titles only; if a template
+  task add fails after the build exists (disk error), the build stays and an
+  error naming the build is returned.
+
 ## BACKLOG (later)
 
-- **DP-B5 — Goal templates.** Saved short goals that prefill a build and task
-  board from CODE.
+None. All DP cards (DP1–DP12 and DP-B1–DP-B5) are DONE.
 
 ## Links
 
@@ -525,7 +566,7 @@ only, and the sibling paths it must not touch.
 - [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md) — multi-provider slots, grouped left sidebar, Accounts manager, and provider adapters.
 - [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) — checked provider terms, free tiers, Luna, ChatGPT, and Hermes analysis.
 - [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
-- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM10 done; optional AM-B1–AM-B4 backlog).
+- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM10 and AM-B1 done; optional AM-B2–AM-B4 backlog).
 - [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
 - [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
 - [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.

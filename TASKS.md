@@ -72,9 +72,42 @@ the JSON), duplicate `/bus` events re-run side effects after a trust upgrade,
 remote claims are pulled and replayed from the local bus before local claim
 checks, and the drafts test uses the shared env lock. Unit tests are green
 (564 passed + 5 ignored main, 10 helper); `hosted` Node tests pass (2);
-`./scripts/e2e.sh all` = `all 30 suites passed in 372.6s`. Optional
-AM-B1–AM-B4, WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job
-sync, and DP-B5 goal templates stay open.
+`./scripts/e2e.sh all` = `all 30 suites passed in 372.6s`.
+**GT wave (2026-12-19, user direction "Continue with tasklist/raodmap"):**
+**GT-W1 / AM-B1 / DP-B5** goal templates is DONE: a local 0600
+`<home>/goal_templates.json` store (`src/goal_templates.rs`; max 50 templates,
+up to 12 tasks x 120 chars, id/name/goal validation, redaction before limits,
+atomic temp+rename) with `buffdeck-msg goal template list [--json]`,
+`save <id> [--name <label>] --goal "<text>" [--task "<title>"]...`, and
+`rm <id>` (works when BuffDeck is closed). `buffdeck-msg autonomy goal <name>
+--template <id>` (goal optional, `--idea` overrides the template goal) and
+`POST /ctl/autonomy` apply a template to a new project folder; template tasks
+become pending `stage:"build"` tasks on the new build with
+`goal-template:<id>:<build>:<n>` sources, chained after the build's plan task
+(`depends_on`), so they stay blocked until the plan is done and verified.
+`build create --template <id>` and `POST /ctl/build-create` do the same in an
+existing folder, and `POST /ctl/goal-templates` exposes list/save/rm. The
+VISUAL autonomy card adds a `GOAL TEMPLATES` row (every saved template; click
+prefills the goal and project name; START FROM GOAL adds the template tasks;
+CLEAR TEMPLATE drops the selection and stays visible with a MISSING pill if
+the selected template was removed) and CODE FILES adds a bottom `GOAL
+TEMPLATES` row (click starts a build with plan + template tasks in the open
+folder). Seven new unit tests cover the store, redaction-before-limits,
+validation/caps/corruption, control save/list/apply/build-from-template/PLAN
+refusal, the HTTP route, and CLI parsing; `cargo test --quiet` = 571 passed +
+5 ignored (main), 10 helper. `autonomy` e2e covers save/list/apply/
+build-create/missing/update/rm, plan-task dependencies, and mode 0600; `code`
+e2e covers a template build from the open folder with plan-task dependencies.
+After the single audit pass, the fixes were: redact secrets before enforcing
+store limits so a saved template always reloads; chain template tasks after
+the plan task; always show CLEAR TEMPLATE for a stale/missing selection; list
+all templates in both UI rows (no 6-template cutoff); refuse a missing/empty
+`build create --template` value; derive the build project from the canonical
+folder; forward `from_slot`; and unit-test the `/ctl/goal-templates` route.
+Full `./scripts/e2e.sh all` = `all 30 suites passed in 384.6s`.
+Open: optional AM-B2–AM-B4, WB8b (live provider CLI spikes), hover tooltips,
+LAN mesh/job sync, a real webview/HTTPS preview option, and the R5 release gate
+(user OK, tag, push, CI, real Windows/macOS build).
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -102,7 +135,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (564 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (571 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -315,12 +348,12 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (AM9 wave) |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (GT wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
-| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP7, DP9–DP12, DP-B1–DP-B4 done; DP-B5 backlog |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM10 done; optional AM-B1–AM-B4 backlog |
+| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP12, DP-B1–DP-B5 all done |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM10 and AM-B1 done; optional AM-B2–AM-B4 backlog |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -363,6 +396,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | PD2-W2 | DP-B2 safe CODE file editing | DONE | `code::load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, exact snapshot, external-change refusal, atomic writes, safe paths), FILES EDIT/editor/RELOAD DISK/NEW FILE UI, 4 tests, `code` e2e edit check + screenshot |
 | PD2-W3 | DP-B3 CONFIG shortcut remapping | DONE | `src/keymap.rs` (0600 `keymap.json`, canonical keys, sanitize, conflict checks), `actions::effective_key*`/shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, 6 tests, `ui` e2e remap + conflict checks |
 | PD2-W4 | DP-B4 DECK launcher polish | DONE | `workbench::ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT badge + CODE, CODE buttons on pinned/recent chats and VISUAL cards, 8 workbench tests, `workbench` e2e launcher screenshot |
+| GT-W1 | AM-B1 + DP-B5 goal templates | DONE | `src/goal_templates.rs` (0600 `goal_templates.json`, max 50, 12 tasks x 120 chars, redact-before-limits, atomic), `goal template list|save|rm` CLI (works app closed), `/ctl/goal-templates`, `autonomy goal --template` + `/ctl/autonomy`, `build create --template` + `/ctl/build-create`, pending `stage:"build"` tasks chained after the plan task with `goal-template:<id>:<build>:<n>` source, VISUAL + CODE `GOAL TEMPLATES` rows listing all templates, stale-selection clear; 7 unit tests; `autonomy` + `code` e2e; single audit fixes applied |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -906,10 +940,90 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     entry, active `plan` build, pending `plan` task tied to the build/folder,
     and `goal project: created` log; it then checks `../escape` and a duplicate
     `goal-demo` are refused and the build count stays 1. **Limits:** goal is
-    plain short text (no goals/templates store); the VISUAL row and button
-    were viewed in the 1280x720 and 420x800 screenshots but are not
-    pointer-clicked in e2e; duplicate/traversal/build checks run through the
-    CLI/control route.
+    plain short text (no goals/templates store at AM10; saved goal templates
+    were added in the GT wave below); the VISUAL row and button were viewed in
+    the 1280x720 and 420x800 screenshots but are not pointer-clicked in e2e;
+    duplicate/traversal/build checks run through the CLI/control route.
+  - **GT wave (2026-12-19): AM-B1 / DP-B5 goal templates.**
+    `src/goal_templates.rs` adds `GoalTemplate { id, name, goal, tasks,
+    created_at, updated_at }` in local `<home>/goal_templates.json` (0600,
+    atomic temp+rename, process lock for read-modify-write). Limits: 50
+    templates, id <= 32 chars `[a-z0-9][a-z0-9_-]*` (normalized lowercase),
+    name <= 60 chars (empty falls back to id), goal <= 1,000 chars (same as
+    goal-to-project), up to 12 task titles x 120 chars; titles are
+    whitespace-collapsed, de-duplicated case-insensitively, and all text is
+    secret-redacted before the length checks (so a value that passes save also
+    passes load, even when `password: x` grows to `password: [redacted]`).
+    Loading is forgiving (missing/corrupt file = empty;
+    invalid/duplicate entries dropped), saving refuses at the cap for new ids
+    while still allowing updates, and replace keeps `created_at`.
+    `buffdeck-msg goal template list [--json] | save <id> [--name <label>]
+    --goal "<text>" [--task "<title>"]... | rm <id>` edits the file directly so
+    it works when BuffDeck is closed; `POST /ctl/goal-templates` exposes
+    `list`, `save`/`add`/`upsert`/`set`, and `rm`/`remove`/`delete`.
+    `Control::handle_goal_project_with_template_in` resolves the template
+    before creating anything (a missing/bad template makes no folder), uses
+    the template goal when `--idea` is empty (an explicit idea overrides it),
+    then adds each template task through `handle_task_add_full` as a pending
+    `stage:"build"` task on the new build/folder/project with detail
+    `From goal template <name> (<id>)`, unique source
+    `goal-template:<id>:<build_id>:<n>` (autopilot refuses duplicate sources),
+    and `depends_on` set to the build's `plan_task_id` so ready/dispatch and
+    `task claim` keep template work blocked until the plan task is done and
+    verified. `handle_build_from_template` does the same in an existing folder
+    with a default title from the template name, the project from the
+    canonical folder via `handle_build_create`, an optional goal override,
+    and forwarded `from_slot`. `autonomy_command_from_json` accepts
+    `template` and requires either an idea or template; the CLI parser adds
+    `--template`/`-t` (goal optional; extra words with `--template` refused).
+    `build create --template <id>` uses the same path via `/ctl/build-create`;
+    a missing, empty, or invalid id is refused by the CLI before the request.
+    `POST /ctl/goal-templates` actions go through `handle_goal_template_http`.
+    VISUAL AUTONOMY adds a wrapping `GOAL TEMPLATES` row after `GOAL →
+    PROJECT`: a button for every saved template (`autonomy-goal-tpl-<id>`)
+    sets the goal text, prefills the name when empty or still the previous
+    template id, marks the selection, and START FROM GOAL calls the template
+    path; CLEAR TEMPLATE (`autonomy-goal-template-clear`) is shown whenever a
+    selection exists (also outside the non-empty list, with a `<id> MISSING`
+    pill when the saved template was removed), so a stale selection is never
+    a dead end. CODE FILES adds a bottom `GOAL TEMPLATES` row shown only when
+    templates exist (a `code-goal-tpl-<id>` button for every template);
+    clicking calls `code_goal_template_use` and starts a build in the loaded
+    folder with a plan task plus the template tasks. Unit tests (7): store
+    validation/redaction including redaction-before-limits round trip,
+    save/update/remove/caps and 0600 file, corrupt/partial load, control
+    save/list/apply/override/build-from-template/PLAN refusal plus template
+    tasks blocked until the plan is done, the `/ctl/goal-templates` route
+    (JSON/actions/types/round trip), and CLI/autonomy parsing.
+    `autonomy` e2e saves/lists (text + JSON)/applies `tpl-demo` from `notes`
+    (checks folder, build goal, plan task, 2 pending build tasks with folder/
+    project/source/detail/plan-task dependency, log `template=notes
+    template_tasks=2`), runs `build create --template notes` in a second
+    folder (checks build/project/goal + 2 chained tasks), refuses missing/bad
+    templates and a bare `--template` with no value, updates, removes, and
+    checks mode 0600. `code` e2e launches CODE in the seeded repo with
+    `BUFFDECK_DEV_CODE_GOAL_TEMPLATE=code-tpl` (same handler as the row click),
+    checks the build + plan task + 2 pending template tasks with the plan-task
+    dependency, logs evidence, and takes `goal-template.png` (viewed: bottom
+    GOAL TEMPLATES row with `USE CODE TEMPLATE (2)` and toast).
+    `autonomy-mode` passed with the empty row (`visual.png` viewed: GOAL
+    TEMPLATES hint line fits at 1280x720 without moving START/STOP
+    coordinates). **Audit hardening (after one audit pass):** redaction now
+    runs before name/goal/task length checks (a secret-heavy input that grows
+    past the cap is refused instead of saving and vanishing on reload);
+    template tasks are chained after the plan task; stale selections render a
+    MISSING pill plus CLEAR TEMPLATE; both UI rows list all templates instead
+    of the first 6 with a dead `+N MORE` pill; `build create --template`
+    validates its id and rejects a trailing flag with no value; the build
+    project comes from the canonical folder; `from_slot` is forwarded; and
+    the HTTP route has a unit test. **Limits:** the template UI buttons are
+    driven through the dev hook / render checks, not pointer-clicked in e2e;
+    templates are authored through the CLI or `/ctl/goal-templates` (no
+    in-card editor); CODE row only starts builds in the already-open folder
+    (no new-folder form there); templates are local to this PC with no LAN
+    sync; task lists have no per-task detail/priority/verify fields; if adding
+    a template task fails after the build exists (disk error), the build stays
+    and the call returns an error naming the build instead of rolling it back.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

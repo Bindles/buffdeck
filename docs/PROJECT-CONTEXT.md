@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, and the AM9 wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, and the GT wave 2026-12-19)
 
 - **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
   `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
@@ -82,6 +82,15 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   (single-flight goal lock), `/ctl/autonomy` `goal`, `buffdeck-msg autonomy
   goal <name> --idea ...`, VISUAL `GOAL → PROJECT` row, `autonomy` e2e
   (`goal-demo` folder/map/build/plan task, traversal and duplicate refused).
+  **AM-B1 / DP-B5 goal templates (GT wave):** `src/goal_templates.rs` adds a
+  local 0600 `<home>/goal_templates.json` store (max 50 templates, up to 12
+  task titles x 120 chars, validation, secret redaction, atomic write,
+  forgiving load); `buffdeck-msg goal template list|save|rm` works app-closed
+  and `POST /ctl/goal-templates` exposes list/save/rm; `handle_goal_project_
+  with_template_in` and `handle_build_from_template` add each template task as
+  a pending `stage:"build"` task on the new build/folder/project with source
+  `goal-template:<id>:<build>:<n>`; VISUAL adds a `GOAL TEMPLATES` row and
+  CODE FILES a bottom `GOAL TEMPLATES` row (`code_goal_template_use`).
 - **PD2 wave (2026-12-19, parallel delivery):** four cards landed together.
   **AM6 autonomy limits:** `autonomy_max_parallel` (1–4, default 4) and
   `autonomy_daily_cap` (1–999, default 100) guard automatic dispatch and RUN
@@ -472,9 +481,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   and the viewed screenshot but not pointer-clicked; VISUAL
   LIMITS inputs and SAVE LIMITS are not pointer-clicked (CLI/status/e2e and unit
   paths cover the caps); the AM6 ledger counts autonomous dispatches only and
-  explicit human `task dispatch` is uncapped and unrecorded; DP-B5 goal
-  templates, optional AM-B1–AM-B4 autonomy backlog, and optional LAN
-  mesh/job sync remain open (DP6, DP7, AM9, and AM10 are DONE).
+  explicit human `task dispatch` is uncapped and unrecorded; optional
+  AM-B2–AM-B4 autonomy backlog, live provider CLI spikes (WB8b), LAN
+  mesh/job sync, and a real webview/HTTPS preview option remain open (DP6,
+  DP7, DP-B5/AM-B1, AM9, and AM10 are DONE).
 
 - **Verified (PD3 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
   clean; `cargo check`   clean; `cargo test --quiet` = 564 passed + 5 ignored
@@ -516,9 +526,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   and build-failure rollback paths are covered by unit tests, while the goal
   row and START FROM GOAL button were viewed at 1280x720 and 420x800 but not
   pointer-clicked (CLI/control path covers creation and refusals), and the
-  goal is plain short text with no templates store; DP-B5 goal templates,
-  optional AM-B1–AM-B4 autonomy backlog, and optional LAN mesh/job sync
-  remain open.
+  goal is plain short text with no templates store at AM10 (goal templates
+  were added by DP-B5/AM-B1 in the GT wave below); optional AM-B2–AM-B4
+  autonomy backlog, live provider CLI spikes (WB8b), LAN mesh/job sync, and
+  a real webview/HTTPS preview option remain open.
 - **Verified (AM9 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
   clean; `cargo check` clean; `cargo test --quiet` = 564 passed + 5 ignored
   (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean;
@@ -553,6 +564,44 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   separate persisted lease store; task-board events are accepted only
   directly from the task home PC (no multi-hop relay through a third PC);
   all other PD3-wave unverified items above still apply.
+- **Verified (GT wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 571 passed + 5 ignored
+  (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean; focused
+  `./scripts/e2e.sh autonomy` PASS 10.8s (new `goal-template`: save, list text
+  + JSON, apply `notes` to `tpl-demo` with template goal + 2 pending build
+  tasks chained after the plan task, log `template=notes template_tasks=2`,
+  `build create --template notes` in a second folder with 2 chained tasks,
+  missing/bad template and bare `--template` refused, update, remove, store
+  mode 0600), focused `autonomy-mode` PASS 6.6s (card renders with empty `GOAL
+  TEMPLATES` hint and START/STOP clicks still pass), focused `code` PASS
+  33.0s (new `goal-template`: template build in the repo from CODE with plan
+  task + 2 pending tasks chained after the plan task, `goal-template.png`
+  viewed). Full `./scripts/e2e.sh all` = `all 30 suites passed in
+  384.6s` (0 FAIL) in headless sway. Seven new unit tests cover the
+  store validation/limits/redaction/0600/corruption, redaction-before-limits
+  round trip, control save/list/apply/override/build-from-template/PLAN
+  refusal plus template tasks blocked until the plan is done, the
+  `/ctl/goal-templates` HTTP route, and CLI/autonomy parsing. After the single
+  audit pass, the fixes were applied and the checks rerun: redact secrets
+  before store limits (save and load agree), chain template tasks after the
+  plan task, show a MISSING pill and keep CLEAR TEMPLATE visible for a stale
+  selection, list all templates in both UI rows (no 6-template cutoff), refuse
+  a missing/empty `build create --template` value, derive the project from the
+  canonical folder, forward `from_slot`, and test the HTTP route. Screenshots
+  viewed: `code/goal-template.png` (bottom `GOAL TEMPLATES` row with `USE CODE
+  TEMPLATE (2)`, hint, success toast) and `autonomy-mode/visual.png` (GOAL
+  TEMPLATES hint line fits at 1280x720, board and buttons still clickable).
+- **Not yet verified (GT wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); the autonomy card with saved template
+  buttons was not viewed (only the empty-state row; the CODE row button was
+  viewed, and both use the same button widget); template buttons on the
+  autonomy card and CODE row were not pointer-clicked (CODE handler driven by
+  the dev hook, card via render/control/unit paths); templates are authored
+  through the CLI or `/ctl/goal-templates` (no in-card editor); templates are
+  local-only with no LAN sync; template task entries are titles only; if a
+  template task add fails after the build exists (disk error), the build stays
+  and an error naming the build is returned; all AM9 and PD3 unverified items
+  above still apply.
 
 ## Source map
 
@@ -566,6 +615,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Local-only CODE preview (DP6, PD3) | `src/preview.rs`, `src/views_code.rs`, `src/app.rs` | Loopback URL validation, raw HTTP GET with one overall 1.5 s deadline, byte/header caps, loopback-only redirects, 3xx without Location refused, local file reads with 512 KiB truncation and symlink/skip-folder refusal, HTML-to-text, candidates, PREVIEW tab (`codepreview`, RELOAD, status/error), dev hook |
 | Per-turn snapshots and UNDO TURN (DP7, PD3) | `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs` | Capped git-listed baseline under `<home>/turn_snapshots/` (200 files / 2 MiB per file / 20 MiB stored baseline+results / 20 snapshots / 10,000 paths / 200 changed / 400 skipped, 0600), all baseline paths recorded, size-checked result-match inverse restore, skip rules, mid-turn follow-ups keep the active baseline, TURN SNAPSHOT panel + `chat-undo-turn`, dev hook |
 | Goal → project (AM10, PD3) | `src/project.rs`, `src/autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `prepare_goal_project`/`rollback_created_project` (root parent/symlink checks), `/ctl/autonomy` `goal`, `autonomy goal <name> --idea`, single-flight goal lock, VISUAL `GOAL → PROJECT` row, build + pending plan task |
+| Goal templates (AM-B1, DP-B5, GT) | `src/goal_templates.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/autonomy.rs`, `src/views_autonomy.rs`, `src/views_code.rs`, `src/app.rs` | 0600 local `goal_templates.json` (50 templates, 12 tasks x 120 chars, redaction, atomic), `goal template list|save|rm` CLI, `/ctl/goal-templates`, `/ctl/autonomy` + `build create` `--template`, pending build tasks with `goal-template:<id>:<build>:<n>` source, VISUAL and CODE `GOAL TEMPLATES` rows, `BUFFDECK_DEV_CODE_GOAL_TEMPLATE` hook |
 | Safe CODE editing (DP-B2, PD2) | `src/code.rs`, `src/views_code.rs`, `src/views_common.rs`, `src/app.rs` | `EditSnapshot`, `load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, snapshot refusal, atomic, safe paths), `multi_input_box` editor, FILES EDIT/SAVE/CANCEL/RELOAD/NEW FILE, dev hook |
 | Shortcut remapping (DP-B3, PD2) | `src/keymap.rs`, `src/actions.rs`, `src/app.rs`, `src/views_settings.rs` | 0600 `keymap.json`, canonical combos, sanitize/conflict checks, effective-key lookup and shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, dev hooks |
 | Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |
@@ -736,7 +786,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    `scripts/iphone-ssh-setup.sh` + `docs/IPHONE.md` finish the Shortcuts SSH
    path, and `hosted/` gains a web manifest, Home Screen icons and safe-area
    CSS. Evidence and screenshots: see TASKS.md and `studio` e2e.
-8. **PD3/AM9 follow-ups:** DP-B5 goal templates, optional AM-B1–AM-B4
-   autonomy backlog, live provider CLI spikes (WB8b), LAN mesh/job sync, and
-   a real webview/HTTPS preview option remain open. DP6, DP7, AM9, and AM10
-   are DONE.
+8. **GT follow-ups:** optional AM-B2–AM-B4 autonomy backlog, live provider
+   CLI spikes (WB8b), LAN mesh/job sync, and a real webview/HTTPS preview
+   option remain open. DP-B5 goal templates and AM-B1 are DONE (GT wave);
+   DP6, DP7, AM9, and AM10 are DONE.

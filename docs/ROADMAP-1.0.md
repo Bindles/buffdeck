@@ -232,8 +232,8 @@ a2a bridge. Delivered in this work tree:
   `autonomy-mode` e2e suite.
 
 Delivered since: AM5 scheduled hours, AM6 limits, AM7 auto-recovery, AM8
-digest, AM9 multi-PC task board, and AM10 goal-to-project. Optional
-AM-B1–AM-B4 remain in the autonomy backlog.
+digest, AM9 multi-PC task board, AM10 goal-to-project, and AM-B1 goal
+templates. Optional AM-B2–AM-B4 remain in the autonomy backlog.
 
 ## Post-1.0: Freebuff Desktop parity
 
@@ -262,8 +262,9 @@ Delivered in this work tree:
 
 Delivered since: DP8 Plan/Build guard, DP9 incognito chats, DP10 MCP server
 manager, DP11 shell terminal tabs, DP12 cross-platform packaging, DP-B1
-project-wide search, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
-DP-B4 launcher polish. DP-B5 goal templates stays in the backlog.
+project-wide search, DP-B2 safe CODE editing, DP-B3 shortcut remapping,
+DP-B4 launcher polish, and DP-B5 goal templates. All DP-B1–DP-B5 cards are
+DONE.
 
 ## Post-1.0: multi-provider workbench (planning)
 
@@ -278,27 +279,31 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 ## Remaining for 1.0
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
-  the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3
-  wave): `cargo fmt --check` clean; `cargo check` clean; `cargo test
-  --quiet` = 564 passed + 5 ignored (main) and 10 passed (helper); `node
-  --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 372.6s`
-  (0 FAIL). After one audit pass, snapshot skipped-baseline classification,
-  baseline+result byte/changed/skipped/path caps, size-before-read undo,
-  mid-turn follow-up baseline handling, PREVIEW overall read deadline and
-  3xx without-location refusal, AM10 root-parent/symlink and single-flight
-  guards, and the `codepreview` input registration were fixed and the gate
-  was rerun; the AM9 wave then added the multi-PC task board and its
-  unit/link checks, and its single audit pass fixed long/secret task-board
-  events on the bus (sender field redaction + byte caps, structured JSON
-  sanitization on `/bus` and `/bus-pull`), duplicate-event reapplication
-  after a trust upgrade, remote-claim replay/pull before local claims, and
-  a drafts test env lock, then reran the gate. `README.md`, `TASKS.md`,
-  `CHANGELOG.md`, and the boards are updated; `buffdeck --version` prints
-  `1.0.0`. Left before tagging `v1.0.0`:
-  user OK, tag and push, CI (never ran on GitHub), a real Windows/macOS build,
-  live provider CLI spikes (WB8b), and installing the release archive on a
-  clean home. `cargo clippy` could not run (component not installed in the WSL
-  toolchain).
+  the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3,
+  AM9, and GT waves): `cargo fmt --check` clean; `cargo check` clean; `cargo
+  test --quiet` = 571 passed + 5 ignored (main) and 10 passed (helper); `node
+  --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30
+  suites passed in 384.6s` (0 FAIL). After one audit pass per wave:
+  snapshot skipped-baseline classification, baseline+result
+  byte/changed/skipped/path caps, size-before-read undo, mid-turn follow-up
+  baseline handling, PREVIEW overall read deadline and 3xx without-location
+  refusal, AM10 root-parent/symlink and single-flight guards, and the
+  `codepreview` input registration were fixed; the AM9 wave added the multi-PC
+  task board and its audit pass fixed long/secret task-board events on the
+  bus (sender field redaction + byte caps, structured JSON sanitization on
+  `/bus` and `/bus-pull`), duplicate-event reapplication after a trust
+  upgrade, remote-claim replay/pull before local claims, and a drafts test
+  env lock; and the GT wave added goal templates and its audit pass fixed
+  redaction before store limits, template tasks chained after the plan task,
+  stale template selection clear, all templates listed in both UI rows,
+  `build create --template` value validation, canonical project derivation,
+  `from_slot` forwarding, and `/ctl/goal-templates` route tests. The full
+  gate was rerun after each wave. `README.md`, `TASKS.md`, `CHANGELOG.md`,
+  and the boards are updated; `buffdeck --version` prints `1.0.0`. Left before
+  tagging `v1.0.0`: user OK, tag and push, CI (never ran on GitHub), a real
+  Windows/macOS build, live provider CLI spikes (WB8b), and installing the
+  release archive on a clean home. `cargo clippy` could not run (component not
+  installed in the WSL toolchain).
 
 ## Release order
 

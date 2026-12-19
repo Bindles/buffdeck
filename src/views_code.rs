@@ -101,6 +101,8 @@ pub struct CodeUi {
     pub preview_candidates: Vec<crate::preview::Candidate>,
     /// Project folder the preview candidate list was built for.
     pub preview_folder: String,
+    /// True after the debug goal-template hook ran once (e2e only).
+    pub dev_goal_template_done: bool,
 }
 
 impl Default for CodeUi {
@@ -143,6 +145,7 @@ impl Default for CodeUi {
             preview_page: None,
             preview_candidates: Vec::new(),
             preview_folder: String::new(),
+            dev_goal_template_done: false,
         }
     }
 }
@@ -460,6 +463,19 @@ impl AppView {
                     );
                 }
             }
+            // Debug/e2e hook: apply one saved goal template from CODE in the
+            // loaded folder. The real row click calls the same handler.
+            // Compiled out of release builds.
+            #[cfg(debug_assertions)]
+            if !self.code_ui.dev_goal_template_done
+                && let Ok(id) = std::env::var("BUFFDECK_DEV_CODE_GOAL_TEMPLATE")
+            {
+                let id = id.trim().to_string();
+                if !id.is_empty() && !self.code_ui.loaded_folder.is_empty() {
+                    self.code_ui.dev_goal_template_done = true;
+                    self.code_goal_template_use(&id, cx);
+                }
+            }
             return;
         }
         if raw.is_empty()
@@ -682,6 +698,73 @@ impl AppView {
         if !self.input_text("codeedit").is_empty() {
             self.set_input_text("codeedit", String::new());
         }
+    }
+
+    /// Start a build in the open project folder from a saved goal template:
+    /// a plan task plus the template tasks land on the task board for this
+    /// folder. Uses the loaded folder only; never writes outside it.
+    pub fn code_goal_template_use(&mut self, template_id: &str, cx: &mut Context<Self>) {
+        let folder = self.code_ui.loaded_folder.trim().to_string();
+        if folder.is_empty() {
+            self.toast("Open a project folder first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let tpl = match crate::goal_templates::get(template_id) {
+            Ok(t) => t,
+            Err(e) => {
+                self.toast(format!("Goal template: {}", one_line(&e, 120)), pal().rose);
+                cx.notify();
+                return;
+            }
+        };
+        let project = Path::new(&folder)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let out = self
+            .control
+            .handle_build_from_template(&tpl.id, &folder, "", &project, "", "", 0, true, None);
+        if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+            let bid = out
+                .get("build")
+                .and_then(|b| b.get("id"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("?");
+            let n = out
+                .get("template_tasks")
+                .and_then(|x| x.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            self.toast(
+                format!("Started build {} from {}.", bid, one_line(&tpl.name, 32)),
+                pal().lime,
+            );
+            bd_log!(
+                info,
+                "code",
+                "code goal template: started build={} folder={} template={} template_tasks={}",
+                bid,
+                folder,
+                tpl.id,
+                n
+            );
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("could not start build");
+            bd_log!(
+                info,
+                "code",
+                "code goal template failed: template={} error={}",
+                tpl.id,
+                one_line(err, 140)
+            );
+            self.toast(format!("Goal template: {}", one_line(err, 120)), pal().rose);
+        }
+        cx.notify();
     }
 
     pub fn code_select_file(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -1947,7 +2030,7 @@ impl AppView {
             .when(narrow, |el| el.w_full().flex_1().min_h(px(140.)))
             .when(!narrow, |el| el.flex_1().h_full());
 
-        let body = div()
+        let panes = div()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -1956,6 +2039,56 @@ impl AppView {
             .when(narrow, |el| el.flex_col())
             .child(list_pane)
             .child(preview_pane);
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(panes);
+        let saved_templates = crate::goal_templates::list();
+        if !saved_templates.is_empty() {
+            let mut tpl_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .flex_none()
+                .flex_wrap()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(10.))
+                .bg(hx(p.panel))
+                .border_1()
+                .border_color(hx(p.border))
+                .child(section_label("GOAL TEMPLATES", p.muted));
+            for tpl in &saved_templates {
+                let id = tpl.id.clone();
+                let label = format!(
+                    "USE {} ({})",
+                    one_line(&tpl.name, 24).to_uppercase(),
+                    tpl.tasks.len()
+                );
+                tpl_row = tpl_row.child(
+                    button_base(format!("code-goal-tpl-{}", tpl.id), label, p.cyan, false)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.code_goal_template_use(&id, cx)),
+                        ),
+                );
+            }
+            tpl_row = tpl_row.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(
+                        "Starts a build in this folder with a plan task and the template tasks.",
+                    ),
+            );
+            body = body.child(tpl_row);
+        }
         div()
             .flex_1()
             .min_h_0()

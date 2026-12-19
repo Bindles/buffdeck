@@ -409,6 +409,69 @@ impl AppView {
                 button_base("autonomy-goal-start", "START FROM GOAL", p.cyan, false)
                     .on_click(cx.listener(|this, _, _, cx| this.autonomy_goal_start(cx))),
             );
+        let saved_templates = crate::goal_templates::list();
+        let mut goal_tpl_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .w_full()
+            .child(section_label("GOAL TEMPLATES", p.muted));
+        let selected = self.autonomy_goal_template.trim().to_string();
+        let selected_missing =
+            !selected.is_empty() && !saved_templates.iter().any(|tpl| tpl.id == selected);
+        if saved_templates.is_empty() {
+            goal_tpl_row = goal_tpl_row.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(
+                        "No saved templates. Save one with: buffdeck-msg goal template save <id> --goal \"...\" --task \"...\"",
+                    ),
+            );
+        } else {
+            for tpl in &saved_templates {
+                let id = tpl.id.clone();
+                let is_selected = selected == tpl.id;
+                let label = format!(
+                    "{}{}",
+                    if is_selected { "● " } else { "" },
+                    one_line(&tpl.name, 24).to_uppercase()
+                );
+                goal_tpl_row = goal_tpl_row.child(
+                    button_base(
+                        format!("autonomy-goal-tpl-{}", tpl.id),
+                        label,
+                        if is_selected { p.lime } else { p.cyan },
+                        is_selected,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.autonomy_goal_template_use(&id, cx)),
+                    ),
+                );
+            }
+        }
+        if selected_missing {
+            goal_tpl_row = goal_tpl_row.child(pill(
+                format!("{} MISSING", one_line(&selected, 20).to_uppercase()),
+                p.amber,
+                0.12,
+                p.amber,
+            ));
+        }
+        if !selected.is_empty() {
+            goal_tpl_row = goal_tpl_row.child(
+                button_base(
+                    "autonomy-goal-template-clear",
+                    "CLEAR TEMPLATE",
+                    p.muted,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.autonomy_goal_template_clear(cx))),
+            );
+        }
         let mut card = div()
             .flex()
             .flex_col()
@@ -442,7 +505,8 @@ impl AppView {
             )
             .child(limits_line)
             .child(limits_row)
-            .child(goal_row);
+            .child(goal_row)
+            .child(goal_tpl_row);
         if !self.autonomy_last_action.trim().is_empty() {
             card = card.child(
                 div()
@@ -668,7 +732,7 @@ impl AppView {
                 ),
         );
         card = card.child(hint_line(
-            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused. Paired PCs' tasks and claims show on this board over signed agent trust (HOME pill); task assign <id> <PC>/aN is signed and rate limited (10/min), and trust changes stay human-only.",
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused. GOAL TEMPLATES fill the goal input and add their tasks to the new build; manage them with buffdeck-msg goal template. Paired PCs' tasks and claims show on this board over signed agent trust (HOME pill); task assign <id> <PC>/aN is signed and rate limited (10/min), and trust changes stay human-only.",
         ));
         card.into_any_element()
     }

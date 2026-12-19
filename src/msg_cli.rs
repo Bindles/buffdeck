@@ -140,8 +140,15 @@ fn print_help() {
         "  buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]   show or set the worker and daily dispatch caps"
     );
     println!(
-        "  buffdeck-msg autonomy goal <name> --idea \"<short goal>\"   create a simple project folder from a goal and start a build with its plan task"
+        "  buffdeck-msg autonomy goal <name> --idea \"<short goal>\" [--template <id>]   create a simple project folder from a goal (or a saved goal template) and start a build with its plan task"
     );
+    println!(
+        "  buffdeck-msg goal template list [--json]     list saved goal templates (works when BuffDeck is closed)"
+    );
+    println!(
+        "  buffdeck-msg goal template save <id> [--name <label>] --goal \"<text>\" [--task \"<title>\"]...   save or update a goal template (max 50; up to 12 tasks)"
+    );
+    println!("  buffdeck-msg goal template rm <id>          remove a saved goal template");
     println!(
         "  buffdeck-msg queue [list] [--tab N] [--json]   show the opt-in prompt queues (1-based tabs: a1=1, a2=2 …)"
     );
@@ -243,7 +250,7 @@ fn print_help() {
         "  buffdeck-msg task assign <id> <PC>/aN       assign a task to a worker; tasks on another PC use signed agent trust"
     );
     println!(
-        "  buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify <cmd>] [--rounds N] [--no-review]"
+        "  buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--template <id>] [--verify <cmd>] [--rounds N] [--no-review]"
     );
     println!(
         "                                             create a build loop: plan -> build -> verify -> review; agents add tasks with task add --build/--after/--verify"
@@ -1080,6 +1087,11 @@ pub fn cli(args: &[String]) -> i32 {
     }
     if cmd == "worktree" {
         return worktree_cli(rest);
+    }
+    // Goal templates live in a local file, so saving, listing, and removing
+    // them works even when BuffDeck is closed.
+    if cmd == "goal" {
+        return goal_cli(rest);
     }
     // Agent mesh notes are local file operations on the shared bus, so they
     // work for every provider tab even when BuffDeck is closed.
@@ -2102,12 +2114,250 @@ fn parse_autonomy_limits_args(args: &[String]) -> Result<(Option<u32>, Option<u3
     Ok((par, daily))
 }
 
-/// Parse `autonomy goal <name> --idea "<short goal>"` (aliases: `--goal`,
-/// `--name`, `-n`, `-g`; trailing words without `--idea` become the goal).
-fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String> {
-    let usage = || "usage: buffdeck-msg autonomy goal <name> --idea \"<short goal>\"".to_string();
+/// Parse `goal template save <id> [--name <label>] --goal "<text>" [--task "<title>"]...`.
+fn parse_goal_template_save_args(
+    args: &[String],
+) -> Result<(String, String, String, Vec<String>), String> {
+    let usage = || {
+        "usage: buffdeck-msg goal template save <id> [--name <label>] --goal \"<text>\" [--task \"<title>\"]..."
+            .to_string()
+    };
+    let mut id = String::new();
+    let mut name = String::new();
+    let mut goal: Option<String> = None;
+    let mut tasks: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].trim();
+        if arg.is_empty() {
+            i += 1;
+            continue;
+        }
+        let (key, val_opt) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v.trim().to_string())),
+            None => (arg, None),
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "--name" | "-n" => {
+                if !name.is_empty() {
+                    return Err("give one template name with --name".into());
+                }
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--name needs a label. {}", usage()));
+                }
+                name = val;
+            }
+            "--goal" | "-g" => {
+                if goal.is_some() {
+                    return Err("give one template goal with --goal".into());
+                }
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--goal needs a short goal. {}", usage()));
+                }
+                goal = Some(val);
+            }
+            "--task" | "-t" => {
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--task needs a task title. {}", usage()));
+                }
+                tasks.push(val);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "unknown goal template option '{}'. {}",
+                    args[i],
+                    usage()
+                ));
+            }
+            _ => {
+                if id.is_empty() {
+                    id = arg.to_string();
+                } else {
+                    return Err(format!("unexpected argument '{}'. {}", args[i], usage()));
+                }
+            }
+        }
+        i += 1;
+    }
+    if id.is_empty() {
+        return Err(format!("missing goal template id. {}", usage()));
+    }
+    let id = crate::goal_templates::normalize_id(&id)?;
+    let Some(goal) = goal else {
+        return Err(format!("missing --goal. {}", usage()));
+    };
+    Ok((id, name, goal, tasks))
+}
+
+/// `buffdeck-msg goal template list|save|rm`: local goal template store, works
+/// even when BuffDeck is closed.
+fn goal_cli(rest: &[String]) -> i32 {
+    let usage = || {
+        eprintln!(
+            "buffdeck-msg: usage: buffdeck-msg goal template list [--json] | save <id> [--name <label>] --goal \"<text>\" [--task \"<title>\"]... | rm <id>"
+        );
+    };
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if sub != "template" && sub != "templates" {
+        eprintln!("buffdeck-msg: unknown goal command '{}'", sub);
+        usage();
+        return 1;
+    }
+    let action = rest
+        .get(1)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "list".to_string());
+    match action.as_str() {
+        "" | "list" | "ls" | "show" => {
+            let extra: Vec<&String> = rest[2..]
+                .iter()
+                .filter(|w| !w.trim().is_empty() && w.as_str() != "--json")
+                .collect();
+            if !extra.is_empty() {
+                eprintln!(
+                    "buffdeck-msg: unknown goal template list option '{}'",
+                    extra[0]
+                );
+                usage();
+                return 1;
+            }
+            let json_out = rest[2..].iter().any(|w| w == "--json");
+            let list = crate::goal_templates::list();
+            if json_out {
+                let out = json!({"ok": true, "templates": list});
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".into())
+                );
+            } else if list.is_empty() {
+                println!("No goal templates.");
+            } else {
+                for t in &list {
+                    println!(
+                        "{}  {} — {} ({} {})",
+                        t.id,
+                        t.name,
+                        t.goal,
+                        t.tasks.len(),
+                        if t.tasks.len() == 1 { "task" } else { "tasks" }
+                    );
+                }
+            }
+            0
+        }
+        "save" | "add" | "set" | "upsert" => {
+            let (id, name, goal, tasks) = match parse_goal_template_save_args(&rest[2..]) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            match crate::goal_templates::save_template(&id, &name, &goal, &tasks, now_ms()) {
+                Ok((tpl, created)) => {
+                    println!(
+                        "goal template {} {}: {} ({} {})",
+                        if created { "saved" } else { "updated" },
+                        tpl.id,
+                        tpl.name,
+                        tpl.tasks.len(),
+                        if tpl.tasks.len() == 1 {
+                            "task"
+                        } else {
+                            "tasks"
+                        }
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "rm" | "remove" | "delete" => {
+            let id = rest.get(2).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let Some(id) = id else {
+                usage();
+                return 1;
+            };
+            if rest.len() > 3 {
+                usage();
+                return 1;
+            }
+            match crate::goal_templates::normalize_id(id) {
+                Ok(id) => match crate::goal_templates::remove(&id) {
+                    Ok(true) => {
+                        println!("goal template removed {}", id);
+                        0
+                    }
+                    Ok(false) => {
+                        eprintln!("buffdeck-msg: goal template '{}' not found", id);
+                        1
+                    }
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        1
+                    }
+                },
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        other => {
+            eprintln!(
+                "buffdeck-msg: unknown goal template action '{}' (use list|save|rm)",
+                other
+            );
+            usage();
+            1
+        }
+    }
+}
+
+/// Parse `autonomy goal <name> --idea "<short goal>" [--template <id>]`
+/// (aliases: `--goal`, `--name`, `-n`, `-g`, `-t`; trailing words without
+/// `--idea` become the goal). With `--template`, the goal is optional.
+fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String, Option<String>), String> {
+    let usage = || {
+        "usage: buffdeck-msg autonomy goal <name> --idea \"<short goal>\" [--template <id>]"
+            .to_string()
+    };
     let mut name = String::new();
     let mut idea: Option<String> = None;
+    let mut template: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -2139,6 +2389,27 @@ fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String>
                 }
                 idea = Some(val);
             }
+            "--template" | "-t" => {
+                if template.is_some() {
+                    return Err("give one goal template with --template".into());
+                }
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--template needs a goal template id. {}", usage()));
+                }
+                template = Some(
+                    crate::goal_templates::normalize_id(&val)
+                        .map_err(|e| format!("autonomy goal: {}", e))?,
+                );
+            }
             "--name" | "-n" => {
                 if !name.is_empty() {
                     return Err("give one project name".into());
@@ -2167,13 +2438,24 @@ fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String>
     if name.is_empty() && !positional.is_empty() {
         name = positional.remove(0);
     }
-    let goal = match idea {
-        Some(g) if positional.is_empty() => g,
-        Some(_) => {
-            return Err(format!(
-                "put the goal in --idea \"<text>\" (or leave --idea off and pass it as words). {}",
-                usage()
-            ));
+    let goal = match &idea {
+        Some(g) => {
+            if !positional.is_empty() {
+                return Err(format!(
+                    "put the goal in --idea \"<text>\" (or leave --idea off and pass it as words). {}",
+                    usage()
+                ));
+            }
+            g.clone()
+        }
+        None if template.is_some() => {
+            if !positional.is_empty() {
+                return Err(format!(
+                    "put the goal in --idea \"<text>\" when using --template with extra words. {}",
+                    usage()
+                ));
+            }
+            String::new()
         }
         None if !positional.is_empty() => positional.join(" "),
         None => String::new(),
@@ -2183,7 +2465,7 @@ fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String>
     }
     let name = crate::project::validate_name(&name).map_err(|e| format!("autonomy goal: {}", e))?;
     let goal = goal.trim();
-    if goal.is_empty() {
+    if goal.is_empty() && template.is_none() {
         return Err(format!("missing short goal. {}", usage()));
     }
     if goal.chars().count() > crate::project::GOAL_MAX_CHARS {
@@ -2192,7 +2474,7 @@ fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String>
             crate::project::GOAL_MAX_CHARS
         ));
     }
-    Ok((name, goal.to_string()))
+    Ok((name, goal.to_string(), template))
 }
 
 /// `buffdeck-msg autonomy [status|on|off|run|limits|goal]`: one-switch hands-free mode.
@@ -2257,14 +2539,17 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         sub = "status".to_string();
     }
     if sub == "goal" || sub == "project" {
-        let (name, goal) = match parse_autonomy_goal_args(&rest[1..]) {
+        let (name, goal, template) = match parse_autonomy_goal_args(&rest[1..]) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("buffdeck-msg: {}", e);
                 return 1;
             }
         };
-        let req = json!({"action": "goal", "name": name.clone(), "goal": goal});
+        let mut req = json!({"action": "goal", "name": name.clone(), "goal": goal});
+        if let Some(tpl) = &template {
+            req["template"] = json!(tpl);
+        }
         return match ctl_request(env, "POST", "/ctl/autonomy", Some(&req.to_string()), 10_000) {
             Ok(resp) => {
                 let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
@@ -2286,6 +2571,15 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                         .unwrap_or("?");
                     println!("goal project: created {} at {}", pname, path);
                     println!("  build: {} · plan task: {}", build, task);
+                    if let Some(tpl) = v.get("template") {
+                        let tid = tpl.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                        let n = v
+                            .get("template_tasks")
+                            .and_then(|x| x.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        println!("  template: {} ({} template tasks)", tid, n);
+                    }
                     0
                 } else {
                     eprintln!(
@@ -2369,7 +2663,7 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                 other
             );
             eprintln!(
-                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]|limits [--parallel 1..4] [--daily 1..999]|goal <name> --idea \"<short goal>\" ]"
+                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]|limits [--parallel 1..4] [--daily 1..999]|goal <name> --idea \"<short goal>\" [--template <id>] ]"
             );
             return 1;
         }
@@ -4274,7 +4568,7 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
     };
     let usage = || {
         eprintln!(
-            "buffdeck-msg: usage: buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify CMD] [--rounds N] [--no-review] | from-a2a <message-id> --folder <path> [--verify CMD] [--rounds N] [--no-review] | list [--status S] | status <id> | report <id> | step [<id>] | pause|resume|cancel <id>"
+            "buffdeck-msg: usage: buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--template <id>] [--verify CMD] [--rounds N] [--no-review] | from-a2a <message-id> --folder <path> [--verify CMD] [--rounds N] [--no-review] | list [--status S] | status <id> | report <id> | step [<id>] | pause|resume|cancel <id>"
         );
     };
     match sub.as_str() {
@@ -4289,10 +4583,28 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             let (goal, words) = take_flag(&words, "--goal");
             let (folder, words) = take_flag(&words, "--folder");
             let (project, words) = take_flag(&words, "--project");
+            let missing_template_value = words.last().is_some_and(|w| w == "--template");
+            let (template_raw, words) = take_flag(&words, "--template");
+            if missing_template_value
+                || template_raw.as_deref().is_some_and(|v| v.trim().is_empty())
+            {
+                eprintln!("buffdeck-msg: --template needs a goal template id");
+                return 1;
+            }
+            let template = match template_raw {
+                Some(raw) => match crate::goal_templates::normalize_id(&raw) {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        return 1;
+                    }
+                },
+                None => None,
+            };
             let (verify, words) = take_flag(&words, "--verify");
             let (rounds_raw, words) = take_flag(&words, "--rounds");
             let title = words.join(" ");
-            if title.trim().is_empty() {
+            if title.trim().is_empty() && template.is_none() {
                 usage();
                 return 1;
             }
@@ -4311,6 +4623,7 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 "goal": goal.unwrap_or_default(),
                 "folder": folder.unwrap_or_default(),
                 "project": project.unwrap_or_default(),
+                "template": template.unwrap_or_default(),
                 "verify": verify.unwrap_or_default(),
                 "rounds": rounds,
                 "review": !no_review,
@@ -4324,7 +4637,23 @@ fn build_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                         .and_then(|x| x.as_str())
                         .unwrap_or("");
                     let plan = v["task"].get("id").and_then(|x| x.as_str()).unwrap_or("?");
-                    println!("build created {}: {} (plan task {})", id, title, plan);
+                    let extra = v
+                        .get("template_tasks")
+                        .and_then(|x| x.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    if let Some(tpl) = v.get("template") {
+                        println!(
+                            "build created {}: {} (plan task {}, {} template tasks from {})",
+                            id,
+                            title,
+                            plan,
+                            extra,
+                            tpl.get("id").and_then(|x| x.as_str()).unwrap_or("?")
+                        );
+                    } else {
+                        println!("build created {}: {} (plan task {})", id, title, plan);
+                    }
                     0
                 }
                 Ok(v) => fail(&v, "build create failed"),
@@ -5027,19 +5356,41 @@ mod code_cli_tests {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             parse_autonomy_goal_args(&args(&["goal-demo", "--idea", "build a notes app"])).unwrap(),
-            ("goal-demo".to_string(), "build a notes app".to_string())
+            (
+                "goal-demo".to_string(),
+                "build a notes app".to_string(),
+                None
+            )
         );
         assert_eq!(
             parse_autonomy_goal_args(&args(&["--name", " demo ", "--goal=make a page"])).unwrap(),
-            ("demo".to_string(), "make a page".to_string())
+            ("demo".to_string(), "make a page".to_string(), None)
         );
         assert_eq!(
             parse_autonomy_goal_args(&args(&["-n", "demo", "-g", "idea text"])).unwrap(),
-            ("demo".to_string(), "idea text".to_string())
+            ("demo".to_string(), "idea text".to_string(), None)
         );
         assert_eq!(
             parse_autonomy_goal_args(&args(&["demo", "build", "a", "page"])).unwrap(),
-            ("demo".to_string(), "build a page".to_string())
+            ("demo".to_string(), "build a page".to_string(), None)
+        );
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&["demo", "--template", "Notes-App"])).unwrap(),
+            ("demo".to_string(), String::new(), Some("notes-app".into()))
+        );
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&[
+                "--name=demo",
+                "--template=notes",
+                "--idea",
+                "override"
+            ]))
+            .unwrap(),
+            (
+                "demo".to_string(),
+                "override".to_string(),
+                Some("notes".into())
+            )
         );
         for bad in [
             vec![],
@@ -5049,10 +5400,67 @@ mod code_cli_tests {
             vec![".hidden", "--idea", "x"],
             vec!["../escape", "--idea", "x"],
             vec!["demo", "--nope", "x"],
+            vec!["demo", "--template"],
+            vec!["demo", "--template", "../bad"],
+            vec!["demo", "--template", "notes", "--template", "other"],
+            vec!["demo", "--template", "notes", "extra words"],
         ] {
             assert!(parse_autonomy_goal_args(&args(&bad)).is_err(), "{bad:?}");
         }
         let long = "x".repeat(crate::project::GOAL_MAX_CHARS + 1);
         assert!(parse_autonomy_goal_args(&args(&["demo", "--idea", &long])).is_err());
+    }
+
+    #[test]
+    fn goal_template_save_args_parse_and_validate() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_goal_template_save_args(&args(&[
+                "notes",
+                "--name",
+                "Notes App",
+                "--goal",
+                "make a notes app",
+                "--task",
+                "Add list",
+                "--task=Add save"
+            ]))
+            .unwrap(),
+            (
+                "notes".to_string(),
+                "Notes App".to_string(),
+                "make a notes app".to_string(),
+                vec!["Add list".to_string(), "Add save".to_string()]
+            )
+        );
+        assert_eq!(
+            parse_goal_template_save_args(&args(&["--goal=ship it", "-n", "Ship", "fast"]))
+                .unwrap(),
+            (
+                "fast".to_string(),
+                "Ship".to_string(),
+                "ship it".to_string(),
+                Vec::<String>::new()
+            )
+        );
+        for bad in [
+            vec![],
+            vec!["notes"],
+            vec!["notes", "--goal"],
+            vec!["notes", "--goal", "x", "extra"],
+            vec!["../bad", "--goal", "x"],
+            vec!["notes", "--goal", "x", "--task"],
+            vec![
+                "notes", "--goal", "x", "--task", "a", "--task", "b", "extra",
+            ],
+            vec!["notes", "--goal", "x", "--nope", "y"],
+            vec!["notes", "--goal", "x", "--goal", "y"],
+            vec!["notes", "--goal", "x", "--name", "a", "--name", "b"],
+        ] {
+            assert!(
+                parse_goal_template_save_args(&args(&bad)).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 }

@@ -428,18 +428,44 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
   `limits` (aliases `parallel` / `daily`). Explicit human `task dispatch` is
   not capped, and manual dispatches do not increment the ledger.
 
-- **Goal → project:** `buffdeck-msg autonomy goal <name> --idea "<short goal>"`
-  (aliases `--goal`, `--name`; `POST /ctl/autonomy` with
-  `{"action":"goal","name":"...","idea":"..."}`) creates a simple project
-  folder under the chosen projects root (the existing `new-project` simple
-  path, with `.projmap.json`), then starts a build in that folder with a
-  pending `plan` task. The VISUAL AUTONOMY card has a `GOAL → PROJECT` row
-  (`autonomy-goal-name`, `autonomy-goal-text`, `autonomy-goal-start`) for the
-  same action. Names use the existing project rules; bad names, traversal,
-  existing folders, empty or too-long goals (max 1,000 chars), and PLAN mode
-  are refused. If the build cannot start, the new folder and map entry are
-  removed. Nothing is written outside the projects root, and the action never
-  changes login, pairing, or trust.
+- **Goal → project:** `buffdeck-msg autonomy goal <name> --idea "<short goal>"
+  [--template <id>]` (aliases `--goal`, `--name`, `-t`; `POST /ctl/autonomy`
+  with `{"action":"goal","name":"...","idea":"...","template":"..."}`)
+  creates a simple project folder under the chosen projects root (the existing
+  `new-project` simple path, with `.projmap.json`), then starts a build in
+  that folder with a pending `plan` task. The VISUAL AUTONOMY card has a
+  `GOAL → PROJECT` row (`autonomy-goal-name`, `autonomy-goal-text`,
+  `autonomy-goal-start`) for the same action. Names use the existing project
+  rules; bad names, traversal, existing folders, empty or too-long goals (max
+  1,000 chars), missing/bad templates, and PLAN mode are refused. If the build
+  cannot start, the new folder and map entry are removed. Nothing is written
+  outside the projects root, and the action never changes login, pairing, or
+  trust.
+
+- **Goal templates:** saved short goals with optional task titles live in
+  `<home>/goal_templates.json` (mode 0600, local to this PC, atomic write;
+  max 50 templates, up to 12 task titles x 120 chars; text is secret-redacted
+  before length checks). `buffdeck-msg goal template list [--json]`,
+  `buffdeck-msg goal template save <id> [--name "<label>"] --goal "<text>"
+  [--task "<title>"]...`, and `buffdeck-msg goal template rm <id>` work even
+  when BuffDeck is closed; `POST /ctl/goal-templates` exposes the same
+  list/save/rm actions. Use a template with `buffdeck-msg autonomy goal <name>
+  --template <id>` (`--idea` overrides the saved goal), `buffdeck-msg build
+  create <title> --folder <path> --template <id>` in an existing folder, or
+  the VISUAL AUTONOMY card's `GOAL TEMPLATES` row (a button for every saved
+  template; one click fills the goal input and project name when empty, and
+  START FROM GOAL applies the template; CLEAR TEMPLATE drops the selection and
+  stays visible with a `<id> MISSING` pill if that template was removed).
+  CODE → FILES has a bottom `GOAL TEMPLATES` row that starts a build in the
+  open folder from a template. The build gets its plan task plus each template
+  task as a pending `stage:"build"` task tied to the build, folder, and
+  project, with source `goal-template:<id>:<build>:<n>` and `depends_on` set
+  to the plan task, so template tasks stay blocked until the plan task is done
+  and verified. A missing or bad template is refused before any folder is
+  created, and `build create --template` refuses a missing, empty, or invalid
+  id. Templates are authored through the CLI or `/ctl/goal-templates` (no
+  in-card editor), are local only (no LAN sync), and never change login,
+  pairing, trust, or remote settings.
 
 - No secrets in prompts, mail, bus events, memory notes, logs, messages, or
   commits. Never print or copy tokens, credentials, cookies, or pairing codes.

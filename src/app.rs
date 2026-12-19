@@ -534,6 +534,8 @@ pub struct AppView {
     pub autonomy_started_ms: i64,
     /// Last autonomy action or note for the card and CLI status.
     pub autonomy_last_action: String,
+    /// Goal template selected on the autonomy card (empty = none).
+    pub autonomy_goal_template: String,
     /// Manual RUN NOW triggers in this session.
     pub autonomy_runs: u32,
     /// True once the debug incognito evidence line was logged (e2e only).
@@ -1072,6 +1074,7 @@ impl AppView {
             autonomy_on: false,
             autonomy_started_ms: 0,
             autonomy_last_action: String::new(),
+            autonomy_goal_template: String::new(),
             autonomy_runs: 0,
             incognito_dev_logged: false,
             night_sched_try_ms: 0,

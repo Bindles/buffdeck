@@ -93,6 +93,41 @@ computer.
   Limits: ids are not home-prefixed; remote assign does not open a remote
   chat or send `task-result`; remote claims are a memory cache rebuilt from
   bus events (not a separate lease store).
+- **Goal templates (AM-B1 / DP-B5):** `src/goal_templates.rs` stores saved
+  goals in local `<home>/goal_templates.json` (0600, atomic temp+rename,
+  process lock; max 50 templates, id <= 32 chars `[a-z0-9][a-z0-9_-]*`,
+  name <= 60, goal <= 1,000, up to 12 task titles x 120 chars; whitespace
+  collapsed, task titles de-duplicated case-insensitively, all text
+  secret-redacted; missing/corrupt file reads empty and invalid/duplicate
+  entries are dropped; updates keep `created_at`; new ids refused at the cap
+  while updates still work). `buffdeck-msg goal template list [--json]`,
+  `save <id> [--name <label>] --goal "<text>" [--task "<title>"]...`, and
+  `rm <id>` edit the file directly so they work with BuffDeck closed;
+  `POST /ctl/goal-templates` exposes list/save/rm. `buffdeck-msg autonomy goal
+  <name> --template <id>` (goal optional; `--idea` overrides the template
+  goal) and `build create --template <id>` add each template task through
+  `handle_task_add_full` as a pending `stage:"build"` task on the new build,
+  folder, and project with source `goal-template:<id>:<build>:<n>` and
+  `depends_on` set to the build's plan task, so template work stays blocked
+  until the plan is done and verified; a missing or bad template is refused
+  before any folder exists, and `build create --template` refuses a missing,
+  empty, or invalid id. Redaction runs before store length checks, so a saved
+  template always reloads. VISUAL adds a `GOAL TEMPLATES` row after `GOAL →
+  PROJECT` with a button for every saved template (fills the goal/project
+  inputs, START FROM GOAL applies the template, CLEAR TEMPLATE stays visible
+  with a `<id> MISSING` pill when the selection was removed), and CODE FILES
+  adds a bottom row with every template (`code_goal_template_use`) that starts
+  a build with its plan task plus template tasks in the open folder. Seven
+  unit tests cover store/caps/redaction (including redaction-before-limits
+  round trip), control save/list/apply/build-from-template/PLAN refusal plus
+  plan-task dependency, the `/ctl/goal-templates` HTTP route, and CLI parsing;
+  `autonomy` and `code` e2e cover the flows, plan-task dependency, and
+  `build create --template`. Limits: templates are local only (no LAN sync);
+  templates are authored through the CLI or `/ctl/goal-templates` (no in-card
+  editor); template task entries are titles only; UI template buttons are not
+  pointer-clicked in e2e; if adding a template task fails after the build
+  exists (disk error), the build stays and an error naming the build is
+  returned.
 - **Auto-recovery (AM7):** when a task reaches `MAX_TASK_TRIES` or a build
   fails its finalize, one capped recovery pass per task and per build per day
   (`<home>/recovery.json`, 0600, atomic, capped) writes a `recovery` memory
@@ -233,7 +268,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 564 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 571 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -241,7 +276,7 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 372.6s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 384.6s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and
@@ -260,7 +295,11 @@ launcher recent projects (`dev launcher evidence:` log line). PD3 hooks:
 `BUFFDECK_DEV_CHAT_UNDO_DELAY_MS`) runs UNDO TURN on the next finalized turn
 snapshot (`turn snapshot active/finalized/undone:` log lines), and
 `FAKE_FREEBUFF_TURN_EDITS="a.txt=after-a;b.txt=after-b"` makes the fake CLI
-edit project files during a turn (also supports `__DELETE__`). Fixtures use one signed-in Freebuff CLI
+edit project files during a turn (also supports `__DELETE__`). GT hook:
+`BUFFDECK_DEV_CODE_GOAL_TEMPLATE=<id>` starts a CODE build from a saved goal
+template in the open folder (`code goal template:` log line, same handler as
+clicking the CODE row button); `autonomy` saves/lists/applies/updates/removes a
+template through `buffdeck-msg goal template`. Fixtures use one signed-in Freebuff CLI
 account, `BUFFDECK_DEV_START=none` when no tab must start, temp
 `HOME`/`BUFFDECK_HOME`, and fake CLIs (`fake-freebuff`, `fake-provider`). The
 `clicks`/`desktop` suites use real pointer clicks at 1280×720: rail items are

@@ -8286,6 +8286,49 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
     Ok(Some(cmd))
 }
 
+/// Handle one `POST /ctl/goal-templates` body: list, save/update, or remove.
+fn handle_goal_template_http(ctl: &Control, body: &str) -> Value {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return err_json("bad JSON");
+    };
+    let action = v
+        .get("action")
+        .and_then(|x| x.as_str())
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "" | "list" | "ls" => ctl.handle_goal_template_list(),
+        "save" | "add" | "upsert" | "set" => {
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let goal = v.get("goal").and_then(|x| x.as_str()).unwrap_or("");
+            let mut tasks: Vec<String> = Vec::new();
+            match v.get("tasks") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(items)) => {
+                    for item in items {
+                        match item.as_str() {
+                            Some(s) => tasks.push(s.to_string()),
+                            None => return err_json("task list must contain only strings"),
+                        }
+                    }
+                }
+                Some(_) => return err_json("tasks must be a list of strings"),
+            }
+            ctl.handle_goal_template_save(id, name, goal, &tasks)
+        }
+        "rm" | "remove" | "delete" => {
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            ctl.handle_goal_template_remove(id)
+        }
+        _ => err_json(&format!(
+            "unknown goal template action '{}' (use list|save|rm)",
+            action
+        )),
+    }
+}
+
 /// Validate a `/ctl/autonomy` body. `Ok(None)` asks for the current status;
 /// `Ok(Some(cmd))` is queued for the app tick; `Err` is a user-facing error.
 pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, String> {
@@ -8371,14 +8414,28 @@ pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, St
             let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
             let name = crate::project::validate_name(raw_name)
                 .map_err(|e| format!("autonomy goal: {}", e))?;
+            let raw_template = v
+                .get("template")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            let template = if raw_template.is_empty() {
+                String::new()
+            } else {
+                crate::goal_templates::normalize_id(raw_template)
+                    .map_err(|e| format!("autonomy goal: {}", e))?
+            };
             let raw_goal = v
                 .get("idea")
                 .and_then(|x| x.as_str())
                 .or_else(|| v.get("goal").and_then(|x| x.as_str()))
                 .unwrap_or("")
                 .trim();
-            if raw_goal.is_empty() {
-                return Err("autonomy goal needs a short goal (--idea \"<text>\")".into());
+            if raw_goal.is_empty() && template.is_empty() {
+                return Err(
+                    "autonomy goal needs a short goal (--idea \"<text>\") or --template <id>"
+                        .into(),
+                );
             }
             if raw_goal.chars().count() > crate::project::GOAL_MAX_CHARS {
                 return Err(format!(
@@ -8387,7 +8444,11 @@ pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, St
                 ));
             }
             let goal = raw_goal.split_whitespace().collect::<Vec<_>>().join(" ");
-            json!({"action": "goal", "name": name, "goal": goal})
+            let mut cmd = json!({"action": "goal", "name": name, "goal": goal});
+            if !template.is_empty() {
+                cmd["template"] = json!(template);
+            }
+            cmd
         }
         _ => {
             return Err(format!(
@@ -8427,6 +8488,40 @@ fn build_task_gate(build_id: &str) -> Result<(), String> {
 }
 
 impl Control {
+    /// `POST /ctl/goal-templates`: list saved goal templates.
+    pub fn handle_goal_template_list(&self) -> Value {
+        json!({"ok": true, "templates": crate::goal_templates::list()})
+    }
+
+    /// `POST /ctl/goal-templates` save/update action.
+    pub fn handle_goal_template_save(
+        &self,
+        id: &str,
+        name: &str,
+        goal: &str,
+        tasks: &[String],
+    ) -> Value {
+        match crate::goal_templates::save_template(id, name, goal, tasks, now_ms()) {
+            Ok((template, created)) => {
+                json!({"ok": true, "created": created, "template": template})
+            }
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /ctl/goal-templates` remove action.
+    pub fn handle_goal_template_remove(&self, raw_id: &str) -> Value {
+        let id = match crate::goal_templates::normalize_id(raw_id) {
+            Ok(id) => id,
+            Err(e) => return err_json(&e),
+        };
+        match crate::goal_templates::remove(&id) {
+            Ok(true) => json!({"ok": true, "removed": true, "id": id}),
+            Ok(false) => err_json(&format!("goal template '{}' not found", id)),
+            Err(e) => err_json(&e),
+        }
+    }
+
     /// AM10 goal-to-project: validate the name and short goal, make one simple
     /// project folder (the existing new-project simple path) under the chosen
     /// projects root, then create a build in that folder with its plan task.
@@ -8437,17 +8532,59 @@ impl Control {
         self.handle_goal_project_in(&root, raw_name, raw_goal)
     }
 
+    /// Goal-to-project using a saved goal template. The template goal is used
+    /// when `raw_goal` is empty; the template tasks are added to the new build
+    /// as pending work tasks.
+    pub fn handle_goal_project_template(
+        &self,
+        raw_name: &str,
+        raw_goal: &str,
+        template_id: &str,
+    ) -> Value {
+        let root = crate::project::projects_root();
+        self.handle_goal_project_with_template_in(&root, raw_name, raw_goal, Some(template_id))
+    }
+
     /// Same as [`Self::handle_goal_project`] with an explicit projects root.
     pub fn handle_goal_project_in(&self, root: &Path, raw_name: &str, raw_goal: &str) -> Value {
+        self.handle_goal_project_with_template_in(root, raw_name, raw_goal, None)
+    }
+
+    /// Same as [`Self::handle_goal_project_in`] with an optional goal template.
+    pub fn handle_goal_project_with_template_in(
+        &self,
+        root: &Path,
+        raw_name: &str,
+        raw_goal: &str,
+        template_id: Option<&str>,
+    ) -> Value {
         if let Err(e) = self.plan_gate() {
             bd_log!(info, "autonomy", "goal project failed: {}", e);
             return err_json(&e);
         }
+        // Resolve the template before making any folder, so a missing or bad
+        // template leaves the projects root untouched.
+        let template = match template_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::goal_templates::get)
+        {
+            Some(Ok(t)) => Some(t),
+            Some(Err(e)) => {
+                bd_log!(info, "autonomy", "goal project failed: {}", e);
+                return err_json(&e);
+            }
+            None => None,
+        };
+        let goal_for_project = match &template {
+            Some(t) if raw_goal.trim().is_empty() => t.goal.clone(),
+            _ => raw_goal.to_string(),
+        };
         // One goal-to-project request at a time: the folder check, map entry,
         // and build create must not interleave for two calls with one name.
         static GOAL_PROJECT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _goal_guard = GOAL_PROJECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let made = match crate::project::prepare_goal_project(root, raw_name, raw_goal) {
+        let made = match crate::project::prepare_goal_project(root, raw_name, &goal_for_project) {
             Ok(made) => made,
             Err(e) => {
                 bd_log!(info, "autonomy", "goal project failed: {}", e);
@@ -8473,23 +8610,56 @@ impl Control {
         let task = out.get("task").cloned().unwrap_or(Value::Null);
         let build_id = build.get("id").and_then(|x| x.as_str()).unwrap_or("?");
         let task_id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
-        bd_log!(
-            info,
-            "autonomy",
-            "goal project: created {} folder={} build={} plan_task={}",
-            made.name,
-            folder,
-            build_id,
-            task_id
-        );
-        json!({
+        let mut template_tasks: Vec<Value> = Vec::new();
+        if let Some(tpl) = &template {
+            match self.add_goal_template_tasks(tpl, &build, &made.name, None) {
+                Ok(tasks) => template_tasks = tasks,
+                Err(e) => {
+                    let msg = format!(
+                        "build {} was created, but template tasks failed: {}",
+                        build_id, e
+                    );
+                    bd_log!(info, "autonomy", "goal project template failed: {}", msg);
+                    return err_json(&msg);
+                }
+            }
+        }
+        if let Some(tpl) = &template {
+            bd_log!(
+                info,
+                "autonomy",
+                "goal project: created {} folder={} build={} plan_task={} template={} template_tasks={}",
+                made.name,
+                folder,
+                build_id,
+                task_id,
+                tpl.id,
+                template_tasks.len()
+            );
+        } else {
+            bd_log!(
+                info,
+                "autonomy",
+                "goal project: created {} folder={} build={} plan_task={}",
+                made.name,
+                folder,
+                build_id,
+                task_id
+            );
+        }
+        let mut resp = json!({
             "ok": true,
             "name": made.name,
             "path": folder,
             "project": made.name,
             "build": build,
             "task": task,
-        })
+        });
+        if let Some(tpl) = &template {
+            resp["template"] = json!({"id": tpl.id, "name": tpl.name});
+            resp["template_tasks"] = json!(template_tasks);
+        }
+        resp
     }
 
     /// `POST /ctl/build-create`: create a build plus its first plan task.
@@ -8536,6 +8706,138 @@ impl Control {
             }
             Err(e) => err_json(&e),
         }
+    }
+
+    /// Create a build in an existing folder from a saved goal template and add
+    /// the template tasks as pending work tasks on that build.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_build_from_template(
+        &self,
+        template_id: &str,
+        folder: &str,
+        raw_title: &str,
+        raw_project: &str,
+        raw_goal: &str,
+        verify: &str,
+        rounds: u32,
+        review: bool,
+        from_slot: Option<usize>,
+    ) -> Value {
+        if let Err(e) = self.plan_gate() {
+            return err_json(&e);
+        }
+        let tpl = match crate::goal_templates::get(template_id) {
+            Ok(t) => t,
+            Err(e) => return err_json(&e),
+        };
+        let goal = if raw_goal.trim().is_empty() {
+            tpl.goal.clone()
+        } else {
+            raw_goal.trim().to_string()
+        };
+        let title = if raw_title.trim().is_empty() {
+            tpl.name.clone()
+        } else {
+            raw_title.trim().to_string()
+        };
+        let project_arg = raw_project.trim();
+        let out = self.handle_build_create(
+            &title,
+            &goal,
+            folder,
+            project_arg,
+            verify,
+            rounds,
+            review,
+            from_slot,
+        );
+        if out.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+            return out;
+        }
+        let build = out.get("build").cloned().unwrap_or(Value::Null);
+        let task = out.get("task").cloned().unwrap_or(Value::Null);
+        let build_id = build.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+        let project = build
+            .get("project")
+            .and_then(|x| x.as_str())
+            .unwrap_or(project_arg);
+        let template_tasks = match self.add_goal_template_tasks(&tpl, &build, project, from_slot) {
+            Ok(tasks) => tasks,
+            Err(e) => {
+                let msg = format!(
+                    "build {} was created, but template tasks failed: {}",
+                    build_id, e
+                );
+                bd_log!(info, "code", "build template failed: {}", msg);
+                return err_json(&msg);
+            }
+        };
+        bd_log!(
+            info,
+            "code",
+            "build template: created folder={} build={} template={} template_tasks={}",
+            folder,
+            build_id,
+            tpl.id,
+            template_tasks.len()
+        );
+        json!({
+            "ok": true,
+            "build": build,
+            "task": task,
+            "template": {"id": tpl.id, "name": tpl.name},
+            "template_tasks": template_tasks,
+        })
+    }
+
+    fn add_goal_template_tasks(
+        &self,
+        tpl: &crate::goal_templates::GoalTemplate,
+        build: &Value,
+        project: &str,
+        from_slot: Option<usize>,
+    ) -> Result<Vec<Value>, String> {
+        let build_id = build
+            .get("id")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| "new build has no id".to_string())?;
+        let folder = build
+            .get("folder")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        // Template work must wait until the plan task is done and verified, so
+        // a second worker or a manual claim cannot start it during planning.
+        let plan_id = build
+            .get("plan_task_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut added = Vec::new();
+        for (i, title) in tpl.tasks.iter().enumerate() {
+            let out = self.handle_task_add_full(
+                title,
+                &format!("From goal template {} ({})", tpl.name, tpl.id),
+                project,
+                from_slot,
+                "normal",
+                build_id,
+                "build",
+                &folder,
+                "",
+                &plan_id,
+                &format!("goal-template:{}:{}:{}", tpl.id, build_id, i + 1),
+            );
+            if out.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                let err = out
+                    .get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("could not add template task");
+                return Err(format!("task {}: {}", i + 1, err));
+            }
+            added.push(out.get("task").cloned().unwrap_or(Value::Null));
+        }
+        Ok(added)
     }
 
     /// `POST /ctl/build-list`: builds newest first with progress.
@@ -9132,10 +9434,14 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             Ok(Some(cmd)) if cmd.get("action").and_then(|x| x.as_str()) == Some("goal") => {
                 // Goal-to-project is synchronous so the CLI gets the new folder,
                 // build, and plan-task ids (or a clear refusal) at once.
-                let out = ctl.handle_goal_project(
-                    cmd.get("name").and_then(|x| x.as_str()).unwrap_or(""),
-                    cmd.get("goal").and_then(|x| x.as_str()).unwrap_or(""),
-                );
+                let name = cmd.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let goal = cmd.get("goal").and_then(|x| x.as_str()).unwrap_or("");
+                let template = cmd.get("template").and_then(|x| x.as_str()).unwrap_or("");
+                let out = if template.trim().is_empty() {
+                    ctl.handle_goal_project(name, goal)
+                } else {
+                    ctl.handle_goal_project_template(name, goal, template)
+                };
                 let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                     200
                 } else {
@@ -9931,6 +10237,15 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/goal-templates") => {
+            let out = handle_goal_template_http(&ctl, &req.body);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/build-create") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -9953,9 +10268,16 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
                 .and_then(|x| x.as_u64())
                 .map(|n| n as usize)
                 .filter(|n| *n < MAX_PROFILES);
-            let out = ctl.handle_build_create(
-                title, goal, folder, project, verify, rounds, review, from_slot,
-            );
+            let template = v.get("template").and_then(|x| x.as_str()).unwrap_or("");
+            let out = if template.trim().is_empty() {
+                ctl.handle_build_create(
+                    title, goal, folder, project, verify, rounds, review, from_slot,
+                )
+            } else {
+                ctl.handle_build_from_template(
+                    template, folder, title, project, goal, verify, rounds, review, from_slot,
+                )
+            };
             let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
                 200
             } else {
@@ -13072,12 +13394,34 @@ mod tests {
         .unwrap();
         assert_eq!(goal_alias["action"], "goal");
         assert_eq!(goal_alias["goal"], "make a page");
+        // AM-B1 goal templates: template alone is enough, an idea overrides the
+        // template goal, and the template id is normalized and validated.
+        let goal_tpl = autonomy_command_from_json(
+            r#"{"action":"goal","name":"tpl-demo","template":" Notes-App "}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            goal_tpl,
+            json!({"action": "goal", "name": "tpl-demo", "goal": "", "template": "notes-app"})
+        );
+        let goal_both = autonomy_command_from_json(
+            r#"{"action":"goal","name":"tpl-demo","idea":"  custom goal ","template":"notes-app"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(goal_both["goal"], "custom goal");
+        assert_eq!(goal_both["template"], "notes-app");
         for body in [
             r#"{"action":"goal","name":"demo"}"#,
             r#"{"action":"goal","name":"demo","idea":"   "}"#,
             r#"{"action":"goal","name":".hidden","idea":"x"}"#,
             r#"{"action":"goal","name":"../escape","idea":"x"}"#,
             r#"{"action":"goal","name":"demo","idea":true}"#,
+            r#"{"action":"goal","name":"demo","template":"../bad"}"#,
+            r#"{"action":"goal","name":"demo","template":"   "}"#,
+            r#"{"action":"goal","name":"demo","template":true}"#,
+            r#"{"action":"goal","name":"demo","idea":"   ","template":"../bad"}"#,
         ] {
             assert!(autonomy_command_from_json(body).is_err(), "{body}");
         }
@@ -13205,6 +13549,320 @@ mod tests {
             0
         );
         let _ = fs::remove_dir_all(&builds_file);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn goal_templates_save_list_build_and_apply() {
+        let _guard = lock_env();
+        let home = std::env::temp_dir().join(format!("bd_ctl_goal_tpl_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let root = home.join("projects");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(home.join("cfg")).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
+        let ctl = Control::start();
+
+        // Save and list through the control handlers; duplicates collapse.
+        let saved = ctl.handle_goal_template_save(
+            "Notes-App",
+            "Notes App",
+            "  Make   a notes app  ",
+            &["Add list".into(), "Add save".into(), "add list".into()],
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["created"], true, "{saved}");
+        assert_eq!(saved["template"]["id"], "notes-app");
+        assert_eq!(saved["template"]["name"], "Notes App");
+        assert_eq!(saved["template"]["goal"], "Make a notes app");
+        assert_eq!(saved["template"]["tasks"].as_array().unwrap().len(), 2);
+        let listed = ctl.handle_goal_template_list();
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(listed["templates"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["templates"][0]["id"], "notes-app");
+
+        // Update keeps one entry; bad saves are refused and change nothing.
+        let updated = ctl.handle_goal_template_save("notes-app", "", "Better notes", &[]);
+        assert_eq!(updated["ok"], true, "{updated}");
+        assert_eq!(updated["created"], false, "{updated}");
+        assert_eq!(updated["template"]["name"], "notes-app");
+        assert_eq!(
+            ctl.handle_goal_template_list()["templates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        for bad in [
+            ctl.handle_goal_template_save("../bad", "x", "goal", &[]),
+            ctl.handle_goal_template_save("empty-goal", "x", "   ", &[]),
+            ctl.handle_goal_template_save("notes-app", "x", "goal", &["".into()]),
+        ] {
+            assert_eq!(bad["ok"], false, "{bad}");
+        }
+
+        // Re-save with tasks for applying.
+        let saved = ctl.handle_goal_template_save(
+            "notes-app",
+            "Notes App",
+            "Make a notes app",
+            &["Add list".into(), "Add save".into()],
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+
+        // A missing template is refused before any project folder is made.
+        let missing =
+            ctl.handle_goal_project_with_template_in(&root, "missing-tpl", "", Some("nope"));
+        assert_eq!(missing["ok"], false, "{missing}");
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not found"),
+            "{missing}"
+        );
+        assert!(!root.join("missing-tpl").exists());
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
+
+        // Goal project with a template uses the template goal and adds the
+        // template tasks as pending work on the new build.
+        let out =
+            ctl.handle_goal_project_with_template_in(&root, "tpl-demo", "", Some("notes-app"));
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["name"], "tpl-demo");
+        assert_eq!(out["project"], "tpl-demo");
+        assert_eq!(out["template"]["id"], "notes-app");
+        assert_eq!(out["template"]["name"], "Notes App");
+        let bid = out["build"]["id"].as_str().unwrap().to_string();
+        let plan_id = out["task"]["id"].as_str().unwrap().to_string();
+        let folder = root.join("tpl-demo").to_string_lossy().to_string();
+        assert_eq!(out["path"], folder.as_str());
+        assert_eq!(out["build"]["phase"], "plan");
+        assert_eq!(out["build"]["project"], "tpl-demo");
+        assert_eq!(out["build"]["folder"], folder.as_str());
+        assert!(
+            out["build"]["goal"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Make a notes app"),
+            "{out}"
+        );
+        let tpl_tasks = out["template_tasks"].as_array().unwrap();
+        assert_eq!(tpl_tasks.len(), 2, "{out}");
+        let tasks = crate::autopilot::list(None, None);
+        let built: Vec<_> = tasks
+            .iter()
+            .filter(|t| t.build_id == bid && t.stage == "build")
+            .collect();
+        assert_eq!(built.len(), 2, "{tasks:?}");
+        for (task, want) in built.iter().zip(["Add list", "Add save"]) {
+            assert_eq!(task.title.as_str(), want);
+            assert_eq!(task.status, "pending");
+            assert_eq!(task.project, "tpl-demo");
+            assert_eq!(task.folder, folder);
+            assert!(
+                task.source.starts_with("goal-template:notes-app:"),
+                "{task:?}"
+            );
+            assert!(task.detail.contains("Notes App"), "{task:?}");
+            assert_eq!(
+                task.id,
+                tpl_tasks[if want == "Add list" { 0 } else { 1 }]["id"]
+            );
+            assert_ne!(task.id, plan_id);
+            // Template work waits on the plan task: it is not ready and cannot
+            // be claimed while the plan is still pending.
+            assert_eq!(task.depends_on, vec![plan_id.clone()], "{task:?}");
+            assert!(
+                !crate::autopilot::is_ready(task, &tasks),
+                "template task ready before the plan is done: {task:?}"
+            );
+        }
+        assert_eq!(crate::build::get(&bid).unwrap().plan_task_id, plan_id);
+        let blocked_claim = crate::autopilot::claim(&built[0].id, "a1", 12400).unwrap_err();
+        assert!(blocked_claim.contains("dependencies"), "{blocked_claim}");
+        let done_plan = crate::autopilot::finish(&plan_id, "plan done", true, 12500).unwrap();
+        assert_eq!(done_plan.status, "done");
+        let after_plan = crate::autopilot::list(None, None);
+        let first_work = after_plan
+            .iter()
+            .find(|t| t.id == built[0].id)
+            .expect("template task");
+        assert!(
+            crate::autopilot::is_ready(first_work, &after_plan),
+            "template task still blocked after the plan is done: {first_work:?}"
+        );
+
+        // An explicit goal overrides the template goal; the template tasks
+        // still attach to the build.
+        let out2 = ctl.handle_goal_project_with_template_in(
+            &root,
+            "tpl-override",
+            "custom goal",
+            Some("notes-app"),
+        );
+        assert_eq!(out2["ok"], true, "{out2}");
+        assert_eq!(out2["build"]["goal"], "custom goal");
+        assert_eq!(out2["template_tasks"].as_array().unwrap().len(), 2);
+
+        // Build-from-template in an existing folder (the CODE path): one plan
+        // task plus the template tasks, with the folder name as the project.
+        let folder_s = root.join("tpl-demo").to_string_lossy().to_string();
+        let bo = ctl.handle_build_from_template(
+            "notes-app",
+            &folder_s,
+            "",
+            "",
+            "code goal",
+            "",
+            0,
+            true,
+            None,
+        );
+        assert_eq!(bo["ok"], true, "{bo}");
+        let bbid = bo["build"]["id"].as_str().unwrap().to_string();
+        assert_eq!(bo["build"]["title"], "Notes App");
+        assert_eq!(bo["build"]["goal"], "code goal");
+        assert_eq!(bo["build"]["project"], "tpl-demo");
+        assert_eq!(bo["template"]["id"], "notes-app");
+        assert_eq!(bo["template_tasks"].as_array().unwrap().len(), 2);
+        let bt = crate::autopilot::list(None, None);
+        assert_eq!(
+            bt.iter()
+                .filter(|t| t.build_id == bbid && t.stage == "build")
+                .count(),
+            2
+        );
+        assert_eq!(
+            bt.iter()
+                .filter(|t| t.build_id == bbid && t.stage == "plan")
+                .count(),
+            1
+        );
+        // Without a goal override the template goal is used.
+        let bo2 =
+            ctl.handle_build_from_template("notes-app", &folder_s, "", "", "", "", 0, true, None);
+        assert_eq!(bo2["ok"], true, "{bo2}");
+        assert_eq!(bo2["build"]["goal"], "Make a notes app");
+
+        // PLAN mode blocks template builds; remove reports a missing id.
+        ctl.set_plan_block(true);
+        let blocked =
+            ctl.handle_build_from_template("notes-app", &folder_s, "", "", "", "", 0, true, None);
+        assert_eq!(blocked["ok"], false, "{blocked}");
+        assert!(
+            blocked["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PLAN mode"),
+            "{blocked}"
+        );
+        ctl.set_plan_block(false);
+
+        let rm = ctl.handle_goal_template_remove("notes-app");
+        assert_eq!(rm["ok"], true, "{rm}");
+        assert_eq!(rm["removed"], true, "{rm}");
+        let rm2 = ctl.handle_goal_template_remove("notes-app");
+        assert_eq!(rm2["ok"], false, "{rm2}");
+        assert!(
+            rm2["error"].as_str().unwrap_or("").contains("not found"),
+            "{rm2}"
+        );
+        let gone =
+            ctl.handle_build_from_template("notes-app", &folder_s, "", "", "", "", 0, true, None);
+        assert_eq!(gone["ok"], false, "{gone}");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn goal_template_http_route_validates_and_round_trips() {
+        let _guard = lock_env();
+        let home =
+            std::env::temp_dir().join(format!("bd_ctl_goal_tpl_http_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("cfg")).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
+        let ctl = Control::start();
+
+        let bad_json = handle_goal_template_http(&ctl, "{bad");
+        assert_eq!(bad_json["ok"], false, "{bad_json}");
+        assert!(
+            bad_json["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("bad JSON")
+        );
+
+        let empty = handle_goal_template_http(&ctl, "{}");
+        assert_eq!(empty["ok"], true, "{empty}");
+        assert_eq!(empty["templates"].as_array().unwrap().len(), 0);
+
+        let bad_task =
+            handle_goal_template_http(&ctl, r#"{"action":"save","id":"x","goal":"g","tasks":[1]}"#);
+        assert_eq!(bad_task["ok"], false, "{bad_task}");
+        assert!(
+            bad_task["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("only strings"),
+            "{bad_task}"
+        );
+        let bad_tasks = handle_goal_template_http(
+            &ctl,
+            r#"{"action":"save","id":"x","goal":"g","tasks":"nope"}"#,
+        );
+        assert_eq!(bad_tasks["ok"], false, "{bad_tasks}");
+        assert!(
+            bad_tasks["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("list of strings"),
+            "{bad_tasks}"
+        );
+
+        let saved = handle_goal_template_http(
+            &ctl,
+            r#"{"action":"save","id":"Route-Tpl","name":"Route Temp","goal":"  route   goal  ","tasks":["One","Two"]}"#,
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["created"], true, "{saved}");
+        assert_eq!(saved["template"]["id"], "route-tpl");
+        assert_eq!(saved["template"]["goal"], "route goal");
+        assert_eq!(saved["template"]["tasks"].as_array().unwrap().len(), 2);
+
+        let updated = handle_goal_template_http(
+            &ctl,
+            r#"{"action":"upsert","id":"route-tpl","goal":"new goal","tasks":[]}"#,
+        );
+        assert_eq!(updated["ok"], true, "{updated}");
+        assert_eq!(updated["created"], false, "{updated}");
+        let listed = handle_goal_template_http(&ctl, r#"{"action":"list"}"#);
+        assert_eq!(listed["templates"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["templates"][0]["goal"], "new goal");
+        // An omitted name falls back to the id on update, like the CLI.
+        assert_eq!(listed["templates"][0]["name"], "route-tpl");
+
+        let removed = handle_goal_template_http(&ctl, r#"{"action":"delete","id":"route-tpl"}"#);
+        assert_eq!(removed["ok"], true, "{removed}");
+        assert_eq!(removed["removed"], true, "{removed}");
+        let removed_again = handle_goal_template_http(&ctl, r#"{"action":"rm","id":"route-tpl"}"#);
+        assert_eq!(removed_again["ok"], false, "{removed_again}");
+        assert!(
+            removed_again["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not found"),
+            "{removed_again}"
+        );
+        let unknown = handle_goal_template_http(&ctl, r#"{"action":"dance"}"#);
+        assert_eq!(unknown["ok"], false, "{unknown}");
+        assert!(
+            unknown["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unknown goal template action"),
+            "{unknown}"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
