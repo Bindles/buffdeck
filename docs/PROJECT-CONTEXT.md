@@ -6,8 +6,25 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, plus audit fixes)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, and the WB10 work tree)
 
+- **Hosted Studio is the WORKBENCH Chat pane (WB10, 2026-12-19):** the Chat
+  view renders the hosted, zero-price Studio by default (`src/studio.rs`,
+  `src/views_studio.rs`): nine agents (Ultra/Super/Lightning/Nano on Kilo AI
+  Gateway `:free` models, Qwen on AI Horde, Flint/Solar/Glyph/Liquid), a
+  zero-price catalog check before every Kilo prompt, model-identity check on
+  replies, **Peer review** by a second model, 16,000-char prompts, history in
+  `<home>/studio.sqlite3`, and a bounded **build queue** (`src/studio/builds.rs`,
+  max 24 queued, 12,000-char tasks, files saved under `<home>/builds/`).
+  `buffdeck-msg ask-free <agent> <text>` runs the same helper without the GUI.
+  No user keys, no shell, no automatic tool calls; untrusted replies are data.
+  A live provider PTY session replaces the Studio pane when one is active, and
+  `check_provider_binary` in `pty_session.rs` blocks real CLI spawns outside
+  tests/debug fake fixtures (Free-only guard). The browser workbench lives in
+  `hosted/` (same roster, browser-local history; `node --test
+  hosted/providers.test.mjs` = 2 passed). `src/phone.rs` adds `buffdeck-msg
+  phone`, an SSH forced command that accepts only `status`, `send <provider>
+  <prompt>` and `cancel <id>`.
 - **8-slot multi-provider workbench** is implemented and tested with unit
   tests; the app's default screen is WORKBENCH.
 - **Agent communication** has two layers:
@@ -63,22 +80,26 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   label/role/model hint instead of inheriting Freebuff CLI placeholders;
   CONFIG account wording now states the hard cap on every plan; WORKBENCH
   420×800 clipping fixed.
-- **Verified in this pass:** `cargo fmt --check`, `cargo check` (no warnings),
-  `cargo test --quiet` = 467 passed + 3 ignored (main) and 10 passed (helper),
-  `cargo build`; headless sway e2e suites `providers` and `workbench` pass with
-  `scripts/fake-provider`; 1280×720 WORKBENCH, 420×800 WORKBENCH, and 1280×720
-  CONFIG screenshots were inspected.
-- **Not yet verified:** live GUI interaction beyond screenshots (search/collapse
-  are unit-tested, not click-driven in e2e); real third-party CLIs (OpenCode,
-  Kilo, Antigravity, Junie, Hermes) were not launched in this environment;
-  legacy e2e suites (`tabs`, `narrow`, `tiny`, …) still assume 4 CLI accounts
-  and 10 h night and were not migrated/run; `./scripts/e2e.sh all` is not
-  claimed; hover tooltip fields and LAN sync are not implemented.
+- **Verified in this pass (2026-12-19, WSL Ubuntu 24.04):** `cargo fmt
+  --check` clean; `cargo check` clean; `cargo test --quiet` = 473 passed + 5
+  ignored (main) and 10 passed (helper); `node --test hosted/providers.test.mjs`
+  = 2 passed; `./scripts/e2e.sh all` = `all 30 suites passed in 317.6s` in
+  headless sway (the migrated legacy suites plus `studio`, `phone`, `providers`,
+  `workbench`).
+- **Not yet verified:** live third-party CLIs (OpenCode, Kilo, Antigravity,
+  Junie, Hermes) and live hosted inference (the ignored `studio::tests::live_review`
+  test needs a temp `BUFFDECK_HOME` and network); `cargo clippy` (component not
+  installed in the WSL toolchain); hover tooltip fields and LAN sync are not
+  implemented; the look of every refreshed screenshot was not inspected by
+  hand in this pass (only `more-open`, `bell`, `brain-open`, `history-click`).
 
 ## Source map
 
 | Area | Files | Notes |
 | --- | --- | --- |
+| Hosted Studio (WB10) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs` | Hosted agent roster, zero-price helper runner (Node 22+), `studio.sqlite3` history, build queue, Studio panel/roster UI, `buffdeck-msg ask-free` |
+| Phone forced command | `src/phone.rs`, `src/msg_cli.rs` | `buffdeck-msg phone` parses `SSH_ORIGINAL_COMMAND` as data; only `status`, `send`, `cancel` |
+| Hosted web workbench | `hosted/index.html`, `hosted/app.mjs`, `hosted/style.css`, `hosted/providers.mjs`, `hosted/providers.test.mjs` | Browser chat over Kilo AI Gateway / AI Horde with zero-price check; Node tests |
 | Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
 | Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |
 | Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting |
@@ -205,14 +226,17 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 
 ## Known gaps / next work
 
-1. **WB8 legacy e2e migration:** the new `providers` and `workbench` suites
-   pass, but legacy `scripts/e2e.sh` suites (`tabs`, `open-folder`, `chats`,
-   `narrow`, `tiny`, `autonomy`, …) still assume 4 Freebuff CLI accounts and a
-   10 h night; migrate fixtures to the hard caps and 6 h limit, then run
-   `./scripts/e2e.sh all`.
-2. **Real provider spikes:** verify current install/login commands, quotas,
-   and third-party PTY host rules for OpenCode, Kilo, Antigravity, Junie Lite
-   (Lite offer validity), and Hermes ACP (`docs/spikes/` not yet created).
+1. **WB8a e2e migration (DONE 2026-12-19):** all 30 `scripts/e2e.sh` suites
+   pass in headless sway under WSL Ubuntu (`./scripts/e2e.sh all`). Fixtures
+   seed one signed-in CLI account; the brain holds that account, so Freebuff
+   auto-dispatch cannot claim worker tasks under the hard cap (the suites
+   assert this). Run e2e in WSL from this Windows checkout with
+   `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`.
+2. **Real provider spikes (WB8b, open):** verify current install/login
+   commands, quotas, and third-party PTY host rules for OpenCode, Kilo,
+   Antigravity, Junie Lite (Lite offer validity), and Hermes ACP
+   (`docs/spikes/` not yet created). Re-verify hosted endpoint pricing and
+   logging with the ignored `studio::tests::live_review` test in a temp home.
 3. **Away/night + worker queue:** away, night, auto-dispatch, prompt queues, and
    brain still target Freebuff tabs (double-ack gated). Follow-up: let them
    dispatch to non-Freebuff workers without Freebuff injection; keep Freebuff

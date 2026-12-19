@@ -1,6 +1,7 @@
 //! Pure WORKBENCH grouping model: grouped project sidebar, provider rows, and
 //! the Chat/Code switch. No UI, no I/O; easy to test and to reuse in Astra 6.3.
 
+#[cfg(test)]
 use crate::providers::{ProviderId, ProviderSlot, SlotRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub fn group_projects(
 /// is shown as the human-started CLI; Desktop stays a monitor row; off slots
 /// are dimmed but never hidden, so the 8-slot map is always obvious.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub struct ProviderRow {
     pub index: usize,
     pub provider: ProviderId,
@@ -147,6 +149,7 @@ pub struct ProviderRow {
     pub warning: Option<String>,
 }
 
+#[cfg(test)]
 pub fn provider_rows(slots: &[ProviderSlot], active: Option<usize>) -> Vec<ProviderRow> {
     slots
         .iter()
@@ -190,6 +193,7 @@ pub fn provider_rows(slots: &[ProviderSlot], active: Option<usize>) -> Vec<Provi
 /// Compact one-line summary for the status strip: enabled non-Freebuff
 /// providers, e.g. "Kilo · OpenCode · Junie". Never lists credentials or
 /// accounts.
+#[cfg(test)]
 pub fn ready_summary(slots: &[ProviderSlot]) -> String {
     let names: Vec<String> = slots
         .iter()

@@ -296,7 +296,7 @@ pub fn night_instruction() -> String {
 }
 
 #[cfg(unix)]
-fn spawn_inhibit() -> Option<std::process::Child> {
+pub(crate) fn spawn_inhibit() -> Option<std::process::Child> {
     use std::process::{Command, Stdio};
     let pid = std::process::id();
     Command::new("systemd-inhibit")
@@ -316,7 +316,7 @@ fn spawn_inhibit() -> Option<std::process::Child> {
 }
 
 #[cfg(not(unix))]
-fn spawn_inhibit() -> Option<std::process::Child> {
+pub(crate) fn spawn_inhibit() -> Option<std::process::Child> {
     None
 }
 
@@ -478,6 +478,13 @@ impl AppView {
 
     /// Header chip / palette action: toggle night mode.
     pub fn night_toggle(&mut self, cx: &mut Context<Self>) {
+        if self.nav == crate::app::Nav::Workbench {
+            if let Err(e) = self.wb_ui.studio.start_builds(None) {
+                self.toast(e, crate::theme::pal().amber);
+            }
+            cx.notify();
+            return;
+        }
         let on = !self.night_on;
         self.night_set(on, cx);
     }

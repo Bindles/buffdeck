@@ -900,6 +900,41 @@ impl AppView {
                 )
                 .when_some(ui.preview.as_ref(), |el, pv| {
                     let mut el = el;
+                    if !pv.binary
+                        && !pv.truncated
+                        && pv.error.is_empty()
+                        && !pv.text.is_empty()
+                        && pv.text.chars().count() < 11000
+                    {
+                        el = el.child(
+                            button_base("studio-attach", "Add to draft", p.cyan, false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    if let Some(pv) = &this.code_ui.preview {
+                                        let text = format!(
+                                            "{}\nFile: {}\n{}",
+                                            this.input_text("studio"),
+                                            pv.path,
+                                            pv.text
+                                        );
+                                        this.set_input_text("studio", text);
+                                        this.nav = crate::app::Nav::Workbench;
+                                        this.wb_ui.active_slot = None;
+                                        this.wb_set_view(
+                                            crate::workbench::WbView::Chat,
+                                            window,
+                                            cx,
+                                        );
+                                        this.focus_input("studio", window, cx);
+                                        this.toast(
+                                            "Added to draft. Check for secrets before sending.",
+                                            pal().amber,
+                                        );
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        );
+                    }
                     if pv.lines > 0 {
                         el = el.child(pill(format!("{} LINES", pv.lines), p.muted, 0.08, p.muted));
                     }

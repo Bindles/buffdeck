@@ -9,6 +9,21 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- **Hosted Studio workbench (WB10):** the WORKBENCH Chat pane is now a hosted, zero-price Studio with nine agents (Ultra, Super, Lightning, Nano on Kilo AI Gateway free models; Qwen on AI Horde; Flint, Solar, Glyph, Liquid). Every Kilo prompt first checks the live catalog for explicit zero prompt/completion rates and the reply must come from the chosen model; Qwen polls an AI Horde text job. **Peer review** sends the draft to a second model. Prompts are capped at 16,000 characters and history stays in `<home>/studio.sqlite3`. A bounded **build queue** (max 24 queued, 12,000-char tasks) saves generated files under `<home>/builds/`. `buffdeck-msg ask-free <agent> <text>` calls the same helper from the CLI. The CODE preview adds **Add to draft** for text files. `hosted/` holds a small browser workbench with the same roster and Node tests (`node --test hosted/providers.test.mjs`). The NEON palette is refreshed (graphite/teal) and the WORKBENCH rail item is labeled **WORK**.
+- **Phone command:** `buffdeck-msg phone` is an SSH forced command that reads `SSH_ORIGINAL_COMMAND` as data and accepts only `status`, `send <provider> <prompt>` and `cancel <id>`; prompts are never echoed in replies.
+- **Free-only PTY guard:** `check_provider_binary` blocks real signed-in CLI spawns in PTY sessions outside tests and fake debug fixtures; the hosted Studio is the default path.
+- **Provider worker queue (WB9):**
+
+### Changed
+
+- **E2E migration (WB8a):** `scripts/e2e.sh` suites now seed one signed-in Freebuff CLI account, use `BUFFDECK_DEV_START=none` where no tab must start, wait for the debounced `ui_state.json` (`wait_ui_screen`), and use the 1280×720 rail coordinates for the seven primary items plus MORE (STATS at y=499) and the current brain dialog and DECK held-account buttons. Autonomy/autopilot/build suites assert the real 1-account behavior (the brain holds the only CLI account, so Freebuff auto-dispatch claims nothing). Added `studio` and `phone` suites. `./scripts/e2e.sh all` passes all 30 suites in headless sway (WSL Ubuntu 24.04).
+
+### Fixed
+
+- Coordinator owner label no longer changes between claim and renew when the control server answers before the app pushes its route table (`local_actor_label` falls back to the saved machine name).
+
+### Added (older entries in this release)
+
 - **Provider worker queue (WB9):** `buffdeck-msg worker send <alias|heavy|support> <text>`
   queues durable jobs in `worker_jobs.json` (0600, locked, max 32 pending, 8 KB
   one-line text, control bytes stripped, common secrets redacted, stale-lock

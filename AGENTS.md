@@ -6,13 +6,31 @@ updated after every wave.
 
 ## What BuffDeck is now (2026-12-19)
 
-BuffDeck is an 8-slot, multi-provider agent workbench and control deck for
-Linux. It is not Freebuff-only anymore:
+BuffDeck is a native Linux workbench and control deck. The default WORKBENCH
+Chat pane is now the **hosted, zero-price Studio**; the legacy 8-slot provider
+machinery is still in the tree behind the Free-only guard:
 
 - **Default screen:** WORKBENCH (`Nav::Workbench`, `ui_state` default
-  `"workbench"`), grouped project sidebar, Chat/Code switch, provider slots
-  and provider PTY terminal with an autosaved prompt composer. DECK and all
-  previous screens remain.
+  `"workbench"`), grouped project sidebar, Chat/Code switch. **Chat is the
+  hosted Studio panel** (`src/studio.rs`, `src/views_studio.rs`): nine agents
+  (Ultra, Super, Lightning, Nano on Kilo AI Gateway free models; Qwen on AI
+  Horde; Flint, Solar, Glyph, Liquid), zero-price catalog check before every
+  Kilo prompt, model-identity check, **Peer review** by a second model, local
+  `studio.sqlite3` history, and a bounded build queue (`src/studio/builds.rs`,
+  max 24 queued, files saved under `<home>/builds/`). `buffdeck-msg ask-free
+  <agent> <text>` runs the same helper headlessly. A live provider PTY session
+  replaces the Studio pane when one is active. DECK and all previous screens
+  remain.
+- **Free-only PTY guard:** `check_provider_binary` in `src/pty_session.rs`
+  refuses real CLI spawns outside tests and debug fake fixtures (`fake-freebuff`,
+  `fake-provider`). The e2e suites still exercise the fake provider workers.
+- **Phone command:** `buffdeck-msg phone` reads `SSH_ORIGINAL_COMMAND` as data
+  and accepts only `status`, `send <provider> <prompt>` (max 8,000 chars, same
+  target rules as the worker queue) and `cancel <id>`.
+- **Hosted web workbench:** `hosted/` (`index.html`, `app.mjs`, `style.css`,
+  `providers.mjs`, `providers.test.mjs`) offers the same roster in a browser
+  with browser-local history; `node --test hosted/providers.test.mjs` covers
+  the zero-price check. No keys, no shell, no automatic tool calls.
 - **8 fixed slots:** 0 Freebuff CLI, 1 Freebuff Desktop (read-only monitor),
   2 OpenCode, 3 Kilo Code, 4 Antigravity CLI, 5 Junie Lite, 6 Local/BYOK,
   7 Reserved. Every non-Freebuff provider has max 1 slot per PC.
@@ -90,23 +108,29 @@ Linux. It is not Freebuff-only anymore:
 ## Build, test, and checks
 
 ```sh
-cargo fmt
+cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 467 passed, 3 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 473 passed, 5 ignored (bin) + 10 passed (helper)
+node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
-`python3`, `cargo`). New suites **`providers`** and **`workbench`** pass with
-`scripts/fake-provider` (aliases `kilo`/`opencode` on a temp PATH) and temp
-`HOME`/`BUFFDECK_HOME`; they cover worker delivery with Freebuff acks OFF,
-role targets skipping Freebuff, Freebuff/Desktop/Reserved/all refusal, disabled
-slot errors, CONFIG screen render, and WORKBENCH screenshots at 1280×720 and
-420×800 (dimension/non-blank checks; the look was inspected by hand). The legacy suites (`tabs`, `narrow`, `tiny`, …) still assume 4
-Freebuff CLI accounts and 10 h night expiry; they are not migrated, and
-`./scripts/e2e.sh all` is not claimed to pass yet. Live provider CLI spikes
-are also not run. `write_settings` sets the Freebuff ack flags for legacy
-automation fixtures only.
+`python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
+`CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
+all 30 suites (about 5 minutes). Fixtures use one signed-in Freebuff CLI
+account, `BUFFDECK_DEV_START=none` when no tab must start, temp
+`HOME`/`BUFFDECK_HOME`, and fake CLIs (`fake-freebuff`, `fake-provider`). The
+`clicks`/`desktop` suites use real pointer clicks at 1280×720: rail items are
+WORK, DECK, CODE, FLEET, AGENTS, HISTORY, CONFIG, MORE; when MORE is open the
+rail shrinks to fit (LESS 465, STATS 499, MESSAGES 548, PROMPTS 597, VISUAL
+647). `ui_state.json` is debounced (900 ms), so wait with `wait_ui_screen`.
+Do not pass `BUFFDECK_DEV_NAV` when a suite checks saved screen changes (the
+hook pins the saved screen); seed `ui_state.json` instead. Under the hard cap
+the brain holds the only signed-in CLI account, so Freebuff auto-dispatch
+cannot claim worker tasks (the suites assert this). `cargo clippy` is not
+installed in the WSL toolchain; live provider CLI spikes and live hosted
+inference are not run.
 
 ## Handoff for Astra 6.3 UI
 

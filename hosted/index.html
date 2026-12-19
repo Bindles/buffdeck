@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101315"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://ai-gateway.kilo.ai https://aihorde.net; base-uri 'none'; form-action 'none'">
+<title>BuffDeck · Workbench</title><link rel="stylesheet" href="./style.css"></head>
+<body>
+<aside id="rail">
+<div class="brand"><span class="logo">B</span>BuffDeck<button id="close" aria-label="Close menu">×</button></div>
+<button id="fresh">＋ &nbsp; New chat</button>
+<h3>Conversations</h3><nav></nav>
+<div class="foot">History stays in this browser.<br>Export important work.</div>
+</aside>
+<main><header><button id="menu" aria-label="Conversations">☰</button><strong>Workbench</strong><span class="pill">● &nbsp; Free only</span><button id="export">Export ↓</button></header>
+<section id="feed" aria-live="polite"></section>
+<footer><div id="state" role="status"></div>
+<div class="compose"><textarea id="prompt" rows="3" placeholder="Give your agents a task…" aria-label="Message"></textarea>
+<div class="bar"><select id="agent" aria-label="Agent"></select><button id="team" aria-pressed="false">Peer review</button><button id="send" aria-label="Send message">↑</button></div></div>
+<div class="notice">Hosted by Kilo or AI Horde. Prompts may be logged or seen by volunteers. Keep sensitive work out.</div>
+</footer></main><script type="module" src="./app.mjs"></script></body></html>

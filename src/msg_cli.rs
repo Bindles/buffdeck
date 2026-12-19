@@ -178,6 +178,7 @@ fn print_help() {
     println!(
         "  buffdeck-msg mesh wait [--timeout N]       wait for the next note (exit 2 on timeout)"
     );
+    println!("  buffdeck-msg phone    restricted SSH command for iPhone Shortcuts");
     println!(
         "  buffdeck-msg worker send <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider (auto-launches it)"
     );
@@ -1066,6 +1067,12 @@ pub fn cli(args: &[String]) -> i32 {
     // work for every provider tab even when BuffDeck is closed.
     if cmd == "mesh" {
         return mesh_cli(rest);
+    }
+    if cmd == "ask-free" {
+        return crate::studio::cli(rest);
+    }
+    if cmd == "phone" {
+        return crate::phone::run();
     }
     // Provider worker jobs are stored in a local file, so queueing works even
     // when BuffDeck is closed; the running app drains them into non-Freebuff PTYs.

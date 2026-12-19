@@ -11,7 +11,7 @@ pub const PAGE_PAD_X: f32 = 18.0;
 pub const PAGE_PAD_Y: f32 = 14.0;
 pub const SECTION_GAP: f32 = 12.0;
 pub const CARD_PAD: f32 = 16.0;
-pub const CARD_RADIUS: f32 = 16.0;
+pub const CARD_RADIUS: f32 = 12.0;
 pub const TILE_RADIUS: f32 = 12.0;
 
 pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
@@ -29,11 +29,11 @@ pub fn page_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyEl
         .rounded(px(CARD_RADIUS))
         .bg(linear_gradient(
             125.,
-            linear_color_stop(hsa(accent, 0.18), 0.),
+            linear_color_stop(hsa(accent, 0.08), 0.),
             linear_color_stop(hsa(p.panel, 0.96), 1.0),
         ))
         .border_1()
-        .border_color(hxa(accent, 0.30))
+        .border_color(hxa(accent, 0.16))
         .child(
             div()
                 .w(px(4.))

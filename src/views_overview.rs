@@ -213,19 +213,6 @@ impl AppView {
     ) -> AnyElement {
         let p = pal();
         let now = now_ms();
-        // Build inputs live in the shared input map, which only knows static
-        // app ids at startup. Register them on first render so typing works.
-        for id in ["buildtitle", "buildfolder"] {
-            if !self.inputs.contains_key(id) {
-                self.inputs.insert(
-                    id,
-                    crate::app::InputState {
-                        text: String::new(),
-                        focus: cx.focus_handle(),
-                    },
-                );
-            }
-        }
         let live_count = self
             .live
             .iter()
@@ -997,8 +984,8 @@ impl AppView {
                 .and_then(|v| v.as_str())
                 .unwrap_or("?")
                 .to_string();
-            self.clear_input("buildtitle");
-            self.clear_input("buildfolder");
+            self.clear_input_sent("buildtitle");
+            self.clear_input_sent("buildfolder");
             self.visual_ui.build_cancel_armed = None;
             self.toast(format!("Build started: {}", id), pal().lime);
         } else {
@@ -1012,7 +999,7 @@ impl AppView {
     }
 
     /// Build-loop input box: same look and editing keys as `input_box`, but
-    /// Enter starts the build without adding a new id to `app.rs`.
+    /// Enter starts the build and keeps both drafts on failure.
     fn build_input_box(
         &self,
         id: &'static str,

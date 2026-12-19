@@ -5,11 +5,16 @@ committed.** WB9 added the durable non-Freebuff provider worker queue
 (`buffdeck-msg worker send|status|cancel|clear`), automatic provider PTY launch
 and paced delivery, Working/Settled sidebar groups, collapse, search, New chat
 and Map controls, provider sessions grouped under projects, and a 420 px
-compact workbench layout. **WB8** now has `providers` and `workbench` e2e
-suites (headless sway + fake provider CLIs) plus 1280×720 and 420×800 visual
-checks; legacy e2e migration and live provider CLI spikes remain open. Unit
-tests are green (467 passed + 3 ignored main, 10 helper). The old task list is
-archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
+compact workbench layout. **WB8a is DONE:** the legacy e2e suites are migrated
+to the 1 CLI + 1 Desktop hard cap and the brain/worker reality, and
+`./scripts/e2e.sh all` passes all 30 suites in headless sway (WSL Ubuntu 24.04,
+temp homes + fake CLIs). **WB10 (this wave)** turns the WORKBENCH Chat pane into
+the hosted, zero-price Studio (nine agents on Kilo AI Gateway / AI Horde), adds
+the bounded build queue, `buffdeck-msg ask-free`, the restricted `phone` SSH
+command, the hosted web workbench (`hosted/`), and a Free-only PTY guard. Unit
+tests are green (473 passed + 5 ignored main, 10 helper); `hosted` Node tests
+pass (2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain open.
+The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
 
@@ -41,6 +46,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
 | G9 | No ban risk / 6 h night | Night max 6 h; Freebuff automation requires explicit acks; 1 CLI + 1 Desktop warned and non-default; 2 Desktop never | DONE |
+| G11 | Zero-cost hosted agents in WORKBENCH | Nine hosted models on fixed public endpoints, zero-price check before any prompt, peer review by a second model, local history, build queue, browser workbench; no keys, no shell, no automatic tool calls | DONE (unit + hosted Node tests; live inference only via ignored test) |
 
 ## Guardrails
 
@@ -122,10 +128,25 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   sessions stop in `shutdown()` and have STOP; provider saves flushed on
   shutdown; non-Freebuff slots default off; draft saves debounced + backup
   guard; stale paid-uplift messaging replaced; docs corrected to match UI.
-- **Checks:** `cargo fmt`; `cargo check` clean (no warnings); `cargo test
-  --quiet`: 460 passed, 3 ignored (main; added draft backup regression test) +
-  10 passed (helper). `e2e` suites are legacy and have not been run since the
-  8-slot/cap changes.
+- **Hosted Studio (WB10, in the tree):** WORKBENCH Chat now renders the
+  hosted Studio panel by default (`src/studio.rs`, `src/views_studio.rs`): nine
+  zero-price agents (Ultra/Super/Lightning/Nano on Kilo AI Gateway `:free`
+  models, Qwen on AI Horde, Flint/Solar/Glyph/Liquid), a zero-price catalog
+  check before every prompt, peer review by a second model, prompts capped at
+  16,000 characters, history in `<home>/studio.sqlite3`, and a bounded build
+  queue (`src/studio/builds.rs`, max 24 queued) that saves generated files to
+  `<home>/builds/`. `buffdeck-msg ask-free <agent> <text>` calls the same
+  helper headlessly. A legacy provider PTY session still replaces the Studio
+  pane when a slot session is alive, and `check_provider_binary` blocks real
+  CLI spawns outside tests/debug fake fixtures (Free-only guard). The browser
+  workbench in `hosted/` offers the same roster with browser-local history and
+  has Node tests. `phone.rs` adds `buffdeck-msg phone`, an SSH forced command
+  that only accepts `status`, `send <provider> <prompt>` and `cancel <id>`.
+- **Checks:** `cargo fmt --check` clean; `cargo check` clean; `cargo test
+  --quiet`: 473 passed, 5 ignored (main) + 10 passed (helper); `node --test
+  hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu,
+  headless sway): all 30 suites pass. `cargo clippy` was not run (component not
+  installed in the WSL toolchain).
 
 ## Active boards
 
@@ -161,7 +182,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB6.6 | Freebuff adapter + human-in-loop guard | DONE | `src/providers/freebuff.rs`, `autonomy.rs`, `brain.rs`, `night.rs`, `app.rs`; automation guards tested |
 | WB6.7 | Hermes ACP trial helper | DONE (helper only) | `src/providers/hermes_acp.rs`; disabled by default; non-Freebuff only; live Hermes capability spike not run |
 | WB7 | Slots across app/CLI/control + mesh | DONE | `agent_mesh.rs`, `msg_cli.rs`, `control.rs` `from_agent`, draft wiring in `app.rs`, guard wiring; provider worker queue added in WB9 |
-| WB8 | e2e, docs, spikes, screenshots | IN PROGRESS (new suites + visuals done) | New `providers` and `workbench` suites pass in headless sway with `scripts/fake-provider`; 1280×720 + 420×800 screenshots checked with grim; legacy `scripts/e2e.sh` suites (`tabs`, `narrow`, `tiny`, …) still assume 4 CLI accounts/10 h and are not migrated; `all` not claimed; live provider CLI spikes not run |
+| WB8 | e2e, docs, spikes, screenshots | DONE (a); WB8b live spikes still open | `./scripts/e2e.sh all` = 30 suites pass in headless sway (WSL Ubuntu 24.04) with `scripts/fake-provider`/`fake-freebuff`; legacy fixtures migrated to 1 signed-in CLI account, `DEV_START=none`, debounced `ui_state` waits and new rail/dialog/button coordinates; live provider CLI spikes not run |
+| WB10 | Hosted Studio workbench, builds, phone, hosted web app | DONE (this wave) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs`, `src/phone.rs`, `hosted/`; 473 + 10 unit tests, 2 Node tests; `studio` and `phone` e2e suites pass |
 | WB9 | Provider-worker automation + sidebar detail UI | DONE (core) | `src/worker_queue.rs`, `buffdeck-msg worker`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass. Open from original card: away/night/brain auto-dispatch still Freebuff-tab-only, LAN mesh sync, hover tooltip details (path + W/S counts shown for selected project instead) |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
@@ -187,6 +209,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | D16 | **Agent mesh:** zero-token passive local notes on shared bus (`agent.<alias>`, `agent.all`), per-agent cursors, CLI works without app; no Freebuff prompt injection; Desktop cannot send/receive | DONE (local-only) | `agent_mesh.rs`, `msg_cli.rs`, `control.rs`; unit tests; LAN sync backlog |
 | D17 | **Durable drafts:** autosave every prompt/notes input atomically with backup + flush journal; recover at startup; clear only after successful send | DONE | `drafts.rs`, `app.rs`, `views_chat.rs`, `views_workbench.rs`; tests |
 | D18 | **Astra 6.3 context:** keep roadmap, kanban, decisions, and architecture in-repo and update them every cycle | ONGOING | AGENTS.md, PROJECT-CONTEXT.md, TASKS.md, WORKBENCH-ROADMAP.md |
+| D19 | **Hosted Studio:** default WORKBENCH Chat pane is the hosted zero-price Studio (Kilo AI Gateway / AI Horde); fixed endpoints, zero-price check before each prompt, no user keys, no shell, no automatic tool calls; provider PTYs stay behind the Free-only guard | DONE (this wave) | `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`, `hosted/providers.mjs`, `check_provider_binary` in `pty_session.rs` |
 
 ## User requirements recorded (2026-12-18, latest pass)
 
@@ -215,7 +238,9 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Agent comms spam/overwhelm or accidental Freebuff injection | mesh | Bus notes only; own notes excluded; cursors prevent replay; no Freebuff injection; CLI passive | DONE |
 | Free tiers/terms change (Antigravity, Junie Lite, Kilo, OpenCode roster) | WB6.1–6.4/WB8 | Adapters have warnings; live spikes still needed; model roles not hard-coded | OPEN |
 | Hermes ACP trial fails or adds risk | WB6.7/WB8 | Disabled by default; non-Freebuff ACP only; live spike not run | OPEN |
-| Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | New `providers` and `workbench` suites exist and pass; legacy suites still need migration to hard caps + 6 h and a full `./scripts/e2e.sh all` run | OPEN |
+| Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | Migrated to 1 signed-in CLI account / 6 h night; `./scripts/e2e.sh all` passes 30/30 in headless sway (WSL Ubuntu 24.04, 2026-12-19) | CLOSED |
+| Hosted free endpoints change price, rate limit, or logging | WB10 | Fixed public endpoints, zero-price catalog check before each prompt, model identity check on the reply, 150 s timeout, no keys, data-use warning in UI | OPEN (re-verify live) |
+| Real CLI PTYs blocked by the Free-only guard | WB10 | `check_provider_binary` refuses real CLI spawns outside tests/fake debug fixtures; hosted agents are the default path | BY DESIGN |
 | UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
 | Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-Freebuff PTYs with acks off; away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
@@ -223,12 +248,22 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 
 ## Backlog / next cards
 
-- **WB8a (next):** migrate legacy e2e suites to the 1 CLI + 1 Desktop hard
-  cap, 6 h night, and double-ack gates, then run `./scripts/e2e.sh all` in
-  headless sway. The new `providers` and `workbench` suites already pass, and
-  `scripts/fake-provider` is available for non-Freebuff tests.
-- **WB8b:** live provider spikes in temp homes (OpenCode, Kilo, Antigravity,
-  Junie Lite offer, Hermes ACP) with dated notes in `docs/spikes/`.
+- **WB8a (DONE 2026-12-19):** legacy e2e suites migrated to the 1 CLI + 1
+  Desktop hard cap, 6 h night, `DEV_START=none`, debounced `ui_state` waits,
+  new rail/dialog/button coordinates, and brain-vs-worker reality. Evidence:
+  `./scripts/e2e.sh all` = "all 30 suites passed in 317.6s" in WSL Ubuntu 24.04
+  headless sway; `coord` owner race fixed in `control.rs`
+  (`local_actor_label` falls back to the saved machine name before routes sync).
+- **WB10 (DONE 2026-12-19):** hosted Studio workbench (`src/studio.rs`,
+  `views_studio.rs`, `studio/builds.rs`), `buffdeck-msg ask-free`, `phone`
+  forced command, `hosted/` browser workbench + Node tests, Free-only PTY
+  guard, NEON palette refresh, CODE preview "Add to draft". Evidence: 473 + 10
+  unit tests, 2 Node tests, `studio`/`phone` e2e suites, refreshed `workbench`/`studio`/`providers`
+  screenshots in `docs/screenshots/`.
+- **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
+  Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
+  `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored
+  `studio::tests::live_review` test in a temp home.
 - **WB9 follow-ups (optional):** wire away/night/brain auto-dispatch to the
   non-Freebuff worker queue (Freebuff targets stay double-ack gated or
   skipped); add per-project hover tooltip details (branch/age/computer);

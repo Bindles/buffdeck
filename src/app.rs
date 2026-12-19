@@ -33,7 +33,10 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 61] = [
+pub const INPUT_IDS: [&str; 64] = [
+    "studio",
+    "buildtitle",
+    "buildfolder",
     "cwd",
     "codepath",
     "codecmd",
@@ -102,7 +105,10 @@ pub const INPUT_IDS: [&str; 61] = [
 pub fn is_draft_input(id: &str) -> bool {
     matches!(
         id,
-        "wbprompt"
+        "studio"
+            | "wbprompt"
+            | "buildtitle"
+            | "buildfolder"
             | "chat"
             | "queue"
             | "msg"
@@ -2484,6 +2490,7 @@ impl AppView {
                 }
             }
             "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
+            "studio" => self.studio_send(cx),
             "wbprompt" => self.wb_prompt_submit(window, cx),
             id if id.starts_with("slot") => {
                 let idx = id[4..].parse::<usize>().ok();
@@ -7424,7 +7431,7 @@ impl AppView {
         if self.tick_brain(now, cx) {
             dirty = true;
         }
-        // Night mode: 10-hour safety stop, brain-off stop, and recheck after idle.
+        // Night mode: 6-hour safety stop, brain-off stop, and recheck after idle.
         if self.night_tick(now, cx) {
             dirty = true;
         }
@@ -8270,7 +8277,8 @@ impl AppView {
         } else {
             self.settings.machine_name.clone()
         };
-        let live = self.live_count();
+        let providers = self.wb_ui.running_count();
+        let live = self.live_count() + providers;
         let working = self.working_count();
         let peers_online = self.peer_states.iter().filter(|s| s.ok).count();
         let accent_ok = if working > 0 {
@@ -8280,12 +8288,16 @@ impl AppView {
         } else {
             p.muted
         };
-        let status_text = if working > 0 {
+        let status_text = if self.wb_ui.studio.busy {
+            "AGENT WORKING".to_string()
+        } else if working > 0 {
             format!("{} WORKING", working)
+        } else if providers > 0 {
+            format!("{} LIVE", live)
         } else if live > 0 {
             format!("{} LIVE · IDLE", live)
         } else {
-            "NO LIVE SESSIONS".to_string()
+            "READY".to_string()
         };
 
         let mut bar = div()
@@ -8581,8 +8593,15 @@ impl AppView {
             bar = bar.child(chip);
         }
 
-        let night_on = self.night_on;
-        let night_label = if night_on {
+        let studio = self.nav == Nav::Workbench;
+        let night_on = if studio {
+            self.wb_ui.studio.night
+        } else {
+            self.night_on
+        };
+        let night_label = if studio && night_on {
+            "STOP NIGHT".to_string()
+        } else if night_on {
             if compact {
                 format!("NIGHT · A{}", self.brain_account_index() + 1)
             } else {
@@ -8722,7 +8741,11 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(8.5))
                     .text_color(hx(if active { accent } else { p.muted }))
-                    .child(nav.label()),
+                    .child(if nav == Nav::Workbench {
+                        "WORK"
+                    } else {
+                        nav.label()
+                    }),
             )
             .when_some(msg_badge, |el, (n, col)| {
                 el.child(

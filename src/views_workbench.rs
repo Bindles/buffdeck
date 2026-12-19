@@ -1,6 +1,6 @@
 //! WORKBENCH: the default multi-provider desk. A compact grouped project
 //! sidebar, a Chat/Code switch, and the 8 provider slots. Chat view reuses the
-//! familiar DECK, Code view reuses the CODE workspace; non-Freebuff providers
+//! hosted agent panel, Code view reuses the CODE workspace; legacy providers
 //! open in a fast built-in provider terminal. Provider notes travel over the
 //! zero-token agent mesh (`buffdeck-msg mesh`), never by waking Freebuff.
 
@@ -12,18 +12,16 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::app::{AppView, Nav};
-use crate::providers::{
-    self, LaunchContext, LaunchDecision, LaunchKind, ProviderId, ProviderSlot, SlotRole,
-};
+use crate::providers::{self, LaunchContext, LaunchDecision, LaunchKind, ProviderId, ProviderSlot};
 use crate::pty_session::{PtySession, ScreenSnapshot};
 use crate::theme::{hx, hxa, pal};
 use crate::util::{now_ms, one_line};
 use crate::views_common::page_header;
 use crate::views_settings::msg_row;
 use crate::widgets::*;
-use crate::workbench::{WbGroup, WbView, group_projects, provider_rows};
+use crate::workbench::{WbGroup, WbView, group_projects};
 
-const WB_SIDEBAR_W: f32 = 212.0;
+const WB_SIDEBAR_W: f32 = 232.0;
 const WB_ROWS: u16 = 34;
 const WB_COLS: u16 = 112;
 
@@ -38,6 +36,7 @@ pub struct WbSession {
 }
 
 pub struct WorkbenchUi {
+    pub studio: crate::studio::Studio,
     pub view: WbView,
     pub sessions: Vec<Option<WbSession>>,
     pub active_slot: Option<usize>,
@@ -60,6 +59,7 @@ pub struct WorkbenchUi {
 impl WorkbenchUi {
     pub fn new(focus: FocusHandle) -> Self {
         Self {
+            studio: Default::default(),
             view: WbView::Chat,
             sessions: (0..providers::MAX_SLOTS).map(|_| None).collect(),
             active_slot: None,
@@ -681,7 +681,7 @@ impl AppView {
     /// Refresh provider snapshots from the tick. Returns true when something
     /// changed so the app redraws.
     pub fn wb_poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.wb_ui.studio.poll();
         for s in self.wb_ui.sessions.iter_mut().flatten() {
             let alive = s.session.alive();
             let bytes = s.session.bytes_since();
@@ -697,10 +697,6 @@ impl AppView {
             self.wb_ui.projects_loaded_ms = 0;
         }
         changed
-    }
-
-    fn wb_sidebar_provider(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.wb_launch_provider(idx, window, cx);
     }
 
     fn wb_project_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -772,9 +768,12 @@ impl AppView {
                         this.run_action("new-project", window, cx);
                     },
                 )))
-                .child(mini_btn("wb-new-chat", "CHAT").on_click(cx.listener(
+                .child(mini_btn("wb-new-chat", "ASK").on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.run_action("new-chat", window, cx);
+                        this.wb_ui.active_slot = None;
+                        this.wb_ui.studio.follow = false;
+                        this.wb_set_view(WbView::Chat, window, cx);
+                        this.focus_input("studio", window, cx);
                     },
                 ))),
         );
@@ -1050,167 +1049,9 @@ impl AppView {
         }
 
         col = col
-            .child(div().w_full().h(px(1.)).bg(hx(p.border)).my(px(1.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .child(section_label("PROVIDERS", p.muted))
-                    .child(div().flex_1())
-                    .child(pill(
-                        format!("{}", self.wb_ui.running_count()),
-                        if self.wb_ui.running_count() > 0 {
-                            p.lime
-                        } else {
-                            p.muted
-                        },
-                        0.12,
-                        if self.wb_ui.running_count() > 0 {
-                            p.lime
-                        } else {
-                            p.muted
-                        },
-                    ))
-                    .when(self.wb_ui.worker_pending > 0, |el| {
-                        el.child(pill(
-                            format!("{} jobs", self.wb_ui.worker_pending),
-                            p.cyan,
-                            0.12,
-                            p.cyan,
-                        ))
-                    }),
-            );
-        let rows = provider_rows(&self.settings.provider_slots, self.wb_ui.active_slot);
-        for row in rows {
-            let idx = row.index;
-            let slot_on = self
-                .settings
-                .provider_slots
-                .get(idx)
-                .map(|s| s.enabled)
-                .unwrap_or(false);
-            let running = self
-                .wb_ui
-                .sessions
-                .get(idx)
-                .and_then(|s| s.as_ref())
-                .is_some_and(|r| r.session.alive());
-            let is_active = self.wb_ui.active_slot == Some(idx) && running;
-            let color = if running {
-                p.lime
-            } else if slot_on {
-                p.cyan
-            } else {
-                p.faint
-            };
-            let role = match row.role {
-                SlotRole::Heavy => "H",
-                SlotRole::Support => "S",
-                SlotRole::Monitor => "M",
-            };
-            let state = if running {
-                "running".to_string()
-            } else if row.provider == ProviderId::FreebuffDesktop {
-                if slot_on {
-                    "monitor".into()
-                } else {
-                    "off".into()
-                }
-            } else if !slot_on {
-                "off".into()
-            } else if row.provider == ProviderId::FreebuffCli {
-                if self.settings.freebuff_ack {
-                    "start".into()
-                } else {
-                    "ack".into()
-                }
-            } else {
-                "launch".into()
-            };
-            let label = one_line(&row.label, 14);
-            let enabled_bg = is_active || running;
-            let mut pbtn = div()
-                .id(format!("wb-provider-{}", idx))
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .h(px(25.))
-                .px(px(7.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .when(enabled_bg, |el| {
-                    el.bg(hxa(p.lime, 0.10))
-                        .border_1()
-                        .border_color(hxa(p.lime, 0.38))
-                })
-                .when(!enabled_bg, |el| el.hover(|s| s.bg(hxa(p.text, 0.05))))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.wb_sidebar_provider(idx, window, cx);
-                }))
-                .child(dot(color, running))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .text_color(hx(if row.active || running {
-                            p.text
-                        } else {
-                            p.text_soft
-                        }))
-                        .overflow_hidden()
-                        .child(format!("{} {}", role, label)),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.))
-                        .text_color(hx(if running { p.lime } else { p.faint }))
-                        .child(state),
-                );
-            if let Some(err) = self
-                .wb_ui
-                .errors
-                .get(idx)
-                .and_then(|e| e.as_ref())
-                .filter(|_| !running)
-            {
-                let _ = err;
-                pbtn = pbtn.border_1().border_color(hxa(p.rose, 0.5));
-            }
-            col = col.child(pbtn);
-        }
-        col = col.child(
-            div()
-                .id("wb-open-config")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h(px(24.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .border_1()
-                .border_color(hx(p.border))
-                .hover(|s| s.bg(hx(p.panel_hi)))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.nav = Nav::Settings;
-                    window.focus(&this.focus_root, cx);
-                    this.focused_term = None;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(p.muted))
-                        .child("CONFIG · PROVIDERS & FAIR USE"),
-                ),
-        );
+            .child(div().w_full().h(px(1.)).bg(hx(p.border)).my_1())
+            .child(section_label("AGENTS   /   BENCHMARK", p.muted))
+            .child(self.studio_roster(false, cx));
         col.into_any_element()
     }
 
@@ -1351,72 +1192,6 @@ impl AppView {
             )
             .child(chips);
         col.into_any_element()
-    }
-
-    fn wb_provider_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .w_full()
-            .flex_none()
-            .flex_wrap();
-        for (i, slot) in self
-            .settings
-            .provider_slots
-            .iter()
-            .enumerate()
-            .take(providers::MAX_SLOTS)
-        {
-            if slot.provider == ProviderId::Reserved {
-                continue;
-            }
-            let running = self
-                .wb_ui
-                .sessions
-                .get(i)
-                .and_then(|s| s.as_ref())
-                .is_some_and(|r| r.session.alive());
-            let on = slot.enabled;
-            let color = if running {
-                p.lime
-            } else if on {
-                p.cyan
-            } else {
-                p.faint
-            };
-            let label = slot.provider.alias();
-            row = row.child(
-                div()
-                    .id(format!("wb-strip-{}", i))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .rounded(px(7.))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(hxa(color, 0.35))
-                    .when(self.wb_ui.active_slot == Some(i) && running, |el| {
-                        el.bg(hxa(p.lime, 0.14))
-                    })
-                    .hover(|s| s.bg(hxa(p.cyan, 0.10)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.wb_launch_provider(i, window, cx);
-                    }))
-                    .child(dot(color, running))
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(8.5))
-                            .text_color(hx(if on { p.text_soft } else { p.faint }))
-                            .child(label),
-                    ),
-            );
-        }
-        row.into_any_element()
     }
 
     fn wb_terminal_view(
@@ -1656,6 +1431,14 @@ impl AppView {
         col.into_any_element()
     }
 
+    pub fn studio_send(&mut self, cx: &mut Context<Self>) {
+        let text = self.input_text("studio").to_string();
+        match self.wb_ui.studio.submit(text) {
+            Ok(()) => self.clear_input_sent("studio"),
+            Err(e) => self.toast(e, pal().amber),
+        };
+        cx.notify();
+    }
     /// Render the default WORKBENCH screen.
     pub fn render_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Refresh snapshots in place so a redraw triggered by the tick never
@@ -1741,13 +1524,11 @@ impl AppView {
             .child(chat_btn)
             .child(code_btn)
             .into_any_element();
-        let summary = crate::workbench::ready_summary(&self.settings.provider_slots);
+        let summary = self.wb_provider_cwd();
+        self.wb_ui.studio.select(summary.clone());
         let header = page_header(
-            "WORKBENCH",
-            &format!(
-                "{} · agent notes: buffdeck-msg mesh",
-                one_line(&summary, 72)
-            ),
+            if vw < 480.0 { "WORK" } else { "WORKBENCH" },
+            &format!("{}  ·  Hosted agents", one_line(&folder_name(&summary), 48)),
             p.cyan,
             Some(header_right),
         );
@@ -1764,10 +1545,10 @@ impl AppView {
             {
                 self.wb_terminal_view(slot, window, cx)
             } else {
-                self.render_deck(window, cx)
+                self.studio_panel(window, cx)
             }
         } else {
-            self.render_deck(window, cx)
+            self.studio_panel(window, cx)
         };
 
         let mut body = div().flex().flex_1().min_h_0().w_full().gap_2();
@@ -1785,7 +1566,7 @@ impl AppView {
             .gap_2();
         if narrow {
             main_col = main_col.child(self.wb_narrow_projects(window, cx));
-            main_col = main_col.child(self.wb_provider_strip(cx));
+            main_col = main_col.child(self.studio_roster(true, cx));
         }
         if let Some(sel) = self.wb_ui.active_slot
             && let Some(Some(err)) = self.wb_ui.errors.get(sel)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -49,6 +49,7 @@
 #   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
 #            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
 #   scale    UI scale 90% and 125% render checks on deck, visual and settings
+#   phone    forced-command worker status, send, cancel and refusal checks
 #   providers CONFIG screen render (Providers card is below the fold, covered by
 #            unit tests); provider worker
 #            queue delivers to enabled Kilo/OpenCode PTYs with Freebuff acks OFF;
@@ -63,7 +64,7 @@ set -u -o pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
-BIN="$ROOT/target/debug/buffdeck"
+BIN="$(realpath -m "${CARGO_TARGET_DIR:-$ROOT/target}/debug/buffdeck")"
 FAKE="$ROOT/scripts/fake-freebuff"
 
 if [ ! -x "$FAKE" ]; then
@@ -163,11 +164,11 @@ trap 'exit 143' TERM
 ensure_binary() {
   local stale=""
   if [ -x "$BIN" ]; then
-    stale="$(find "$ROOT/src" "$ROOT/Cargo.toml" -type f -newer "$BIN" -print -quit 2>/dev/null)"
+    stale="$(find "$ROOT/src" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" -type f -newer "$BIN" -print -quit 2>/dev/null)"
   fi
   if [ ! -x "$BIN" ] || [ -n "$stale" ]; then
-    echo "building target/debug/buffdeck ..."
-    if ! cargo build >"$WORK/build.log" 2>&1; then
+    echo "building $BIN ..."
+    if ! cargo build --locked >"$WORK/build.log" 2>&1; then
       tail -n 30 "$WORK/build.log" >&2
       echo "e2e: cargo build failed" >&2
       exit 1
@@ -242,6 +243,16 @@ wait_ctl() { # wait_ctl <cfg> <secs>
       return 0
     fi
     sleep 0.05
+  done
+  return 1
+}
+
+wait_ui_screen() { # wait_ui_screen <cfg> <screen> <secs>: ui_state.json is debounced (900 ms)
+  local cfg="$1" screen="$2" secs="$3" deadline
+  deadline=$(( $(now_ms) + secs * 1000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    grep -Eq "\"screen\":[[:space:]]*\"$screen\"" "$cfg/ui_state.json" 2>/dev/null && return 0
+    sleep 0.1
   done
   return 1
 }
@@ -341,22 +352,21 @@ dump_list() { # print the current list (for failure messages)
   printf '\n--- buffdeck-msg list ---\n%s\n------------------------\n' "$(list_out "$1" "$2")" >&2
 }
 
-seed_login() { # seed_login <home> <cfg> <name>: slot a1 and a2 logged in (fake credentials)
+seed_login() { # seed_login <home> <cfg> <name>: only a1 logged in (fake credentials)
   local home="$1" cfg="$2" name="$3"
-  mkdir -p "$home/.config/manicode" "$cfg/profiles/account-2/freebuff"
+  mkdir -p "$home/.config/manicode" "$cfg"
   printf '{"email":"%s@e2e.test"}\n' "$name" > "$home/.config/manicode/credentials.json"
-  printf '{"email":"%s-2@e2e.test"}\n' "$name" > "$cfg/profiles/account-2/freebuff/credentials.json"
 }
 
 write_settings() { # write_settings <cfg> <json>
   mkdir -p "$1"
   # Legacy e2e suites exercise Freebuff automation explicitly, so opt in to the
   # fair-use and automation acknowledgements. The hard 1 CLI + 1 Desktop caps
-  # still apply; legacy 4-account fixtures are not migrated yet (WB8).
+  # still apply even when a legacy fixture explicitly requests more accounts.
   python3 - "$2" "$1/settings.json" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
-d.setdefault("more_accounts", True)
+d.setdefault("more_accounts", False)
 d.setdefault("freebuff_ack", True)
 d.setdefault("freebuff_automation_ack", True)
 open(sys.argv[2], "w").write(json.dumps(d))
@@ -571,20 +581,18 @@ suite_open_folder() {
     fail "open-folder failed: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  # The next free tab (a2) starts the fake CLI in the requested folder and the
-  # target list shows that folder as a live target.
-  if ! wait_in_list 15 "$D/home" "$D/cfg" -E '^  OPEN-PC/a2  .*\[(idle|working)\].*project-two'; then
-    dump_list "$D/home" "$D/cfg"
-    fail "a2 did not open in project-two"
+  # The extra chat shares the single signed-in account.
+  if ! wait_log_grep "$D/app.log" 15 "in a1 chat 2"; then
+    fail "OPEN: no extra chat started"
     return 1
   fi
-  local i opened_dir="$D/cfg/profiles/account-2/freebuff/projects/project-two/chats"
+  local i opened_dir="$D/home/.config/manicode/projects/project-two/chats"
   for i in $(seq 1 80); do
     [ -d "$opened_dir" ] && break
     sleep 0.1
   done
   if [ ! -d "$opened_dir" ]; then
-    fail "fake CLI for a2 did not start in project-two"
+    fail "extra chat did not start in project-two"
     return 1
   fi
   return 0
@@ -649,19 +657,18 @@ suite_new_project() {
     fail "ProjMap map has no demo entry: $(head -c 300 "$root/.projmap.json" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  # The next free tab (a2) opens the new project folder.
-  if ! wait_in_list 15 "$D/home" "$D/cfg" -E '^  NEW-PC/a2  .*\[(idle|working)\].*demo'; then
-    dump_list "$D/home" "$D/cfg"
-    fail "a2 did not open in the new project demo"
+  # The extra chat shares the single signed-in account.
+  if ! wait_log_grep "$D/app.log" 15 "in a1 chat 2"; then
+    fail "NEW: no extra chat started"
     return 1
   fi
-  local i opened_dir="$D/cfg/profiles/account-2/freebuff/projects/demo/chats"
+  local i opened_dir="$D/home/.config/manicode/projects/demo/chats"
   for i in $(seq 1 80); do
     [ -d "$opened_dir" ] && break
     sleep 0.1
   done
   if [ ! -d "$opened_dir" ]; then
-    fail "fake CLI for a2 did not start in the new project demo"
+    fail "extra chat did not start in the new project demo"
     return 1
   fi
   # --full keeps the ProjMap structure (README/AGENTS/TODO, git, project-id).
@@ -717,18 +724,16 @@ suite_chats() {
     return 1
   fi
 
-  # 2. Both on accounts busy: open-folder fills the extra chat tabs, 2 per
-  #    account, then fails cleanly when the 6-chat pool is full (2 on accounts
-  #    x 3 chats; accounts 3 and 4 are off by default under the guardrails).
+  # One primary and two extra chats fill the single-account pool.
   local D2="$D/full"
   mkdir -p "$D2/work"
   start_sway "$D2" || return 1
   seed_login "$D2/home" "$D2/cfg" "alpha"
   write_settings "$D2/cfg" "{\"machine_name\":\"FULL-PC\",\"last_cwd\":\"$D2/work\",\"share_fleet\":false}"
-  launch_app "$D2/home" "$D2/cfg" "$D2/app.log" BUFFDECK_DEV_START=both "${env_fast[@]}"
+  launch_app "$D2/home" "$D2/cfg" "$D2/app.log" BUFFDECK_DEV_START=0 "${env_fast[@]}"
   wait_ctl "$D2/cfg" 12 || { fail "app did not start (full pool): $(head -c 300 "$D2/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
   local s
-  for s in 1 2; do
+  for s in 1; do
     if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E "^  FULL-PC/a${s}  .*\[(idle|working)\]"; then
       dump_list "$D2/home" "$D2/cfg"
       fail "a$s primary chat did not become live"
@@ -736,7 +741,7 @@ suite_chats() {
     fi
   done
   local k folder
-  for k in 1 2 3 4; do
+  for k in 1 2; do
     folder="$D2/folder-$k"
     mkdir -p "$folder"
     if ! out="$(msg_cmd "$D2/home" "$D2/cfg" open-folder "$folder" 2>&1)"; then
@@ -744,10 +749,9 @@ suite_chats() {
       return 1
     fi
   done
-  # DEV_START=both fills a1's two extra chats, then a2's two extra chats.
-  local expect=("a1 chat 2" "a1 chat 3" "a2 chat 2" "a2 chat 3")
+  local expect=("a1 chat 2" "a1 chat 3")
   local idx
-  for idx in 0 1 2 3; do
+  for idx in 0 1; do
     k=$((idx + 1))
     folder="$D2/folder-$k"
     if ! wait_log_grep "$D2/app.log" 15 "opened folder $folder in ${expect[$idx]} (open-folder)"; then
@@ -757,22 +761,15 @@ suite_chats() {
   done
   for i in $(seq 1 100); do
     n="$(wc -l < "$D2/cfg/fake-pids" 2>/dev/null | tr -d ' ')"
-    [ "${n:-0}" -ge 6 ] && break
+    [ "${n:-0}" -ge 3 ] && break
     sleep 0.1
   done
-  if [ "${n:-0}" -ne 6 ]; then
-    fail "expected 6 live chats (2 primaries + 4 extra), got ${n:-0}"
+  if [ "${n:-0}" -ne 3 ]; then
+    fail "expected 3 live chats (1 primary + 2 extra), got ${n:-0}"
     return 1
   fi
-  # Extra chats of a1 and a2 use their own account profiles (a1 lives under HOME).
-  local spec acct proj pdir
-  for spec in "home:.config/manicode:folder-1" "home:.config/manicode:folder-2" "cfg:profiles/account-2/freebuff:folder-3" "cfg:profiles/account-2/freebuff:folder-4"; do
-    IFS=: read -r acct pdir proj <<< "$spec"
-    if [ "$acct" = "home" ]; then
-      pdir="$D2/home/$pdir"
-    else
-      pdir="$D2/cfg/$pdir"
-    fi
+  local proj pdir="$D2/home/.config/manicode"
+  for proj in folder-1 folder-2; do
     for i in $(seq 1 60); do
       [ -d "$pdir/projects/$proj/chats" ] && break
       sleep 0.1
@@ -782,9 +779,9 @@ suite_chats() {
       return 1
     fi
   done
-  mkdir -p "$D2/folder-5"
-  msg_cmd "$D2/home" "$D2/cfg" open-folder "$D2/folder-5" >/dev/null 2>&1 || true
-  if ! wait_log_grep "$D2/app.log" 8 "no free chat tab to open folder $D2/folder-5 (open-folder)"; then
+  mkdir -p "$D2/folder-3"
+  msg_cmd "$D2/home" "$D2/cfg" open-folder "$D2/folder-3" >/dev/null 2>&1 || true
+  if ! wait_log_grep "$D2/app.log" 8 "no free chat tab to open folder $D2/folder-3 (open-folder)"; then
     fail "open-folder with a full chat pool did not fail cleanly"
     return 1
   fi
@@ -807,9 +804,9 @@ suite_brain() {
   local env_fast=(FAKE_FREEBUFF_READY_MS=300 FAKE_FREEBUFF_THINK_MS=150 FAKE_FREEBUFF_SLOW_MS=2000 FAKE_FREEBUFF_TURN_LOG="$D/turns.log")
   local out rc i n before after s
 
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=both BUFFDECK_BRAIN_TICK_MS=500 "${env_fast[@]}"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0 BUFFDECK_BRAIN_TICK_MS=500 "${env_fast[@]}"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  for s in 1 2; do
+  for s in 1; do
     if ! wait_in_list 20 "$D/home" "$D/cfg" -E "^  BRAIN-PC/a${s}  .*\[(idle|working)\]"; then
       dump_list "$D/home" "$D/cfg"
       fail "a$s primary chat did not become live"
@@ -923,7 +920,7 @@ PY
   fi
   # A reply to a message sent from an extra chat (the brain tab) returns to
   # that tab, not to the account primary.
-  if ! out="$(env HOME="$D/home" BUFFDECK_HOME="$D/cfg" BUFFDECK_CLI_BIN="$FAKE" BUFFDECK_NO_DISCOVERY=1 BUFFDECK_SLOT=1 BUFFDECK_TAB=4 "$BIN" msg send a2 "brain dispatch check" 2>&1)"; then
+  if ! out="$(env HOME="$D/home" BUFFDECK_HOME="$D/cfg" BUFFDECK_CLI_BIN="$FAKE" BUFFDECK_NO_DISCOVERY=1 BUFFDECK_SLOT=1 BUFFDECK_TAB=4 "$BIN" msg send a1 "brain dispatch check" 2>&1)"; then
     fail "send from the brain tab failed: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
@@ -955,21 +952,16 @@ PY
     return 1
   fi
 
-  # 3. The brain tab stays reserved: open-folder fills a1 chat 3 (skipping the
-  #    reserved a1 chat 2), then a2's two extra chats.
+  # Chat 2 is reserved, leaving only chat 3.
   local k folder expect
-  for k in 1 2 3; do
+  for k in 1; do
     folder="$D/other-$k"
     mkdir -p "$folder"
     if ! out="$(msg_cmd "$D/home" "$D/cfg" open-folder "$folder" 2>&1)"; then
       fail "open-folder $k failed with the brain on: $(printf '%s' "$out" | head -c 200)"
       return 1
     fi
-    case "$k" in
-      1) expect="a1 chat 3" ;;
-      2) expect="a2 chat 2" ;;
-      *) expect="a2 chat 3" ;;
-    esac
+    expect="a1 chat 3"
     if ! wait_log_grep "$D/app.log" 15 "opened folder $folder in $expect (open-folder)"; then
       fail "open-folder $k did not land in $expect (reserved brain tab check): $(grep -F 'open-folder' "$D/app.log" | tail -3 | tr '\n' '|')"
       return 1
@@ -1323,10 +1315,8 @@ PY
 
 suite_login() {
   local D="$WORK/login"
-  mkdir -p "$D/work" "$D/proj" "$D/bin" "$D/home/.config/manicode" "$D/cfg/profiles/account-2/freebuff"
+  mkdir -p "$D/work" "$D/proj" "$D/bin" "$D/home/.config/manicode" "$D/home/.config/manicode"
   start_sway "$D" || return 1
-  # Only a1 is logged in; a2 stays logged out so the fake CLI shows the login screen.
-  printf '{"email":"alpha@e2e.test"}\n' > "$D/home/.config/manicode/credentials.json"
   cat > "$D/bin/open-url" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$OPEN_URL_LOG"
@@ -1339,24 +1329,14 @@ EOS
     FAKE_FREEBUFF_LOGIN_LOG="$D/login.log" \
     "BUFFDECK_OPEN_URL_BIN=$D/bin/open-url" OPEN_URL_LOG="$D/open-urls.log"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  if ! wait_in_list 12 "$D/home" "$D/cfg" -E '^  LOGIN-PC/a1  .*\[(idle|working)\]'; then
-    dump_list "$D/home" "$D/cfg"
-    fail "a1 tab did not become live"
-    return 1
-  fi
-  # Start a second tab in a folder: it is logged out and must sign in with no key press.
   local out
-  if ! out="$(msg_cmd "$D/home" "$D/cfg" open-folder "$D/proj" 2>&1)"; then
-    fail "open-folder failed: $(printf '%s' "$out" | head -c 200)"
-    return 1
-  fi
-  local creds="$D/cfg/profiles/account-2/freebuff/credentials.json" i
+  local creds="$D/home/.config/manicode/credentials.json" i
   for i in $(seq 1 150); do
     grep -q '@example.test' "$creds" 2>/dev/null && break
     sleep 0.1
   done
   if ! grep -q '@example.test' "$creds" 2>/dev/null; then
-    fail "a2 credentials were not written (login markers: $(tr '\n' ' ' < "$D/login.log" 2>/dev/null))"
+    fail "a1 credentials were not written (login markers: $(tr '\n' ' ' < "$D/login.log" 2>/dev/null))"
     return 1
   fi
   local full_url='https://example.test/login/verify?flow=wrapped&state=abc123'
@@ -1368,17 +1348,17 @@ EOS
     fail "wrapped login link was not opened in full (log: $(tr '\n' ' ' < "$D/open-urls.log" 2>/dev/null); markers: $(tr '\n' ' ' < "$D/login.log" 2>/dev/null))"
     return 1
   fi
-  if ! wait_in_list 15 "$D/home" "$D/cfg" -E '^  LOGIN-PC/a2  .*\[(idle|working)\]'; then
+  if ! wait_in_list 15 "$D/home" "$D/cfg" -E '^  LOGIN-PC/a1  .*\[(idle|working)\]'; then
     dump_list "$D/home" "$D/cfg"
-    fail "a2 did not become live after login"
+    fail "a1 did not become live after login"
     return 1
   fi
-  if ! out="$(msg_cmd "$D/home" "$D/cfg" ask a2 "login ok" --timeout 10 2>&1)"; then
-    fail "ask a2 after login failed: $(printf '%s' "$out" | head -c 300)"
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "login ok" --timeout 10 2>&1)"; then
+    fail "ask a1 after login failed: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
   if ! printf '%s\n' "$out" | grep -Fq "fake-reply: login ok"; then
-    fail "a2 reply after login was wrong: $(printf '%s' "$out" | head -c 300)"
+    fail "a1 reply after login was wrong: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
   # Auto Enter: the first press is dropped by the fake CLI, the retry is accepted.
@@ -1394,7 +1374,7 @@ EOS
     return 1
   fi
   if [ "$(grep -c '^prompt$' "$D/login.log")" -ne 1 ]; then
-    fail "login screen should appear only for a2 (a1 is logged in): $(tr '\n' ' ' < "$D/login.log")"
+    fail "login screen should appear only for a1: $(tr '\n' ' ' < "$D/login.log")"
     return 1
   fi
   # The browser link opens once (not once per tick), with the complete auth URL.
@@ -1407,9 +1387,8 @@ EOS
   #    to plain `freebuff login`; its wrapped URL is opened in full, credentials
   #    are written and the normal CLI starts again.
   local D2="$WORK/login-fallback"
-  mkdir -p "$D2/work" "$D2/proj2" "$D2/bin" "$D2/home/.config/manicode" "$D2/cfg/profiles/account-2/freebuff"
+  mkdir -p "$D2/work" "$D2/proj2" "$D2/bin" "$D2/home/.config/manicode" "$D2/home/.config/manicode"
   start_sway "$D2" || return 1
-  printf '{"email":"alpha@e2e.test"}\n' > "$D2/home/.config/manicode/credentials.json"
   cp "$D/bin/open-url" "$D2/bin/open-url"
   chmod +x "$D2/bin/open-url"
   write_settings "$D2/cfg" "{\"machine_name\":\"LOGIN-FB-PC\",\"last_cwd\":\"$D2/work\",\"share_fleet\":false}"
@@ -1419,29 +1398,20 @@ EOS
     FAKE_FREEBUFF_LOGIN_LOG="$D2/login.log" \
     "BUFFDECK_OPEN_URL_BIN=$D2/bin/open-url" OPEN_URL_LOG="$D2/open-urls.log"
   wait_ctl "$D2/cfg" 12 || { fail "fallback app did not start: $(head -c 300 "$D2/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  if ! wait_in_list 12 "$D2/home" "$D2/cfg" -E '^  LOGIN-FB-PC/a1  .*\[(idle|working)\]'; then
-    dump_list "$D2/home" "$D2/cfg"
-    fail "fallback a1 tab did not become live"
-    return 1
-  fi
-  if ! out="$(msg_cmd "$D2/home" "$D2/cfg" open-folder "$D2/proj2" 2>&1)"; then
-    fail "fallback open-folder failed: $(printf '%s' "$out" | head -c 200)"
-    return 1
-  fi
   # A queued prompt on the signing-in tab must survive the switch to plain
   # `freebuff login` and the automatic restart of the normal CLI.
   msg_cmd "$D2/home" "$D2/cfg" queue on >/dev/null 2>&1 || { fail "fallback queue on failed"; return 1; }
-  msg_cmd "$D2/home" "$D2/cfg" queue pause --tab 2 >/dev/null 2>&1 || { fail "fallback queue pause failed"; return 1; }
-  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'd["enabled"] is True and d["tabs"][1]["paused"] is True'; then
-    fail "fallback queue was not paused on tab 2: $(queue_json "$D2/home" "$D2/cfg" | head -c 300)"
+  msg_cmd "$D2/home" "$D2/cfg" queue pause --tab 1 >/dev/null 2>&1 || { fail "fallback queue pause failed"; return 1; }
+  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'd["enabled"] is True and d["tabs"][0]["paused"] is True'; then
+    fail "fallback queue was not paused on tab 1: $(queue_json "$D2/home" "$D2/cfg" | head -c 300)"
     return 1
   fi
-  msg_cmd "$D2/home" "$D2/cfg" queue add --tab 2 "queued across login fallback" >/dev/null 2>&1 || { fail "fallback queue add failed"; return 1; }
-  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'any(i["text"] == "queued across login fallback" for i in d["tabs"][1]["items"])'; then
+  msg_cmd "$D2/home" "$D2/cfg" queue add --tab 1 "queued across login fallback" >/dev/null 2>&1 || { fail "fallback queue add failed"; return 1; }
+  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'any(i["text"] == "queued across login fallback" for i in d["tabs"][0]["items"])'; then
     fail "fallback queue prompt was not saved"
     return 1
   fi
-  local creds2="$D2/cfg/profiles/account-2/freebuff/credentials.json"
+  local creds2="$D2/home/.config/manicode/credentials.json"
   for i in $(seq 1 300); do
     grep -q '@example.test' "$creds2" 2>/dev/null && break
     sleep 0.1
@@ -1450,7 +1420,7 @@ EOS
     fail "fallback credentials were not written (markers: $(tr '\n' ' ' < "$D2/login.log" 2>/dev/null))"
     return 1
   fi
-  if ! wait_log_grep "$D2/app.log" 15 "started plain CLI login for a2"; then
+  if ! wait_log_grep "$D2/app.log" 15 "started plain CLI login for a1"; then
     fail "app did not switch to plain CLI login fallback: $(grep -F 'login' "$D2/app.log" 2>/dev/null | tail -3 | tr '\n' '|')"
     return 1
   fi
@@ -1469,25 +1439,25 @@ EOS
       return 1
     fi
   done
-  if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E '^  LOGIN-FB-PC/a2  .*\[(idle|working)\]'; then
+  if ! wait_in_list 20 "$D2/home" "$D2/cfg" -E '^  LOGIN-FB-PC/a1  .*\[(idle|working)\]'; then
     dump_list "$D2/home" "$D2/cfg"
-    fail "a2 did not become live after the plain login fallback"
+    fail "a1 did not become live after the plain login fallback"
     return 1
   fi
-  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'd["tabs"][1]["paused"] is True and d["tabs"][1]["items"] and d["tabs"][1]["items"][0]["text"] == "queued across login fallback"'; then
+  if ! wait_queue 6 "$D2/home" "$D2/cfg" 'd["tabs"][0]["paused"] is True and d["tabs"][0]["items"] and d["tabs"][0]["items"][0]["text"] == "queued across login fallback"'; then
     fail "queued prompt was lost across the plain login fallback: $(queue_json "$D2/home" "$D2/cfg" | head -c 400)"
     return 1
   fi
-  if ! out="$(msg_cmd "$D2/home" "$D2/cfg" ask a2 "fallback ok" --timeout 10 2>&1)"; then
-    fail "ask a2 after fallback failed: $(printf '%s' "$out" | head -c 300)"
+  if ! out="$(msg_cmd "$D2/home" "$D2/cfg" ask a1 "fallback ok" --timeout 10 2>&1)"; then
+    fail "ask a1 after fallback failed: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
   if ! printf '%s\n' "$out" | grep -Fq "fake-reply: fallback ok"; then
-    fail "a2 reply after fallback was wrong: $(printf '%s' "$out" | head -c 300)"
+    fail "a1 reply after fallback was wrong: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
-  msg_cmd "$D2/home" "$D2/cfg" queue resume --tab 2 >/dev/null 2>&1 || { fail "fallback queue resume failed"; return 1; }
-  if ! wait_queue 10 "$D2/home" "$D2/cfg" 'd["tabs"][1]["items"] == []'; then
+  msg_cmd "$D2/home" "$D2/cfg" queue resume --tab 1 >/dev/null 2>&1 || { fail "fallback queue resume failed"; return 1; }
+  if ! wait_queue 10 "$D2/home" "$D2/cfg" 'd["tabs"][0]["items"] == []'; then
     fail "kept queued prompt was not sent after login fallback: $(queue_json "$D2/home" "$D2/cfg" | head -c 400)"
     return 1
   fi
@@ -1761,22 +1731,21 @@ PY
   fi
 
   # 3) A team broadcasts one request per target and prints one summary.
-  out="$(msg_cmd "$D/home" "$D/cfg" team add reviewers a1,a2 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" team add reviewers a1 2>&1)"
   rc=$?
-  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "@reviewers = a1,a2"; then
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "@reviewers = a1"; then
     fail "team add failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  if ! msg_cmd "$D/home" "$D/cfg" team list 2>&1 | grep -Fq "@reviewers = a1,a2"; then
+  if ! msg_cmd "$D/home" "$D/cfg" team list 2>&1 | grep -Fq "@reviewers = a1"; then
     fail "team list misses @reviewers"
     return 1
   fi
   out="$(msg_cmd "$D/home" "$D/cfg" ask @reviewers "team ping" --timeout 30 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] \
-    || ! printf '%s\n' "$out" | grep -Eq 'broadcast b[0-9a-f-]+: 2 answered, 0 pending, 0 failed' \
-    || ! printf '%s\n' "$out" | grep -Fq "  a1: fake-reply: team ping" \
-    || ! printf '%s\n' "$out" | grep -Fq "  a2: fake-reply: team ping"; then
+    || ! printf '%s\n' "$out" | grep -Eq 'broadcast b[0-9a-f-]+: 1 answered, 0 pending, 0 failed' \
+    || ! printf '%s\n' "$out" | grep -Fq "  a1: fake-reply: team ping"; then
     dump_list "$D/home" "$D/cfg"
     fail "ask @reviewers failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
     return 1
@@ -1785,13 +1754,13 @@ PY
 import json, sys
 data = json.load(open(sys.argv[1]))
 rows = [e for e in data.get("log", []) if e.get("preview") == "team ping" and e.get("state") == "answered"]
-if len(rows) != 2:
-    sys.exit(f"want 2 answered broadcast rows, got {len(rows)}")
+if len(rows) != 1:
+    sys.exit(f"want 1 answered broadcast rows, got {len(rows)}")
 bids = {e.get("broadcast_id") for e in rows}
 if len(bids) != 1 or "" in bids or None in bids:
     sys.exit(f"broadcast rows do not share one broadcast id: {bids}")
 tids = {e.get("thread_id") for e in rows}
-if len(tids) != 2 or "" in tids:
+if len(tids) != 1 or "" in tids:
     sys.exit(f"broadcast legs do not have one thread each: {tids}")
 print(next(iter(tids)))
 PY
@@ -1989,6 +1958,7 @@ suite_ui() {
   for screen in deck code fleet agents stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    write_settings "$c" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
     if [ "$screen" = "agents" ]; then
       seed_a2a_hub "$D/agents-hub"
     fi
@@ -2044,7 +2014,7 @@ JSON
         fail "could not build the virtual pointer helper for the AUTO-IMPORT click"
         return 1
       fi
-      click_at 1044 347
+      click_at 1050 329
       sleep 0.4
       if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$c/settings.json" 2>/dev/null; then
         fail "AUTO-IMPORT click did not save a2a_auto_import true: $(head -c 200 "$c/settings.json" 2>/dev/null | tr '\n' ' ')"
@@ -2245,23 +2215,17 @@ suite_restart() {
   start_sway "$D" || return 1
   seed_login "$D/home" "$D/cfg" "alpha"
   write_settings "$D/cfg" "{\"machine_name\":\"RST-PC\",\"last_cwd\":\"$D/work\",\"share_fleet\":false}"
-  launch_app "$D/home" "$D/cfg" "$D/app1.log" BUFFDECK_DEV_START=0
+  launch_app "$D/home" "$D/cfg" "$D/app1.log"
   local app1="$LAST_PID"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app1.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  if ! wait_in_list 12 "$D/home" "$D/cfg" -E '^  RST-PC/a1  .*\[(idle|working)\]'; then
-    dump_list "$D/home" "$D/cfg"
-    fail "a1 tab did not become live"
-    return 1
-  fi
-
-  # Send to a2 (not live yet): the router queues it and asks the app to start a2's
+  # Send to a1 (not live yet): the router queues it and asks the app to start a1's
   # tab. Kill the app before the tab settles (2.6 s), so the message is still pending
   # when the app exits.
   local out rc id
-  out="$(msg_cmd "$D/home" "$D/cfg" send a2 "restart probe" 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" send a1 "restart probe" 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ]; then
-    fail "send a2 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    fail "send a1 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
   id="$(printf '%s\n' "$out" | sed -n 's/.*#\([^ ]*\) .*/\1/p' | head -1)"
@@ -2292,7 +2256,7 @@ suite_restart() {
     return 1
   fi
 
-  # Retry the dropped message: a2's tab starts (fake CLI), answers, and the reply lands.
+  # Retry the dropped message: a1's tab starts (fake CLI), answers, and the reply lands.
   out="$(msg_cmd "$D/home" "$D/cfg" retry "$id" 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -2636,8 +2600,7 @@ suite_lifecycle() {
   local fast_env=(FAKE_FREEBUFF_READY_MS=500 FAKE_FREEBUFF_THINK_MS=200)
   local out rc i p alive
 
-  # 1) Two live tabs, each with a chat, then a second launch is refused.
-  #    a1 starts on launch; asking a2 starts its tab through the router.
+  # Verify a second app cannot take over the active chat.
   launch_app "$D/home" "$D/cfg" "$D/app1.log" BUFFDECK_DEV_START=0 "${fast_env[@]}"
   local app1="$LAST_PID"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app1.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
@@ -2653,19 +2616,6 @@ suite_lifecycle() {
     fail "ask a1 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" ask a2 "lifecycle two" --timeout 25 2>&1)"
-  rc=$?
-  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "fake-reply: lifecycle two"; then
-    dump_list "$D/home" "$D/cfg"
-    fail "ask a2 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
-    return 1
-  fi
-  if ! wait_in_list 15 "$D/home" "$D/cfg" -E '^  LC-PC/a2  .*\[(idle|working)\]'; then
-    dump_list "$D/home" "$D/cfg"
-    fail "a2 tab did not become live"
-    return 1
-  fi
-
   local env_before
   env_before="$(cat "$D/cfg/ctl.env" 2>/dev/null || true)"
   launch_app "$D/home" "$D/cfg" "$D/app2.log" BUFFDECK_DEV_START=0
@@ -2697,7 +2647,7 @@ suite_lifecycle() {
   fi
 
   # 2) Close the window: clean shutdown stops the tabs, removes ctl.env and the
-  #    lock, and writes restore.json with both tabs and their chat ids.
+  #    lock, and writes restore.json with the chat and their chat ids.
   wait_window 8 || { fail "BuffDeck window did not appear before the close check"; return 1; }
   if ! sway_cmd -t command '[app_id="buffdeck"] kill'; then
     fail "swaymsg could not close the BuffDeck window"
@@ -2730,7 +2680,7 @@ suite_lifecycle() {
   if [ -e "$D/cfg/ctl.env" ]; then fail "ctl.env was not removed on shutdown"; return 1; fi
   if [ -e "$D/cfg/instance.lock" ]; then fail "instance.lock was not removed on shutdown"; return 1; fi
 
-  local chat1 chat2 ids
+  local chat1 ids
   ids="$(python3 - "$D/cfg/restore.json" 2>&1 <<'PY'
 import json, sys
 try:
@@ -2738,15 +2688,15 @@ try:
 except Exception as e:
     sys.exit(f"cannot read restore.json: {e}")
 tabs = sorted(data.get("tabs", []), key=lambda t: t.get("slot", 0))
-if [t.get("slot") for t in tabs] != [0, 1]:
-    sys.exit(f"restore.json does not list slots 0 and 1: {data}")
+if [t.get("slot") for t in tabs] != [0]:
+    sys.exit(f"restore.json does not list only slot 0: {data}")
 ids = [t.get("chat_id") or "" for t in tabs]
-if not ids[0] or not ids[1]:
+if not ids[0]:
     sys.exit(f"restore.json tabs have no chat ids: {data}")
-print(ids[0], ids[1])
+print(ids[0])
 PY
 )" || { fail "restore.json check failed: $(printf '%s' "$ids" | head -c 300)"; return 1; }
-  read -r chat1 chat2 <<< "$ids"
+  read -r chat1 <<< "$ids"
 
   # 2b) Open and close without restoring: the unaccepted offer must stay.
   local saved_restore
@@ -2773,14 +2723,14 @@ PY
     return 1
   fi
 
-  # 3) Relaunch and click RESTORE SESSION (dev hook): both tabs come back with
+  # 3) Relaunch and click RESTORE SESSION (dev hook): the chat come back with
   #    their chat ids and still answer messages.
   launch_app "$D/home" "$D/cfg" "$D/app3.log" BUFFDECK_DEV_RESTORE=1 "${fast_env[@]}"
   local app3="$LAST_PID"
   wait_ctl "$D/cfg" 12 || { fail "restored app did not start: $(head -c 300 "$D/app3.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  if ! wait_in_list 20 "$D/home" "$D/cfg" -E '^  LC-PC/a2  .*\[(idle|working)\]'; then
+  if ! wait_in_list 20 "$D/home" "$D/cfg" -E '^  LC-PC/a1  .*\[(idle|working)\]'; then
     dump_list "$D/home" "$D/cfg"
-    fail "RESTORE SESSION did not bring both tabs back"
+    fail "RESTORE SESSION did not bring the chat back"
     return 1
   fi
   if ! list_out "$D/home" "$D/cfg" | grep -Eq '^  LC-PC/a1  .*\[(idle|working)\]'; then
@@ -2788,23 +2738,22 @@ PY
     fail "RESTORE SESSION did not bring a1 back"
     return 1
   fi
-  local found1="" found2="" cmd
+  local found1="" cmd
   for i in $(seq 1 60); do
-    found1=""; found2=""
+    found1="";
     if [ -f "$D/cfg/fake-pids" ]; then
       while IFS= read -r p; do
         [ -n "$p" ] || continue
         [ -r "/proc/$p/cmdline" ] || continue
         cmd="$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null || true)"
         case "$cmd" in *"--continue $chat1"*) found1="$p";; esac
-        case "$cmd" in *"--continue $chat2"*) found2="$p";; esac
       done < "$D/cfg/fake-pids"
     fi
-    if [ -n "$found1" ] && [ -n "$found2" ]; then break; fi
+    if [ -n "$found1" ]; then break; fi
     sleep 0.05
   done
-  if [ -z "$found1" ] || [ -z "$found2" ]; then
-    fail "restored tabs did not resume the saved chat ids ($chat1 / $chat2)"
+  if [ -z "$found1" ]; then
+    fail "restored tabs did not resume the saved chat ids ($chat1)"
     return 1
   fi
   out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "restored ping" --timeout 20 2>&1)"
@@ -2888,9 +2837,9 @@ EOF
   launch_app "$D/home" "$D/cfg" "$D/app5.log" BUFFDECK_DEV_RESTORE=1 "${fast_env[@]}"
   local app5="$LAST_PID"
   wait_ctl "$D/cfg" 12 || { fail "app did not start for the folder restore check: $(head -c 300 "$D/app5.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
-  if ! wait_in_list 20 "$D/home" "$D/cfg" -E '^  LC-PC/a2  .*\[(idle|working)\]'; then
+  if ! wait_in_list 20 "$D/home" "$D/cfg" -E '^  LC-PC/a1  .*\[(idle|working)\]'; then
     dump_list "$D/home" "$D/cfg"
-    fail "RESTORE SESSION did not bring both folder tabs back"
+    fail "RESTORE SESSION did not bring the enabled folder tab back"
     return 1
   fi
   local dir_a="" dir_b="" cw
@@ -2912,11 +2861,11 @@ EOF
         esac
       done < "$D/cfg/fake-pids"
     fi
-    if [ -n "$dir_a" ] && [ -n "$dir_b" ]; then break; fi
+    if [ -n "$dir_a" ]; then break; fi
     sleep 0.05
   done
-  if [ -z "$dir_a" ] || [ -z "$dir_b" ]; then
-    fail "restored tabs did not start in their saved folders (workA pid: ${dir_a:-none}, workB pid: ${dir_b:-none})"
+  if [ -z "$dir_a" ] || [ -n "$dir_b" ]; then
+    fail "expected only enabled folder to restore (workA pid: ${dir_a:-none}, workB pid: ${dir_b:-none})"
     return 1
   fi
   wait_window 8 || { fail "BuffDeck window did not appear (folder restore check)"; return 1; }
@@ -2940,9 +2889,9 @@ try:
 except Exception as e:
     sys.exit(f"cannot read restore.json: {e}")
 tabs = sorted(data.get("tabs", []), key=lambda t: t.get("slot", 0))
-if [t.get("slot") for t in tabs] != [0, 1]:
-    sys.exit(f"restore.json does not list slots 0 and 1: {data}")
-if [t.get("cwd") for t in tabs] != [sys.argv[2], sys.argv[3]]:
+if [t.get("slot") for t in tabs] != [0]:
+    sys.exit(f"restore.json does not list only slot 0: {data}")
+if [t.get("cwd") for t in tabs] != [sys.argv[2]]:
     sys.exit(f"restore.json lost the saved folders: {data}")
 PY
 )" || { fail "restore.json folder check failed: $(printf '%s' "$ids" | head -c 300)"; return 1; }
@@ -2967,7 +2916,7 @@ suite_autonomy() {
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
 
   # 1) Mail: send to a local slot, read it with --all, then status shows 0 unread.
-  if ! out="$(msg_cmd "$D/home" "$D/cfg" mail send a2 "e2e mail" 2>&1)"; then
+  if ! out="$(msg_cmd "$D/home" "$D/cfg" mail send a1 "e2e mail" 2>&1)"; then
     fail "mail send failed: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
@@ -3230,6 +3179,7 @@ suite_narrow() {
   for screen in deck fleet agents history messages visual settings prompts stats; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    write_settings "$c" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
     if [ "$screen" = "agents" ]; then
       seed_a2a_hub "$D/agents-hub"
     fi
@@ -3331,6 +3281,7 @@ suite_tiny() {
   for screen in deck fleet agents history messages visual settings prompts stats; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
+    write_settings "$c" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
     if [ "$screen" = "agents" ]; then
       seed_a2a_hub "$D/agents-hub"
     fi
@@ -3401,6 +3352,9 @@ suite_desktop() {
   seed_login "$h" "$c" "alpha"
   write_settings "$c" "{\"machine_name\":\"DESK-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false}"
   seed_desktop_hub "$h/desk"
+  # Seed the saved screen instead of BUFFDECK_DEV_NAV: the dev hook pins
+  # ui_state.json, and this suite checks that clicks change the saved screen.
+  printf '{"window":{"x":0.0,"y":0.0,"w":1276.0,"h":693.0},"screen":"deck","tab":0}\n' > "$c/ui_state.json"
   launch_app "$h" "$c" "$log"
   main_pid="$LAST_PID"
   if ! wait_ctl "$c" 12; then
@@ -3440,33 +3394,37 @@ suite_desktop() {
   take_shot "$D/bell.png"
   click_at 1185 50
   sleep 0.4
+  take_shot "$D/bell-closed.png"
   # HISTORY in the desktop card opens History filtered to DESKTOP threads.
   click_at 1154 185
   sleep 1.0
+  take_shot "$D/history-click.png"
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking desktop HISTORY"
     return 1
   fi
-  if ! grep -Eq '"screen":[[:space:]]*"history"' "$c/ui_state.json" 2>/dev/null; then
+  if ! wait_ui_screen "$c" history 4; then
     fail "desktop HISTORY button did not open History (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
   fi
   take_shot "$D/history.png"
   # Back to DECK, then click the first desktop activity row.
-  click_at 32 113
-  sleep 0.9
+  click_at 32 168
+  if ! wait_ui_screen "$c" deck 4; then
+    fail "DECK click did not switch back to DECK (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
   click_at 600 233
-  sleep 1.0
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking a desktop row"
     return 1
   fi
-  if ! grep -Eq '"screen":[[:space:]]*"history"' "$c/ui_state.json" 2>/dev/null; then
+  if ! wait_ui_screen "$c" history 4; then
     fail "desktop feed row did not open History"
     return 1
   fi
   take_shot "$D/history-row.png"
-  click_at 32 113
+  click_at 32 168
   sleep 0.8
   desk_touch "$h/desk" finished
   waited=0
@@ -3540,28 +3498,32 @@ suite_clicks() {
   write_settings "$c" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false}"
   # No BUFFDECK_DEV_NAV here: that hook pins ui_state.json to the saved screen,
   # and this suite checks that real clicks change the saved screen.
-  # Rail coordinates below use the 1280x720 layout with AGENTS in the rail.
+  # Rail coordinates below use the 1280x720 layout: seven primary items
+  # (WORK, DECK, CODE, FLEET, AGENTS, HISTORY, CONFIG) then MORE (38 px).
+  # Item centers start at y=113 with a 55 px pitch, so MORE center is y=488
+  # and the first extra item (STATS) center is y=537.
   launch_app "$h" "$c" "$log"
   main_pid="$LAST_PID"
-  if ! wait_ctl "$c" 12; then
+  if ! wait_ctl "$c" 12 || ! wait_window 10; then
     fail "clicks app did not start: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  sleep 1.8
+  sleep 1.5
 
   # 1) MORE rail item opens the extra screens; clicking STATS switches to it.
-  # Rail geometry at 1280x720: top bar area ends y=80, five primary items
-  # (DECK, FLEET, AGENTS, HISTORY, CONFIG), MORE button 38 px -> MORE center
-  # y=378, STATS center y=427.
-  click_at 32 378
+  # With MORE open the rail shrinks its items to fit 720 px: LESS is at
+  # y=465, STATS at y=499, MESSAGES at y=548, PROMPTS at y=597, VISUAL at 647.
+  click_at 32 490
   sleep 0.5
-  click_at 32 427
-  sleep 1.6
+  take_shot "$D/more-open.png"
+  click_at 32 499
+  sleep 0.6
+  take_shot "$D/after-stats-click.png"
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking MORE then STATS"
     return 1
   fi
-  if ! grep -Eq '"screen":[[:space:]]*"stats"' "$c/ui_state.json" 2>/dev/null; then
+  if ! wait_ui_screen "$c" stats 4; then
     fail "clicking MORE then STATS did not switch screen (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
   fi
@@ -3598,7 +3560,7 @@ suite_clicks() {
   write_settings "$bc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$bh\",\"share_fleet\":false}"
   launch_app "$bh" "$bc" "$D/brain.log" BUFFDECK_DEV_BRAIN=1
   main_pid="$LAST_PID"
-  if ! wait_ctl "$bc" 12; then
+  if ! wait_ctl "$bc" 12 || ! wait_window 10; then
     fail "clicks app did not start with the brain dialog: $(head -c 300 "$D/brain.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
@@ -3613,7 +3575,7 @@ suite_clicks() {
     return 1
   fi
   # CLOSE button sits at the bottom-right of the brain dialog (see brain-open.png).
-  click_at 915 593
+  click_at 913 566
   sleep 0.9
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking the brain dialog CLOSE button"
@@ -3634,9 +3596,8 @@ suite_clicks() {
   fi
   # The dialog is modal: while it is open, rail clicks are blocked. Clicking
   # FLEET after CLOSE must switch the saved screen, which proves it closed.
-  click_at 32 168
-  sleep 1.6
-  if ! grep -Eq '"screen":[[:space:]]*"fleet"' "$bc/ui_state.json" 2>/dev/null; then
+  click_at 32 278
+  if ! wait_ui_screen "$bc" fleet 4; then
     fail "brain dialog still blocks the rail after clicking CLOSE (ui_state: $(head -c 200 "$bc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
   fi
@@ -3654,15 +3615,13 @@ suite_clicks() {
   mkdir -p "$sh" "$sc"
   seed_login "$sh" "$sc" "alpha"
   write_settings "$sc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$sh\",\"share_fleet\":false}"
-  launch_app "$sh" "$sc" "$D/settings.log"
+  launch_app "$sh" "$sc" "$D/settings.log" BUFFDECK_DEV_NAV=settings
   main_pid="$LAST_PID"
-  if ! wait_ctl "$sc" 12; then
+  if ! wait_ctl "$sc" 12 || ! wait_window 10; then
     fail "clicks app did not start on settings: $(head -c 300 "$D/settings.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
   sleep 1.8
-  click_at 32 332
-  sleep 1.4
   take_shot "$D/settings-before.png" || true
   # Account 1 row: HOLD is the left button of the right-side cluster
   # (HOLD / LOCK / TURN OFF / LOG OUT) at 1280x720.
@@ -3681,10 +3640,11 @@ suite_clicks() {
   # DECK launcher for the held slot shows USE THIS SLOT and LOG OUT. Clicking
   # USE THIS SLOT must restore Account 1's live login; then hold it again from
   # CONFIG so the LOG OUT check below deletes a held copy.
-  click_at 32 113
+  click_at 32 168
   sleep 1.4
   take_shot "$D/deck-held.png" || true
-  click_at 711 198
+  # USE THIS SLOT sits on the held-account card (y=423 at 1280x720).
+  click_at 721 423
   sleep 1.6
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking USE THIS SLOT on DECK"
@@ -3695,7 +3655,7 @@ suite_clicks() {
     return 1
   fi
   printf '  %-12s %s\n' "deck-use" "USE THIS SLOT on DECK restored Account 1's live login"
-  click_at 32 332
+  click_at 32 443
   sleep 1.4
   click_at 974 332
   sleep 1.2
@@ -3703,9 +3663,8 @@ suite_clicks() {
     fail "second HOLD click did not move Account 1 login back to held-accounts"
     return 1
   fi
-  # LOG OUT is the rightmost button of the Account 1 row; it needs two clicks
-  # (LOG OUT -> CONFIRM LOG OUT). It must delete the held copy of Account 1's
-  # login and leave Account 2 signed in.
+  # One CLI account is the hard cap: LOG OUT (rightmost button of the Account 1
+  # row; two clicks LOG OUT -> CONFIRM LOG OUT) must delete the held copy.
   click_at 1194 332
   sleep 0.5
   click_at 1194 332
@@ -3718,11 +3677,7 @@ suite_clicks() {
     fail "LOG OUT did not delete Account 1 live and held credentials"
     return 1
   fi
-  if [ ! -f "$sc/profiles/account-2/freebuff/credentials.json" ]; then
-    fail "LOG OUT of Account 1 also removed Account 2's credentials"
-    return 1
-  fi
-  printf '  %-12s %s\n' "logout" "LOG OUT confirm click deleted Account 1 live and held credentials; Account 2 stayed signed in"
+  printf '  %-12s %s\n' "logout" "LOG OUT confirm click deleted the Account 1 held login"
   # LOG OUT ALL sits at the right of LOGIN LIMITS; two clicks clear the rest.
   click_at 1179 679
   sleep 0.5
@@ -3732,16 +3687,12 @@ suite_clicks() {
     fail "app exited after clicking LOG OUT ALL in Config"
     return 1
   fi
-  if [ -f "$sc/profiles/account-2/freebuff/credentials.json" ]; then
-    fail "LOG OUT ALL did not delete Account 2 credentials"
-    return 1
-  fi
   if find "$sc/held-accounts" -name credentials.json 2>/dev/null | grep -q .; then
     fail "LOG OUT ALL left held credentials behind"
     return 1
   fi
   take_shot "$D/settings-after-logout.png" || true
-  printf '  %-12s %s\n' "logout-all" "LOG OUT ALL confirm click deleted the remaining CLI login and held logins"
+  printf '  %-12s %s\n' "logout-all" "LOG OUT ALL confirm click left no held logins behind"
   kill "$main_pid" 2>/dev/null || true
   for _ in $(seq 1 30); do
     kill -0 "$main_pid" 2>/dev/null || break
@@ -3762,12 +3713,12 @@ suite_clicks() {
   write_settings "$hc" "{\"machine_name\":\"CLICK-PC\",\"last_cwd\":\"$hh\",\"share_fleet\":false}"
   launch_app "$hh" "$hc" "$D/history.log"
   main_pid="$LAST_PID"
-  if ! wait_ctl "$hc" 12; then
+  if ! wait_ctl "$hc" 12 || ! wait_window 10; then
     fail "clicks app did not start on history: $(head -c 300 "$D/history.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
   sleep 1.8
-  click_at 32 278
+  click_at 32 388
   sleep 1.8
   take_shot "$D/history-before.png" || true
   # FIND CURRENT CHAT sits in the left pane header row under the search box.
@@ -3777,7 +3728,7 @@ suite_clicks() {
     fail "app exited after clicking FIND CURRENT CHAT"
     return 1
   fi
-  if ! grep -Eq '"screen":[[:space:]]*"history"' "$hc/ui_state.json" 2>/dev/null; then
+  if ! wait_ui_screen "$hc" history 4; then
     fail "FIND CURRENT CHAT click left the History screen (ui_state: $(head -c 200 "$hc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
   fi
@@ -3954,7 +3905,7 @@ SH
   seed_login "$D/home" "$D/cfg" "alpha"
   write_settings "$D/cfg" "{\"machine_name\":\"BUILD-PC\",\"last_cwd\":\"$D/work\",\"share_fleet\":false}"
   local out rc bid plan tid review bid2 plan2 tid2 st i info main_pid bid_a2a plan_a2a tid_a2a review_a2a a2a_ok
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy" A2A_BIN="$D/fake-a2a" FAKE_A2A_LOG="$D/a2a-calls.log"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=none A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy" A2A_BIN="$D/fake-a2a" FAKE_A2A_LOG="$D/a2a-calls.log"
   main_pid="$LAST_PID"
   if ! wait_ctl "$D/cfg" 12; then
     fail "build app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
@@ -4242,7 +4193,7 @@ PY
     fail "a2a message still has both a task and a linked build"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$plan_a2a" a2 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$plan_a2a" a1 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $plan_a2a for"; then
     fail "task claim did not claim the linked a2a plan task (exit $rc): $(printf '%s' "$out" | head -c 300)"
@@ -4261,7 +4212,7 @@ PY
     fail "linked a2a build task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$tid_a2a" a2 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$tid_a2a" a1 2>&1)"
   if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $tid_a2a for"; then
     fail "task claim did not claim the linked a2a build task: $(printf '%s' "$out" | head -c 300)"
     return 1
@@ -4296,7 +4247,7 @@ PY
     fail "linked a2a build did not create a review task: $(msg_cmd "$D/home" "$D/cfg" build status "$bid_a2a" 2>&1 | head -c 300)"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$review_a2a" a2 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$review_a2a" a1 2>&1)"
   if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $review_a2a for"; then
     fail "task claim did not claim the linked a2a review task: $(printf '%s' "$out" | head -c 300)"
     return 1
@@ -4500,7 +4451,9 @@ SH
   fi
   printf '  %-12s %s\n' "autonomy-on" "START turned on brain, away mode, auto-dispatch and a2a auto-import"
 
-  # 3) Auto-import adds the open a2a ask; auto-dispatch claims work for the idle worker.
+  # 3) Auto-import adds the open a2a ask. The hard cap allows one signed-in CLI
+  #    account, and autonomy turns the brain on for that account, so
+  #    auto-dispatch has no idle worker and never claims Freebuff work.
   st_ok=""
   for i in $(seq 1 32); do
     st="$(python3 - "$D/cfg/tasks.json" <<'PY'
@@ -4510,23 +4463,24 @@ try:
 except Exception:
     tasks = []
 imp = any(str(t.get("source", "")).startswith("a2a:") for t in tasks)
-e2e_claimed = any(t.get("title") == "autonomy smoke task" and t.get("status") in ("claimed", "verifying") for t in tasks)
-a2a_claimed = any(str(t.get("source", "")).startswith("a2a:") and t.get("status") in ("claimed", "verifying") for t in tasks)
-print(("imp" if imp else "-"), ("e2e" if e2e_claimed else "-"), ("a2a" if a2a_claimed else "-"))
+pending = all(any(t.get("title") == title and t.get("status") == "pending" for t in tasks)
+    for title in ("autonomy smoke task",)) and any(
+    str(t.get("source", "")).startswith("a2a:") and t.get("status") == "pending" for t in tasks)
+claimed = any(t.get("status") in ("claimed", "verifying") for t in tasks)
+print(("imp" if imp else "-"), ("pend" if pending else "-"), ("claimed" if claimed else "-"))
 PY
 )"
-    if printf '%s\n' "$st" | grep -q "imp" \
-      && printf '%s\n' "$st" | grep -Eq 'e2e|a2a'; then
+    if [ "$st" = "imp pend -" ]; then
       st_ok=1
       break
     fi
     sleep 0.25
   done
   if [ -z "$st_ok" ]; then
-    fail "autonomy auto-import/auto-dispatch did not claim work (state: $st): $(head -c 300 "$D/cfg/tasks.json" 2>/dev/null)"
+    fail "autonomy auto-import/worker cap check was wrong (state: $st): $(head -c 300 "$D/cfg/tasks.json" 2>/dev/null)"
     return 1
   fi
-  printf '  %-12s %s\n' "autonomy-auto" "auto-import added the open a2a task and auto-dispatch claimed work"
+  printf '  %-12s %s\n' "autonomy-auto" "auto-import added the open a2a task; the brain held the only CLI account so Freebuff work stayed pending"
 
   # 4) RUN NOW records one manual run in the status snapshot.
   out="$(msg_cmd "$D/home" "$D/cfg" autonomy run 2>&1)"
@@ -4659,25 +4613,29 @@ PY
     fail "autonomy on with a locked brain slot failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
+  # The hard cap allows one signed-in CLI account (a1). With a1 locked there is
+  # no other signed-in account to become the brain, so the mode must stay off
+  # and a2a auto-import stays off without a hub.
   st_ok=""
   for i in $(seq 1 24); do
     out="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
-    if printf '%s\n' "$out" | grep -Fq "autonomy: on" \
-      && printf '%s\n' "$out" | grep -Fq "brain: on (a2"; then
+    if printf '%s\n' "$out" | grep -Fq "autonomy: off" \
+      && printf '%s\n' "$out" | grep -Fq "No signed-in account can be the brain"; then
       st_ok=1
       break
     fi
     sleep 0.25
   done
   if [ -z "$st_ok" ]; then
-    fail "autonomy on did not switch from locked a1 to signed-in a2: $(printf '%s' "$out" | head -c 400)"
+    fail "autonomy on with the only signed-in account locked did not stay off: $(printf '%s' "$out" | head -c 400)"
     return 1
   fi
-  if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*false' "$lc/settings.json" 2>/dev/null; then
+  # The key is omitted when off; only an explicit true counts as enabled.
+  if grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$lc/settings.json" 2>/dev/null; then
     fail "autonomy on enabled a2a_auto_import without a hub: $(head -c 300 "$lc/settings.json" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  printf '  %-12s %s\n' "autonomy-lock" "locked brain slot switched to signed-in a2 and kept a2a import off without a hub"
+  printf '  %-12s %s\n' "autonomy-lock" "locked only CLI account kept autonomy off and a2a import off without a hub"
   kill "$lpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$lpid" 2>/dev/null || break
@@ -4701,10 +4659,10 @@ suite_autopilot() {
     fail "could not pick a free loopback port"
     return 1
   fi
-  write_settings "$D/cfg" "{\"machine_name\":\"AUTOPILOT-PC\",\"share_fleet\":true,\"fleet_port\":$P1,\"last_cwd\":\"$D/work\"}"
+  write_settings "$D/cfg" "{\"machine_name\":\"AUTOPILOT-PC\",\"share_fleet\":true,\"fleet_port\":$P1,\"last_cwd\":\"$D/work\",\"brain_enabled\":false,\"auto_dispatch\":false}"
   local out rc id id2
 
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=none
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
 
   # 1) Memory: add a note, read it by project, search it, and check another project is empty.
@@ -4857,15 +4815,15 @@ suite_autopilot() {
   msg_cmd "$D/home" "$D/cfg" task rm "$id" >/dev/null 2>&1
 
   # 5) Night schedule and auto-dispatch toggle through the brain command queue.
-  out="$(msg_cmd "$D/home" "$D/cfg" night schedule 23:00 07:00 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" night schedule 23:00 05:00 2>&1)"
   rc=$?
-  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "night schedule: 23:00 → 07:00"; then
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "night schedule: 23:00 → 05:00"; then
     fail "night schedule failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
   sleep 0.5
   out="$(msg_cmd "$D/home" "$D/cfg" night status 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "schedule: 23:00 → 07:00"; then
+  if ! printf '%s\n' "$out" | grep -Fq "schedule: 23:00 → 05:00"; then
     fail "night status did not show the schedule: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
@@ -5164,6 +5122,44 @@ suite_code() {
   return 0
 }
 
+suite_studio() {
+  local res d w h
+  for res in 1366x800 420x800; do
+    d="$WORK/studio-$res"
+    mkdir -p "$d/home" "$d/projects/alpha" "$d/projects/beta"
+    start_sway "$d" "$res" || return 1
+    write_settings "$d/cfg" '{"machine_name":"Studio","share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
+    launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$d/projects"
+    wait_ctl "$d/cfg" 12 || { fail "workbench did not start"; return 1; }
+    sleep 1
+    w="${res%x*}"; h="${res#*x}"
+    take_shot "$d/studio.png" && check_png "$d/studio.png" 12000 "$w" "$h" || return 1
+    if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started"; return 1; fi
+    stop_all_procs
+  done
+}
+
+suite_phone() {
+  local D="$WORK/phone" out id req
+  mkdir -p "$D/home"
+  write_settings "$D/cfg" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false,"provider_slots":[{"provider":"kilo","enabled":true}]}'
+  for req in "send freebuff test" "send desktop test" "send local test" "worker clear" "status; exit 0"; do
+    if SSH_ORIGINAL_COMMAND="$req" msg_cmd "$D/home" "$D/cfg" phone >/dev/null 2>&1; then
+      fail "phone accepted forbidden request: $req"
+      return 1
+    fi
+  done
+  out="$(SSH_ORIGINAL_COMMAND="send kilo private-message" msg_cmd "$D/home" "$D/cfg" phone)" || { fail "phone enqueue failed"; return 1; }
+  id="$(printf '%s' "$out" | cut -d' ' -f2)"
+  out="$(SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone)" || return 1
+  if [[ "$out" != "1 pending"* || "$out" != *"$id kilo pending"* || "$out" == *private-message* ]]; then
+    fail "unexpected phone status"
+    return 1
+  fi
+  SSH_ORIGINAL_COMMAND="cancel $id" msg_cmd "$D/home" "$D/cfg" phone || return 1
+  SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone | grep -Fxq "0 pending"
+}
+
 suite_providers() {
   local D="$WORK/providers"
   local work="$D/work" root="$D/projects"
@@ -5315,6 +5311,8 @@ suite_providers() {
   wait "$main_pid" 2>/dev/null || true
 
   # Providers & Fair Use card (8 slots) in CONFIG renders on the same sway.
+  # A 720px frame only shows CLI accounts. Include the actual provider rows.
+  sway_cmd -t command "output * resolution 1280x2400" || { fail "resize for providers failed"; return 1; }
   local sh="$D/settings-home" sc="$D/settings-cfg"
   mkdir -p "$sh" "$sc"
   write_settings "$sc" "{\"machine_name\":\"PROV-PC\",\"last_cwd\":\"$work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
@@ -5330,11 +5328,11 @@ suite_providers() {
     return 1
   fi
   png="$D/settings-config.png" info=""
-  if ! take_shot "$png" || ! info="$(check_png "$png" 10000 1280 720 2>&1)"; then
+  if ! take_shot "$png" || ! info="$(check_png "$png" 10000 1280 2400 2>&1)"; then
     fail "settings screenshot is not usable: ${info:-grim failed}"
     return 1
   fi
-  case "$info" in 1280x720*) ;; *) fail "settings screenshot is $info (want 1280x720)"; return 1 ;; esac
+  case "$info" in 1280x2400*) ;; *) fail "settings screenshot is $info (want 1280x2400)"; return 1 ;; esac
   printf '  %-12s %s\n' "accounts" "$info"
   return 0
 }
@@ -5406,13 +5404,13 @@ suite_workbench() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all) ;;
   -h|--help|help)
     sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all)" >&2
     exit 2
     ;;
 esac
@@ -5441,7 +5439,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale providers workbench; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench; do
     run_suite "$s"
   done
 else

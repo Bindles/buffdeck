@@ -1,11 +1,14 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 467 + 10 unit
-tests green. **WB8 is IN PROGRESS:** the new `providers` and `workbench` e2e
-suites pass and 1280×720 / 420×800 screenshots were checked; legacy e2e
-migration, `./scripts/e2e.sh all`, live provider spikes, and hover tooltip
-fields are still open. This board owns the
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 473 + 10 unit
+tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
+1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
+sway (WSL Ubuntu 24.04). **WB10 is DONE (this wave):** the WORKBENCH Chat pane
+is the hosted zero-price Studio, with a build queue, `ask-free` CLI, `phone`
+forced command, and the `hosted/` browser workbench. Still open: WB8b live
+provider spikes, hover tooltip fields, LAN mesh/job sync, and non-Freebuff
+auto-dispatch. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -513,7 +516,27 @@ Rules for waves:
   `src/account_limits.rs`, `src/pty_session.rs`, `src/login.rs` (report
   contract gaps to integrator).
 
-### WB8 — e2e, docs, and migration proof (M) — IN PROGRESS (`providers` + `workbench` suites and visuals done; legacy migration + live spikes open)
+### WB8 — e2e, docs, and migration proof (M) — DONE for WB8a (legacy migration + `all` run); WB8b live spikes open
+
+- **WB8a result (2026-12-19):** `scripts/e2e.sh` legacy fixtures now seed one
+  signed-in CLI account, use `BUFFDECK_DEV_START=none` where no tab must start,
+  wait for the debounced `ui_state.json` (`wait_ui_screen`), and use the new
+  1280×720 rail coordinates (WORK/DECK/CODE/FLEET/AGENTS/HISTORY/CONFIG + MORE;
+  MORE opens at y=490, STATS at y=499, MESSAGES 548, PROMPTS 597, VISUAL 647),
+  the brain dialog CLOSE (913,566), DECK USE THIS SLOT (721,423) and desktop
+  history checks seeded through `ui_state.json`. Autonomy/autopilot/build tests
+  now assert the real 1-account behavior (brain holds the only CLI account, so
+  Freebuff auto-dispatch claims nothing; manual task claims use a1). `coord`
+  owner race fixed in `src/control.rs` (`local_actor_label` falls back to the
+  saved machine name until routes sync). Evidence: `./scripts/e2e.sh all` =
+  `e2e: all 30 suites passed in 317.6s` in WSL Ubuntu 24.04; screenshots
+  `more-open.png`, `bell.png`, `brain-open.png`, `history-click.png` inspected.
+- **WB8b still open:** live CLI spikes (OpenCode, Kilo, Antigravity, Junie Lite,
+  Hermes ACP; `docs/spikes/` not created) and a live check of the hosted
+  endpoints (ignored `studio::tests::live_review`, temp home).
+- **Also not verified:** `cargo clippy --all-targets -- -D warnings` (component
+  missing in the WSL toolchain); look of every refreshed screenshot by hand
+  beyond the ones listed.
 
 - **Owns:** `scripts/e2e.sh`, `README.md`, `CHANGELOG.md`,
   `docs/ACCOUNT-GUARDRAILS.md`, `docs/USING-PROVIDERS.md` (new)
@@ -621,6 +644,35 @@ Rules for waves:
     live provider CLI spikes; away/night/brain auto-dispatch on non-Freebuff
     workers; hover tooltip fields; LAN mesh/job sync. Legacy suite
     `write_settings` still sets ack flags for old fixtures.
+
+### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19, in tree)
+
+- **Owns:** `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`,
+  `src/phone.rs`, `src/views_workbench.rs`, `src/views_code.rs`, `src/theme.rs`,
+  `src/pty_session.rs`, `src/msg_cli.rs`, `hosted/*`, `scripts/e2e.sh`
+- **Deliverable:** the WORKBENCH Chat pane is a hosted, zero-price Studio with
+  nine agents (Kilo AI Gateway free models + AI Horde Qwen), zero-price catalog
+  check before each Kilo prompt, model-identity check on replies, peer review
+  by a second model, local `studio.sqlite3` history, bounded build queue (max
+  24 queued, 12,000 chars per task, files saved under `<home>/builds/`),
+  `buffdeck-msg ask-free <agent> <text>`, the `buffdeck-msg phone` SSH forced
+  command (only `status`, `send <provider> <prompt>`, `cancel <id>`), the
+  `hosted/` browser workbench with Node tests, the Free-only PTY guard
+  (`check_provider_binary`), CODE preview **Add to draft**, and the NEON palette
+  refresh. Guardrails kept: no user keys, no credentials, no shell for hosted
+  agents, no automatic tool calls; untrusted replies are data, never commands.
+- **Acceptance / evidence:** `cargo fmt --check` clean; `cargo test --quiet` =
+  473 passed, 5 ignored (main) + 10 passed (helper); `node --test
+  hosted/providers.test.mjs` = 2 passed; `./scripts/e2e.sh all` = 30 suites
+  pass (includes new `studio`, `phone`, `providers`, `workbench`); screenshots
+  `docs/screenshots/studio-wide.png`, `studio-narrow.png`,
+  `workbench-1280x720.png`, `workbench-420x800.png` captured. Not verified:
+  live public inference in this pass (the ignored `live_review` test needs a
+  temp `BUFFDECK_HOME` and network); the real endpoint prices/logging can
+  change.
+- **Risks:** third-party free endpoints rate-limit or change pricing (blocked by
+  the zero-price check, but availability can break); prompts to hosted models
+  may be logged by the provider (UI notice shown).
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

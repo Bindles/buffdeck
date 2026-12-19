@@ -407,6 +407,28 @@ mod tests {
     }
 
     #[test]
+    fn build_inputs_restore_together_and_clear_after_submission() {
+        let home = temp_home("build");
+        let fields = [
+            ("buildtitle", "Fix parser"),
+            ("buildfolder", "/tmp/my repo"),
+        ];
+        for (id, text) in fields {
+            assert!(crate::app::INPUT_IDS.contains(&id));
+            assert!(crate::app::is_draft_input(id));
+            save_draft_in(&home, id, text, 10).unwrap();
+        }
+        fs::write(with_home(&home).0, "bad").unwrap();
+        let restored = load_drafts_in(&home);
+        for (id, text) in fields {
+            assert_eq!(restored[id].text, text);
+            clear_draft_in(&home, id, 20).unwrap();
+        }
+        assert!(load_drafts_in(&home).is_empty());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn clearing_removes_draft_even_after_crash_replay() {
         let home = temp_home("clear");
         save_draft_in(&home, "wbprompt", "big prompt", 10).unwrap();

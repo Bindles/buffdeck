@@ -19,6 +19,7 @@ Options:
 
 Environment:
   HOME           Used for the default prefix ($HOME/.local).
+  CARGO_TARGET_DIR  Cargo output directory for local builds.
   BUFFDECK_BIN   Optional override read by the installed buffdeck-msg wrapper.
 
 Examples:
@@ -85,16 +86,17 @@ while [ "${PREFIX%/}" != "$PREFIX" ] && [ "$PREFIX" != "/" ]; do
     PREFIX=${PREFIX%/}
 done
 
+TARGET_DIR=${CARGO_TARGET_DIR:-"$SCRIPT_DIR/../target"}
 # --- Find the binary ---------------------------------------------------------
 if [ -n "$BINARY" ]; then
     [ -f "$BINARY" ] || die "binary not found: $BINARY"
     BIN_SRC=$BINARY
 elif [ -f "$SCRIPT_DIR/buffdeck" ]; then
     BIN_SRC="$SCRIPT_DIR/buffdeck"
-elif [ -f "$SCRIPT_DIR/../target/release/buffdeck" ]; then
-    BIN_SRC="$SCRIPT_DIR/../target/release/buffdeck"
-elif [ -f "$SCRIPT_DIR/../target/debug/buffdeck" ]; then
-    BIN_SRC="$SCRIPT_DIR/../target/debug/buffdeck"
+elif [ -f "$TARGET_DIR/release/buffdeck" ]; then
+    BIN_SRC="$TARGET_DIR/release/buffdeck"
+elif [ -f "$TARGET_DIR/debug/buffdeck" ]; then
+    BIN_SRC="$TARGET_DIR/debug/buffdeck"
 else
     die "no buffdeck binary found. Build it first with 'cargo build --release', or pass --binary PATH."
 fi

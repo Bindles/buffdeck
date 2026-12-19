@@ -25,25 +25,25 @@ pub struct Palette {
 }
 
 pub const NEON: Palette = Palette {
-    bg: 0x04060F,
-    bg_deep: 0x02030A,
-    panel: 0x0A1024,
-    panel_hi: 0x121A38,
-    card: 0x0B1229,
-    border: 0x22305A,
-    border_hi: 0x3A4F8A,
+    bg: 0x101317,
+    bg_deep: 0x0C0F13,
+    panel: 0x191E24,
+    panel_hi: 0x242B34,
+    card: 0x1C2229,
+    border: 0x303843,
+    border_hi: 0x465567,
     text: 0xEEF3FF,
     text_soft: 0xC4D0E8,
     muted: 0x9AA6C4,
-    faint: 0x808EB3,
-    cyan: 0x38DDF7,
+    faint: 0x8C9ABF,
+    cyan: 0x69E1BD,
     violet: 0xB49CFF,
-    lime: 0xB4F23F,
+    lime: 0xAEE597,
     pink: 0xFB82C2,
     amber: 0xFFCB47,
     rose: 0xFF8597,
     blue: 0x76B5FF,
-    term_bg: 0x060912,
+    term_bg: 0x0D1116,
 };
 
 pub const MIDNIGHT: Palette = Palette {

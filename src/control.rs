@@ -3378,8 +3378,16 @@ impl Control {
             .lock()
             .map(|g| g.routes.pc_name.clone())
             .unwrap_or_default();
+        // The control server can answer before the app pushes its route table
+        // (routes.pc_name is still empty). Use the saved machine name in that
+        // window so the owner label never flips mid-lease.
         let local_name = if name.trim().is_empty() {
-            config::hostname()
+            let saved = config::load_settings().machine_name;
+            if saved.trim().is_empty() {
+                config::hostname()
+            } else {
+                saved.trim().to_string()
+            }
         } else {
             name.trim().to_string()
         };
