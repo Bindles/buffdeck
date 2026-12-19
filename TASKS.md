@@ -30,9 +30,18 @@ provider-worker delivery (`plan_tick`, multi-slot auto-launch), **PD-W2 / AM8**
 autonomy digest (`AUTONOMY.md` written on STOP), **PD-W3 / DP10** MCP server
 manager (CODE → MCP tab), and **PD-W4 / DP12** cross-platform packaging
 (`scripts/package.sh`, `docs/PACKAGING.md`, CI package checks).
-Unit tests are green (489 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2). WB8b (live provider CLI spikes), away/night provider
-auto-dispatch, and the other WB9 follow-ups remain open.
+**RD wave (2026-12-19, parallel delivery, user direction "Ultra effort: ...
+continue with roadmap")** ran four file-disjoint cards in one wave:
+**RD-W1 / AM7** auto-recovery reviewer (one capped recovery pass per task and
+build per day, `RECOVERED` pill, `recovery` memory note), **RD-W2 / DP8**
+PLAN/BUILD composer guard (read-only prompt prefix + control plan gate),
+**RD-W3 / DP11** embedded shell **TERMINAL** tab in CODE (max 4 live shells,
+LRU eviction), and **RD-W4 / WB9 polish** (selected-project details line
+`branch · age · computer` and a `MESH n` unread pill).
+Unit tests are green (506 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 338.2s`).
+WB8b (live provider CLI spikes), away/night provider auto-dispatch, hover
+tooltips, LAN sync, and the remaining WB9 follow-ups stay open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -60,7 +69,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (489 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (506 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -181,10 +190,18 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   key or an existing unrestricted copy), and removes it (`--uninstall`).
   `docs/IPHONE.md` covers SSH server setup, WSL2 reachability, Shortcuts
   recipes, limits, and the hosted Home Screen page.
-- **Checks:** `cargo fmt --check` clean; `cargo check` clean; `cargo test
-  --quiet`: 489 passed, 5 ignored (main) + 10 passed (helper); `node --test
-  hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu
-  24.04, headless sway, 2026-12-19): `all 30 suites passed in 326.7s` — the `studio` suite renders
+- **Checks (RD wave, 2026-12-19):** `cargo fmt --check` clean; `cargo check`
+  clean; `cargo test --quiet`: 506 passed, 5 ignored (main) + 10 passed
+  (helper); `node --test hosted/providers.test.mjs`: 2 passed;
+  `./scripts/e2e.sh all` (WSL Ubuntu 24.04, headless sway, 2026-12-19):
+  `all 30 suites passed in 338.2s` — the `build` suite proves one recovery pass reopens a task
+  (`pending`, one `recovery` note) and a second exhaustion hits the same-day
+  cap (`failed`, note count stays 1); the `ui` suite clicks PLAN in the chat
+  composer, checks the `[PLAN MODE` prompt prefix and a refused `build
+  create`, then clicks BUILD and checks the build is allowed; the `code`
+  suite clicks the TERMINAL tab and checks a real shell running
+  `printf 'shell-ok\n'; exit` (exit 0, screen text); the `workbench` suite
+  seeds `.git/HEAD` and a mesh note. The `studio` suite renders
   the Freebuff center (with a seeded handoff row) and ASK helper at 1366×800
   and 420×800, clicks **Ask hosted helper** and **Freebuff** with a real pointer
   at 1280×720, and checks the handoff → `loaded tab 0` → chat draft → VISUAL
@@ -236,6 +253,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | PD-W2 | AM8 autonomy digest | DONE | `autonomy.rs` `digest_text` / `AUTONOMY.md` written on STOP and away/night/brain end; `autonomy status` shows `digest:`; card shows `DIGEST:`; `autonomy-mode` e2e passes |
 | PD-W3 | DP10 MCP server manager | DONE | `src/mcp.rs`, CODE → MCP tab (`code-tab-mcp`), project `.agents/mcp.json` + read-only user `mcp.json`, confirmed add/remove, env names only, 7 tests; MCP panel viewed in the `code` screenshots and add/remove clicked in the `code` e2e |
 | PD-W4 | DP12 packaging and installers | DONE | `scripts/package.sh` (Linux tar.gz, optional `.deb`, Windows zip), `docs/PACKAGING.md`, CI package jobs, release.yml staging; dry-run in WSL; CI never ran on GitHub |
+| RD-W1 | AM7 auto-recovery reviewer | DONE | `recovery.json` daily cap (1 per task/build/day, 0600, atomic), `recover_failed_task` + `recovery` memory note, `reopen_recovered` fresh tries, failed-finalize and stale-lease reclaim hooks, board `RECOVERED` pill + cap hint; unit tests + `build` e2e exhaustion/cap check (`build-recover`); failed reopen releases its pass, corrupt file quarantined |
+| RD-W2 | DP8 PLAN/BUILD composer guard | DONE | `src/plan.rs` `wrap_prompt` + `PlanUi`, VISUAL CHAT MODE row/pills/labels, DECK PLAN state, atomic control plan gate blocks build/a2a/build-task/task-dispatch writes, plain tasks allowed; 4 tests + `ui` e2e real clicks and refused/allowed `build create` (`plan-mode`); send-time wrap covers DECK MESSAGE and queue drain, closing a chat clears PLAN and the gate follows the visible chat (off with no chat); DECK queue composer paused in PLAN, prompts queued in PLAN keep the prefix after switching to BUILD |
+| RD-W3 | DP11 embedded shell terminal tabs | DONE | `src/views_terminal.rs`, `pty_session::spawn_shell`/`pick_shell`, CODE → TERMINAL tab after MCP (cap 4 shells, LRU evict unattached, copy/close/scroll, no-sandbox note); tests (incl. `encode_key`, `scroll_offset_after`) + `code` e2e real tab click and `printf 'shell-ok\n'; exit` via dev hook (`term-tab`, `terminal`); wheel direction matches DECK, PTY size resynced on shell switch; keyboard path and 5-shell UI LRU not e2e |
+| RD-W4 | WB9 Polish: project details + mesh unread | DONE | `workbench.rs` `ProjectDetails` (`branch · age · computer` under the selected project), `agent_mesh::unread_count` + `wb_poll` 2 s refresh, `MESH n` pill in the sidebar FREEBUFF row and Freebuff center header; details computed in `wb_poll` (selection change, then every 2 s) and cached in `WorkbenchUi.details`; unit tests + `workbench` e2e seeds; screenshots viewed. Still no hover tooltip (GPUI kit has no hover event); per-slot model editor already existed |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -308,10 +329,14 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Hosted helper has no computer use; hosted chat becomes the default again | WB11 | Freebuff is the center workflow (D20): default Chat pane is the Freebuff center, Studio opens only under ASK, Free-only guard removed so real CLIs launch; revisit only when the user names another computer-use-capable agent | BY USER DIRECTION (2026-12-19) |
 | No computer-use alternative is wired; other agents need the desktop | WB12 | Handoff queue to Freebuff in the Freebuff center (`Use in Freebuff` → chat composer, human presses Enter); `docs/COMPUTER-USE.md` lists alternatives and the live-test rule before Open Interpreter could take slot 7 | MITIGATED (2026-12-19) |
 | iPhone SSH key too broad or leaked | WB11 | Setup script installs one key with `command="…buffdeck-msg phone",restrict`; the helper accepts only help/status/send/cancel as data; status never shows prompt text; LAN-only SSH advice in `docs/IPHONE.md` | MITIGATED |
-| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
+| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; selected-project details line (`branch · age · computer`) and `MESH n` unread pill added (RD-W4); hover tooltips are not rendered because the GPUI kit has no hover event | CLOSED for WORKBENCH basics; hover tooltip not possible in kit |
+| PLAN mode is a rule-based guard, not a sandbox; prompts queued in PLAN keep the prefix after a switch to BUILD; the DECK queue composer is paused in PLAN | DP8 | The composer, DECK MESSAGE box, and queue drain prefix prompts with the chat's current PLAN mode and the control gate blocks build/task writes; a closed chat drops its PLAN mode, the gate follows the visible chat (off when no chat or another screen is shown), and chats start in BUILD; the UI states the CLI agent is not sandboxed | KNOWN LIMIT (2026-12-19) |
+| Auto-recovery could loop or burn tries/limits | AM7 | One recovery per task and build per day (`recovery.json`, 0600, atomic, capped); when the cap holds the task and build stay `failed`; a failed reopen releases its reservation and a corrupt file is quarantined; manual RETRY is unchanged; recovery writes a memory note | DONE |
+| Embedded shell runs with user permissions; extra idle shells | DP11 | Tab says shells run as the user, not in a sandbox; max 4 live shells, least recently used unattached closes first; shells stop on app shutdown and workspace clear | DONE |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
 | Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-freebuff PTYs with acks off and in parallel across slots (PD-W1: `plan_tick`, per-slot auto-launch); away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
 | Mesh notes and worker jobs are local-only; LAN sync/remote worker dispatch not implemented | WB9 follow-up | Docs say local-only; optional future card can push mesh notes/jobs through control/peers | OPEN |
+| Unread mesh notes are easy to miss | RD-W4 | Sidebar FREEBUFF row and Freebuff center header show a violet `MESH n` pill when the local `freebuff` alias has unread notes; `unread_count` peeks only (no cursor move) and `wb_poll` refreshes it at most every 2 s; local alias only | DONE (local) |
 
 ## Backlog / next cards
 
@@ -398,15 +423,94 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     versioned). Dry-run in WSL: tar/deb/zip listed, install from the extracted
     tar printed `buffdeck 1.0.0`, workflows parsed with `yaml.safe_load`.
     Workflows never ran on GitHub; no real Windows build or macOS app.
+- **RD wave (DONE 2026-12-19, parallel delivery, "Ultra effort"):** four
+  file-disjoint cards run together with one combined check pass (506 + 10 unit
+  tests, `all 30 suites passed in 338.2s`, plus audit fixes):
+  - **RD-W1 (AM7):** auto-recovery reviewer. `<home>/recovery.json` (0600,
+    atomic, capped) with `recovery_path`, `recovery_allowed`,
+    `reserve_recovery(keys, now)`, and `recover_failed_task(task, now, reason)`
+    (writes a `recovery` memory note); `Task` gains `recovered_at` and
+    `recoveries`; `autopilot::reopen_recovered(id, now)` resets tries;
+    `verify_fail` calls it at `MAX_TASK_TRIES`; `try_recover_failed_build`
+    runs after every failed finalize for `build:<id>` and each `task:<id>` and
+    reactivates the build; the stale-lease reclaim in `brain.rs` recovers too.
+    The board shows a **RECOVERED** pill and cap hint; manual RETRY is
+    unchanged. A failed reopen calls `release_recovery` so the pass is not burned, and a
+    corrupt `recovery.json` is quarantined. Unit tests in `autopilot` (10),
+    `autonomy` (8), `build` (11);
+    `build` e2e claims a failing verify task three times (`pending`, one note),
+    claims it three more times (`failed`, note count still 1, cap held).
+  - **RD-W2 (DP8):** PLAN/BUILD guard. `src/plan.rs`: `PlanMode {Build, Plan}`,
+    `PlanUi` per chat tab (`mode`/`set_mode`), `wrap_prompt` (idempotent
+    `[PLAN MODE - READ-ONLY: ...]` prefix), `PLAN_BLOCK_MESSAGE`,
+    `PLAN_NOTICE`; VISUAL CHAT composer MODE row (`plan-mode-plan`,
+    `plan-mode-build`), PLAN pill/notice, `SEND PLAN`/`QUEUE PLAN` labels, PLAN
+    badge in chat; DECK shows PLAN and pauses its queue composer; atomic
+    `control::plan_block`/`set_plan_block`/`plan_gate` blocks build
+    create/set/step, a2a build, build-task add/claim/reopen/remove/done/fail,
+    and task next/dispatch; plain tasks and lists still work. Tests: plan 3,
+    control 40, views_chat 1. `ui` e2e clicks PLAN (151, 614), checks a
+    refused `build create` and the wrapped prompt in the fake turn log, then
+    clicks BUILD (219, 591 after the notice grows the composer) and checks the
+    build is allowed. The DECK MESSAGE box and the queue drain use the chat's current PLAN mode
+    at send time (idempotent prefix), so prompts queued in BUILD (including
+    `/ctl/queue` entries) are wrapped when sent during PLAN. Closing a chat
+    clears its PLAN mode; `refresh_plan_gate` follows the visible chat (DECK
+    active chat or shown VISUAL CHAT) and unlocks it when no chat or another
+    screen is shown; `render_chat_mode` unlocks the gate on the empty state.
+    **Limit:** the DECK queue composer pauses in PLAN, prompts queued in PLAN
+    keep their prefix after switching to BUILD, and the guard is rule-based,
+    not a sandbox.
+  - **RD-W3 (DP11):** embedded shell terminal. `src/views_terminal.rs`:
+    `ShellTab`, `ShellTabs` (cap 4, LRU eviction of unattached shells, close
+    and drain), `TermView` (visible text, scroll, keys); `pty_session.rs`:
+    `pick_shell`, `user_shell`, `shell_args`, `PtySession::spawn_shell`; CODE
+    gains **TERMINAL** as its last tab after MCP with shell chips, `+ NEW
+    SHELL`, `COPY`, `CLOSE`, ended state, and the no-sandbox note; shells stop
+    on app shutdown and workspace clear. `BUFFDECK_DEV_CODE_TERM=1` and
+    `BUFFDECK_DEV_CODE_TERM_CMD` drive the e2e shell; `[term]` app-log lines
+    record the shell pid, exit code, and evidence. `code` e2e clicks TERMINAL
+    (485, 250) and runs `printf 'shell-ok\n'; exit`, checking
+    `dev shell evidence: exit=Some(0) saw_shell_ok=true` and the screen text.
+    Wheel/PageUp scrolling uses the same direction as the DECK terminal
+    (`scroll_offset_after`, unit-tested), PageUp/PageDown signs match it, and
+    selecting or reusing a shell resets its PTY size to the stored grid
+    (`code_term_sync_size`); `encode_key` has a unit test for control keys,
+    navigation, modifiers, and UTF-8 text.
+    **Limit:** typing with synthetic keys and live 5-shell LRU in the UI were
+    not exercised by e2e.
+  - **RD-W4 (WB9 polish):** `workbench.rs`: `ProjectDetails`, `parse_git_head`,
+    `git_branch`, `compact_age`, `project_details` (`branch · age · computer`
+    under the selected project); `agent_mesh::unread_count(alias)` (peek, no
+    cursor move); `WorkbenchUi.mesh_unread` refreshed at most every 2 s by
+    `wb_poll`; violet `MESH n` pill in the sidebar FREEBUFF row and Freebuff
+    center header when n > 0. Project details are computed in `wb_poll` on
+    selection change and at most every 2 s, cached in `WorkbenchUi.details`
+    (no file reads in the sidebar render path). `workbench` e2e seeds `.git/HEAD` and a mesh
+    note; screenshots viewed (`wb-main · now · WB-PC`, `MESH 1`). Hover
+    tooltips are not rendered (GPUI kit has no hover event).
+  - **Audit hardening (after one audit pass):** PLAN wraps at send time for
+    DECK MESSAGE and queue drain (idempotent), closing a chat clears PLAN and
+    refreshes the gate, the empty CHAT view unlocks the gate; terminal wheel
+    direction matches DECK and is unit-tested (`scroll_offset_after`),
+    PageUp/PageDown signs fixed, PTY size resynced on shell select/reuse,
+    `encode_key` unit test added; failed recovery reopens release the reserved
+    pass (`release_recovery`), corrupt `recovery.json` is quarantined; project
+    details computed in `wb_poll` (selection change, then every 2 s) and
+    cached in `WorkbenchUi.details`; `docs/BUILD-LOOP.md` verify step covers
+    the recovery pass.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored
   `studio::tests::live_review` test in a temp home.
 - **WB9 follow-ups (optional):** wire away/night/brain auto-dispatch to the
   non-Freebuff worker queue (Freebuff targets stay double-ack gated or
-  skipped); add per-project hover tooltip details (branch/age/computer);
-  optional LAN mesh/job sync through control/peers; per-slot model preference
-  editor; subtle mesh unread indicator. Never auto-inject Freebuff; never 2
+  skipped); optional LAN mesh/job sync through control/peers. Done in RD-W4:
+  the selected-project details line (branch/age/computer) and the subtle
+  `MESH n` unread pill in the sidebar FREEBUFF row and Freebuff center header.
+  Per-slot hover tooltips are not rendered (the GPUI kit has no hover event);
+  the per-slot model preference editor already exists in CONFIG
+  (`views_accounts.rs` `SLOT_INPUT_IDS`). Never auto-inject Freebuff; never 2
   Desktop.
 - **WB-B1:** future ChatGPT/Codex slot; blocked until user asks.
 

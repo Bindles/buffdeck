@@ -1,7 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 489 + 10 unit
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 506 + 10 unit
 tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
@@ -19,8 +19,12 @@ center lists handoffs and **Use in Freebuff** loads the text into the Freebuff
 chat composer; `docs/COMPUTER-USE.md` records the workflow and the
 alternatives. **PD-W1 is DONE (2026-12-19):** parallel provider-worker
 delivery (`plan_tick`, multi-slot auto-launch, one job per ready slot per tick,
-1.8 s per-slot pacing). Still open: WB8b live provider spikes, hover tooltip
-fields, LAN mesh/job sync, and unattended away/night non-Freebuff auto-dispatch. This board owns the
+1.8 s per-slot pacing). **RD-W4 (WB9 polish, 2026-12-19) is DONE:** the
+selected project shows a `branch · age · computer` details line, and a violet
+`MESH n` pill appears in the sidebar FREEBUFF row and Freebuff center header
+when the local `freebuff` alias has unread mesh notes. Still open: WB8b live
+provider spikes, hover tooltip fields (the GPUI kit has no hover event), LAN
+mesh/job sync, and unattended away/night non-Freebuff auto-dispatch. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -656,6 +660,28 @@ Rules for waves:
     live provider CLI spikes; away/night/brain auto-dispatch on non-Freebuff
     workers; hover tooltip fields; LAN mesh/job sync. Legacy suite
     `write_settings` still sets ack flags for old fixtures.
+
+- **WB9 polish (RD-W4, 2026-12-19):**
+  - `workbench.rs`: `ProjectDetails`, `parse_git_head`, `git_branch`,
+    `compact_age`, and `project_details` read `<project>/.git/HEAD` (gitdir
+    files are followed), show `detached <7>` or `no git`, an age of `now`,
+    `5m`, `2h`, or `3d` from the folder mtime, and the computer from
+    `settings.machine_name` or `this PC`. `wb_poll` computes the details on
+    selection change and at most every 2 s into `WorkbenchUi.details`, and
+    `views_workbench.rs` shows `branch · age · computer` under the selected
+    project path from that cache (no file I/O on every repaint). Hover
+    tooltips are still not rendered (the GPUI kit has no hover event).
+  - `agent_mesh.rs`: `unread_count(alias)` peeks at unread notes without
+    moving the cursor (invalid, read-only, or missing bus → 0).
+    `WorkbenchUi.mesh_unread` is refreshed at most every 2 s by `wb_poll` for
+    the local `freebuff` alias; a small violet `MESH n` pill shows only when
+    n > 0 in the sidebar FREEBUFF row and the Freebuff center header.
+  - Evidence: `cargo test` workbench (6) and agent_mesh (6); the `workbench`
+    e2e seeds `.git/HEAD` (`ref: refs/heads/wb-main`) and a mesh note, passes
+    at 1280×720 and 420×800, and the refreshed screenshots show
+    `wb-main · now · WB-PC` and `MESH 1`. The per-slot model preference editor
+    already exists in CONFIG (`views_accounts.rs` `SLOT_INPUT_IDS`), so it was
+    not duplicated.
 
 ### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19; Studio is the ASK helper only and the Free-only guard is removed since WB11)
 

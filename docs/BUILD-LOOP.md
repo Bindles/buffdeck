@@ -19,9 +19,14 @@ A **build** turns one goal into an autonomous software loop:
    verify command, the task enters `verifying`. BuffDeck runs the command inside
    the task folder with a 60 s timeout and redacted output. A pass closes the
    task (`done`, check `passed`). A fail stores the output and sends the task
-   back to `pending` with the error in the next prompt, up to 3 tries; after
-   that the task is `failed`. Every run is kept in `task.checks` (last 8) as
-   evidence for reports and the UI.
+   back to `pending` with the error in the next prompt, up to 3 tries. At 3
+   tries (`MAX_TASK_TRIES`) one capped recovery pass runs (AM7): on the first
+   exhaustion per task and per build per day, BuffDeck writes a `recovery`
+   memory note, reopens the task with fresh tries, and reactivates the build;
+   when the daily cap holds, the task is `failed`. A task reopened this way
+   shows a **RECOVERED** pill on the task board, and manual **RETRY** still
+   works. Every run is kept in `task.checks` (last 8) as evidence for reports
+   and the UI.
 4. **REVIEW** — When all build tasks are closed (or failed), BuffDeck creates a
    `review` task (or `Recover` when tasks failed). The reviewer checks the goal
    and verify command, fixes small gaps, or adds follow-up build tasks. Review

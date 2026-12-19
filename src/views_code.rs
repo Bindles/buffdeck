@@ -1,5 +1,5 @@
 //! CODE workspace screen: project files, git changes and diffs, a command
-//! runner, and parallel git worktrees.
+//! runner, parallel git worktrees, MCP servers, and embedded shell terminals.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,7 @@ pub enum CodeTab {
     Run,
     Worktrees,
     Mcp,
+    Terminal,
 }
 
 impl CodeTab {
@@ -35,6 +36,7 @@ impl CodeTab {
             CodeTab::Run => "run",
             CodeTab::Worktrees => "worktrees",
             CodeTab::Mcp => "mcp",
+            CodeTab::Terminal => "terminal",
         }
     }
 }
@@ -71,6 +73,11 @@ pub struct CodeUi {
     pub mcp_add_armed: Option<(String, String)>,
     /// Project server name waiting for a second confirming click on REMOVE.
     pub mcp_remove_armed: Option<String>,
+    /// Shell tabs for the TERMINAL tab (max 4 live, least recently used
+    /// unattached one closes first).
+    pub shells: crate::views_terminal::ShellTabs,
+    /// TERMINAL tab view state (scrollback offset, painted grid).
+    pub term_view: crate::views_terminal::TermView,
 }
 
 impl Default for CodeUi {
@@ -102,6 +109,8 @@ impl Default for CodeUi {
             mcp_note: String::new(),
             mcp_add_armed: None,
             mcp_remove_armed: None,
+            shells: crate::views_terminal::ShellTabs::default(),
+            term_view: crate::views_terminal::TermView::default(),
         }
     }
 }
@@ -193,7 +202,7 @@ fn git_badge(gf: &GitFile, p: &Palette) -> Div {
     pill(label, color, 0.12, color)
 }
 
-fn pane_shell(p: &Palette) -> Div {
+pub(crate) fn pane_shell(p: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -206,7 +215,7 @@ fn pane_shell(p: &Palette) -> Div {
         .overflow_hidden()
 }
 
-fn pane_title(title: &str, accent: u32, right: Option<AnyElement>) -> Div {
+pub(crate) fn pane_title(title: &str, accent: u32, right: Option<AnyElement>) -> Div {
     let p = pal();
     let mut row = div()
         .flex()
@@ -226,7 +235,7 @@ fn pane_title(title: &str, accent: u32, right: Option<AnyElement>) -> Div {
     row
 }
 
-fn no_folder(p: &Palette) -> AnyElement {
+pub(crate) fn no_folder(p: &Palette) -> AnyElement {
     div()
         .flex()
         .flex_1()
@@ -332,6 +341,8 @@ impl AppView {
         ui.mcp_note.clear();
         ui.mcp_add_armed = None;
         ui.mcp_remove_armed = None;
+        ui.shells.terminate_all();
+        ui.term_view.scroll = 0;
     }
 
     fn code_load_folder(&mut self, folder: &str, keep_selection: bool) -> bool {
@@ -734,22 +745,22 @@ impl AppView {
         cx.notify();
     }
 
-    /// Poll the background command runner. Returns true when state changed so
-    /// the tick loop redraws.
-    pub fn code_poll(&mut self) -> bool {
-        if !self.code_ui.cmd_running {
-            return false;
+    /// Poll the background command runner and the CODE shell tabs. Returns
+    /// true when state changed so the tick loop redraws.
+    pub fn code_poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut dirty = self.code_terminal_tick(cx);
+        if self.code_ui.cmd_running {
+            let got = match self.code_ui.cmd_done.lock() {
+                Ok(mut slot) => slot.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            if let Some(res) = got {
+                self.code_ui.cmd_result = Some(res);
+                self.code_ui.cmd_running = false;
+                dirty = true;
+            }
         }
-        let got = match self.code_ui.cmd_done.lock() {
-            Ok(mut slot) => slot.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        };
-        if let Some(res) = got {
-            self.code_ui.cmd_result = Some(res);
-            self.code_ui.cmd_running = false;
-            return true;
-        }
-        false
+        dirty
     }
 
     /// Render the CODE workspace screen.
@@ -869,6 +880,7 @@ impl AppView {
             CodeTab::Run,
             CodeTab::Worktrees,
             CodeTab::Mcp,
+            CodeTab::Terminal,
         ] {
             let active = self.code_ui.tab == tab;
             let label = match tab {
@@ -901,6 +913,7 @@ impl AppView {
                         format!("MCP {}", self.code_ui.mcp_servers.len())
                     }
                 }
+                CodeTab::Terminal => "TERMINAL".to_string(),
             };
             tabs = tabs.child(
                 button_base(
@@ -909,13 +922,18 @@ impl AppView {
                     if active { p.cyan } else { p.muted },
                     active,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.code_ui.tab = tab;
                     this.code_ui.wt_remove_armed = None;
                     this.code_ui.mcp_remove_armed = None;
                     this.code_ui.mcp_add_armed = None;
                     if tab == CodeTab::Mcp {
                         this.code_refresh_mcp();
+                    }
+                    if tab == CodeTab::Terminal {
+                        this.code_term_open(window, cx);
+                    } else if this.code_term_focus.is_focused(window) {
+                        window.focus(&this.focus_root, cx);
                     }
                     cx.notify();
                 })),
@@ -941,6 +959,7 @@ impl AppView {
             CodeTab::Run => self.render_code_run(window, cx),
             CodeTab::Worktrees => self.render_code_worktrees(window, cx),
             CodeTab::Mcp => self.render_code_mcp(window, cx),
+            CodeTab::Terminal => self.render_code_terminal(window, cx),
         };
 
         div()

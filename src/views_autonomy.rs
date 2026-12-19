@@ -72,6 +72,9 @@ fn board_card(
     if task.tries > 0 {
         meta = meta.child(pill(format!("TRY {}", task.tries), p.muted, 0.08, p.muted));
     }
+    if task.recoveries > 0 {
+        meta = meta.child(pill("RECOVERED", p.lime, 0.12, p.lime));
+    }
     let verify: Option<(&'static str, u32)> = match task.check_state.as_str() {
         "failed" => Some(("VERIFY FAILED", p.rose)),
         "passed" => Some(("VERIFY PASSED", p.lime)),
@@ -113,6 +116,16 @@ fn board_card(
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child(format!("RESULT: {}", one_line(&task.result, 90))),
+            );
+        }
+        if task.recoveries > 0 {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.amber))
+                    .whitespace_normal()
+                    .child("RECOVERY CAP: one pass per task per day. Press RETRY to reopen it by hand."),
             );
         }
         if retry_ok {

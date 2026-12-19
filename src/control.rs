@@ -1093,6 +1093,9 @@ pub struct Control {
     /// A2A auto-import background run: one at a time, throttled.
     a2a_inflight: AtomicBool,
     a2a_last_ms: AtomicI64,
+    /// PLAN mode gate: while the visible chat composer is in PLAN, BuffDeck
+    /// build writes and verify runs are refused (set by `views_chat.rs`).
+    plan_block: AtomicBool,
 }
 
 // ------------------------------------------------------------------ setup
@@ -1219,6 +1222,7 @@ impl Control {
             build_step_lock: Mutex::new(()),
             a2a_inflight: AtomicBool::new(false),
             a2a_last_ms: AtomicI64::new(0),
+            plan_block: AtomicBool::new(false),
         });
         {
             let ctl = ctl.clone();
@@ -1437,6 +1441,28 @@ impl Control {
             .lock()
             .map(|g| g.queue_status.clone())
             .unwrap_or(Value::Null)
+    }
+
+    /// Set the PLAN-mode BuffDeck build gate. The app syncs this with the
+    /// visible chat composer's PLAN / BUILD mode (see `views_chat.rs` and
+    /// `views_deck.rs`).
+    pub fn set_plan_block(&self, on: bool) {
+        self.plan_block.store(on, Ordering::Relaxed);
+    }
+
+    /// True while the visible chat is in PLAN mode. Build writes and verify
+    /// runs are refused until the gate is cleared by BUILD mode.
+    pub fn plan_blocked(&self) -> bool {
+        self.plan_block.load(Ordering::Relaxed)
+    }
+
+    /// Refuse BuffDeck build writes and verify runs while PLAN is on.
+    fn plan_gate(&self) -> Result<(), String> {
+        if self.plan_blocked() {
+            Err(crate::plan::PLAN_BLOCK_MESSAGE.to_string())
+        } else {
+            Ok(())
+        }
     }
 
     /// Changes whenever the pending/dropped message lists change.
@@ -3525,6 +3551,12 @@ impl Control {
         let mut folder = redact_secrets(folder.trim()).to_string();
         let source = redact_secrets(source.trim());
         let build_id = build_id.trim();
+        // PLAN mode blocks BuffDeck build task writes and verify commands.
+        if (!build_id.is_empty() || !verify.trim().is_empty())
+            && let Err(e) = self.plan_gate()
+        {
+            return err_json(&e);
+        }
         if !build_id.is_empty() {
             if let Err(e) = build_task_gate(build_id) {
                 return err_json(&e);
@@ -3668,6 +3700,11 @@ impl Control {
         let Some(task) = crate::autopilot::next_pending_excluding_builds(&blocked) else {
             return json!({"ok": true, "task": Value::Null});
         };
+        if !task.build_id.trim().is_empty()
+            && let Err(e) = self.plan_gate()
+        {
+            return json!({"ok": false, "error": e, "task": task});
+        }
         let accounts = self
             .inner
             .lock()
@@ -3718,6 +3755,11 @@ impl Control {
             }
             return json!({"ok": true, "task": Value::Null});
         };
+        if !task.build_id.trim().is_empty()
+            && let Err(e) = self.plan_gate()
+        {
+            return json!({"ok": false, "error": e, "task": task});
+        }
         let accounts = self
             .inner
             .lock()
@@ -3827,9 +3869,15 @@ impl Control {
         if let Some(t) = crate::autopilot::list(None, None)
             .into_iter()
             .find(|t| t.id == id.trim())
-            && let Err(e) = build_task_gate(&t.build_id)
         {
-            return err_json(&e);
+            if !t.build_id.trim().is_empty()
+                && let Err(e) = self.plan_gate()
+            {
+                return err_json(&e);
+            }
+            if let Err(e) = build_task_gate(&t.build_id) {
+                return err_json(&e);
+            }
         }
         let tag = crate::mail::slot_tag(slot);
         match crate::autopilot::claim(id, &tag, now_ms()) {
@@ -3854,6 +3902,14 @@ impl Control {
     /// brain, or a slot-less caller may close it).
     pub fn handle_task_done_from(&self, id: &str, result: &str, from_slot: Option<usize>) -> Value {
         if let Some(e) = self.task_owner_error(id, from_slot) {
+            return err_json(&e);
+        }
+        if let Some(t) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+            && !t.build_id.trim().is_empty()
+            && let Err(e) = self.plan_gate()
+        {
             return err_json(&e);
         }
         let result = redact_secrets(result);
@@ -3889,6 +3945,14 @@ impl Control {
         if let Some(e) = self.task_owner_error(id, from_slot) {
             return err_json(&e);
         }
+        if let Some(t) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+            && !t.build_id.trim().is_empty()
+            && let Err(e) = self.plan_gate()
+        {
+            return err_json(&e);
+        }
         let result = redact_secrets(result);
         match crate::autopilot::finish(id, &result, false, now_ms()) {
             Ok(task) => {
@@ -3914,9 +3978,15 @@ impl Control {
         if let Some(t) = crate::autopilot::list(None, None)
             .into_iter()
             .find(|t| t.id == id.trim())
-            && let Err(e) = build_task_gate(&t.build_id)
         {
-            return err_json(&e);
+            if !t.build_id.trim().is_empty()
+                && let Err(e) = self.plan_gate()
+            {
+                return err_json(&e);
+            }
+            if let Err(e) = build_task_gate(&t.build_id) {
+                return err_json(&e);
+            }
         }
         match crate::autopilot::reopen(id, now_ms()) {
             Ok(task) => {
@@ -3932,6 +4002,14 @@ impl Control {
 
     /// `POST /ctl/task-rm`: delete a task.
     pub fn handle_task_remove(&self, id: &str) -> Value {
+        if let Some(t) = crate::autopilot::list(None, None)
+            .into_iter()
+            .find(|t| t.id == id.trim())
+            && !t.build_id.trim().is_empty()
+            && let Err(e) = self.plan_gate()
+        {
+            return err_json(&e);
+        }
         match crate::autopilot::remove(id) {
             Ok(()) => {
                 self.mirror_bus(
@@ -7681,6 +7759,9 @@ impl Control {
         review: bool,
         from_slot: Option<usize>,
     ) -> Value {
+        if let Err(e) = self.plan_gate() {
+            return err_json(&e);
+        }
         let label = self.local_actor_label(from_slot);
         let title = redact_secrets(title);
         let goal = redact_secrets(goal);
@@ -7747,6 +7828,9 @@ impl Control {
 
     /// `POST /ctl/build-set`: pause, resume, or cancel a build.
     pub fn handle_build_set(&self, id: &str, action: &str) -> Value {
+        if let Err(e) = self.plan_gate() {
+            return err_json(&e);
+        }
         match crate::build::set_status(id, action, now_ms()) {
             Ok(build) => {
                 self.mirror_bus(
@@ -7776,6 +7860,9 @@ impl Control {
     }
 
     fn handle_build_step_for(&self, only: Option<&str>) -> Value {
+        if let Err(e) = self.plan_gate() {
+            return err_json(&e);
+        }
         let now = now_ms();
         let only = only.map(str::trim).filter(|s| !s.is_empty());
         let mut events: Vec<String> = Vec::new();
@@ -8102,6 +8189,9 @@ impl Control {
         rounds: u32,
         review: bool,
     ) -> Value {
+        if let Err(e) = self.plan_gate() {
+            return err_json(&e);
+        }
         match crate::a2a::create_build_from_message(
             msg_id,
             folder,
@@ -13180,6 +13270,184 @@ mod tests {
         let r = ctl.handle_a2a_publish("t-missing");
         assert_eq!(r["ok"], false, "resp is {}", r);
         assert!(r["error"].as_str().unwrap().contains("not found"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn plan_block_refuses_buffdeck_build_writes_until_build_mode() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_plan_{}", std::process::id());
+        let work = format!("{}/work", home);
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&work).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        assert!(
+            !ctl.plan_blocked(),
+            "PLAN gate starts clear (BUILD is the default)"
+        );
+
+        // PLAN on: build create and build/verify task writes are refused.
+        ctl.set_plan_block(true);
+        assert!(ctl.plan_blocked());
+        let r = ctl.handle_build_create(
+            "Plan guard",
+            "goal",
+            &work,
+            "proj",
+            "true",
+            1,
+            false,
+            Some(0),
+        );
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PLAN mode is on"),
+            "resp is {}",
+            r
+        );
+        let r = ctl.handle_task_add_full(
+            "T",
+            "detail",
+            "proj",
+            Some(0),
+            "normal",
+            "b-missing",
+            "build",
+            &work,
+            "true",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PLAN mode is on"),
+            "resp is {}",
+            r
+        );
+        let r = ctl.handle_task_add_full(
+            "Verify only",
+            "detail",
+            "proj",
+            Some(0),
+            "normal",
+            "",
+            "",
+            "",
+            "true",
+            "",
+            "",
+        );
+        assert_eq!(
+            r["ok"], false,
+            "verify task write is refused in PLAN: {}",
+            r
+        );
+        // Plain task writes without a build or verify stay allowed.
+        let r = ctl.handle_task_add_full(
+            "Read-only note",
+            "detail",
+            "proj",
+            Some(0),
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let plain = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_claim(&plain, "a1");
+        assert_eq!(
+            r["ok"], true,
+            "plain task claim is not a build write: {}",
+            r
+        );
+        let r = ctl.handle_task_list(None, None);
+        assert_eq!(r["ok"], true, "read-only task list works in PLAN: {}", r);
+
+        // BUILD clears the gate; the build and its tasks can be written again.
+        ctl.set_plan_block(false);
+        assert!(!ctl.plan_blocked());
+        let r = ctl.handle_build_create(
+            "Plan guard",
+            "goal",
+            &work,
+            "proj",
+            "true",
+            1,
+            false,
+            Some(0),
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let bid = r["build"]["id"].as_str().unwrap().to_string();
+        let plan = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_add_full(
+            "Build task",
+            "detail",
+            "proj",
+            Some(0),
+            "normal",
+            &bid,
+            "build",
+            &work,
+            "true",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let tid = r["task"]["id"].as_str().unwrap().to_string();
+
+        // PLAN on again: build task claim/reopen/remove, task done/fail, build
+        // set, build step (verify runs) and a2a build are all refused.
+        ctl.set_plan_block(true);
+        for (name, r) in [
+            ("claim", ctl.handle_task_claim(&tid, "a1")),
+            ("reopen", ctl.handle_task_reopen(&tid)),
+            ("remove", ctl.handle_task_remove(&tid)),
+            ("done", ctl.handle_task_done(&tid, "done in plan")),
+            (
+                "fail",
+                ctl.handle_task_fail_from(&tid, "failed in plan", None),
+            ),
+            ("build set", ctl.handle_build_set(&bid, "pause")),
+            ("build step", ctl.handle_build_step()),
+            ("task next", ctl.handle_task_next()),
+            ("task dispatch", ctl.handle_task_dispatch(Some("a1"))),
+            (
+                "a2a build",
+                ctl.handle_a2a_build("t-missing", &work, "true", 0, false),
+            ),
+        ] {
+            assert_eq!(r["ok"], false, "{name} must be refused in PLAN: {r}");
+            assert!(
+                r["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("PLAN mode is on"),
+                "{name} must report the PLAN gate: {r}"
+            );
+        }
+        let r = ctl.handle_task_list(None, None);
+        assert_eq!(r["ok"], true, "read-only list still works in PLAN: {}", r);
+
+        // BUILD again: the same build task claim and verify step work.
+        ctl.set_plan_block(false);
+        let r = ctl.handle_task_claim(&tid, "a1");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_task_done(&plan, "planned");
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let r = ctl.handle_build_step();
+        assert_eq!(r["ok"], true, "resp is {}", r);
         let _ = fs::remove_dir_all(&home);
     }
 }

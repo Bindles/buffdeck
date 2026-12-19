@@ -67,6 +67,44 @@ computer.
   with mode state, runs, last action, board counts, blockers, and next step;
   `autonomy status` prints `digest: <path>` and the VISUAL OVERVIEW autonomy
   card shows `DIGEST: <path>`.
+- **Auto-recovery (AM7):** when a task reaches `MAX_TASK_TRIES` or a build
+  fails its finalize, one capped recovery pass per task and per build per day
+  (`<home>/recovery.json`, 0600, atomic, capped) writes a `recovery` memory
+  note, reopens the task with fresh tries (`autopilot::reopen_recovered`), and
+  reactivates the build (`build::try_recover_failed_build`); the stale-lease
+  reclaim in `brain.rs` recovers too. A failed reopen drops its reservation
+  (`release_recovery`), and a corrupt `recovery.json` is quarantined as
+  `recovery.json.corrupt-<ms>`. The board shows a **RECOVERED** pill and
+  the daily-cap hint; manual **RETRY** is unchanged. When the cap holds, the
+  task and build stay `failed`.
+- **PLAN/BUILD guard (DP8):** `src/plan.rs` holds `PlanUi` (per chat tab) and
+  `wrap_prompt` (idempotent read-only prefix). The VISUAL CHAT composer has a
+  MODE row (`plan-mode-plan`, `plan-mode-build`), a PLAN pill and notice, and
+  `SEND PLAN`/`QUEUE PLAN` labels; DECK shows PLAN and pauses its queue
+  composer; `control.rs::plan_gate` blocks build create/set/step, a2a build,
+  and build-task add/claim/reopen/remove/done/fail plus task next/dispatch
+  with `PLAN mode is on: ...`. Plain tasks and lists still work. The guard is
+  rule-based, not a sandbox. The DECK MESSAGE box and the queue drain apply
+  the chat's current PLAN prefix at send time (`wrap_prompt` is idempotent),
+  so prompts queued in BUILD (including `/ctl/queue` entries) are wrapped
+  when sent during PLAN; the DECK queue composer pauses in PLAN, and prompts
+  queued in PLAN keep their prefix after a switch to BUILD. A closed chat
+  drops its PLAN mode; the gate follows the visible chat (DECK active chat
+  or shown VISUAL CHAT) and is off when no chat or another screen is shown.
+  Every chat starts in BUILD on app start.
+- **Embedded shell terminal (DP11):** CODE has a **TERMINAL** tab after MCP
+  (`src/views_terminal.rs`): a real `$SHELL` login shell in the project folder
+  (`pty_session::spawn_shell`, `pick_shell`, `user_shell`), up to 4 live
+  shells with LRU eviction of the least recently used unattached shell, shell
+  chips, `+ NEW SHELL`, `COPY` (visible screen text), `CLOSE`, scroll, and an
+  ended state. Shells run as the user, not in a sandbox; they stop on app
+  shutdown and workspace folder clear. Wheel/PageUp scrolling uses the DECK
+  direction (`scroll_offset_after`, positive = up into history; unit-tested),
+  selecting or reusing a shell resyncs its PTY size to the stored grid
+  (`code_term_sync_size`), and `encode_key` has a unit test for control keys,
+  navigation, modifiers, and UTF-8 text. `BUFFDECK_DEV_CODE_TERM` /
+  `BUFFDECK_DEV_CODE_TERM_CMD` and `[term]` app-log lines drive the e2e shell
+  check.
 - **Packaging (DP12):** `scripts/package.sh` builds the versioned Linux
   `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`), optional `.deb`
   (`dpkg-deb`), and a Windows zip from a supplied `.exe`; CI checks package
@@ -131,8 +169,15 @@ computer.
   (<980 px) mode replaces the sidebar with a compact PROJECTS strip (search,
   MAP, clickable project chips) above a FREEBUFF / ASK HOSTED switch (and the
   roster only under ASK); the provider terminal header wraps and hides the
-  composer draft badge at 420 px. Hover tooltip details (branch/age/computer)
-  are not rendered.
+  composer draft badge at 420 px. The selected project shows a details line
+  (git branch, folder age, computer from `settings.machine_name` or
+  `this PC`). Hover tooltips are not rendered because the GPUI kit has no
+  hover event. Project details are computed in `wb_poll` (on selection change
+  and at most every 2 s) and cached in `WorkbenchUi.details`, so the sidebar
+  render path does no file I/O. A violet `MESH n` pill shows in the sidebar
+  FREEBUFF row and Freebuff center header when the local `freebuff` alias has
+  unread mesh notes (`agent_mesh::unread_count`, peek-only, refreshed at most
+  every 2 s by `wb_poll`).
 
 ## Hard rules
 
@@ -158,7 +203,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 489 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 506 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```

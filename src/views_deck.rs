@@ -1083,6 +1083,10 @@ impl AppView {
         let compact = f32::from(window.viewport_size().width) < 780.0;
         let account = self.active_account();
         let active_tab = self.active_tab_idx();
+        // The composer's PLAN mode is the BuffDeck build gate while DECK is on
+        // screen; sync the atomic flag as the active chat changes.
+        let active_plan = self.plan_ui.is_plan(active_tab);
+        self.control.set_plan_block(active_plan);
         let accent = accent_for_slot(account);
         let mut chips: Vec<AnyElement> = Vec::new();
         for tab in account_tabs(account) {
@@ -1130,6 +1134,7 @@ impl AppView {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_tab(tab, window, cx);
+                    this.sync_plan_gate(tab);
                 }))
                 .child(dot(status, working))
                 .child(
@@ -1140,6 +1145,9 @@ impl AppView {
                         .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .child(title),
                 );
+            if active && active_plan {
+                chip = chip.child(pill("PLAN", p.amber, 0.16, p.amber));
+            }
             if queue_count > 0 {
                 chip = chip.child(
                     div()
@@ -3725,6 +3733,7 @@ impl AppView {
         // actions (`queue_editor_sync_tab`), never during render, so a hidden
         // or collapsed panel cannot keep a stale editor either.
         let enabled = self.settings.queue_enabled;
+        let plan_on = self.plan_ui.is_plan(tab);
         let items = self.prompt_queues[tab].items.clone();
         let paused = self.prompt_queues[tab].paused;
         let count = items.len();
@@ -4038,20 +4047,51 @@ impl AppView {
         } else {
             "Type a prompt, press Enter to queue…"
         };
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .child(div().flex_1().min_w(px(70.)).child(self.input_box(
-                    "queue",
-                    placeholder,
-                    window,
-                    cx,
-                )))
-                .child(submit),
-        );
+        if plan_on {
+            // PLAN mode: keep prompts from skipping the read-only PLAN wrapper
+            // in the DECK queue composer; send them from VISUAL CHAT or switch.
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .bg(hxa(p.amber, 0.08))
+                    .border_1()
+                    .border_color(hxa(p.amber, 0.35))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.amber))
+                            .whitespace_normal()
+                            .child("PLAN mode is on for this chat. Queue input is paused here so prompts cannot skip the read-only PLAN wrapper; type in VISUAL CHAT or switch to BUILD."),
+                    )
+                    .child(
+                        button_base("deck-plan-mode-build", "SWITCH TO BUILD", p.lime, true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_plan_mode(tab, crate::plan::PlanMode::Build, cx);
+                            })),
+                    ),
+            );
+        } else {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(div().flex_1().min_w(px(70.)).child(self.input_box(
+                        "queue",
+                        placeholder,
+                        window,
+                        cx,
+                    )))
+                    .child(submit),
+            );
+        }
         let can_undo = if editing.is_some() {
             self.queue_ui.edit_undo.is_some()
         } else {

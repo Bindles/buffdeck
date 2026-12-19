@@ -251,6 +251,13 @@ pub fn inbox(alias: &str, peek: bool) -> Result<(Vec<MeshMessage>, u64), String>
     Ok((msgs, head))
 }
 
+/// Count the unread notes for `alias` (direct notes and broadcasts after its
+/// saved cursor) without moving the cursor. Unknown or read-only aliases and
+/// a missing bus count as 0. Never injects a prompt or creates the cursor file.
+pub fn unread_count(alias: &str) -> usize {
+    inbox(alias, true).map(|(msgs, _)| msgs.len()).unwrap_or(0)
+}
+
 /// Block until a new note for `alias` arrives or `timeout_ms` passes.
 pub fn wait(alias: &str, timeout_ms: u64) -> Result<(Vec<MeshMessage>, u64), String> {
     let a = canonical_recipient(alias)?;
@@ -387,6 +394,37 @@ mod tests {
             assert_eq!(fresh.len(), 2);
             let (none, _) = inbox("antigravity", false).unwrap();
             assert!(none.is_empty());
+        });
+    }
+
+    #[test]
+    fn unread_count_peeks_without_moving_or_creating_the_cursor() {
+        with_mesh_home("unread", || {
+            assert_eq!(unread_count("kilo"), 0);
+            assert!(
+                !crate::config::buffdeck_home()
+                    .join("mesh-cursor-kilo.json")
+                    .exists()
+            );
+            send("opencode", "kilo", "one", 100).unwrap();
+            send("opencode", "all", "two", 101).unwrap();
+            send("kilo", "all", "own note", 102).unwrap();
+            send("luna", "opencode", "other inbox", 103).unwrap();
+            assert_eq!(unread_count("kilo"), 2);
+            assert_eq!(unread_count("kilo"), 2);
+            assert!(
+                !crate::config::buffdeck_home()
+                    .join("mesh-cursor-kilo.json")
+                    .exists()
+            );
+            // A real read moves the cursor; unread drops to zero.
+            let (msgs, _) = inbox("kilo", false).unwrap();
+            assert_eq!(msgs.len(), 2);
+            assert_eq!(unread_count("kilo"), 0);
+            // Invalid and read-only aliases count 0.
+            assert_eq!(unread_count("desktop"), 0);
+            assert_eq!(unread_count("all"), 0);
+            assert_eq!(unread_count("nope"), 0);
         });
     }
 

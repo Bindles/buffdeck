@@ -998,12 +998,30 @@ impl AppView {
         if changed.is_empty() {
             return false;
         }
+        // AM7: a task that lost its lease after using all tries gets one capped
+        // recovery pass per local day, like a task that exhausted verify.
+        let mut reclaimed_recovered = 0usize;
+        for t in &changed {
+            if t.status == "failed"
+                && crate::autonomy::recover_failed_task(t, now, "lease expired after all tries")
+                    .is_some()
+            {
+                reclaimed_recovered += 1;
+            }
+        }
         let n = changed.len();
         let last = changed
             .last()
             .map(|t| format!("{} ({})", t.id, t.status))
             .unwrap_or_default();
-        let msg = format!("Reclaimed {} stale task(s): {}", n, last);
+        let msg = if reclaimed_recovered > 0 {
+            format!(
+                "Reclaimed {} stale task(s): {} · recovered {}",
+                n, last, reclaimed_recovered
+            )
+        } else {
+            format!("Reclaimed {} stale task(s): {}", n, last)
+        };
         self.brain_last_note = msg.clone();
         bd_log!(info, "brain", "{}", msg);
         self.toast(msg, pal().amber);

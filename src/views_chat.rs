@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, tab_account};
 use crate::history::{TranscriptEntry, TranscriptRole};
+use crate::plan::{PLAN_NOTICE, PlanMode, wrap_prompt};
 use crate::stats::shorten_path;
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
@@ -75,6 +76,7 @@ impl AppView {
         self.account_last_tab[tab_account(tab)] = tab;
         self.active_tab = Some(tab);
         self.selected_tab_for_chat(tab);
+        self.sync_plan_gate(tab);
         self.nav = Nav::Visual;
         self.bell_open = false;
         self.focus_input("chat", window, cx);
@@ -85,6 +87,35 @@ impl AppView {
         self.visual_ui.selected_tab = Some(tab);
         self.visual_ui.mode = VisualMode::Chat;
         self.visual_ui.chat_seen_len = usize::MAX;
+    }
+
+    /// Set the BuffDeck PLAN build gate to match one chat's composer mode.
+    pub fn sync_plan_gate(&mut self, slot: usize) {
+        self.control
+            .set_plan_block(self.plan_ui.mode(slot).is_plan());
+    }
+
+    /// Set the BuffDeck PLAN build gate from the chat that is visible now:
+    /// the active DECK chat, or the shown VISUAL CHAT when CHAT mode is on.
+    /// Any other screen, or no live chat, unlocks the gate.
+    pub fn refresh_plan_gate(&mut self) {
+        let slot = if self.nav == Nav::Deck {
+            Some(self.active_tab_idx())
+        } else if self.nav == Nav::Visual && self.visual_ui.mode == VisualMode::Chat {
+            self.visual_chat_tab()
+        } else {
+            None
+        };
+        let plan_on = slot.is_some_and(|t| self.plan_ui.is_plan(t));
+        self.control.set_plan_block(plan_on);
+    }
+
+    /// Switch one chat composer between PLAN and BUILD. The visible chat
+    /// drives the BuffDeck build gate, so the gate follows its mode at once.
+    pub fn set_plan_mode(&mut self, slot: usize, mode: PlanMode, cx: &mut Context<Self>) {
+        self.plan_ui.set_mode(slot, mode);
+        self.refresh_plan_gate();
+        cx.notify();
     }
 
     /// Open VISUAL OVERVIEW in CHAT mode for the active live tab.
@@ -155,11 +186,19 @@ impl AppView {
             return;
         }
         let name = self.tab_name(slot);
+        // PLAN mode adds the read-only instruction prefix to what is queued
+        // or typed into the CLI; the stored queue text carries it too.
+        let plan_on = self.plan_ui.is_plan(slot);
         let plan = chat_send_plan(self.settings.queue_enabled, bypass);
         match plan {
             ChatSendPlan::BuffDeckQueue => {
                 self.queue_editor_sync_tab(slot);
-                match self.prompt_queues[slot].add(&text) {
+                let queued = if plan_on {
+                    wrap_prompt(&text)
+                } else {
+                    text.clone()
+                };
+                match self.prompt_queues[slot].add(&queued) {
                     Ok(id) => {
                         let n = self.prompt_queues[slot].items.len();
                         let paused = self.prompt_queues[slot].paused;
@@ -198,7 +237,12 @@ impl AppView {
                     return;
                 };
                 let now = now_ms();
-                sess.send_text(&text);
+                let out = if plan_on {
+                    wrap_prompt(&text)
+                } else {
+                    text.clone()
+                };
+                sess.send_text(&out);
                 if plan == ChatSendPlan::CliBypass {
                     // Alt+Enter in a terminal sends ESC then CR: the CLI bypasses
                     // its own prompt queue and runs this prompt now.
@@ -211,11 +255,15 @@ impl AppView {
                     l.last_inject_at = now;
                 }
                 self.clear_input_sent("chat");
-                let note = match plan {
-                    ChatSendPlan::CliBypass => {
-                        format!("Sent to {} now (bypass · Alt+Enter).", name)
+                let note = if plan_on {
+                    format!("Sent to {} · PLAN prompt (read-only prefix).", name)
+                } else {
+                    match plan {
+                        ChatSendPlan::CliBypass => {
+                            format!("Sent to {} now (bypass · Alt+Enter).", name)
+                        }
+                        _ => format!("Sent to {}.", name),
                     }
-                    _ => format!("Sent to {}.", name),
                 };
                 self.toast(note, pal().cyan);
             }
@@ -229,8 +277,16 @@ impl AppView {
     pub fn render_chat_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let Some(tab) = self.visual_chat_tab() else {
+            // No live chat on screen: there is no PLAN switch to turn off, so
+            // the BuffDeck build gate must not stay locked.
+            self.control.set_plan_block(false);
             return self.render_chat_empty(window, cx);
         };
+        // The composer's PLAN mode is the BuffDeck build gate for the chat on
+        // screen. Sync the atomic flag on every render so tab switches from
+        // any path (tick, close, shortcut) keep the gate in step.
+        let plan_on = self.plan_ui.is_plan(tab);
+        self.control.set_plan_block(plan_on);
         let accent = accent_for_slot(tab_account(tab));
         let name = self.tab_name(tab);
         let (alive, working, working_since, model, effort, cwd, tokens, pct, chat_title, tool) = {
@@ -354,6 +410,7 @@ impl AppView {
                     this.visual_ui.selected_tab = Some(t);
                     this.visual_ui.mode = VisualMode::Chat;
                     this.visual_ui.chat_seen_len = usize::MAX;
+                    this.sync_plan_gate(t);
                     this.focus_input("chat", window, cx);
                     cx.notify();
                 }))
@@ -450,6 +507,9 @@ impl AppView {
                             .child(format!("{} · {}", name, status_text)),
                     )
                     .child(pill(one_line(&model_txt, 32), p.cyan, 0.08, p.cyan))
+                    .when(plan_on, |el| {
+                        el.child(pill("PLAN · READ-ONLY", p.amber, 0.16, p.amber))
+                    })
                     .when_some(
                         (!chat_title.trim().is_empty() && chat_title != "New chat")
                             .then(|| chat_title.clone()),
@@ -883,8 +943,15 @@ impl AppView {
 
         // Composer.
         let queue_on = self.settings.queue_enabled;
-        let send_label = if queue_on { "ADD TO QUEUE" } else { "SEND" };
-        let placeholder = if queue_on {
+        let send_label = match (queue_on, plan_on) {
+            (true, true) => "QUEUE PLAN",
+            (true, false) => "ADD TO QUEUE",
+            (false, true) => "SEND PLAN",
+            (false, false) => "SEND",
+        };
+        let placeholder = if plan_on {
+            "PLAN MODE · ask for a plan or analysis (read-only prompt prefix added)…"
+        } else if queue_on {
             "Type a prompt… Enter adds to the BuffDeck queue · Alt+Enter sends now"
         } else {
             "Type a prompt… Enter sends · Alt+Enter bypasses the CLI queue while a task runs"
@@ -904,7 +971,56 @@ impl AppView {
             .border_1()
             .border_color(hxa(accent, 0.4));
         if alive {
+            // PLAN / BUILD switch: the mode is per chat and the visible chat
+            // drives the BuffDeck build gate in Control.
+            let mode_row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(section_label("MODE", p.muted))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            button_base("plan-mode-plan", PlanMode::Plan.label(), p.amber, plan_on)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_plan_mode(tab, PlanMode::Plan, cx);
+                                    this.focus_input("chat", window, cx);
+                                })),
+                        )
+                        .child(
+                            button_base(
+                                "plan-mode-build",
+                                PlanMode::Build.label(),
+                                p.lime,
+                                !plan_on,
+                            )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_plan_mode(tab, PlanMode::Build, cx);
+                                    this.focus_input("chat", window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(150.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(if plan_on { p.amber } else { p.muted }))
+                        .whitespace_normal()
+                        .child(if plan_on {
+                            "Read-only prompt prefix on; BuffDeck build writes and verify runs are blocked."
+                        } else {
+                            "Prompts go as typed; BuffDeck build writes and verify runs are allowed."
+                        }),
+                );
             composer = composer
+                .child(mode_row)
                 .child(
                     div()
                         .flex()
@@ -944,7 +1060,17 @@ impl AppView {
                         } else {
                             "Enter sends straight to the CLI. If a task is mid-turn, the CLI queues it natively; Alt+Enter (BYPASS) sends the prompt to run right away."
                         }),
-                );
+                )
+                .when(plan_on, |el| {
+                    el.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.amber))
+                            .whitespace_normal()
+                            .child(PLAN_NOTICE),
+                    )
+                });
         } else {
             let restart = button_base("chat-restart", "RESTART SESSION", accent, true);
             composer = composer

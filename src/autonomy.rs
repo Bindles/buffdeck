@@ -5,7 +5,11 @@
 //! mode is doing or waiting for. `AppView` methods in this module own the
 //! runtime switch; the app builds the JSON status from these helpers.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 use crate::app::AppView;
 use crate::autopilot::{MAX_TASK_TRIES, Task};
@@ -807,6 +811,173 @@ pub fn write_digest_file(input: &DigestInput<'_>) -> Option<std::path::PathBuf> 
     Some(path)
 }
 
+// ------------------------------------------------------ capped recovery (AM7)
+
+/// File in the BuffDeck home folder that stores daily recovery attempts.
+pub const RECOVERY_FILE: &str = "recovery.json";
+/// Most recovery records kept; the oldest records are dropped first.
+pub const RECOVERY_MAX_RECORDS: usize = 400;
+
+/// One recorded recovery pass: the local day and when it ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRecord {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RecoveryFile {
+    #[serde(default)]
+    attempts: BTreeMap<String, RecoveryRecord>,
+}
+
+/// Process-wide lock for `recovery.json` read-modify-write.
+static RECOVERY_LOCK: Mutex<()> = Mutex::new(());
+
+/// Path of the recovery cap state: `<buffdeck_home>/recovery.json`.
+pub fn recovery_path() -> PathBuf {
+    crate::config::buffdeck_home().join(RECOVERY_FILE)
+}
+
+/// Load `recovery.json`. A corrupt file is renamed aside
+/// (`recovery.json.corrupt-<ms>`) and an empty cap state is used, like the
+/// worker queue quarantine.
+fn load_recovery_file() -> RecoveryFile {
+    let path = recovery_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return RecoveryFile::default();
+    };
+    match serde_json::from_str::<RecoveryFile>(&text) {
+        Ok(f) => f,
+        Err(_) => {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let q = path.with_file_name(format!("{}.corrupt-{}", RECOVERY_FILE, ms));
+            let _ = std::fs::rename(&path, q);
+            RecoveryFile::default()
+        }
+    }
+}
+
+fn save_recovery_file(f: &RecoveryFile) -> bool {
+    let path = recovery_path();
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let Ok(body) = serde_json::to_string_pretty(f) else {
+        return false;
+    };
+    let tmp = dir.join(format!("{}.tmp.{}", RECOVERY_FILE, std::process::id()));
+    if std::fs::write(&tmp, body.as_bytes()).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+/// Pure daily cap check: true when `key` (for example `task:t1` or `build:b1`)
+/// has not used its recovery pass on `day` (`YYYY-MM-DD`, local time).
+pub fn recovery_allowed(key: &str, day: &str, attempts: &BTreeMap<String, RecoveryRecord>) -> bool {
+    !attempts.get(key).is_some_and(|r| r.day == day)
+}
+
+/// Reserve today's recovery pass for every key in `keys` (all or nothing).
+/// Returns false when any key already used a pass today or the state cannot be
+/// saved, so the cap still holds.
+pub fn reserve_recovery(keys: &[String], now: i64) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let day = crate::util::day_key(now);
+    let _guard = RECOVERY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_recovery_file();
+    if keys.iter().any(|k| !recovery_allowed(k, &day, &f.attempts)) {
+        return false;
+    }
+    for k in keys {
+        f.attempts.insert(
+            k.clone(),
+            RecoveryRecord {
+                day: day.clone(),
+                at: now,
+            },
+        );
+    }
+    while f.attempts.len() > RECOVERY_MAX_RECORDS {
+        let Some(oldest) = f
+            .attempts
+            .iter()
+            .min_by_key(|(_, r)| r.at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        f.attempts.remove(&oldest);
+    }
+    save_recovery_file(&f)
+}
+
+/// Drop reserved keys again when the reopen that follows a reservation fails,
+/// so a failed reopen does not burn the day's recovery pass.
+pub fn release_recovery(keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let _guard = RECOVERY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_recovery_file();
+    let mut changed = false;
+    for k in keys {
+        changed |= f.attempts.remove(k).is_some();
+    }
+    if changed {
+        let _ = save_recovery_file(&f);
+    }
+}
+
+/// One task-level recovery pass: when `task` is failed and its daily pass is
+/// free, reopen it with fresh tries, keep its last verify failure for context,
+/// write a memory note, and return the reopened task. Returns None when the
+/// cap holds or the task is not failed.
+pub fn recover_failed_task(task: &Task, now: i64, reason: &str) -> Option<Task> {
+    if task.status != "failed" {
+        return None;
+    }
+    let key = format!("task:{}", task.id);
+    if !reserve_recovery(std::slice::from_ref(&key), now) {
+        return None;
+    }
+    let reopened = match crate::autopilot::reopen_recovered(&task.id, now) {
+        Ok(t) => t,
+        Err(_) => {
+            release_recovery(std::slice::from_ref(&key));
+            return None;
+        }
+    };
+    let text = format!(
+        "task {} recovered ({}) with fresh tries: {}",
+        reopened.id,
+        one_line(reason, 80),
+        one_line(&reopened.title, 120)
+    );
+    let _ = crate::memory::add("recovery", &reopened.project, "buffdeck", &text, now);
+    Some(reopened)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,5 +1244,130 @@ mod tests {
         assert!(big_text.lines().count() <= DIGEST_MAX_LINES);
         assert!(big_text.chars().count() <= DIGEST_MAX_CHARS);
         assert!(!big_text.contains(&long_action));
+    }
+
+    fn with_home<T>(tag: &str, f: impl FnOnce() -> T) -> T {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "bd_autonomy_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let out = f();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        out
+    }
+
+    #[test]
+    fn recovery_cap_allows_one_pass_per_task_or_build_per_day() {
+        with_home("recoverycap", || {
+            let now = now_ms();
+            let day = crate::util::day_key(now);
+            let next = now + 24 * 60 * 60 * 1000;
+            let next_day = crate::util::day_key(next);
+            let mut attempts: BTreeMap<String, RecoveryRecord> = BTreeMap::new();
+            assert!(recovery_allowed("task:t1", &day, &attempts));
+            attempts.insert(
+                "task:t1".into(),
+                RecoveryRecord {
+                    day: day.clone(),
+                    at: now,
+                },
+            );
+            assert!(!recovery_allowed("task:t1", &day, &attempts));
+            assert!(recovery_allowed("task:t1", &next_day, &attempts));
+            // File-backed reserve is all-or-nothing and resets on the next day.
+            assert!(reserve_recovery(&["build:b1".into()], now));
+            assert!(!reserve_recovery(&["build:b1".into()], now));
+            // A released reservation frees the pass again (failed reopen).
+            release_recovery(&["build:b1".into()]);
+            assert!(reserve_recovery(&["build:b1".into()], now));
+            assert!(!reserve_recovery(&["build:b1".into()], now));
+            // A build-keyed reservation also records each task it reopened.
+            assert!(reserve_recovery(
+                &["build:b2".into(), "task:t2".into()],
+                now
+            ));
+            assert!(!reserve_recovery(&["task:t2".into()], now));
+            // One used key blocks the whole reservation (no partial state).
+            assert!(!reserve_recovery(
+                &["build:b3".into(), "task:t2".into()],
+                now
+            ));
+            assert!(reserve_recovery(&["task:t2".into()], next));
+            assert!(reserve_recovery(&["build:b1".into()], next));
+            // A corrupt file is quarantined and treated as an empty cap state.
+            std::fs::write(recovery_path(), b"not json").unwrap();
+            assert!(load_recovery_file().attempts.is_empty());
+            let dir = recovery_path().parent().unwrap().to_path_buf();
+            let quarantined = std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("recovery.json.corrupt-")
+                });
+            assert!(quarantined, "corrupt recovery.json was not quarantined");
+        });
+    }
+
+    #[test]
+    fn recover_failed_task_reopens_once_per_day_with_memory_note() {
+        with_home("recovertask", || {
+            let now = now_ms();
+            let next = now + 24 * 60 * 60 * 1000;
+            let t = crate::autopilot::add("flaky task", "", "proj-r", "pc/a1", now).unwrap();
+            crate::autopilot::claim(&t.id, "a1", now + 1).unwrap();
+            let failed = crate::autopilot::finish(&t.id, "broke", false, now + 2).unwrap();
+            assert_eq!(failed.status, "failed");
+            let rec = recover_failed_task(&failed, now + 3, "verify failed after all tries")
+                .expect("first recovery pass");
+            assert_eq!(rec.status, "pending");
+            assert_eq!(rec.tries, 0);
+            assert_eq!(rec.recoveries, 1);
+            assert_eq!(rec.recovered_at, now + 3);
+            assert!(rec.account.is_empty());
+            let notes = crate::memory::notes(Some("proj-r"), Some("recovery"), 5);
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.text.contains(&format!("task {} recovered", t.id)))
+            );
+            // It fails again the same day: the cap holds and it stays failed.
+            crate::autopilot::claim(&t.id, "a1", now + 4).unwrap();
+            let failed2 = crate::autopilot::finish(&t.id, "broke again", false, now + 5).unwrap();
+            assert!(
+                recover_failed_task(&failed2, now + 6, "verify failed after all tries").is_none()
+            );
+            let still = crate::autopilot::list(None, None).pop().unwrap();
+            assert_eq!(still.status, "failed");
+            assert_eq!(still.recoveries, 1);
+            // Another attempt later the same local day still holds the cap.
+            assert!(
+                recover_failed_task(&still, now + 7, "verify failed after all tries").is_none()
+            );
+            // The next local day opens a new pass.
+            let rec2 = recover_failed_task(&still, next, "verify failed after all tries")
+                .expect("next day recovery pass");
+            assert_eq!(rec2.status, "pending");
+            assert_eq!(rec2.tries, 0);
+            assert_eq!(rec2.recoveries, 2);
+            assert_eq!(rec2.recovered_at, next);
+        });
     }
 }

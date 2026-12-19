@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-18). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM7 and AM8 are DONE). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -151,7 +151,7 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for the cap checks and day reset; status JSON and
   CLI print the limits and current counts; e2e shows the cap stop and resume.
 
-### AM7 — Auto-recovery reviewer (M)
+### AM7 — Auto-recovery reviewer (M) — DONE (2026-12-19)
 
 - **Owns:** `src/autonomy.rs`, `src/brain.rs`, `src/autopilot.rs`,
   `src/build.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
@@ -165,6 +165,20 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for the once-per-day cap and fresh tries; e2e
   fails a verify check to the limit, sees one recovery pass, and sees the cap
   hold on the second failure.
+- **Status (2026-12-19):** DONE. `reserve_recovery` / `recover_failed_task`
+  in `src/autonomy.rs` keep the capped `<home>/recovery.json` (0600, atomic)
+  and write one `recovery` memory note; `autopilot::reopen_recovered` resets
+  tries, and `verify_fail` calls it when a task reaches `MAX_TASK_TRIES`.
+  `build::try_recover_failed_build` runs after every failed finalize for the
+  build (`build:<id>`) and each task (`task:<id>`), reactivating the build;
+  the stale-lease reclaim in `brain.rs` recovers too. A failed reopen drops
+  its reservation (`release_recovery`), and a corrupt `recovery.json` is
+  quarantined as `recovery.json.corrupt-<ms>`. The task board shows a
+  **RECOVERED** pill and a daily-cap hint; manual **RETRY** is unchanged.
+  New unit tests in `autopilot`, `autonomy`, and `build`; the `build` e2e
+  claims a failing verify task three times, checks `pending` with one
+  `recovery` note, claims it three more times, and checks the same-day cap
+  holds (`failed`, still one note).
 
 ### AM8 — Autonomy digest (S) — DONE (2026-12-19)
 

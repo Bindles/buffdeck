@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, and the PD wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, and the RD wave 2026-12-19)
 
 - **Freebuff is the center workflow (WB11, 2026-12-19, D20):** the user asked
   to keep Freebuff at the center until another AI with real computer use is
@@ -120,8 +120,12 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   wraps; draft badge hidden). Provider sessions are labeled by provider and counted as Working
   while their PTY is alive (idle detection is not implemented). The sidebar
   cache keeps up to 24 groups and adds live-tab/provider folders before recent
-  root folders so sessions are not pushed out by the cap.
-  Hover tooltip details (branch/age/computer) are not rendered.
+  root folders so sessions are not pushed out by the cap. RD-W4 adds the
+  selected-project details line (`branch · age · computer` from
+  `workbench::project_details`) and a violet `MESH n` pill when the local
+  `freebuff` alias has unread mesh notes (`agent_mesh::unread_count`, checked
+  at most every 2 s by `wb_poll`). Hover tooltips are not rendered because
+  the GPUI kit has no hover event.
 - **Fixed in this pass:** `ProviderId` serde accepts short aliases
   (`opencode`, `freebuff`, `desktop`, `junie`, `luna`, `local`, `byok`) in
   addition to snake_case; partial `provider_slots` JSON entries such as
@@ -129,36 +133,86 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   label/role/model hint instead of inheriting Freebuff CLI placeholders;
   CONFIG account wording now states the hard cap on every plan; WORKBENCH
   420×800 clipping fixed.
-- **Verified in this pass (2026-12-19, WSL Ubuntu 24.04):** `cargo fmt
-  --check` clean; `cargo check` clean; `cargo test --quiet` = 489 passed + 5
-  ignored (main) and 10 passed (helper); `node --test hosted/providers.test.mjs`
-  = 2 passed; `bash -n scripts/e2e.sh scripts/package.sh scripts/install.sh`
-  clean; `./scripts/e2e.sh all` = `all 30 suites passed in 326.7s` in headless sway. The focused
-  `code`, `providers`, `autonomy-mode`, `workbench`, and `phone` suites pass;
-  `autonomy-mode` checks STOP → `AUTONOMY.md` (running mode, real last action,
-  next step) and the `digest:` status line; `code` clicks the MCP tab, ADD
-  SERVER twice, and REMOVE twice and checks `.agents/mcp.json` after each step
-  (one click only arms); the four MCP screenshots were viewed. Packaging dry-run in WSL: tar/deb/zip contents listed, install from the
-  extracted tar printed `buffdeck 1.0.0`, workflows parsed with
-  `yaml.safe_load`. `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
-  `handoff-chat.png`, `studio-wide.png`, `studio-narrow.png`,
-  `workbench-1280x720.png` and `workbench-420x800.png` were refreshed from the
-  full run; the Freebuff center and loaded chat composer were viewed in WB12.
-- **Not yet verified:** user-level `mcp.json` read-only rows have unit tests
-  only (the e2e covers the project file, and the MCP inputs are prefilled by a
-  debug hook rather than typed); CI workflow changes never ran on GitHub; no
-  real Windows build or macOS app was packaged; no live two-provider parallel
-  launch assertion beyond the `providers` e2e; away/night/brain auto-dispatch to provider
-  workers is still open; any computer-use alternative (Open Interpreter is a
-  documented candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or
-  tested); a real iPhone Shortcuts run or `sshd` login (no iPhone and no sshd
-  in the WSL loop); publishing `hosted/` to the remote `gh-pages` branch (no
-  push); live third-party CLIs (OpenCode, Kilo, Antigravity, Junie, Hermes);
-  live hosted inference (the ignored `studio::tests::live_review` test needs a
-  temp `BUFFDECK_HOME` and network) and a real Freebuff account launch;
-  `cargo clippy` (component not installed in the WSL toolchain); hover tooltip
-  fields and LAN sync are not implemented; other refreshed screenshots were
-  not re-inspected by hand in this pass.
+- **RD wave (AM7, DP8, DP11, WB9 polish; 2026-12-19):** four file-disjoint
+  cards ran in parallel and combined tests/e2e stayed green.
+  - **AM7 auto-recovery:** `<home>/recovery.json` daily cap (`build:<id>` and
+    `task:<id>` keys, 0600, atomic, capped), `recover_failed_task` writes one
+    `recovery` memory note, `autopilot::reopen_recovered` gives fresh tries and
+    `verify_fail` calls it at `MAX_TASK_TRIES`, `build::try_recover_failed_build`
+    recovers a failed build finalize and its tasks, the stale-lease reclaim in
+    `brain.rs` recovers too; the board shows **RECOVERED** + cap hint; manual
+    RETRY is unchanged. Failed reopens release the reserved pass
+    (`release_recovery`); a corrupt `recovery.json` is quarantined as
+    `recovery.json.corrupt-<ms>`.
+  - **DP8 PLAN/BUILD guard:** `src/plan.rs` `PlanUi` + `wrap_prompt`
+    (idempotent read-only prefix); VISUAL CHAT composer MODE row, PLAN
+    pill/notice, `SEND PLAN`/`QUEUE PLAN`; DECK shows PLAN and pauses its
+    queue composer; atomic `control::plan_gate` refuses build create/set/step,
+    a2a build, build-task writes, and task next/dispatch while plain tasks
+    still work. Rule-based guard, not a sandbox; send-time wrap covers the
+    composer, DECK MESSAGE, and queue drain (so `/ctl/queue` entries are
+    wrapped when sent while PLAN is on); the DECK queue composer pauses in
+    PLAN; a closed chat drops its mode, the gate follows the visible chat
+    (off with no chat), and chats start in BUILD.
+  - **DP11 shell terminal:** `src/views_terminal.rs` (`ShellTabs` cap 4 with
+    LRU eviction of unattached shells, `TermView`) + `pty_session::spawn_shell`;
+    CODE **TERMINAL** tab after MCP with shell chips, `+ NEW SHELL`, `COPY`,
+    `CLOSE`, scroll, ended state, no-sandbox note; stops on app shutdown and
+    workspace clear. Wheel/PageUp scrolling uses the DECK direction
+    (`scroll_offset_after`, unit-tested), selecting or reusing a shell
+    resyncs its PTY size (`code_term_sync_size`), and `encode_key` has a unit
+    test.
+  - **WB9 polish:** selected-project details line `branch · age · computer`
+    (`workbench::project_details`, reads `.git/HEAD`, follows gitdir files,
+    `detached <7>`/`no git`, folder age, `settings.machine_name` or `this PC`);
+    `agent_mesh::unread_count` + 2 s `wb_poll` refresh + violet `MESH n` pill
+    in the sidebar FREEBUFF row and Freebuff center header. Project details
+    are computed in `wb_poll` (selection change, then every 2 s) and cached in
+    `WorkbenchUi.details`, not read in the sidebar render path.
+- **Verified in this pass (RD wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo
+  fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 506 passed +
+  5 ignored (main) and 10 passed (helper); `node --test
+  hosted/providers.test.mjs` = 2 passed; `bash -n scripts/e2e.sh` clean;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 338.2s` in headless sway. Focused RD suites:
+  `build` (`build-recover` proves one recovery pass and the same-day cap),
+  `ui` (PLAN click → `[PLAN MODE` prompt prefix + refused `build create` →
+  BUILD click allows it), `code` (TERMINAL tab click starts a login shell and
+  `printf 'shell-ok\n'; exit` logs exit 0 plus the screen text), and
+  `workbench` (seeded `wb-main` branch and mesh note). Screenshots viewed:
+  `ui/plan-on.png` (MODE row, PLAN badge, notice, `SEND PLAN`), `code/term.png`
+  (`0 / 4 SHELLS`, ended shell, `shell-ok`), and `workbench-1280x720.png`
+  (`wb-main · now · WB-PC`, `MESH 1`). The focused `workbench` run refreshed
+  `docs/screenshots/workbench-1280x720.png` and `workbench-420x800.png`.
+  After the single audit pass, `cargo fmt --check` and `cargo check` stayed
+  clean, `cargo test --quiet` = 506 + 10 (adds `encode_key` and
+  `scroll_offset_after` tests; the recovery-cap test covers `release_recovery`
+  and corrupt-file quarantine), and the focused `build`, `ui`, `code`, and
+  `workbench` suites passed again.
+- **Not yet verified (RD wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); CI workflows never ran on GitHub; no real
+  Windows build or macOS app; live provider CLI spikes (WB8b) and a live
+  two-provider parallel launch assertion beyond `providers`; away/night/brain
+  auto-dispatch to provider workers is still open; LAN mesh/job sync is not
+  implemented; hover tooltips are not rendered (the GPUI kit has no hover
+  event); any computer-use alternative (Open Interpreter is a documented
+  candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or tested);
+  a real iPhone Shortcuts run or `sshd` login; publishing `hosted/` to remote
+  `gh-pages` (no push); live hosted inference (the ignored
+  `studio::tests::live_review` test) and a real Freebuff account launch.
+  From the RD cards: PLAN mode is a rule-based guard and does not sandbox the
+  CLI agent; the DECK queue composer pauses in PLAN, prompts queued in PLAN
+  keep their read-only prefix after a switch to BUILD, and the mode resets to
+  BUILD on app start (a closed chat drops its mode; send-time wrapping covers
+  the composer, DECK MESSAGE, and queue drain, so `/ctl/queue` entries are
+  wrapped at drain while PLAN is on). The TERMINAL keyboard input path and
+  live 5-shell LRU eviction in the UI were not exercised by synthetic keys
+  (e2e uses `BUFFDECK_DEV_CODE_TERM_CMD`), and COPY copies the visible screen
+  text; the second shell tab and the PTY size resync on shell switch were not
+  driven in e2e. The **RECOVERED** pill was checked by unit tests and the
+  `build` e2e state/note checks, not by a screenshot; the mesh unread pill
+  reads the local `freebuff` alias and the selected-project details line was
+  checked in the 1280×720 screenshot only; user-level `mcp.json` read-only
+  rows have unit tests only.
 
 ## Source map
 
@@ -170,20 +224,24 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Hosted web workbench | `hosted/index.html`, `hosted/app.mjs`, `hosted/style.css`, `hosted/providers.mjs`, `hosted/providers.test.mjs`, `hosted/manifest.webmanifest`, icons | Browser helper chat over Kilo AI Gateway / AI Horde with zero-price check; Node tests; add to iPhone Home Screen |
 | Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
 | Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |
-| Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting |
+| Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting, `unread_count` (peek-only, no cursor move) |
 | Mesh CLI + bus bridge | `src/msg_cli.rs`, `src/control.rs` | `buffdeck-msg mesh ...`; `/ctl/bus-post` accepts `from_agent` |
 | Durable drafts | `src/drafts.rs` | Atomic JSON + `.bak` + flushed journal; `recover`, `save_draft`, `clear_draft` |
-| Workbench model | `src/workbench.rs` | Project groups with Working/Settled lists, `matches` search, provider rows, `WbView`, Freebuff gate helper |
-| Workbench UI | `src/views_workbench.rs` | Freebuff center pane, hosted ASK helper pane (`hosted_open`), sidebar FREEBUFF block + PROVIDERS rows, grouped/collapsible/searchable sidebar, NEW/ASK/MAP, Chat/Code switch, built-in provider PTY, `wb_auto_start_provider`, `deliver_worker_jobs`, `wbprompt` composer, narrow switch |
+| Workbench model | `src/workbench.rs` | Project groups with Working/Settled lists, `matches` search, provider rows, `WbView`, Freebuff gate helper; `ProjectDetails`/`project_details` (`branch · age · computer`) |
+| Workbench UI | `src/views_workbench.rs` | Freebuff center pane, hosted ASK helper pane (`hosted_open`), sidebar FREEBUFF block + PROVIDERS rows, grouped/collapsible/searchable sidebar, selected-project details line, `MESH n` unread pill (sidebar + Freebuff header, `wb_poll` 2 s refresh), NEW/ASK/MAP, Chat/Code switch, built-in provider PTY, `wb_auto_start_provider`, `deliver_worker_jobs`, `wbprompt` composer, narrow switch |
 | Provider worker queue | `src/worker_queue.rs` | Durable `worker_jobs.json` queue, target validation/resolution, finish/cancel/clear, `plan_tick` parallel scheduling, tests; `buffdeck-msg worker` CLI in `msg_cli.rs` |
 | MCP server manager (DP10) | `src/mcp.rs`, `src/views_code.rs`, `src/app.rs` (`INPUT_IDS`) | CODE → MCP tab: project `.agents/mcp.json` + read-only user `mcp.json`, env names only, confirmed add/remove, path guards |
 | Autonomy digest (AM8) | `src/autonomy.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs` | `AUTONOMY.md` in `<home>/brain/` on STOP; `digest:` in status; `DIGEST:` on the card |
 | Packaging (DP12) | `scripts/package.sh`, `docs/PACKAGING.md`, `.github/workflows/*.yml` | Linux tar.gz + optional `.deb` + Windows zip; CI package artifacts; release staging |
+| PLAN/BUILD guard (DP8) | `src/plan.rs`, `src/views_chat.rs`, `src/views_deck.rs`, `src/control.rs`, `src/app.rs` | `PlanUi`, `wrap_prompt` read-only prefix, composer MODE row, DECK PLAN state, atomic control plan gate; send-time wrap in composer, DECK MESSAGE, and queue drain; close clears mode; `refresh_plan_gate` follows the visible chat |
+| Embedded shell terminal (DP11) | `src/views_terminal.rs`, `src/pty_session.rs`, `src/views_code.rs`, `src/app.rs` | CODE → TERMINAL tab, `ShellTabs` cap 4 / LRU unattached eviction, `TermView`, `spawn_shell`/`pick_shell`, shell stop on shutdown/workspace clear; `scroll_offset_after` (DECK scroll direction), `code_term_sync_size` on shell select/reuse, `encode_key` unit test |
+| Auto-recovery (AM7) | `src/autonomy.rs`, `src/autopilot.rs`, `src/build.rs`, `src/brain.rs`, `src/views_autonomy.rs` | `<home>/recovery.json` daily cap, `recover_failed_task` + `recovery` note, `reopen_recovered`, failed-finalize and stale-lease hooks, RECOVERED pill; `release_recovery` on failed reopen, corrupt-file quarantine |
+| Workbench polish (RD-W4) | `src/workbench.rs`, `src/views_workbench.rs`, `src/agent_mesh.rs` | `ProjectDetails` selected-project line computed in `wb_poll` (selection change, then every 2 s) and cached in `WorkbenchUi.details`, `unread_count` + `wb_poll` 2 s refresh, `MESH n` pill |
 | E2E fake provider | `scripts/fake-provider` | Fake official CLI for e2e (`START`/`INPUT` log lines, pidfile); used by `providers`/`workbench` suites |
 | Accounts UI | `src/views_accounts.rs`, `src/views_settings.rs` | Providers & Fair Use card, 8-slot toggles, ack toggles |
 | App wiring | `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`, `src/main.rs` | `Nav::Workbench`, 40 actions/11 screens, draft autosave/restore, slot editing, guards, spawn gates |
 | Freebuff limits | `src/config.rs`, `src/account_limits.rs`, `src/night.rs`, `src/brain.rs`, `src/autonomy.rs` | Hard cap 1 CLI + 1 Desktop; 6 h night max; opt-in automation gates |
-| PTY | `src/pty_session.rs` | `spawn_program`, `spawn_with_cmd`, `BUFFDECK_AGENT` env |
+| PTY | `src/pty_session.rs` | `spawn_program`, `spawn_with_cmd`, `spawn_shell`/`pick_shell`/`user_shell` (CODE terminal), `BUFFDECK_AGENT` env |
 
 ## 8-slot model
 
@@ -316,10 +374,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    double-ack gated or skipped.
 4. **LAN mesh/worker sync:** mesh notes and worker jobs are local to this PC;
    optional bridge through the existing control/peer layer is future work.
-5. **Hover details / model editor / mesh badge:** per-project hover tooltip
-   (branch, age, computer), compact per-slot `model_preference` editor, and a
-   subtle mesh unread indicator are optional polish; never auto-inject
-   Freebuff.
+5. **Hover details (optional):** the selected-project details line (branch,
+   age, computer) and the `MESH n` unread pill shipped in RD-W4, and the
+   per-slot `model_preference` editor already exists in CONFIG. Per-project
+   hover tooltips are not rendered because the GPUI kit has no hover event;
+   never auto-inject Freebuff.
 6. **Docs hygiene:** historical `docs/NIGHT-LOG.md` entries mention 10 h tests;
    they are kept as history with a note that the live limit is now 6 h.
 7. **WB11 (DONE 2026-12-19):** Freebuff center workflow (D20) and iPhone

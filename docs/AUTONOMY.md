@@ -45,9 +45,11 @@ The kanban plan for the next autonomy work is
   verify state, check count, and A2A pill. **NEEDS YOU** holds failed tasks
   and pending tasks that used all 3 tries; those cards also show the latest
   check or result line, and **RETRY** reopens the task with a fresh try budget
-  through the same build-state gate as the CLI. Cards from a paused, failed,
-  or cancelled build show **BUILD NOT ACTIVE** instead of **RETRY**. Finished
-  cards leave **DONE** after 24 hours.
+  through the same build-state gate as the CLI. A task reopened by the
+  automatic recovery pass shows a **RECOVERED** pill, and the card shows the
+  daily recovery-cap hint. Cards from a paused, failed, or cancelled build
+  show **BUILD NOT ACTIVE** instead of **RETRY**. Finished cards leave
+  **DONE** after 24 hours.
 - **Status and blockers:** the card and `buffdeck-msg autonomy status` show
   board counts, active/paused/failed builds, idle workers, blockers (no signed
   in brain, failed or stuck tasks, failed or paused builds, no worker), the
@@ -155,9 +157,12 @@ becomes a task graph with verify checks and a capped review pass:
    task becomes `verifying`. BuffDeck runs the command inside `--folder` with a
    60 s timeout and redacted output. Exit 0 closes the task (`done`, check
    `passed`). A failure stores the output, sets `check_state=failed`, and puts
-   the task back to `pending` so the next worker sees the error; after 3 tries
-   the task becomes `failed`. Every verify run is also appended to `task.checks`
-   (last 8 runs) as evidence.
+   the task back to `pending` so the next worker sees the error. At 3 tries
+   (`MAX_TASK_TRIES`) BuffDeck runs one capped recovery pass: on the first
+   exhaustion per task and per build per day it writes a `recovery` memory
+   note, reopens the task with fresh tries, and reactivates the build. When
+   the daily cap holds, the task becomes `failed`. Every verify run is also
+   appended to `task.checks` (last 8 runs) as evidence.
 4. **REVIEW** — when all build tasks are closed (or failed), BuffDeck creates a
    `review` task (or `Recover` if some failed). The reviewer checks the goal
    and verify command, fixes small gaps, or adds follow-up tasks. Review rounds

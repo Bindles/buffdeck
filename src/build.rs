@@ -569,6 +569,91 @@ fn finalize(
     Ok(out)
 }
 
+/// After a build was finalized as failed, try one capped recovery pass (AM7):
+/// when neither the build nor any of its failed tasks used a recovery pass on
+/// the current local day, reopen the failed task(s) with fresh tries,
+/// reactivate the build in the right phase, write memory notes, and return the
+/// updated build plus the number of reopened tasks.
+fn try_recover_failed_build(
+    f: &mut BuildsFile,
+    failed: &Build,
+    at: i64,
+    changed: &mut bool,
+) -> (Build, usize) {
+    let failed_tasks: Vec<Task> = autopilot::list(None, None)
+        .into_iter()
+        .filter(|t| t.build_id == failed.id && t.status == "failed")
+        .collect();
+    if failed_tasks.is_empty() {
+        return (failed.clone(), 0);
+    }
+    let mut keys: Vec<String> = Vec::with_capacity(failed_tasks.len() + 1);
+    keys.push(format!("build:{}", failed.id));
+    for t in &failed_tasks {
+        keys.push(format!("task:{}", t.id));
+    }
+    if !crate::autonomy::reserve_recovery(&keys, at) {
+        return (failed.clone(), 0);
+    }
+    let mut reopened: Vec<Task> = Vec::new();
+    let mut not_reopened: Vec<String> = Vec::new();
+    for t in &failed_tasks {
+        match autopilot::reopen_recovered(&t.id, at) {
+            Ok(r) => {
+                let text = format!(
+                    "task {} recovered (build {}) with fresh tries: {}",
+                    r.id,
+                    failed.id,
+                    one_line(&r.title, 120)
+                );
+                let _ = crate::memory::add("recovery", &r.project, "buffdeck", &text, at);
+                reopened.push(r);
+            }
+            Err(_) => not_reopened.push(format!("task:{}", t.id)),
+        }
+    }
+    if reopened.is_empty() {
+        // Nothing reopened: drop the whole reservation so a failed reopen
+        // does not burn today's pass for the build or its tasks.
+        crate::autonomy::release_recovery(&keys);
+        return (failed.clone(), 0);
+    }
+    if !not_reopened.is_empty() {
+        // Keep the passes for the build and the reopened tasks only.
+        crate::autonomy::release_recovery(&not_reopened);
+    }
+    let review_reopened = reopened.iter().find(|t| t.stage == "review").cloned();
+    let plan_reopened = reopened.iter().any(|t| t.stage == "plan");
+    let Some(b) = f.builds.iter_mut().find(|b| b.id == failed.id) else {
+        return (failed.clone(), 0);
+    };
+    b.status = "active".into();
+    b.phase = if plan_reopened {
+        "plan".into()
+    } else if let Some(rv) = &review_reopened {
+        b.review_task_id = rv.id.clone();
+        "review".into()
+    } else {
+        "work".into()
+    };
+    b.result = format!(
+        "recovered after failure ({} task(s) reopened): {}",
+        reopened.len(),
+        one_line(&failed.result, 180)
+    );
+    b.updated_at = at;
+    *changed = true;
+    let out = b.clone();
+    let text = format!(
+        "build {} recovered ({} task(s) reopened): {}",
+        out.id,
+        reopened.len(),
+        one_line(&out.title, 120)
+    );
+    let _ = crate::memory::add("recovery", &out.project, "buffdeck", &text, at);
+    (out, reopened.len())
+}
+
 /// Advance one build's state machine from its task list. Creates a review task
 /// or closes the build when all tasks are terminal. Never runs verify commands.
 pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
@@ -600,14 +685,23 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
         let result = format!("plan task failed: {}", one_line(tail, 160));
         let mut plan_changed = false;
         let out = finalize(&mut f, &id, "failed", &result, at, &mut plan_changed)?;
+        let (out, recovered) = try_recover_failed_build(&mut f, &out, at, &mut plan_changed);
         drop(_guard);
         let _ = save_file(&f);
         let _ = write_report_for(&id);
+        let note = if recovered > 0 {
+            format!(
+                "build {} recovered ({} task(s) reopened)",
+                out.id, recovered
+            )
+        } else {
+            format!("build {} failed", out.id)
+        };
         return Ok(BuildTick {
-            build: out.clone(),
+            build: out,
             changed: plan_changed,
             created_task: None,
-            note: format!("build {} failed", out.id),
+            note,
         });
     }
     let plan_done = plan.map(autopilot::is_verified_done).unwrap_or(true);
@@ -664,14 +758,23 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                     };
                     let result = format!("review failed: {}", one_line(tail, 160));
                     let out = finalize(&mut f, &id, "failed", &result, at, &mut changed)?;
+                    let (out, recovered) = try_recover_failed_build(&mut f, &out, at, &mut changed);
                     drop(_guard);
                     let _ = save_file(&f);
                     let _ = write_report_for(&id);
+                    let note = if recovered > 0 {
+                        format!(
+                            "build {} recovered ({} task(s) reopened)",
+                            out.id, recovered
+                        )
+                    } else {
+                        format!("build {} failed", out.id)
+                    };
                     return Ok(BuildTick {
-                        build: out.clone(),
+                        build: out,
                         changed,
                         created_task: None,
-                        note: format!("build {} failed", out.id),
+                        note,
                     });
                 } else {
                     let failed_now: Vec<&Task> = work
@@ -705,7 +808,19 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                         ("done", res)
                     };
                     let out = finalize(&mut f, &id, status, &result, at, &mut changed)?;
-                    note = format!("build {} {}", out.id, out.status);
+                    let (out, recovered) = if out.status == "failed" {
+                        try_recover_failed_build(&mut f, &out, at, &mut changed)
+                    } else {
+                        (out, 0)
+                    };
+                    note = if recovered > 0 {
+                        format!(
+                            "build {} recovered ({} task(s) reopened)",
+                            out.id, recovered
+                        )
+                    } else {
+                        format!("build {} {}", out.id, out.status)
+                    };
                     drop(_guard);
                     let _ = save_file(&f);
                     let _ = write_report_for(&id);
@@ -769,7 +884,15 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                 }
                 Err(e) => {
                     let out = finalize(&mut f, &id, "failed", &e, at, &mut changed)?;
-                    note = format!("build {} failed: {}", out.id, e);
+                    let (out, recovered) = try_recover_failed_build(&mut f, &out, at, &mut changed);
+                    note = if recovered > 0 {
+                        format!(
+                            "build {} recovered ({} task(s) reopened)",
+                            out.id, recovered
+                        )
+                    } else {
+                        format!("build {} failed: {}", out.id, e)
+                    };
                     drop(_guard);
                     let _ = save_file(&f);
                     let _ = write_report_for(&id);
@@ -802,14 +925,23 @@ pub fn tick(id: &str, at: i64) -> Result<BuildTick, String> {
                 at,
                 &mut changed,
             )?;
+            let (out, recovered) = try_recover_failed_build(&mut f, &out, at, &mut changed);
             drop(_guard);
             let _ = save_file(&f);
             let _ = write_report_for(&id);
+            let note = if recovered > 0 {
+                format!(
+                    "build {} recovered ({} task(s) reopened)",
+                    out.id, recovered
+                )
+            } else {
+                format!("build {} failed", out.id)
+            };
             return Ok(BuildTick {
-                build: out.clone(),
+                build: out,
                 changed,
                 created_task: None,
-                note: format!("build {} failed", out.id),
+                note,
             });
         } else if all_done {
             let result = if work.is_empty() {
@@ -1466,6 +1598,8 @@ mod tests {
                 now + 3,
             )
             .unwrap();
+            // The first exhaustion of MAX_TASK_TRIES gets one capped recovery
+            // pass: the task goes back to pending with fresh tries.
             for attempt in 0..crate::autopilot::MAX_TASK_TRIES {
                 autopilot::claim(&task.id, "a1", now + 10 + attempt as i64).unwrap();
                 let t =
@@ -1475,18 +1609,52 @@ mod tests {
                     .unwrap();
                 if attempt + 1 < crate::autopilot::MAX_TASK_TRIES {
                     assert_eq!(f.status, "pending");
+                    assert_eq!(f.tries, attempt + 1);
                     assert_eq!(f.check, "boom output");
                     assert_eq!(f.check_state, "failed");
                     let prompt = autopilot::task_prompt_with_memory(&f, &[]);
                     assert!(prompt.contains("last verify run failed: boom output"));
                 } else {
-                    assert_eq!(f.status, "failed");
-                    assert!(f.result.contains("verify failed"));
+                    assert_eq!(f.status, "pending");
+                    assert_eq!(f.tries, 0);
+                    assert_eq!(f.recoveries, 1);
+                    assert_eq!(f.recovered_at, now + 30 + attempt as i64);
+                    assert_eq!(f.check, "boom output");
+                    assert_eq!(f.check_state, "failed");
+                    let prompt = autopilot::task_prompt_with_memory(&f, &[]);
+                    assert!(prompt.contains("last verify run failed: boom output"));
                 }
             }
-            let out = tick(&b.id, now + 40).unwrap();
+            // The build stays active while the recovered task is pending again.
+            assert_eq!(tick(&b.id, now + 39).unwrap().build.status, "active");
+            let notes = crate::memory::notes(Some("p"), Some("recovery"), 10);
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.text.contains(&format!("task {} recovered", task.id)))
+            );
+            // Second exhaustion the same day: the cap holds, the task stays
+            // failed, and the build fails with no second recovery pass.
+            let base = now + 100;
+            for attempt in 0..crate::autopilot::MAX_TASK_TRIES {
+                autopilot::claim(&task.id, "a1", base + 10 + attempt as i64).unwrap();
+                let t =
+                    autopilot::finish(&task.id, "done", true, base + 20 + attempt as i64).unwrap();
+                assert_eq!(t.status, "verifying");
+                let f = autopilot::verify_fail(&task.id, "boom output", base + 30 + attempt as i64)
+                    .unwrap();
+                if attempt + 1 < crate::autopilot::MAX_TASK_TRIES {
+                    assert_eq!(f.status, "pending");
+                } else {
+                    assert_eq!(f.status, "failed");
+                    assert!(f.result.contains("verify failed"));
+                    assert_eq!(f.recoveries, 1);
+                }
+            }
+            let out = tick(&b.id, base + 40).unwrap();
             assert_eq!(out.build.status, "failed");
             assert_eq!(out.build.phase, "failed");
+            assert!(!out.note.contains("recovered"));
             // A failed verify output is stored and redacted on pass as well.
             let (b2, plan2) =
                 create("Pass2", "goal", &folder, "p", "true", 1, false, "user", now).unwrap();
@@ -1586,7 +1754,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_plan_and_review_tasks_fail_the_build() {
+    fn failed_plan_and_review_tasks_fail_the_build_after_one_recovery() {
         with_home("planrevfail", |work| {
             let now = 1_700_000_000_000i64;
             let folder = work.to_string_lossy().to_string();
@@ -1594,11 +1762,40 @@ mod tests {
                 create("Plan fail", "goal", &folder, "p", "", 1, true, "user", now).unwrap();
             autopilot::claim(&plan.id, "a1", now + 1).unwrap();
             autopilot::finish(&plan.id, "cannot plan this", false, now + 2).unwrap();
-            let out = tick(&b.id, now + 3).unwrap();
+            // First plan failure: one capped recovery pass reopens the plan task.
+            let rec = tick(&b.id, now + 3).unwrap();
+            assert_eq!(rec.build.status, "active");
+            assert_eq!(rec.build.phase, "plan");
+            assert!(rec.note.contains("recovered"), "note: {}", rec.note);
+            let reopened = autopilot::list(None, None)
+                .into_iter()
+                .find(|t| t.id == plan.id)
+                .unwrap();
+            assert_eq!(reopened.status, "pending");
+            assert_eq!(reopened.tries, 0);
+            assert_eq!(reopened.recoveries, 1);
+            let notes = crate::memory::notes(Some("p"), Some("recovery"), 10);
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.text.contains(&format!("build {} recovered", b.id)))
+            );
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.text.contains(&format!("task {} recovered", plan.id)))
+            );
+            // Same day, the plan fails again: the cap holds and the build fails.
+            autopilot::claim(&plan.id, "a1", now + 4).unwrap();
+            autopilot::finish(&plan.id, "cannot plan this", false, now + 5).unwrap();
+            let out = tick(&b.id, now + 6).unwrap();
             assert_eq!(out.build.status, "failed");
             assert!(out.build.result.contains("plan task failed"));
             assert!(out.build.result.contains("cannot plan this"));
+            assert!(!out.note.contains("recovered"));
 
+            // Review task: the first failure recovers, the second same-day
+            // failure closes the build as failed.
             let (b2, plan2) = create(
                 "Review fail",
                 "goal",
@@ -1608,21 +1805,99 @@ mod tests {
                 1,
                 true,
                 "user",
-                now,
+                now + 10,
             )
             .unwrap();
-            autopilot::claim(&plan2.id, "a1", now + 4).unwrap();
-            autopilot::finish(&plan2.id, "planned", true, now + 5).unwrap();
-            let review = tick(&b2.id, now + 6)
+            autopilot::claim(&plan2.id, "a1", now + 11).unwrap();
+            autopilot::finish(&plan2.id, "planned", true, now + 12).unwrap();
+            let review = tick(&b2.id, now + 13)
                 .unwrap()
                 .created_task
                 .expect("review task");
-            autopilot::claim(&review.id, "a2", now + 7).unwrap();
-            autopilot::finish(&review.id, "review cannot finish", false, now + 8).unwrap();
-            let out2 = tick(&b2.id, now + 9).unwrap();
+            autopilot::claim(&review.id, "a2", now + 14).unwrap();
+            autopilot::finish(&review.id, "review cannot finish", false, now + 15).unwrap();
+            let rec2 = tick(&b2.id, now + 16).unwrap();
+            assert_eq!(rec2.build.status, "active");
+            assert_eq!(rec2.build.phase, "review");
+            assert_eq!(rec2.build.review_task_id, review.id);
+            assert!(rec2.note.contains("recovered"), "note: {}", rec2.note);
+            let rv = autopilot::list(None, None)
+                .into_iter()
+                .find(|t| t.id == review.id)
+                .unwrap();
+            assert_eq!(rv.status, "pending");
+            assert_eq!(rv.tries, 0);
+            assert_eq!(rv.recoveries, 1);
+            autopilot::claim(&review.id, "a2", now + 17).unwrap();
+            autopilot::finish(&review.id, "review cannot finish", false, now + 18).unwrap();
+            let out2 = tick(&b2.id, now + 19).unwrap();
             assert_eq!(out2.build.status, "failed");
             assert!(out2.build.result.contains("review failed"));
             assert!(out2.build.result.contains("review cannot finish"));
+        });
+    }
+
+    #[test]
+    fn build_recovery_reopens_a_failed_work_task_once_per_day() {
+        with_home("workrecover", |work| {
+            let now = 1_700_000_000_000i64;
+            let folder = work.to_string_lossy().to_string();
+            let (b, plan) =
+                create("Work fail", "goal", &folder, "p", "", 1, false, "user", now).unwrap();
+            autopilot::claim(&plan.id, "a1", now + 1).unwrap();
+            autopilot::finish(&plan.id, "planned", true, now + 2).unwrap();
+            let task = autopilot::add_full(
+                &NewTask {
+                    title: "Build it".into(),
+                    project: "p".into(),
+                    build_id: b.id.clone(),
+                    stage: "build".into(),
+                    folder: folder.clone(),
+                    ..NewTask::default()
+                },
+                now + 3,
+            )
+            .unwrap();
+            autopilot::claim(&task.id, "a1", now + 4).unwrap();
+            autopilot::finish(&task.id, "worker failed", false, now + 5).unwrap();
+            // First failure: the build recovers once and reopens the task.
+            let out = tick(&b.id, now + 6).unwrap();
+            assert_eq!(out.build.status, "active");
+            assert_eq!(out.build.phase, "work");
+            assert!(out.note.contains("recovered"), "note: {}", out.note);
+            assert!(out.build.result.contains("recovered after failure"));
+            let t = autopilot::list(None, None)
+                .into_iter()
+                .find(|t| t.id == task.id)
+                .unwrap();
+            assert_eq!(t.status, "pending");
+            assert_eq!(t.tries, 0);
+            assert_eq!(t.recoveries, 1);
+            assert!(t.recovered_at > 0);
+            // Second failure the same day: the build and task caps hold.
+            autopilot::claim(&task.id, "a1", now + 7).unwrap();
+            autopilot::finish(&task.id, "worker failed again", false, now + 8).unwrap();
+            let out = tick(&b.id, now + 9).unwrap();
+            assert_eq!(out.build.status, "failed");
+            assert_eq!(out.build.phase, "failed");
+            // A different build on the same day still has its own pass.
+            let (b2, plan2) = create(
+                "Other",
+                "goal",
+                &folder,
+                "p",
+                "",
+                1,
+                false,
+                "user",
+                now + 10,
+            )
+            .unwrap();
+            autopilot::claim(&plan2.id, "a1", now + 11).unwrap();
+            autopilot::finish(&plan2.id, "nope", false, now + 12).unwrap();
+            let rec = tick(&b2.id, now + 13).unwrap();
+            assert_eq!(rec.build.status, "active");
+            assert_eq!(rec.build.phase, "plan");
         });
     }
 

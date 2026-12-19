@@ -202,6 +202,30 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
+/// Pick the interactive shell for a CODE shell tab: `$SHELL` when it is an
+/// absolute path that exists, else `/bin/sh`.
+pub fn pick_shell(env_shell: Option<&str>, exists: impl Fn(&Path) -> bool) -> std::path::PathBuf {
+    if let Some(s) = env_shell.map(str::trim)
+        && !s.is_empty()
+        && Path::new(s).is_absolute()
+        && exists(Path::new(s))
+    {
+        return std::path::PathBuf::from(s);
+    }
+    std::path::PathBuf::from("/bin/sh")
+}
+
+/// The user's shell for a login shell tab (`$SHELL`, else `/bin/sh`).
+pub fn user_shell() -> std::path::PathBuf {
+    let env_shell = std::env::var("SHELL").ok();
+    pick_shell(env_shell.as_deref(), |p| p.is_file())
+}
+
+/// Arguments for a login shell so it reads the user's profile files.
+pub fn shell_args() -> Vec<String> {
+    vec!["-l".to_string()]
+}
+
 /// Map vt100 colors into RGB values tuned for the deck's dark terminal.
 pub fn vt_color_rgb(c: Color, default: u32) -> u32 {
     match c {
@@ -392,6 +416,36 @@ impl PtySession {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        if let Ok(lang) = std::env::var("LANG")
+            && !lang.is_empty()
+        {
+            cmd.env("LANG", lang);
+        }
+        Self::spawn_with_cmd(cmd, cwd, rows, cols)
+    }
+
+    /// Start the user's login shell (`$SHELL -l`, else `/bin/sh -l`) in `cwd`
+    /// for a CODE → TERMINAL tab. Separate from Freebuff and provider PTYs.
+    pub fn spawn_shell(cwd: &str, rows: u16, cols: u16) -> Result<Arc<PtySession>, String> {
+        let program = user_shell();
+        let mut cmd = CommandBuilder::new(&program);
+        for a in shell_args() {
+            cmd.arg(a);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "BuffDeck");
+        let bd_home = crate::config::buffdeck_home();
+        cmd.env("BUFFDECK_HOME", bd_home.to_string_lossy().to_string());
+        let helper_dir = bd_home.join("bin");
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let new_path = if old_path.is_empty() {
+            helper_dir.to_string_lossy().to_string()
+        } else {
+            format!("{}{}{}", helper_dir.to_string_lossy(), sep, old_path)
+        };
+        cmd.env("PATH", new_path);
         if let Ok(lang) = std::env::var("LANG")
             && !lang.is_empty()
         {
@@ -1107,6 +1161,63 @@ mod tests {
     }
 
     #[test]
+    fn pick_shell_uses_absolute_existing_shell_or_falls_back() {
+        assert_eq!(
+            pick_shell(Some("/bin/bash"), |p| p == Path::new("/bin/bash")),
+            std::path::PathBuf::from("/bin/bash")
+        );
+        assert_eq!(
+            pick_shell(Some("/no/such/shell"), |_| false),
+            std::path::PathBuf::from("/bin/sh")
+        );
+        assert_eq!(
+            pick_shell(Some("bash"), |_| true),
+            std::path::PathBuf::from("/bin/sh")
+        );
+        assert_eq!(
+            pick_shell(None, |_| true),
+            std::path::PathBuf::from("/bin/sh")
+        );
+        assert_eq!(
+            pick_shell(Some("  "), |_| true),
+            std::path::PathBuf::from("/bin/sh")
+        );
+    }
+
+    #[test]
+    fn spawn_shell_runs_in_cwd_prints_output_and_exits_cleanly() {
+        let dir = std::env::temp_dir().join(format!("bd_shell_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        let sess = PtySession::spawn_shell(&cwd, 12, 60).expect("spawn shell");
+        assert_eq!(sess.cwd, cwd);
+        assert_eq!(shell_args(), vec!["-l".to_string()]);
+        std::thread::sleep(Duration::from_millis(250));
+        sess.write_bytes(b"printf 'shell-ok\\n'; exit\n");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut saw_ok = false;
+        while Instant::now() < deadline {
+            let snap = sess.snapshot(false);
+            if snap.text.lines().any(|l| l.trim() == "shell-ok") {
+                saw_ok = true;
+            }
+            if saw_ok && !sess.alive() && sess.exit_code().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let code = sess.exit_code();
+        assert!(
+            saw_ok,
+            "shell screen did not show the shell-ok line: {:?}",
+            sess.snapshot(false).text
+        );
+        assert_eq!(code, Some(0), "shell did not exit cleanly");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn snapshot_matches_uncached() {
         let (sess, dir) = spawn_test_shell("match", 36, 112);
         feed(&sess, "stty -echo 2>/dev/null; printf 'plain line\\n'\n");
@@ -1279,5 +1390,75 @@ mod tests {
             t.elapsed() / (n * 2)
         );
         stop_shell(&sess, &dir);
+    }
+
+    #[test]
+    fn encode_key_maps_control_navigation_modifiers_and_text() {
+        // Enter and Escape.
+        assert_eq!(
+            encode_key("enter", None, false, false, false, false),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode_key("escape", None, false, false, false, false),
+            Some(b"\x1b".to_vec())
+        );
+        // Ctrl+C sends ETX; Ctrl+Backspace sends BS; Backspace alone sends DEL.
+        assert_eq!(
+            encode_key("c", Some("C"), true, false, false, false),
+            Some(vec![0x03])
+        );
+        assert_eq!(
+            encode_key("backspace", None, true, false, false, false),
+            Some(vec![0x08])
+        );
+        assert_eq!(
+            encode_key("backspace", None, false, false, false, false),
+            Some(vec![0x7f])
+        );
+        // Arrows: CSI, application-cursor SS3, and modified CSI.
+        assert_eq!(
+            encode_key("up", None, false, false, false, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            encode_key("up", None, false, false, false, true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            encode_key("right", None, false, false, true, false),
+            Some(b"\x1b[1;2C".to_vec())
+        );
+        // Navigation keys use tilde sequences; Shift+Tab sends back-tab.
+        assert_eq!(
+            encode_key("pageup", None, false, false, false, false),
+            Some(b"\x1b[5~".to_vec())
+        );
+        assert_eq!(
+            encode_key("delete", None, true, false, false, false),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            encode_key("tab", None, false, false, true, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            encode_key("f1", None, false, false, false, false),
+            Some(b"\x1bOP".to_vec())
+        );
+        // Alt prefixes ESC; UTF-8 text passes through unchanged.
+        assert_eq!(
+            encode_key("x", Some("x"), false, true, false, false),
+            Some(vec![0x1b, b'x'])
+        );
+        assert_eq!(
+            encode_key("e", Some("é"), false, false, false, false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(
+            encode_key("space", None, false, false, false, false),
+            Some(b" ".to_vec())
+        );
+        assert_eq!(encode_key("", None, false, false, false, false), None);
     }
 }

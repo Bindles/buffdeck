@@ -1,8 +1,10 @@
 //! Pure WORKBENCH grouping model: grouped project sidebar, provider rows, and
-//! the Chat/Code switch. No UI, no I/O; easy to test and to reuse in Astra 6.3.
+//! the Chat/Code switch. No UI; the only file read is `<project>/.git/HEAD` for
+//! the sidebar project details. Easy to test and to reuse in Astra 6.3.
 
 #[cfg(test)]
 use crate::providers::{ProviderId, ProviderSlot, SlotRole};
+use crate::util::one_line;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WbView {
@@ -219,6 +221,122 @@ pub fn freebuff_gate(ack: bool, desktop_signed: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Extra details shown for one project folder in the WORKBENCH sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectDetails {
+    /// Current git branch (or `detached <hash>` / `no git`).
+    pub branch: String,
+    /// Compact age of the last folder change (`now`, `5m`, `2h`, `3d`).
+    pub age: String,
+    /// Machine name shown for the project (never a secret).
+    pub computer: String,
+}
+
+impl ProjectDetails {
+    /// One compact line: `branch · age · computer` (empty parts are skipped).
+    pub fn line(&self) -> String {
+        [self.branch.trim(), self.age.trim(), self.computer.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// Parse the contents of a git `HEAD` file without running git:
+/// `ref: refs/heads/<branch>` gives `<branch>`, a hex object id gives
+/// `detached <first 7>`, and anything else gives `no git`.
+pub fn parse_git_head(head: &str) -> String {
+    let h = head.trim();
+    if h.is_empty() {
+        return "no git".into();
+    }
+    if let Some(r) = h.strip_prefix("ref:") {
+        let r = r.trim();
+        let name = r.strip_prefix("refs/heads/").unwrap_or(r);
+        if name.is_empty() {
+            return "no git".into();
+        }
+        return one_line(name, 28);
+    }
+    if h.len() >= 7 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return format!("detached {}", &h[..7]);
+    }
+    "no git".into()
+}
+
+/// Git branch for a project folder, read from `<path>/.git/HEAD`. A `.git`
+/// file with `gitdir: <dir>` is followed, as in linked worktrees. Never runs
+/// git. Returns `no git` when the folder is not a git working tree.
+pub fn git_branch(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return "no git".into();
+    }
+    let root = std::path::Path::new(trimmed);
+    let dotgit = root.join(".git");
+    let git_dir = if dotgit.is_dir() {
+        dotgit
+    } else if dotgit.is_file() {
+        let Ok(txt) = std::fs::read_to_string(&dotgit) else {
+            return "no git".into();
+        };
+        let Some(rest) = txt.trim().strip_prefix("gitdir:") else {
+            return "no git".into();
+        };
+        let dir = std::path::Path::new(rest.trim());
+        if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            root.join(dir)
+        }
+    } else {
+        return "no git".into();
+    };
+    match std::fs::read_to_string(git_dir.join("HEAD")) {
+        Ok(head) => parse_git_head(&head),
+        Err(_) => "no git".into(),
+    }
+}
+
+/// Compact age for a folder timestamp: `now`, `Nm`, `Nh`, `Nd`; empty when
+/// the timestamp is unknown or the clock is ahead of `now_ms`.
+pub fn compact_age(modified_ms: i64, now_ms: i64) -> String {
+    if modified_ms <= 0 || now_ms <= 0 {
+        return String::new();
+    }
+    let secs = ((now_ms - modified_ms) / 1000).max(0);
+    if secs < 60 {
+        "now".into()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+/// Sidebar details for one project folder (`branch · age · computer`).
+/// `computer` falls back to `this PC` when the machine name is empty.
+pub fn project_details(
+    path: &str,
+    modified_ms: i64,
+    now_ms: i64,
+    computer: &str,
+) -> ProjectDetails {
+    let pc = computer.trim();
+    ProjectDetails {
+        branch: git_branch(path),
+        age: compact_age(modified_ms, now_ms),
+        computer: if pc.is_empty() {
+            "this PC".into()
+        } else {
+            one_line(pc, 18)
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +429,81 @@ mod tests {
         assert!(ready_summary(&off).contains("No non-Freebuff provider is on"));
         assert_eq!(WbView::Chat.toggle(), WbView::Code);
         assert_eq!(WbView::Code.toggle(), WbView::Chat);
+    }
+
+    #[test]
+    fn project_details_parse_git_head_age_and_computer() {
+        assert_eq!(parse_git_head("ref: refs/heads/main\n"), "main");
+        assert_eq!(
+            parse_git_head("ref: refs/heads/feature/sidebar\n"),
+            "feature/sidebar"
+        );
+        assert_eq!(
+            parse_git_head("0123456789abcdef0123456789abcdef01234567\n"),
+            "detached 0123456"
+        );
+        assert_eq!(parse_git_head("  "), "no git");
+        assert_eq!(parse_git_head("garbage"), "no git");
+        assert_eq!(compact_age(0, 10_000), "");
+        assert_eq!(compact_age(1_000_000, 1_030_000), "now");
+        assert_eq!(compact_age(1_000_000, 1_000_000 + 5 * 60_000), "5m");
+        assert_eq!(compact_age(1_000_000, 1_000_000 + 2 * 3_600_000), "2h");
+        assert_eq!(compact_age(1_000_000, 1_000_000 + 3 * 86_400_000), "3d");
+        let d = project_details("", 1_000_000, 1_000_000 + 3_600_000, "RIG");
+        assert_eq!(d.branch, "no git");
+        assert_eq!(d.age, "1h");
+        assert_eq!(d.computer, "RIG");
+        assert_eq!(d.line(), "no git · 1h · RIG");
+        let d = project_details("", 0, 0, "  ");
+        assert_eq!(d.age, "");
+        assert_eq!(d.computer, "this PC");
+        assert_eq!(d.line(), "no git · this PC");
+    }
+
+    #[test]
+    fn project_details_read_git_head_from_folder_and_worktree_file() {
+        let base = std::env::temp_dir().join(format!(
+            "bd_wb_details_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/release/v1\n").unwrap();
+        let d = project_details(
+            repo.to_str().unwrap(),
+            1_000_000,
+            1_000_000 + 2 * 86_400_000,
+            "WB-PC",
+        );
+        assert_eq!(d.branch, "release/v1");
+        assert_eq!(d.age, "2d");
+        assert_eq!(d.computer, "WB-PC");
+        assert_eq!(d.line(), "release/v1 · 2d · WB-PC");
+        // Linked worktree: `.git` is a file that points at the worktree git dir.
+        let wt = base.join("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(base.join("main-git/worktrees/wt")).unwrap();
+        std::fs::write(
+            base.join("main-git/worktrees/wt/HEAD"),
+            "ref: refs/heads/wt-branch\n",
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main-git/worktrees/wt\n").unwrap();
+        assert_eq!(git_branch(wt.to_str().unwrap()), "wt-branch");
+        // Detached HEAD and a plain folder without git.
+        std::fs::write(
+            repo.join(".git/HEAD"),
+            "abcdef1234567890abcdef1234567890abcdef12\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(repo.to_str().unwrap()), "detached abcdef1");
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(git_branch(plain.to_str().unwrap()), "no git");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

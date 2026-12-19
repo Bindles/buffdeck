@@ -85,6 +85,12 @@ pub struct Task {
     /// Recent verify runs for this task, oldest first (max `MAX_CHECK_RUNS`).
     #[serde(default)]
     pub checks: Vec<CheckRun>,
+    /// Last time a capped recovery pass reopened this task (0 when never).
+    #[serde(default)]
+    pub recovered_at: i64,
+    /// Number of capped recovery passes that reopened this task.
+    #[serde(default)]
+    pub recoveries: u32,
 }
 
 /// One verify run kept as evidence for reports and the UI.
@@ -291,6 +297,8 @@ pub fn add_full(spec: &NewTask, at: i64) -> Result<Task, String> {
         check: String::new(),
         verified_at: 0,
         checks: Vec::new(),
+        recovered_at: 0,
+        recoveries: 0,
     };
     f.tasks.push(task.clone());
     while f.tasks.len() > MAX_TASKS {
@@ -631,6 +639,32 @@ pub fn finish(id: &str, result: &str, ok: bool, now: i64) -> Result<Task, String
     Ok(out)
 }
 
+/// Reopen a failed task as part of a capped recovery pass: pending again with
+/// fresh tries, the last verify failure kept for context, and the RECOVERED
+/// marker set. Only a failed task can be recovered this way.
+pub fn reopen_recovered(id: &str, now: i64) -> Result<Task, String> {
+    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_file();
+    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+        return Err("task not found".into());
+    };
+    if t.status != "failed" {
+        return Err("task is not failed".into());
+    }
+    t.status = "pending".into();
+    t.account.clear();
+    t.claimed_at = 0;
+    t.why.clear();
+    t.result.clear();
+    t.tries = 0;
+    t.recovered_at = now;
+    t.recoveries = t.recoveries.saturating_add(1);
+    t.updated_at = now;
+    let out = t.clone();
+    save_file(&f)?;
+    Ok(out)
+}
+
 /// Put a task back to pending and clear its account and result.
 pub fn reopen(id: &str, now: i64) -> Result<Task, String> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -700,40 +734,46 @@ pub fn verify_pass(id: &str, output: &str, now: i64) -> Result<Task, String> {
 }
 
 /// Record a failed verify run. With tries left the task goes back to pending
-/// with the failure text in `check`; at MAX_TASK_TRIES it becomes failed.
+/// with the failure text in `check`; at MAX_TASK_TRIES it becomes failed and
+/// gets one capped recovery pass per local day (AM7). The recovery runs after
+/// the task lock is released and returns the reopened pending task, or the
+/// failed task when the daily cap holds.
 pub fn verify_fail(id: &str, output: &str, now: i64) -> Result<Task, String> {
-    let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = load_file();
-    let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
-        return Err("task not found".into());
-    };
-    if t.status != "verifying" {
-        return Err("task is not waiting for verify".into());
-    }
-    let check = one_line(output, MAX_CHECK_CHARS);
-    t.check = check.clone();
-    t.check_state = "failed".into();
-    push_check(t, false, &check, now);
-    t.verified_at = now;
-    t.updated_at = now;
-    if t.tries >= MAX_TASK_TRIES {
-        t.status = "failed".into();
-        t.claimed_at = 0;
-        let tail = one_line(&t.check, 300);
-        t.result = if tail.is_empty() {
-            "verify failed".into()
-        } else {
-            format!("verify failed: {}", tail)
+    let out = {
+        let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = load_file();
+        let Some(t) = f.tasks.iter_mut().find(|t| t.id == id) else {
+            return Err("task not found".into());
         };
-    } else {
-        t.status = "pending".into();
-        t.account.clear();
-        t.claimed_at = 0;
-        t.why.clear();
-        t.result.clear();
-    }
-    let out = t.clone();
-    save_file(&f)?;
+        if t.status != "verifying" {
+            return Err("task is not waiting for verify".into());
+        }
+        let check = one_line(output, MAX_CHECK_CHARS);
+        t.check = check.clone();
+        t.check_state = "failed".into();
+        push_check(t, false, &check, now);
+        t.verified_at = now;
+        t.updated_at = now;
+        if t.tries >= MAX_TASK_TRIES {
+            t.status = "failed".into();
+            t.claimed_at = 0;
+            let tail = one_line(&t.check, 300);
+            t.result = if tail.is_empty() {
+                "verify failed".into()
+            } else {
+                format!("verify failed: {}", tail)
+            };
+        } else {
+            t.status = "pending".into();
+            t.account.clear();
+            t.claimed_at = 0;
+            t.why.clear();
+            t.result.clear();
+        }
+        let out = t.clone();
+        save_file(&f)?;
+        out
+    };
     let from = if out.account.is_empty() {
         "buffdeck".to_string()
     } else {
@@ -748,6 +788,12 @@ pub fn verify_fail(id: &str, output: &str, now: i64) -> Result<Task, String> {
         one_line(&out.check, 200)
     );
     let _ = crate::memory::add("status", &out.project, &from, &text, now);
+    if out.status == "failed"
+        && let Some(recovered) =
+            crate::autonomy::recover_failed_task(&out, now, "verify failed after all tries")
+    {
+        return Ok(recovered);
+    }
     Ok(out)
 }
 
@@ -1171,6 +1217,57 @@ mod tests {
             let r1 = revision();
             finish(&a.id, "done", true, now + 3).unwrap();
             assert_ne!(revision(), r1);
+        });
+    }
+
+    #[test]
+    fn reopen_recovered_resets_tries_and_keeps_verify_context() {
+        with_home("recovered", || {
+            let now = 1_700_000_000_000i64;
+            let a = add("recover me", "", "proj", "pc/a1", now).unwrap();
+            // A pending task cannot be recovered; only a failed one can.
+            assert_eq!(
+                reopen_recovered(&a.id, now + 1).unwrap_err(),
+                "task is not failed"
+            );
+            claim(&a.id, "a1", now + 2).unwrap();
+            {
+                // Simulate a failed verify at the try limit: failed, with context.
+                let mut f = load_file();
+                let t = f.tasks.iter_mut().find(|t| t.id == a.id).unwrap();
+                t.status = "failed".into();
+                t.tries = MAX_TASK_TRIES;
+                t.check = "boom output".into();
+                t.check_state = "failed".into();
+                t.result = "verify failed: boom output".into();
+                save_file(&f).unwrap();
+            }
+            let r = reopen_recovered(&a.id, now + 3).unwrap();
+            assert_eq!(r.status, "pending");
+            assert_eq!(r.tries, 0);
+            assert_eq!(r.recoveries, 1);
+            assert_eq!(r.recovered_at, now + 3);
+            assert_eq!(r.check, "boom output");
+            assert_eq!(r.check_state, "failed");
+            assert!(r.result.is_empty());
+            assert!(r.account.is_empty());
+            assert!(r.claimed_at == 0);
+            // The prompt keeps the last verify failure as context.
+            let prompt = task_prompt(&r);
+            assert!(prompt.contains("last verify run failed: boom output"));
+            // A second recovery without a new failure is refused.
+            assert_eq!(
+                reopen_recovered(&a.id, now + 4).unwrap_err(),
+                "task is not failed"
+            );
+            // Manual reopen still works after a failure and keeps the marker.
+            claim(&a.id, "a1", now + 5).unwrap();
+            finish(&a.id, "failed again", false, now + 6).unwrap();
+            let manual = reopen(&a.id, now + 7).unwrap();
+            assert_eq!(manual.status, "pending");
+            assert_eq!(manual.tries, 0);
+            assert_eq!(manual.recoveries, 1);
+            assert!(manual.check.is_empty());
         });
     }
 }

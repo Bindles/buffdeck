@@ -25,6 +25,12 @@ use crate::workbench::{WbGroup, WbView, group_projects};
 const WB_SIDEBAR_W: f32 = 232.0;
 const WB_ROWS: u16 = 34;
 const WB_COLS: u16 = 112;
+/// Alias whose unread agent-mesh notes the WORKBENCH shows (the lead agent).
+const WB_MESH_ALIAS: &str = "freebuff";
+/// How often the WORKBENCH refreshes the mesh unread count (milliseconds).
+const WB_MESH_CHECK_MS: i64 = 2_000;
+/// Project details (branch, age, computer) refresh cadence for the sidebar.
+const WB_DETAILS_CHECK_MS: i64 = 2_000;
 
 /// One running non-Freebuff provider PTY in WORKBENCH.
 pub struct WbSession {
@@ -61,6 +67,16 @@ pub struct WorkbenchUi {
     pub handoffs: Vec<crate::handoff::Handoff>,
     /// Last time the handoff queue file was checked (throttles disk reads).
     pub handoffs_checked_ms: i64,
+    /// Unread agent-mesh notes for the Freebuff center alias (peek count).
+    pub mesh_unread: usize,
+    /// Last time the mesh unread count was checked (throttles bus reads).
+    pub mesh_checked_ms: i64,
+    /// Cached sidebar details for the selected project (computed in `wb_poll`).
+    pub details: Option<crate::workbench::ProjectDetails>,
+    /// Project path the cached details belong to.
+    pub details_path: String,
+    /// Last time the project details were refreshed (throttles disk reads).
+    pub details_checked_ms: i64,
 }
 
 impl WorkbenchUi {
@@ -83,6 +99,11 @@ impl WorkbenchUi {
             hosted_open: false,
             handoffs: Vec::new(),
             handoffs_checked_ms: 0,
+            mesh_unread: 0,
+            mesh_checked_ms: 0,
+            details: None,
+            details_path: String::new(),
+            details_checked_ms: 0,
         }
     }
 
@@ -723,6 +744,44 @@ impl AppView {
         if self.wb_refresh_handoffs(false) {
             changed = true;
         }
+        let now = now_ms();
+        if now.saturating_sub(self.wb_ui.mesh_checked_ms) >= WB_MESH_CHECK_MS {
+            self.wb_ui.mesh_checked_ms = now;
+            let unread = crate::agent_mesh::unread_count(WB_MESH_ALIAS);
+            if unread != self.wb_ui.mesh_unread {
+                self.wb_ui.mesh_unread = unread;
+                changed = true;
+            }
+        }
+        // Project details read `.git/HEAD` and folder mtime, so they are
+        // cached here (on selection change and at most every 2 s), not in
+        // the sidebar render path.
+        let sel = if !self.wb_ui.selected_path.is_empty() {
+            self.wb_ui.selected_path.clone()
+        } else {
+            self.wb_current_path()
+        };
+        if !sel.is_empty()
+            && (self.wb_ui.details_path != sel
+                || now.saturating_sub(self.wb_ui.details_checked_ms) >= WB_DETAILS_CHECK_MS)
+        {
+            self.wb_ui.details_path = sel.clone();
+            self.wb_ui.details_checked_ms = now;
+            let modified_ms = dir_mtime(Path::new(&sel))
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let details = crate::workbench::project_details(
+                &sel,
+                modified_ms,
+                now,
+                &self.settings.machine_name,
+            );
+            if self.wb_ui.details.as_ref() != Some(&details) {
+                self.wb_ui.details = Some(details);
+                changed = true;
+            }
+        }
         for s in self.wb_ui.sessions.iter_mut().flatten() {
             let alive = s.session.alive();
             let bytes = s.session.bytes_since();
@@ -840,6 +899,14 @@ impl AppView {
                         .text_color(hx(if fb_ready { p.lime } else { p.amber }))
                         .child("FREEBUFF"),
                 )
+                .when(self.wb_ui.mesh_unread > 0, |el| {
+                    el.child(pill(
+                        format!("MESH {}", self.wb_ui.mesh_unread),
+                        p.violet,
+                        0.09,
+                        p.violet,
+                    ))
+                })
                 .child(div().flex_1())
                 .child(
                     div()
@@ -1044,6 +1111,31 @@ impl AppView {
                             el.child(format!("S {}", g.settled.len()))
                         }),
                 );
+                if let Some(details) = self.wb_ui.details.as_ref()
+                    && self.wb_ui.details_path == g.path
+                {
+                    col = col.child(
+                        div()
+                            .w_full()
+                            .pl(px(24.))
+                            .pr(px(4.))
+                            .h(px(13.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .font_family(FONT_MONO)
+                            .text_size(px(8.))
+                            .text_color(hx(p.muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(one_line(&details.line(), 34)),
+                            ),
+                    );
+                }
             }
             if show_open && total > 0 {
                 let mut sub = div()
@@ -1728,6 +1820,14 @@ impl AppView {
                                 .child("Freebuff"),
                         )
                         .child(pill("CENTER WORKFLOW", p.lime, 0.10, p.lime))
+                        .when(self.wb_ui.mesh_unread > 0, |e| {
+                            e.child(pill(
+                                format!("MESH {}", self.wb_ui.mesh_unread),
+                                p.violet,
+                                0.09,
+                                p.violet,
+                            ))
+                        })
                         .when(!narrow, |e| {
                             let ho = self.wb_ui.handoffs.len();
                             let hc = if ho > 0 { p.amber } else { p.muted };

@@ -1,6 +1,6 @@
 # Freebuff Desktop parity roadmap: kanban cards
 
-Status: active board (2026-12-18). This is the plan to make BuffDeck the
+Status: active board (2026-12-19; DP8, DP10, DP11, DP12 are DONE). This is the plan to make BuffDeck the
 stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
 Autonomy, and history strengths, and close the code-workspace gap against
 Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
@@ -11,7 +11,7 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 
 | Area | Freebuff Desktop | BuffDeck |
 | --- | --- | --- |
-| Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs |
+| Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs; PLAN / BUILD composer guard (`src/plan.rs`, rule-based, not a sandbox) |
 | Accounts | One desktop sign-in (paid cap allows two) | Four CLI slots, HOLD, LOG OUT, LOG OUT ALL, login limits, brain failover, today's usage |
 | Parallel work | Parallel agents in separate worktrees | Parallel chats and accounts, Build Loop, Autonomous Mode, and now git worktrees in CODE |
 | Code view | File tree, diffs, live browser preview | CODE workspace: file tree, read-only preview, git status and diff viewer, command runner, worktrees |
@@ -184,7 +184,7 @@ only, and the sibling paths it must not touch.
   restore, and skip rules; e2e edits a file through a fake turn, undoes it,
   checks the original content, and checks a skipped manual edit stays.
 
-### DP8 — Plan and Build mode guard (M)
+### DP8 — Plan and Build mode guard (M) — DONE (2026-12-19)
 
 - **Owns:** `src/plan.rs`, `src/views_chat.rs`, `src/views_deck.rs`,
   `src/control.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
@@ -198,6 +198,25 @@ only, and the sibling paths it must not touch.
   sandbox.
 - **Acceptance:** unit tests for mode storage, prompt prefix, and build gate;
   e2e checks a PLAN prompt text and a refused build task write; docs updated.
+- **Status (2026-12-19):** DONE. `src/plan.rs` holds `PlanUi` (per chat tab)
+  and `wrap_prompt` (idempotent `[PLAN MODE - READ-ONLY: ...]` prefix). The
+  VISUAL CHAT composer has a MODE row (`plan-mode-plan`,
+  `plan-mode-build`), a PLAN pill and notice, and `SEND PLAN`/`QUEUE PLAN`
+  labels; DECK shows PLAN and pauses its queue composer; `src/control.rs`
+  exposes an atomic plan gate (`set_plan_block`, `plan_gate`) that refuses
+  build create/set/step, a2a build, and build-task add/claim/reopen/remove/
+  done/fail plus task next/dispatch while plain tasks and lists still work.
+  4 unit tests; the `ui` e2e clicks PLAN at 1280×720, checks the wrapped
+  prompt in the fake turn log and a refused `build create`, then clicks BUILD
+  (219, 591 after the notice grows the composer) and checks the build is
+  allowed. **Limits:** the guard is rule-based, not a sandbox; the DECK queue
+  composer pauses in PLAN; prompts queued while in PLAN keep their read-only
+  prefix after a switch to BUILD; a closed chat drops its PLAN mode, chats
+  start in BUILD on app start, and leaving the chat screen or having no live
+  chat unlocks the BuffDeck build gate. The DECK MESSAGE box and queue drain
+  apply the chat's current PLAN prefix at send time, so prompts queued in
+  BUILD (including `/ctl/queue` entries) are wrapped when sent while PLAN is
+  on.
 
 ### DP9 — Incognito chats (M)
 
@@ -239,7 +258,7 @@ only, and the sibling paths it must not touch.
   repo and checks `.agents/mcp.json` (one click only arms); the empty, armed,
   added, armed-remove, and removed screenshots were viewed.
 
-### DP11 — Embedded shell terminal tabs (M)
+### DP11 — Embedded shell terminal tabs (M) — DONE (2026-12-19)
 
 - **Owns:** `src/views_terminal.rs` (new), `src/pty_session.rs`, `src/app.rs`,
   `src/views_code.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
@@ -253,6 +272,23 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for tab cap and command/key encoding; e2e runs
   `printf 'shell-ok\n'` in the shell and checks the screen text and clean
   exit.
+- **Status (2026-12-19):** DONE. `src/views_terminal.rs` adds `ShellTabs`
+  (cap 4; LRU eviction of the least recently used unattached shell; close
+  and drain) and `TermView` (visible screen text, scroll, key encoding);
+  `pty_session.rs` spawns the user login shell in the project folder
+  (`pick_shell`, `user_shell`, `spawn_shell`). CODE has a **TERMINAL** tab
+  after MCP with shell chips, `+ NEW SHELL`, `COPY` (visible screen text),
+  `CLOSE`, a `SHELL ENDED` state, and the note that shells run as the user,
+  not in a sandbox; shells stop on app shutdown and workspace folder clear.
+  New unit tests cover shell selection, the tab cap, eviction, and key
+  encoding (`encode_key`), and the wheel/PageUp scroll direction matches the
+  DECK terminal; selecting or reusing a shell resets its PTY size to the
+  stored grid. The `code` e2e clicks TERMINAL (`485, 250` at 1280×720), then
+  runs `printf 'shell-ok\n'; exit` through `BUFFDECK_DEV_CODE_TERM` /
+  `BUFFDECK_DEV_CODE_TERM_CMD` and checks the app log for
+  `dev shell evidence: exit=Some(0) saw_shell_ok=true` and the screen text.
+  **Limit:** keyboard typing into the shell was not exercised with synthetic
+  keys in e2e, and live 5-shell LRU eviction was not driven in the UI.
 
 ### DP12 — Cross-platform installers and packaging (M) — DONE (2026-12-19)
 

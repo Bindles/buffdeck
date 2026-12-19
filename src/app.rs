@@ -492,6 +492,8 @@ pub struct AppView {
     pub code_ui: crate::views_code::CodeUi,
     /// WORKBENCH state: Chat/Code view, provider PTY sessions, grouped projects.
     pub wb_ui: crate::views_workbench::WorkbenchUi,
+    /// PLAN/BUILD mode state for the chat composer and build gate (DP8 contract).
+    pub plan_ui: crate::plan::PlanUi,
     /// Last draft-save error (shown once, never per keystroke).
     pub draft_last_error: String,
     /// Prompt inputs waiting for the short draft-save debounce.
@@ -565,6 +567,8 @@ pub struct AppView {
     pub inputs: HashMap<&'static str, InputState>,
     pub focus_root: FocusHandle,
     pub term_focus: [FocusHandle; MAX_CHAT_TABS],
+    /// Focus handle for the CODE → TERMINAL shell screen.
+    pub code_term_focus: FocusHandle,
     pub focused_term: Option<usize>,
     pub nudge_open: bool,
     pub edit_layout: bool,
@@ -1013,6 +1017,7 @@ impl AppView {
             visual_ui: Default::default(),
             code_ui: Default::default(),
             wb_ui: crate::views_workbench::WorkbenchUi::new(cx.focus_handle()),
+            plan_ui: crate::plan::PlanUi::default(),
             draft_last_error: String::new(),
             draft_pending: Vec::new(),
             draft_flush_at: None,
@@ -1056,6 +1061,7 @@ impl AppView {
             inputs,
             focus_root: cx.focus_handle(),
             term_focus: std::array::from_fn(|_| cx.focus_handle()),
+            code_term_focus: cx.focus_handle(),
             focused_term: None,
             nudge_open: false,
             edit_layout: false,
@@ -2560,11 +2566,26 @@ impl AppView {
                 if let Some(slot) = self.active_tab {
                     if let Some(sess) = &self.sessions[slot] {
                         if sess.alive() {
-                            sess.send_text(&text);
+                            // DECK MESSAGE follows the active chat's PLAN mode,
+                            // like the VISUAL CHAT composer.
+                            let plan_on = self.plan_ui.is_plan(slot);
+                            let out = if plan_on {
+                                crate::plan::wrap_prompt(&text)
+                            } else {
+                                text.clone()
+                            };
+                            sess.send_text(&out);
                             sess.write_bytes(b"\r");
                             self.clear_input("nudge");
                             self.focus_terminal(slot, window, cx);
-                            self.toast("Sent to the CLI terminal.", pal().cyan);
+                            self.toast(
+                                if plan_on {
+                                    "Sent to the CLI terminal · PLAN prompt (read-only prefix)."
+                                } else {
+                                    "Sent to the CLI terminal."
+                                },
+                                pal().cyan,
+                            );
                         } else {
                             self.toast("This session has ended. Start a new one.", pal().rose);
                         }
@@ -3731,6 +3752,9 @@ impl AppView {
             live.session.terminate();
         }
         self.sessions[slot] = None;
+        // A closed chat forgets its PLAN mode; the next session in this slot
+        // starts in BUILD, so a stale gate cannot outlive its composer.
+        self.plan_ui.set_mode(slot, crate::plan::PlanMode::Build);
         self.prompt_queues[slot].inflight = None;
         if keep_queue {
             let kept = self.prompt_queues[slot].items.len();
@@ -3790,6 +3814,8 @@ impl AppView {
                 self.account_last_tab[tab_account(next)] = next;
             }
         }
+        // Keep the PLAN build gate in step with the chat that is visible now.
+        self.refresh_plan_gate();
         // Closing the brain chat turns away mode off instead of restarting it
         // in a loop.
         if self.settings.brain_enabled
@@ -3930,6 +3956,8 @@ impl AppView {
                 .iter_mut()
                 .filter_map(|s| s.take().map(|run| run.session)),
         );
+        // CODE → TERMINAL shell tabs are closed with the other PTYs too.
+        sessions.extend(self.code_ui.shells.drain_sessions());
         self.sessions = std::array::from_fn(|_| None);
         self.focused_term = None;
         for s in &sessions {
@@ -5242,7 +5270,15 @@ impl AppView {
             // Persist the popped queue BEFORE typing, so a crash right after
             // typing cannot send the same prompt again on restart.
             self.save_queues();
-            sess.send_text(&item.text);
+            // Wrap at send time with the chat's current mode, so a prompt
+            // queued in BUILD still gets the read-only prefix when the chat
+            // is in PLAN now (wrap_prompt leaves an existing prefix alone).
+            let out = if self.plan_ui.is_plan(tab) {
+                crate::plan::wrap_prompt(&item.text)
+            } else {
+                item.text.clone()
+            };
+            sess.send_text(&out);
             sess.write_bytes(b"\r");
             if let Some(l) = self.live[tab].as_mut() {
                 l.last_activity_at = now;
@@ -6120,7 +6156,7 @@ impl AppView {
 
     /// Run a global shortcut from the registry. Returns true when the keystroke
     /// matched a registered shortcut. Plain typing never matches.
-    fn handle_shortcut(
+    pub(crate) fn handle_shortcut(
         &mut self,
         ks: &Keystroke,
         window: &mut Window,
@@ -6864,7 +6900,7 @@ impl AppView {
         let now = now_ms();
         self.flush_drafts(false);
         let mut dirty = false;
-        if self.code_poll() {
+        if self.code_poll(cx) {
             dirty = true;
         }
         if self.wb_poll() {

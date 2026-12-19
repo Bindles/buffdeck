@@ -2141,6 +2141,68 @@ JSON
   kill -9 "$main_pid" 2>/dev/null || true
   wait "$main_pid" 2>/dev/null || true
 
+  # PLAN / BUILD guard check: PLAN wraps the prompt and refuses build writes;
+  # clicking BUILD clears the gate and allows the same write.
+  local ph="$D/plan-home" pc="$D/plan-cfg" pw="$D/plan-work" plan_out plan_rc turns_ok
+  mkdir -p "$ph" "$pc" "$pw"
+  seed_login "$ph" "$pc" "alpha"
+  write_settings "$pc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$pw\",\"share_fleet\":false}"
+  launch_app "$ph" "$pc" "$D/plan.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual FAKE_FREEBUFF_READY_MS=400 BUFFDECK_DEV_VISUAL_CHAT=1 BUFFDECK_DEV_CHAT_TEXT="plan this feature" BUFFDECK_DEV_CHAT_SEND_MS=5000 "FAKE_FREEBUFF_TURN_LOG=$D/plan-turns.jsonl"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$pc" 12; then
+    fail "app did not start in CHAT view for the plan check: $(head -c 300 "$D/plan.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 2.2
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "app exited in CHAT view for the plan check: $(head -c 300 "$D/plan.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  click_at 151 614
+  sleep 0.5
+  if ! take_shot "$D/plan-on.png" || ! info="$(check_png "$D/plan-on.png" 10000 2>&1)"; then
+    fail "PLAN mode screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  if cmp -s "$D/chatview.png" "$D/plan-on.png"; then
+    fail "PLAN click did not change the CHAT view"
+    return 1
+  fi
+  plan_out="$(msg_cmd "$ph" "$pc" build create "Plan probe" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
+  plan_rc=$?
+  if [ "$plan_rc" -eq 0 ] || ! printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
+    fail "PLAN mode did not refuse a build write (exit $plan_rc): $(printf '%s' "$plan_out" | head -c 300)"
+    return 1
+  fi
+  turns_ok=""
+  for i in $(seq 1 40); do
+    if [ -f "$D/plan-turns.jsonl" ] && grep -Fq "[PLAN MODE" "$D/plan-turns.jsonl" 2>/dev/null; then
+      turns_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$turns_ok" ]; then
+    fail "PLAN prompt prefix did not reach the fake CLI: $(head -c 300 "$D/plan-turns.jsonl" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  click_at 219 591
+  sleep 0.5
+  plan_out="$(msg_cmd "$ph" "$pc" build create "Build probe" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
+  plan_rc=$?
+  if [ "$plan_rc" -ne 0 ] || ! printf '%s\n' "$plan_out" | grep -Fq "build created"; then
+    fail "BUILD mode did not allow a build write (exit $plan_rc): $(printf '%s' "$plan_out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-9s %s\n' "plan-mode" "PLAN click wrapped the prompt and refused build writes; BUILD click allowed them ($info)"
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
   # Multi-chat deck render check: primary chat + 2 extra chats in the strip.
   local ch="$D/chats-home" cc="$D/chats-cfg" cw="$D/chats-work"
   mkdir -p "$ch" "$cc" "$cw"
@@ -4347,6 +4409,125 @@ PY
     return 1
   fi
   printf '  %-12s %s\n' "details" "$info"
+  # 4a) Auto-recovery: exhausting tries once writes a recovery note and reopens
+  #     the task with fresh tries; the same-day cap holds on the second exhaustion.
+  out="$(msg_cmd "$D/home" "$D/cfg" build create "Recovery build" --goal "exhaust tries" --folder "$D/work" --verify "false" --rounds 1 2>&1)"
+  rc=$?
+  local rbid rplan rtid rstate i rec_ok=""
+  rbid="$(printf '%s\n' "$out" | sed -n 's/^build created \([^: ]*\): .*$/\1/p' | head -1)"
+  rplan="$(printf '%s\n' "$out" | sed -n 's/^.*(plan task \([^)]*\)).*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$rbid" ] || [ -z "$rplan" ]; then
+    fail "recovery build create failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task claim "$rplan" a1 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed $rplan"; then
+    fail "task claim did not take the recovery plan task: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task done "$rplan" "planned" 2>&1)"
+  if [ "$?" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "task $rplan done"; then
+    fail "recovery plan task done failed: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "Exhaust me" --project buildtest --build "$rbid" --stage build --folder "$D/work" --verify "false" --after "$rplan" 2>&1)"
+  rc=$?
+  rtid="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ ]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$rtid" ]; then
+    fail "recovery task add failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  for i in 1 2 3; do
+    out="$(msg_cmd "$D/home" "$D/cfg" task claim "$rtid" a1 2>&1)"
+    if ! printf '%s\n' "$out" | grep -Fq "claimed $rtid"; then
+      fail "recovery task claim $i failed: $(printf '%s' "$out" | head -c 300)"
+      return 1
+    fi
+    out="$(msg_cmd "$D/home" "$D/cfg" task done "$rtid" "done" 2>&1)"
+    if ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+      fail "recovery task done $i did not wait for verify: $(printf '%s' "$out" | head -c 200)"
+      return 1
+    fi
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  rstate="$(python3 - "$D/cfg/tasks.json" "$rtid" <<'PY'
+import json, sys
+path, tid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("id") == tid:
+        print("%s|%s|%s|%s" % (t.get("status", ""), t.get("tries", ""), t.get("recoveries", 0), t.get("recovered_at", 0) > 0))
+        break
+PY
+)"
+  case "$rstate" in
+    pending\|0\|1\|True) ;;
+    *) fail "first exhaustion did not run one recovery pass with fresh tries: $rstate"; return 1 ;;
+  esac
+  rec_ok="$(python3 - "$D/cfg/memory.json" "$rtid" <<'PY'
+import json, sys
+path, tid = sys.argv[1], sys.argv[2]
+try:
+    notes = json.load(open(path)).get("notes", [])
+except Exception:
+    notes = []
+print(sum(1 for x in notes if isinstance(x, dict) and x.get("kind") == "recovery" and tid in str(x.get("text", ""))))
+PY
+)"
+  if [ "$rec_ok" != "1" ]; then
+    fail "first recovery pass did not write exactly one recovery memory note (got $rec_ok)"
+    return 1
+  fi
+  for i in 1 2 3; do
+    out="$(msg_cmd "$D/home" "$D/cfg" task claim "$rtid" a1 2>&1)"
+    if ! printf '%s\n' "$out" | grep -Fq "claimed $rtid"; then
+      fail "capped recovery task claim $i failed: $(printf '%s' "$out" | head -c 300)"
+      return 1
+    fi
+    out="$(msg_cmd "$D/home" "$D/cfg" task done "$rtid" "done" 2>&1)"
+    if ! printf '%s\n' "$out" | grep -Fq "verify pending"; then
+      fail "capped recovery task done $i did not wait for verify: $(printf '%s' "$out" | head -c 200)"
+      return 1
+    fi
+    msg_cmd "$D/home" "$D/cfg" build step >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  rstate="$(python3 - "$D/cfg/tasks.json" "$rtid" <<'PY'
+import json, sys
+path, tid = sys.argv[1], sys.argv[2]
+try:
+    tasks = json.load(open(path)).get("tasks", [])
+except Exception:
+    tasks = []
+for t in tasks:
+    if t.get("id") == tid:
+        print("%s|%s|%s" % (t.get("status", ""), t.get("recoveries", 0), "verify failed" in str(t.get("result", ""))))
+        break
+PY
+)"
+  case "$rstate" in
+    failed\|1\|True) ;;
+    *) fail "same-day recovery cap did not hold; want failed with recoveries 1: $rstate"; return 1 ;;
+  esac
+  rec_ok="$(python3 - "$D/cfg/memory.json" "$rtid" <<'PY'
+import json, sys
+path, tid = sys.argv[1], sys.argv[2]
+try:
+    notes = json.load(open(path)).get("notes", [])
+except Exception:
+    notes = []
+print(sum(1 for x in notes if isinstance(x, dict) and x.get("kind") == "recovery" and tid in str(x.get("text", ""))))
+PY
+)"
+  if [ "$rec_ok" != "1" ]; then
+    fail "capped failure wrote another recovery note (got $rec_ok, want 1)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "build-recover" "first exhaustion reopened the task with fresh tries and one recovery note; same-day cap kept the second failure"
   kill "$main_pid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$main_pid" 2>/dev/null || break
@@ -5178,6 +5359,21 @@ suite_code() {
     return 1
   fi
   printf '  %-12s %s\n' "mcp-remove" "CONFIRM REMOVE removed demo-mcp from .agents/mcp.json ($info)"
+  # Real click on the TERMINAL tab opens a shell tab in the project folder.
+  click_at 485 250
+  local term_tab_ok=""
+  for i in $(seq 1 16); do
+    if grep -Fq "shell tab 1 started" "$mlog" 2>/dev/null; then
+      term_tab_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$term_tab_ok" ]; then
+    fail "TERMINAL tab click did not start a shell: $(tail -c 300 "$mlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "term-tab" "real click on TERMINAL opened a login shell in the project folder"
   kill "$mpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$mpid" 2>/dev/null || break
@@ -5185,6 +5381,48 @@ suite_code() {
   done
   kill -9 "$mpid" 2>/dev/null || true
   wait "$mpid" 2>/dev/null || true
+
+  # 6c) TERMINAL tab shell: the dev hook starts a shell on the tab, types
+  #     `printf 'shell-ok\n'; exit`, and logs the screen text and exit code.
+  local tmh="$D/term-home" tmc="$D/term-cfg" tmlog="$D/term.log" tmpid term_ok=""
+  mkdir -p "$tmh" "$tmc"
+  seed_login "$tmh" "$tmc" "alpha"
+  write_settings "$tmc" "{\"machine_name\":\"CODE-TERM\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$tmh" "$tmc" "$tmlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 BUFFDECK_DEV_CODE_TERM=1 "BUFFDECK_DEV_CODE_TERM_CMD=printf 'shell-ok\n'; exit"
+  tmpid="$LAST_PID"
+  if ! wait_ctl "$tmc" 12; then
+    fail "code terminal app did not start: $(head -c 300 "$tmlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 60); do
+    if grep -Fq "shell tab 1 started" "$tmlog" 2>/dev/null \
+      && grep -Fq "dev shell evidence: exit=Some(0) saw_shell_ok=true" "$tmlog" 2>/dev/null \
+      && grep -Fq "shell-ok" "$tmlog" 2>/dev/null; then
+      term_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$term_ok" ]; then
+    fail "TERMINAL tab shell did not run printf shell-ok and exit cleanly: $(tail -c 500 "$tmlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$D/term.png"; then
+    fail "grim failed on the CODE terminal tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/term.png" 5000 1280 720 2>&1)"; then
+    fail "CODE terminal screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "terminal" "TERMINAL tab shell ran printf shell-ok, logged the screen text, and exited 0 ($info)"
+  kill "$tmpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$tmpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$tmpid" 2>/dev/null || true
+  wait "$tmpid" 2>/dev/null || true
 
   # 7) RUN tab command runs in the project folder through the UI path
   #    (BUFFDECK_DEV_CODE_CMD hook), writes a file, and shows output.
@@ -5260,7 +5498,7 @@ suite_code() {
     *) fail "tiny CODE screenshot is $info (want 420x800, ...)"; return 1 ;;
   esac
   printf '  %-12s %s\n' "tiny" "$info"
-  printf '  %-12s %s\n' "code-loop" "CLI status/files/diff, worktree create/remove, tab/file clicks, MCP add/remove clicks, UI RUN and 420x800 passed"
+  printf '  %-12s %s\n' "code-loop" "CLI status/files/diff, worktree create/remove, tab/file clicks, MCP add/remove clicks, TERMINAL shell, UI RUN and 420x800 passed"
   kill "$tpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$tpid" 2>/dev/null || break
@@ -5715,6 +5953,10 @@ suite_workbench() {
     if [ "$side" = "narrow" ]; then res="420x800"; minbytes=5000; fi
     mkdir -p "$root/alpha-app" "$root/beta-app" "$sd/work" "$sd/home" "$sd/cfg" "$sd/bin"
     ln -sf "$ROOT/scripts/fake-provider" "$sd/bin/kilo"
+    # Project details (branch) and a seeded unread mesh note for the sidebar.
+    mkdir -p "$sd/work/.git"
+    printf 'ref: refs/heads/wb-main\n' > "$sd/work/.git/HEAD"
+    msg_cmd "$sd/home" "$sd/cfg" mesh send freebuff "sidebar note" >/dev/null 2>&1 || true
     start_sway "$sd" "$res" || return 1
     write_settings "$sd/cfg" "{\"machine_name\":\"WB-PC\",\"last_cwd\":\"$sd/work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
     launch_app "$sd/home" "$sd/cfg" "$sd/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$sd/bin:$PATH" FAKE_PROVIDER_LOG="$sd/provider.log" FAKE_PROVIDER_PIDFILE="$sd/cfg/fake-pids"
