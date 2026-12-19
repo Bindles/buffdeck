@@ -6,8 +6,56 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, and the PD3 wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, and the AM9 wave 2026-12-19)
 
+- **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
+  `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
+  and `board_snapshot_json`; `<home>/remote_tasks.json` (0600, 200 rows, 400
+  seen event ids) caches remote rows. Events on bus topic `task-board` carry
+  compact task state (home, id, title, project, status, account, priority,
+  tries, build, stage, short result/check, timestamps, deleted). The home PC
+  normalizes, redacts, and byte-caps every text field before serialization
+  (`TaskBoardEvent::normalized`, `task_board_event_json`, hard cap
+  `MAX_TASK_EVENT_BYTES` = 1900, below the 2000-byte bus line); `/bus` and
+  `/bus-pull` parse and sanitize structured `task-board` JSON with
+  `sanitize_task_board_text` instead of free-text redaction over the JSON
+  envelope, refusing malformed push text and skipping bad pulled events
+  without stopping the rest. The event home must match the signed peer; one home per task id; newest `updated_at`
+  wins; stale/duplicate ids and identical state are no-ops; same-timestamp
+  conflicts are refused; tombstones block replay revival; local tasks win a
+  board id collision. `Control::sync_local_task_board` diffs local
+  `tasks.json` against `<home>/task_board_published.json` and pushes changed
+  rows + tombstones on `/bus`, with `/bus-pull` replay and per-peer cursors;
+  side effects require `agent`/`control` trust (`messages` stays passive).
+  `POST /ctl/task-board` and `buffdeck-msg task board [--json]` return merged
+  WAITING / RUNNING / NEEDS YOU / DONE columns with `home`, `remote`,
+  `worker` (`<PC>/<account>`), and active local + remote claims;
+  `views_autonomy.rs` renders remote cards with a `HOME <PC>` pill, worker
+  PC/account, no local RETRY button, a `CLAIMS` row, a `FROM PEERS` count,
+  and a throttled 4 s background publish/pull while paired PCs exist; remote
+  events bump the control revision so the card redraws on the next tick.
+  Duplicate `/bus` events re-run side effects under current trust (so a
+  `messages`-trust event applies after a human upgrade); remote claims are
+  replayed from local `claims` bus events once after restart, and
+  `handle_claim_from` / `handle_claims` pull peer events and replay local
+  claims before checking. `buffdeck-msg task assign <id> <PC>/aN` sends a signed `POST /task-assign`
+  to the task's home PC (agent trust on both sides, 10 requests per peer per
+  minute, worker PC must be the home PC, home claims via existing
+  `handle_task_claim` checks, audit log rows). Unsigned `/task-assign` is
+  403; `/settings` is 404; trust changes stay human-only. New unit tests:
+  `autonomy::tests::remote_task_events_dedupe_stale_and_conflict_rules`,
+  `autonomy::tests::board_entries_merge_homes_keep_one_home_for_local_ids_and_use_columns`,
+  `autonomy::tests::task_board_event_json_fits_bus_limit_and_redacts_fields`,
+  `control::tests::remote_task_board_sync_trust_conflict_and_assign_rate_limit`,
+  and `control::tests::remote_task_board_bus_keeps_json_on_long_and_secret_tasks_and_replays_claims`.
+  `scripts/e2e.sh link` now checks tasks from both PCs in WAITING, a
+  cross-PC claim + refusal, signed remote assign to RUNNING on both boards,
+  and the `task-assign` signature / no-`/settings` gates. Limits: remote rows
+  are cache copies; ids are not home-prefixed; remote assign only claims a
+  home-PC local worker (no remote chat launch, `task-result`, or offline
+  assign outbox yet); remote claims are a memory cache rebuilt from `claims`
+  bus events (pulled before local claims and replayed after restart); the
+  two-PC board UI is not pointer-clicked in sway.
 - **PD3 wave (2026-12-19, parallel delivery):** three cards landed together.
   **DP6 local-only CODE preview:** `src/preview.rs` (loopback URL validation,
   raw HTTP GET with one 1.5 s overall deadline per request covering connect,
@@ -425,20 +473,20 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   LIMITS inputs and SAVE LIMITS are not pointer-clicked (CLI/status/e2e and unit
   paths cover the caps); the AM6 ledger counts autonomous dispatches only and
   explicit human `task dispatch` is uncapped and unrecorded; DP-B5 goal
-  templates, AM9, and optional LAN mesh/job sync remain open (DP6, DP7, and
-  AM10 are DONE in the PD3 wave below).
+  templates, optional AM-B1–AM-B4 autonomy backlog, and optional LAN
+  mesh/job sync remain open (DP6, DP7, AM9, and AM10 are DONE).
 
 - **Verified (PD3 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
-  clean; `cargo check` clean; `cargo test --quiet` = 559 passed + 5 ignored
+  clean; `cargo check`   clean; `cargo test --quiet` = 564 passed + 5 ignored
   (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean;
-  `./scripts/e2e.sh all` = `all 30 suites passed in 363.9s` (0 FAIL) in
-  headless sway. Suite timings in that run: `autonomy` 7.6s (`goal-project`:
+  `./scripts/e2e.sh all` = `all 30 suites passed in 372.6s` (0 FAIL) in
+  headless sway. Suite timings in that run: `autonomy` 7.7s (`goal-project`:
   `goal-demo` folder + `.projmap.json` + active build + pending plan task;
-  `../escape` and duplicate refused), `code` 24.0s (`preview` loopback HTTP
+  `../escape` and duplicate refused), `code` 24.3s (`preview` loopback HTTP
   200 page, title `LocalPreview`; `preview-down` clear server error), `ui`
-  53.8s (`snapshot` restored `a.txt`, left manual `b.txt`),
-  `autonomy-mode` 4.5s (real START/STOP clicks still pass with the goal row),
-  `tiny` 16.8s (420x800 VISUAL), `workbench` 12.1s. After the single audit
+  51.2s (`snapshot` restored `a.txt`, left manual `b.txt`),
+  `autonomy-mode` 5.3s (real START/STOP clicks still pass with the goal row),
+  `tiny` 17.1s (420x800 VISUAL), `workbench` 12.3s. After the single audit
   pass, these fixes were applied and the checks were rerun on the fixed
   tree: snapshot skipped-baseline classification, baseline+result byte /
   changed / skipped / path caps, size-before-read undo, mid-turn follow-up
@@ -468,8 +516,43 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   and build-failure rollback paths are covered by unit tests, while the goal
   row and START FROM GOAL button were viewed at 1280x720 and 420x800 but not
   pointer-clicked (CLI/control path covers creation and refusals), and the
-  goal is plain short text with no templates store; DP-B5 goal templates, AM9
-  multi-PC board, and optional LAN mesh/job sync remain open.
+  goal is plain short text with no templates store; DP-B5 goal templates,
+  optional AM-B1–AM-B4 autonomy backlog, and optional LAN mesh/job sync
+  remain open.
+- **Verified (AM9 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 564 passed + 5 ignored
+  (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 372.6s` (0 FAIL) in
+  headless sway. Suite timings: `link` 5.7s (a task from both PCs in WAITING
+  with its home PC, a cross-PC claim and refusal, signed remote assign of
+  LINK-B's task to `LINK-B/a1` moving it to RUNNING on both boards, unsigned
+  `/task-assign` 403, `/settings` 404), `autonomy` 7.7s, `autonomy-mode`
+  5.3s, `autopilot` 2.5s, `build` 9.8s, `coord` 0.6s, `claims` 0.6s, `code`
+  24.3s, `ui` 51.2s, `tiny` 17.1s, `workbench` 12.3s. Five new unit tests
+  cover duplicate/stale/conflict/wrong-home/one-home/local-wins/trust/
+  remote-claim/rate-limit rules, long/secret event transport and redaction,
+  duplicate replay after a trust upgrade, and claim replay after restart.
+  After the single audit pass, these fixes were applied and the checks were
+  rerun on the fixed tree: sender-side field redaction and byte caps keeping
+  every task-board event under the 2000-byte bus line, structured JSON
+  sanitization on `/bus` and `/bus-pull` (no free-text redaction over the
+  JSON envelope), duplicate `/bus` side effects re-run under current trust,
+  remote claims pulled and replayed from the local bus before local claim
+  checks, a drafts test env lock to stop a parallel `BUFFDECK_HOME` race,
+  and restoring `head -c 200` in the e2e `/pair/auto` failure message. The
+  `autonomy-mode` and `tiny` board renders passed their checks, but the
+  remote `HOME` / worker / `CLAIMS` row visuals were not viewed; the `link`
+  e2e checks JSON and text board output, claims, and assign over the wire,
+  not pointer clicks.
+- **Not yet verified (AM9 wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); the two-PC board UI was not viewed or
+  pointer-clicked in sway; remote assign does not open a remote chat or send
+  a `task-result`, and there is no offline assign outbox; task ids are not
+  home-prefixed; remote claims are a memory cache rebuilt from `claims` bus
+  events (pulled before local claims and replayed after restart), not a
+  separate persisted lease store; task-board events are accepted only
+  directly from the task home PC (no multi-hop relay through a third PC);
+  all other PD3-wave unverified items above still apply.
 
 ## Source map
 
@@ -496,6 +579,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Provider worker queue | `src/worker_queue.rs` | Durable `worker_jobs.json` queue, target validation/resolution, finish/cancel/clear, `plan_tick` parallel scheduling, tests; `buffdeck-msg worker` CLI in `msg_cli.rs` |
 | MCP server manager (DP10) | `src/mcp.rs`, `src/views_code.rs`, `src/app.rs` (`INPUT_IDS`) | CODE → MCP tab: project `.agents/mcp.json` + read-only user `mcp.json`, env names only, confirmed add/remove, path guards |
 | Autonomy digest (AM8) | `src/autonomy.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs` | `AUTONOMY.md` in `<home>/brain/` on STOP; `digest:` in status; `DIGEST:` on the card |
+| Multi-PC task board (AM9) | `src/autonomy.rs`, `src/control.rs`, `src/views_autonomy.rs`, `src/fleet.rs`, `src/msg_cli.rs`, `docs/CROSS-PC-TASKS.md` | `TaskBoardEvent`/`RemoteTask` on bus topic `task-board`, 0600 `remote_tasks.json` + `task_board_published.json`, duplicate/stale/conflict/one-home/tombstone rules, merged board columns with home/remote/worker, local + remote `CLAIMS` row, `task board [--json]`, signed `/task-assign` (agent trust, 10/min, audit), merged `/ctl/task-board` |
 | Packaging (DP12) | `scripts/package.sh`, `docs/PACKAGING.md`, `.github/workflows/*.yml` | Linux tar.gz + optional `.deb` + Windows zip; CI package artifacts; release staging |
 | PLAN/BUILD guard (DP8) | `src/plan.rs`, `src/views_chat.rs`, `src/views_deck.rs`, `src/control.rs`, `src/app.rs` | `PlanUi`, `wrap_prompt` read-only prefix, composer MODE row, DECK PLAN state, atomic control plan gate; send-time wrap in composer, DECK MESSAGE, and queue drain; close clears mode; `refresh_plan_gate` follows the visible chat |
 | Embedded shell terminal (DP11) | `src/views_terminal.rs`, `src/pty_session.rs`, `src/views_code.rs`, `src/app.rs` | CODE → TERMINAL tab, `ShellTabs` cap 4 / LRU unattached eviction, `TermView`, `spawn_shell`/`pick_shell`, shell stop on shutdown/workspace clear; `scroll_offset_after` (DECK scroll direction), `code_term_sync_size` on shell select/reuse, `encode_key` unit test |
@@ -652,6 +736,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    `scripts/iphone-ssh-setup.sh` + `docs/IPHONE.md` finish the Shortcuts SSH
    path, and `hosted/` gains a web manifest, Home Screen icons and safe-area
    CSS. Evidence and screenshots: see TASKS.md and `studio` e2e.
-8. **PD3 follow-ups:** DP-B5 goal templates, AM9 multi-PC task board, live
-   provider CLI spikes (WB8b), LAN mesh/job sync, and a real webview/HTTPS
-   preview option remain open. DP6, DP7, and AM10 are DONE.
+8. **PD3/AM9 follow-ups:** DP-B5 goal templates, optional AM-B1–AM-B4
+   autonomy backlog, live provider CLI spikes (WB8b), LAN mesh/job sync, and
+   a real webview/HTTPS preview option remain open. DP6, DP7, AM9, and AM10
+   are DONE.

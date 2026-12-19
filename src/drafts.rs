@@ -465,6 +465,9 @@ mod tests {
     #[test]
     fn env_helpers_save_and_restore_under_buffdeck_home() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var_os("BUFFDECK_HOME");
         let home = temp_home("env");
         unsafe { std::env::set_var("BUFFDECK_HOME", &home) };

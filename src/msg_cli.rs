@@ -237,6 +237,12 @@ fn print_help() {
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
     );
     println!(
+        "  buffdeck-msg task board [--json]            shared board: local + paired PCs tasks and claims (same four columns)"
+    );
+    println!(
+        "  buffdeck-msg task assign <id> <PC>/aN       assign a task to a worker; tasks on another PC use signed agent trust"
+    );
+    println!(
         "  buffdeck-msg build create <title> --folder <path> [--goal <text>] [--project P] [--verify <cmd>] [--rounds N] [--no-review]"
     );
     println!(
@@ -4105,10 +4111,133 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 Err(c) => c,
             }
         }
+        "board" | "boards" => {
+            let raw = rest.iter().any(|w| w == "--json");
+            let body = json!({"pull": true}).to_string();
+            match ctl_request(env, "POST", "/ctl/task-board", Some(&body), 8000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    if raw {
+                        println!("{}", v);
+                        return 0;
+                    }
+                    let home = v.get("home").and_then(|x| x.as_str()).unwrap_or("?");
+                    println!("TASK BOARD · home {}", home);
+                    for (key, title) in [
+                        ("waiting", "WAITING"),
+                        ("running", "RUNNING"),
+                        ("needs_you", "NEEDS YOU"),
+                        ("done", "DONE"),
+                    ] {
+                        let list = v
+                            .get("columns")
+                            .and_then(|c| c.get(key))
+                            .and_then(|x| x.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        println!("{} ({})", title, list.len());
+                        for row in &list {
+                            let id = row.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                            let rhome = row.get("home").and_then(|x| x.as_str()).unwrap_or("?");
+                            let title = row.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                            let worker = row.get("worker").and_then(|x| x.as_str()).unwrap_or("");
+                            let project = row.get("project").and_then(|x| x.as_str()).unwrap_or("");
+                            let mut extra = Vec::new();
+                            if !worker.is_empty() {
+                                extra.push(format!("worker {}", worker));
+                            }
+                            if !project.is_empty() {
+                                extra.push(project.to_string());
+                            }
+                            let tail = if extra.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {}", extra.join(" · "))
+                            };
+                            println!("  [{}] {} · {}{}", rhome, id, title, tail);
+                        }
+                    }
+                    let claims = v
+                        .get("claims")
+                        .and_then(|x| x.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    println!("CLAIMS ({})", claims.len());
+                    let now = now_ms();
+                    for c in &claims {
+                        let path = c.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+                        let owner = c.get("owner").and_then(|x| x.as_str()).unwrap_or("?");
+                        let until = c.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                        let mins = ((until - now).max(0) + 59_999) / 60_000;
+                        println!("  {} · {} · {}m", path, owner, mins);
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "assign" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task assign <id> <PC>/aN");
+                return 1;
+            };
+            let Some(worker) = rest.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg task assign <id> <PC>/aN");
+                return 1;
+            };
+            let body = json!({"id": id, "worker": worker}).to_string();
+            match ctl_request(env, "POST", "/ctl/task-assign", Some(&body), 8000) {
+                Ok(resp) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        return 1;
+                    };
+                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        let home = v.get("home").and_then(|x| x.as_str()).unwrap_or("");
+                        let task = &v["task"];
+                        let account = task
+                            .get("account")
+                            .and_then(|x| x.as_str())
+                            .or_else(|| v.get("account").and_then(|x| x.as_str()))
+                            .unwrap_or("?");
+                        let title = task.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                        let label = if task
+                            .get("account")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .contains('/')
+                        {
+                            task.get("account")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("?")
+                                .to_string()
+                        } else if home.is_empty() {
+                            account.to_string()
+                        } else {
+                            format!("{}/{}", home, account)
+                        };
+                        println!("assigned {} to {}: {}", id, label, title);
+                        0
+                    } else {
+                        fail(&v, "task assign failed")
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN|provider|heavy|support] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN|provider|heavy|support] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id> | board [--json] | assign <id> <PC>/aN"
             );
             1
         }

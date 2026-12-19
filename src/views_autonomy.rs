@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppView;
-use crate::autonomy::{BOARD_COLUMN_LIMIT, BOARD_COLUMNS, BoardColumn, blockers, board, next_step};
+use crate::autonomy::{
+    BOARD_COLUMN_LIMIT, BOARD_COLUMNS, BoardColumn, blockers, board_entries, next_step,
+};
 use crate::theme::{Palette, hsa, hx, hxa, pal};
 use crate::util::{now_ms, one_line};
 use crate::widgets::*;
@@ -27,6 +29,8 @@ fn board_card(
     task: &crate::autopilot::Task,
     col: BoardColumn,
     retry_ok: bool,
+    home: &str,
+    remote: bool,
     cx: &mut Context<AppView>,
 ) -> Div {
     let p = pal();
@@ -51,6 +55,14 @@ fn board_card(
                 .child(one_line(&task.title, 64)),
         );
     let mut meta = div().flex().items_center().gap_1().flex_wrap();
+    if remote {
+        meta = meta.child(pill(
+            format!("HOME {}", one_line(home, 16).to_uppercase()),
+            p.violet,
+            0.12,
+            p.violet,
+        ));
+    }
     if !task.project.trim().is_empty() {
         meta = meta.child(pill(one_line(&task.project, 16), p.violet, 0.1, p.violet));
     }
@@ -68,7 +80,12 @@ fn board_card(
         ));
     }
     if !task.account.trim().is_empty() {
-        meta = meta.child(pill(task.account.to_uppercase(), p.cyan, 0.1, p.cyan));
+        let worker = if remote && !task.account.contains('/') {
+            format!("{}/{}", home, task.account.trim())
+        } else {
+            task.account.trim().to_string()
+        };
+        meta = meta.child(pill(worker.to_uppercase(), p.cyan, 0.1, p.cyan));
     }
     if task.tries > 0 {
         meta = meta.child(pill(format!("TRY {}", task.tries), p.muted, 0.08, p.muted));
@@ -226,7 +243,11 @@ impl AppView {
         let accent = if active { p.lime } else { p.violet };
         let tasks = crate::autopilot::list(None, None);
         let builds = crate::build::list(None);
-        let cols = board(&tasks, now);
+        let local_home = self.control.local_pc_name();
+        let remote = crate::autonomy::remote_tasks();
+        (&self.control).ensure_task_board_sync(now);
+        let cols = board_entries(&tasks, &local_home, &remote, now);
+        let claims = self.control.active_claims(now);
         let brain = self.brain_account_index();
         let idle_labels = self.idle_account_labels();
         let idle_n = idle_labels.len();
@@ -470,40 +491,56 @@ impl AppView {
             );
         }
 
-        // Kanban task board: WAITING / RUNNING / NEEDS YOU / DONE.
-        let mut board_el = div().flex().flex_col().gap_1().w_full().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .flex_wrap()
-                .child(section_label("TASK BOARD", p.muted))
-                .child(pill(
-                    format!("{} WAITING", cols.waiting.len()),
-                    p.amber,
-                    0.1,
-                    p.amber,
-                ))
-                .child(pill(
-                    format!("{} RUNNING", cols.running.len()),
-                    p.cyan,
-                    0.1,
-                    p.cyan,
-                ))
-                .child(pill(
-                    format!("{} NEEDS YOU", cols.needs_you.len()),
-                    p.rose,
-                    0.1,
-                    p.rose,
-                ))
-                .child(pill(
-                    format!("{} DONE", cols.done.len()),
-                    p.lime,
-                    0.1,
-                    p.lime,
-                )),
-        );
+        // Kanban task board: WAITING / RUNNING / NEEDS YOU / DONE, merging
+        // tasks from paired PCs with a HOME pill on each remote card.
+        let remote_n = cols
+            .waiting
+            .iter()
+            .chain(cols.running.iter())
+            .chain(cols.needs_you.iter())
+            .chain(cols.done.iter())
+            .filter(|e| e.remote)
+            .count();
+        let mut board_head = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(section_label("TASK BOARD", p.muted))
+            .child(pill(
+                format!("{} WAITING", cols.waiting.len()),
+                p.amber,
+                0.1,
+                p.amber,
+            ))
+            .child(pill(
+                format!("{} RUNNING", cols.running.len()),
+                p.cyan,
+                0.1,
+                p.cyan,
+            ))
+            .child(pill(
+                format!("{} NEEDS YOU", cols.needs_you.len()),
+                p.rose,
+                0.1,
+                p.rose,
+            ))
+            .child(pill(
+                format!("{} DONE", cols.done.len()),
+                p.lime,
+                0.1,
+                p.lime,
+            ));
+        if remote_n > 0 {
+            board_head = board_head.child(pill(
+                format!("{} FROM PEERS", remote_n),
+                p.violet,
+                0.12,
+                p.violet,
+            ));
+        }
+        let mut board_el = div().flex().flex_col().gap_1().w_full().child(board_head);
         let mut cols_el = div().flex().flex_wrap().items_start().gap_2().w_full();
         for col in BOARD_COLUMNS {
             let color = column_color(col, &p);
@@ -540,12 +577,21 @@ impl AppView {
                         .child(col.empty_hint()),
                 );
             } else {
-                for task in items.iter().take(BOARD_COLUMN_LIMIT) {
-                    let retry_ok = task.build_id.trim().is_empty()
-                        || builds
-                            .iter()
-                            .any(|b| b.id == task.build_id.trim() && b.status == "active");
-                    col_el = col_el.child(board_card(task, col, retry_ok, cx));
+                for entry in items.iter().take(BOARD_COLUMN_LIMIT) {
+                    let task = &entry.task;
+                    let retry_ok = !entry.remote
+                        && (task.build_id.trim().is_empty()
+                            || builds
+                                .iter()
+                                .any(|b| b.id == task.build_id.trim() && b.status == "active"));
+                    col_el = col_el.child(board_card(
+                        task,
+                        col,
+                        retry_ok,
+                        &entry.home,
+                        entry.remote,
+                        cx,
+                    ));
                 }
                 if items.len() > BOARD_COLUMN_LIMIT {
                     col_el = col_el.child(
@@ -560,6 +606,43 @@ impl AppView {
             cols_el = cols_el.child(col_el);
         }
         board_el = board_el.child(cols_el);
+        if !claims.is_empty() {
+            let mut claim_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .w_full()
+                .child(section_label("CLAIMS", p.muted));
+            for claim in claims.iter().take(4) {
+                let mins = ((claim.until_ms - now).max(0) + 59_999) / 60_000;
+                let remote_claim = !claim
+                    .owner
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("{}/", local_home.to_ascii_lowercase()));
+                let ccolor = if remote_claim { p.violet } else { p.amber };
+                claim_row = claim_row.child(pill(
+                    format!(
+                        "{} · {} · {}m",
+                        one_line(&claim.path, 28),
+                        one_line(&claim.owner, 26),
+                        mins
+                    ),
+                    ccolor,
+                    0.1,
+                    ccolor,
+                ));
+            }
+            if claims.len() > 4 {
+                claim_row = claim_row.child(pill(
+                    format!("+{} MORE", claims.len() - 4),
+                    p.muted,
+                    0.08,
+                    p.muted,
+                ));
+            }
+            board_el = board_el.child(claim_row);
+        }
         card = card.child(board_el).child(
             div()
                 .flex()
@@ -585,7 +668,7 @@ impl AppView {
                 ),
         );
         card = card.child(hint_line(
-            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused.",
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused. Paired PCs' tasks and claims show on this board over signed agent trust (HOME pill); task assign <id> <PC>/aN is signed and rate limited (10/min), and trust changes stay human-only.",
         ));
         card.into_any_element()
     }

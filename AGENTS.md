@@ -67,6 +67,32 @@ computer.
   with mode state, runs, last action, board counts, blockers, and next step;
   `autonomy status` prints `digest: <path>` and the VISUAL OVERVIEW autonomy
   card shows `DIGEST: <path>`.
+- **Multi-PC task board (AM9):** paired PCs share the WAITING / RUNNING /
+  NEEDS YOU / DONE board over signed `agent`/`control` trust (`messages` is
+  passive). `src/autonomy.rs` defines `TaskBoardEvent`/`RemoteTask` on bus
+  topic `task-board` and the 0600 `<home>/remote_tasks.json` cache (200 rows,
+  400 seen event ids); events must come from the task's home PC, one home per
+  task id, newest `updated_at` wins, stale/duplicate events are no-ops,
+  same-timestamp conflicts are refused, tombstones stop replay revival, and
+  local tasks win an id collision. `Control::sync_local_task_board` publishes
+  local changes + tombstones on `/bus`; the VISUAL card syncs every 4 s while
+  paired (with a `HOME <PC>` pill, worker `<PC>/<account>`, `CLAIMS` row, no
+  local RETRY on remote cards); `buffdeck-msg task board [--json]` and
+  `POST /ctl/task-board` return the merged board and local + remote claims.
+  `buffdeck-msg task assign <id> <PC>/aN` sends a signed `POST /task-assign`
+  to the task home PC: both sides require `agent` trust, the receiver allows
+  10 assigns per peer per minute, the worker PC must be the home PC, and the
+  home claims the task for a local account through `handle_task_claim` checks
+  with an audit row. No remote settings route exists (`/settings` 404;
+  unsigned `/task-assign` 403); trust changes stay human-only. Events are
+  normalized, redacted, and byte-capped on the home PC before serialization
+  (`task_board_event_json`, 1900-byte cap) and sanitized as structured JSON
+  on `/bus` and `/bus-pull` (never free-text redaction over JSON); duplicate
+  `/bus` events re-run side effects under current trust; remote claims are
+  pulled and replayed from the local `claims` bus before local claim checks.
+  Limits: ids are not home-prefixed; remote assign does not open a remote
+  chat or send `task-result`; remote claims are a memory cache rebuilt from
+  bus events (not a separate lease store).
 - **Auto-recovery (AM7):** when a task reaches `MAX_TASK_TRIES` or a build
   fails its finalize, one capped recovery pass per task and per build per day
   (`<home>/recovery.json`, 0600, atomic, capped) writes a `recovery` memory
@@ -207,7 +233,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 559 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 564 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -215,7 +241,7 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 363.9s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 372.6s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and

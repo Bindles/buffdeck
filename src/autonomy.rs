@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -1319,7 +1319,8 @@ pub struct BoardColumns {
 }
 
 impl BoardColumns {
-    /// Cards in one column.
+    /// Cards in one column (kept for the local-only board and tests).
+    #[allow(dead_code)]
     pub fn column(&self, col: BoardColumn) -> &[Task] {
         match col {
             BoardColumn::Waiting => &self.waiting,
@@ -1384,6 +1385,676 @@ pub fn board(tasks: &[Task], now: i64) -> BoardColumns {
     out.done
         .sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     out
+}
+
+// ------------------------------------------------------------------ cross-PC task board (AM9)
+
+/// Bus topic for structured task board events from paired PCs.
+pub const TASK_BOARD_TOPIC: &str = "task-board";
+/// Most remote task rows kept in the local cache (including tombstones).
+pub const MAX_REMOTE_TASKS: usize = 200;
+/// Most recent remote task event ids remembered for duplicate detection.
+pub const MAX_SEEN_TASK_EVENTS: usize = 400;
+/// Longest remote result/check lines shown on the board.
+pub const REMOTE_RESULT_CHARS: usize = 160;
+/// Hard byte cap for one serialized task-board event, below the shared bus
+/// text limit (`bus::MAX_BUS_TEXT` = 2000). Fields are byte-capped so a valid
+/// event always fits.
+pub const MAX_TASK_EVENT_BYTES: usize = 1900;
+
+static REMOTE_TASKS_LOCK: Mutex<()> = Mutex::new(());
+static PUBLISHED_BOARD_LOCK: Mutex<()> = Mutex::new(());
+
+/// One compact task state event published by the home PC on bus topic
+/// `task-board`. The home PC is the only writer of its tasks' state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBoardEvent {
+    #[serde(default)]
+    pub v: u8,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub tries: u32,
+    #[serde(default)]
+    pub build_id: String,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub check_state: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// A task row copied from another PC. Home PC stays the only writer; the row
+/// is a cache on this PC with the last accepted state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTask {
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub tries: u32,
+    #[serde(default)]
+    pub build_id: String,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub check_state: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub seen_at: i64,
+}
+
+impl RemoteTask {
+    fn from_event(ev: &TaskBoardEvent, now: i64) -> Self {
+        Self {
+            home: ev.home.clone(),
+            id: ev.id.clone(),
+            title: ev.title.clone(),
+            project: ev.project.clone(),
+            status: ev.status.clone(),
+            account: ev.account.clone(),
+            priority: ev.priority.clone(),
+            tries: ev.tries,
+            build_id: ev.build_id.clone(),
+            stage: ev.stage.clone(),
+            result: ev.result.clone(),
+            check: ev.check.clone(),
+            check_state: ev.check_state.clone(),
+            created_at: ev.created_at,
+            updated_at: ev.updated_at,
+            deleted: ev.deleted,
+            seen_at: now,
+        }
+    }
+
+    /// Convert to a local `Task` shape so the same board rules classify it.
+    pub fn as_task(&self) -> Task {
+        Task {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            project: self.project.clone(),
+            status: self.status.clone(),
+            account: self.account.clone(),
+            priority: if self.priority.trim().is_empty() {
+                "normal".into()
+            } else {
+                self.priority.clone()
+            },
+            tries: self.tries,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            build_id: self.build_id.clone(),
+            stage: self.stage.clone(),
+            result: self.result.clone(),
+            check: self.check.clone(),
+            check_state: self.check_state.clone(),
+            ..Task::default()
+        }
+    }
+
+    fn matches_event(&self, ev: &TaskBoardEvent) -> bool {
+        self.home.eq_ignore_ascii_case(&ev.home)
+            && self.id == ev.id
+            && self.title == ev.title
+            && self.project == ev.project
+            && self.status == ev.status
+            && self.account == ev.account
+            && self.priority == ev.priority
+            && self.tries == ev.tries
+            && self.build_id == ev.build_id
+            && self.stage == ev.stage
+            && self.result == ev.result
+            && self.check == ev.check
+            && self.check_state == ev.check_state
+            && self.created_at == ev.created_at
+            && self.updated_at == ev.updated_at
+            && self.deleted == ev.deleted
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RemoteTaskFile {
+    #[serde(default)]
+    tasks: Vec<RemoteTask>,
+    #[serde(default)]
+    seen_events: Vec<String>,
+}
+
+/// Result of applying one remote task board event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskApplyOutcome {
+    /// Newer state was stored.
+    Applied,
+    /// Same event id or identical state was already known.
+    Duplicate,
+    /// An older state than the stored one was ignored.
+    Stale,
+}
+
+pub fn remote_tasks_path() -> PathBuf {
+    crate::config::buffdeck_home().join("remote_tasks.json")
+}
+
+pub fn published_board_path() -> PathBuf {
+    crate::config::buffdeck_home().join("task_board_published.json")
+}
+
+fn load_remote_file() -> RemoteTaskFile {
+    let Ok(text) = std::fs::read_to_string(remote_tasks_path()) else {
+        return RemoteTaskFile::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_remote_file(f: &RemoteTaskFile) -> Result<(), String> {
+    let path = remote_tasks_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Local task map sent to peers, so a restart still knows which task ids were
+/// published before and can send a tombstone when one is removed.
+pub fn load_published_tasks() -> BTreeMap<String, i64> {
+    let _guard = PUBLISHED_BOARD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Ok(text) = std::fs::read_to_string(published_board_path()) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, i64>>(&text).unwrap_or_default()
+}
+
+pub fn save_published_tasks(map: &BTreeMap<String, i64>) -> Result<(), String> {
+    let _guard = PUBLISHED_BOARD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let path = published_board_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Truncate to at most `max_bytes` UTF-8 bytes, adding an ellipsis when cut.
+fn truncate_board_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    if max_bytes <= 1 {
+        return String::new();
+    }
+    let ell = '…';
+    let budget = max_bytes.saturating_sub(ell.len_utf8());
+    let mut cut = String::new();
+    for ch in s.chars() {
+        if cut.len() + ch.len_utf8() > budget {
+            break;
+        }
+        cut.push(ch);
+    }
+    format!("{}…", cut.trim_end())
+}
+
+fn clean_board_text(raw: &str, max_bytes: usize) -> String {
+    let text = crate::control::redact_secrets(raw);
+    let one = crate::control::collapse_text(&text);
+    truncate_board_bytes(&one, max_bytes)
+}
+
+fn clean_board_home(raw: &str) -> String {
+    truncate_board_bytes(raw.trim(), 48)
+}
+
+impl TaskBoardEvent {
+    /// Redact, collapse, and byte-cap every text field and clamp timestamps.
+    /// The home PC runs this before serializing; receivers run it again.
+    pub fn normalized(mut self, now: i64) -> Self {
+        self.v = 1;
+        self.home = clean_board_home(&self.home);
+        self.id = truncate_board_bytes(self.id.trim(), 48);
+        self.title = clean_board_text(&self.title, 120);
+        self.project = clean_board_text(&self.project, 48);
+        self.status = self
+            .status
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(24)
+            .collect();
+        if self.status.is_empty() {
+            self.status = "pending".into();
+        }
+        self.account = clean_board_text(&self.account, 48);
+        self.priority = self
+            .priority
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(16)
+            .collect();
+        if !matches!(self.priority.as_str(), "high" | "normal" | "low") {
+            self.priority = "normal".into();
+        }
+        self.build_id = clean_board_text(&self.build_id, 48);
+        self.stage = clean_board_text(&self.stage, 24);
+        self.result = clean_board_text(&self.result, REMOTE_RESULT_CHARS);
+        self.check = clean_board_text(&self.check, 120);
+        self.check_state = self
+            .check_state
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(16)
+            .collect();
+        let max_ts = now.saturating_add(5 * 60_000);
+        self.updated_at = if self.updated_at > 0 {
+            self.updated_at.min(max_ts)
+        } else {
+            now
+        };
+        self.created_at = if self.created_at > 0 {
+            self.created_at.min(max_ts)
+        } else {
+            self.updated_at
+        };
+        self
+    }
+}
+
+/// Compact, normalized event from a local task. `home` is this PC's name.
+pub fn local_task_event(task: &Task, home: &str, now: i64) -> TaskBoardEvent {
+    let updated_at = if task.updated_at > 0 {
+        task.updated_at
+    } else {
+        task.created_at
+    };
+    TaskBoardEvent {
+        v: 1,
+        home: clean_board_home(home),
+        id: task.id.clone(),
+        title: task.title.clone(),
+        project: task.project.clone(),
+        status: task.status.clone(),
+        account: task.account.clone(),
+        priority: task.priority.clone(),
+        tries: task.tries,
+        build_id: task.build_id.clone(),
+        stage: task.stage.clone(),
+        result: task.result.clone(),
+        check: task.check.clone(),
+        check_state: task.check_state.clone(),
+        created_at: task.created_at,
+        updated_at,
+        deleted: false,
+    }
+    .normalized(now)
+}
+
+/// Tombstone event for a task removed on its home PC.
+pub fn task_deleted_event(id: &str, home: &str, now: i64) -> TaskBoardEvent {
+    TaskBoardEvent {
+        v: 1,
+        home: clean_board_home(home),
+        id: truncate_board_bytes(id.trim(), 48),
+        status: "done".into(),
+        priority: "normal".into(),
+        created_at: now,
+        updated_at: now,
+        deleted: true,
+        ..TaskBoardEvent::default()
+    }
+    .normalized(now)
+}
+
+/// Normalize, redact, and serialize one task-board event as compact JSON that
+/// fits inside one shared-bus text line.
+pub fn task_board_event_json(ev: TaskBoardEvent, now: i64) -> Result<String, String> {
+    let mut ev = ev.normalized(now);
+    if ev.home.is_empty() || ev.id.is_empty() {
+        return Err("task board event needs home and id".into());
+    }
+    let mut text = serde_json::to_string(&ev).map_err(|e| e.to_string())?;
+    // Byte caps keep normal events well under the limit; this loop is a guard
+    // for unexpected escape growth so a valid event is trimmed, never dropped.
+    let mut cap = REMOTE_RESULT_CHARS;
+    while text.len() > MAX_TASK_EVENT_BYTES && cap > 16 {
+        cap /= 2;
+        ev.title = truncate_board_bytes(&ev.title, cap.min(120));
+        ev.result = truncate_board_bytes(&ev.result, cap);
+        ev.check = truncate_board_bytes(&ev.check, cap.min(120));
+        text = serde_json::to_string(&ev).map_err(|e| e.to_string())?;
+    }
+    if text.len() > MAX_TASK_EVENT_BYTES {
+        return Err(format!("task board event too long ({} bytes)", text.len()));
+    }
+    Ok(text)
+}
+
+/// Parse and normalize one task-board event text received from a peer so the
+/// local bus stores clean, bounded JSON (never free-text redaction over JSON).
+pub fn sanitize_task_board_text(text: &str, now: i64) -> Result<String, String> {
+    let raw: TaskBoardEvent =
+        serde_json::from_str(text).map_err(|_| "bad task board event JSON".to_string())?;
+    task_board_event_json(raw, now)
+}
+
+fn remember_event(f: &mut RemoteTaskFile, event_id: &str) {
+    if event_id.is_empty() {
+        return;
+    }
+    if !f.seen_events.iter().any(|x| x == event_id) {
+        f.seen_events.push(event_id.to_string());
+    }
+    if f.seen_events.len() > MAX_SEEN_TASK_EVENTS {
+        let drop = f.seen_events.len() - MAX_SEEN_TASK_EVENTS;
+        f.seen_events.drain(0..drop);
+    }
+}
+
+/// Apply one `task-board` bus event from authenticated peer `peer`.
+///
+/// Rules:
+/// - the event `home` must match the authenticated peer (home PC wins);
+/// - a task id belongs to exactly one home PC; another home is refused;
+/// - the newest `updated_at` from the home PC wins; older events are `Stale`;
+/// - duplicate event ids and identical state are `Duplicate` no-ops;
+/// - two different states at the same `updated_at` are refused (conflict);
+/// - a deletion is kept as a tombstone so older replays cannot revive it.
+pub fn apply_remote_task_event(
+    peer: &str,
+    event_id: &str,
+    text: &str,
+    now: i64,
+) -> Result<TaskApplyOutcome, String> {
+    let peer = clean_board_home(peer);
+    if peer.is_empty() {
+        return Err("missing peer".into());
+    }
+    let event_id = event_id.trim().chars().take(64).collect::<String>();
+    let _guard = REMOTE_TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = load_remote_file();
+    if !event_id.is_empty() && f.seen_events.iter().any(|x| x == &event_id) {
+        return Ok(TaskApplyOutcome::Duplicate);
+    }
+    let raw: TaskBoardEvent =
+        serde_json::from_str(text).map_err(|_| "bad task board event JSON".to_string())?;
+    let ev = raw.normalized(now);
+    if ev.home.is_empty() || ev.id.is_empty() {
+        return Err("task board event needs home and id".into());
+    }
+    if !ev.home.eq_ignore_ascii_case(&peer) {
+        return Err(format!(
+            "task home {} does not match peer {}",
+            ev.home, peer
+        ));
+    }
+    if let Some(idx) = f.tasks.iter().position(|t| t.id == ev.id) {
+        if !f.tasks[idx].home.eq_ignore_ascii_case(&ev.home) {
+            return Err(format!(
+                "task {} already belongs to home {}",
+                ev.id, f.tasks[idx].home
+            ));
+        }
+        let existing = f.tasks[idx].clone();
+        if ev.updated_at < existing.updated_at {
+            remember_event(&mut f, &event_id);
+            save_remote_file(&f)?;
+            return Ok(TaskApplyOutcome::Stale);
+        }
+        if ev.updated_at == existing.updated_at {
+            if existing.matches_event(&ev) {
+                remember_event(&mut f, &event_id);
+                save_remote_file(&f)?;
+                return Ok(TaskApplyOutcome::Duplicate);
+            }
+            return Err(format!(
+                "conflicting task event for {} at updated_at {}",
+                ev.id, ev.updated_at
+            ));
+        }
+        f.tasks[idx] = RemoteTask::from_event(&ev, now);
+    } else {
+        f.tasks.push(RemoteTask::from_event(&ev, now));
+    }
+    remember_event(&mut f, &event_id);
+    while f.tasks.len() > MAX_REMOTE_TASKS {
+        let Some((idx, _)) = f
+            .tasks
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, t)| (t.deleted, t.seen_at, t.updated_at))
+        else {
+            break;
+        };
+        f.tasks.remove(idx);
+    }
+    save_remote_file(&f)?;
+    Ok(TaskApplyOutcome::Applied)
+}
+
+/// Live remote task rows, newest state on disk (tombstones hidden).
+pub fn remote_tasks() -> Vec<RemoteTask> {
+    let _guard = REMOTE_TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = load_remote_file();
+    f.tasks.into_iter().filter(|t| !t.deleted).collect()
+}
+
+/// One board card with its home PC label. Local tasks always carry this PC
+/// as home; remote tasks carry the home PC from their accepted event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardEntry {
+    pub task: Task,
+    pub home: String,
+    pub remote: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardView {
+    pub waiting: Vec<BoardEntry>,
+    pub running: Vec<BoardEntry>,
+    pub needs_you: Vec<BoardEntry>,
+    pub done: Vec<BoardEntry>,
+}
+
+impl BoardView {
+    pub fn column(&self, col: BoardColumn) -> &[BoardEntry] {
+        match col {
+            BoardColumn::Waiting => &self.waiting,
+            BoardColumn::Running => &self.running,
+            BoardColumn::NeedsYou => &self.needs_you,
+            BoardColumn::Done => &self.done,
+        }
+    }
+}
+
+/// Merge local tasks and remote cached tasks into the same four board columns.
+/// Local tasks win if a remote row uses the same task id (one home per task).
+pub fn board_entries(
+    local: &[Task],
+    local_home: &str,
+    remote: &[RemoteTask],
+    now: i64,
+) -> BoardView {
+    let local_home = clean_board_home(local_home);
+    let local_ids: HashSet<String> = local.iter().map(|t| t.id.clone()).collect();
+    let mut entries: Vec<BoardEntry> = local
+        .iter()
+        .map(|t| BoardEntry {
+            task: t.clone(),
+            home: local_home.clone(),
+            remote: false,
+        })
+        .collect();
+    for rt in remote {
+        if rt.deleted || rt.id.is_empty() || local_ids.contains(&rt.id) {
+            continue;
+        }
+        entries.push(BoardEntry {
+            task: rt.as_task(),
+            home: rt.home.clone(),
+            remote: true,
+        });
+    }
+    let mut out = BoardView::default();
+    for e in entries {
+        match classify_task(&e.task) {
+            BoardColumn::Waiting => out.waiting.push(e),
+            BoardColumn::Running => out.running.push(e),
+            BoardColumn::NeedsYou => out.needs_you.push(e),
+            BoardColumn::Done => {
+                if now.saturating_sub(e.task.updated_at) <= BOARD_DONE_WINDOW_MS {
+                    out.done.push(e);
+                }
+            }
+        }
+    }
+    out.waiting.sort_by(|a, b| {
+        prio_rank(&a.task.priority)
+            .cmp(&prio_rank(&b.task.priority))
+            .then(a.task.created_at.cmp(&b.task.created_at))
+            .then(a.task.id.cmp(&b.task.id))
+    });
+    out.running.sort_by(|a, b| {
+        a.task
+            .updated_at
+            .cmp(&b.task.updated_at)
+            .then(a.task.id.cmp(&b.task.id))
+    });
+    out.needs_you.sort_by(|a, b| {
+        b.task
+            .updated_at
+            .cmp(&a.task.updated_at)
+            .then(a.task.id.cmp(&b.task.id))
+    });
+    out.done.sort_by(|a, b| {
+        b.task
+            .updated_at
+            .cmp(&a.task.updated_at)
+            .then(a.task.id.cmp(&b.task.id))
+    });
+    out
+}
+
+fn board_row_json(e: &BoardEntry) -> Value {
+    let t = &e.task;
+    let worker = if t.account.trim().is_empty() {
+        String::new()
+    } else if t.account.contains('/') {
+        t.account.clone()
+    } else {
+        format!("{}/{}", e.home, t.account.trim())
+    };
+    json!({
+        "id": t.id,
+        "home": e.home,
+        "remote": e.remote,
+        "title": t.title,
+        "project": t.project,
+        "status": t.status,
+        "account": t.account,
+        "worker": worker,
+        "priority": t.priority,
+        "tries": t.tries,
+        "build_id": t.build_id,
+        "stage": t.stage,
+        "result": t.result,
+        "check": t.check,
+        "check_state": t.check_state,
+        "created_at": t.created_at,
+        "updated_at": t.updated_at,
+    })
+}
+
+/// Snapshot for `buffdeck-msg task board --json` and `/ctl/task-board`.
+pub fn board_snapshot_json(
+    local: &[Task],
+    local_home: &str,
+    remote: &[RemoteTask],
+    now: i64,
+) -> Value {
+    let view = board_entries(local, local_home, remote, now);
+    let rows = |list: &[BoardEntry]| -> Vec<Value> { list.iter().map(board_row_json).collect() };
+    json!({
+        "ok": true,
+        "home": clean_board_home(local_home),
+        "columns": {
+            "waiting": rows(&view.waiting),
+            "running": rows(&view.running),
+            "needs_you": rows(&view.needs_you),
+            "done": rows(&view.done),
+        },
+        "counts": {
+            "waiting": view.waiting.len(),
+            "running": view.running.len(),
+            "needs_you": view.needs_you.len(),
+            "done": view.done.len(),
+        },
+    })
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -2482,5 +3153,268 @@ mod tests {
         assert_eq!(busy_worker_count(&tasks, &[false, false, false, true]), 4);
         assert_eq!(busy_worker_count(&tasks, &[true; 4]), 5);
         assert_eq!(busy_worker_count(&[], &[false; 4]), 0);
+    }
+
+    fn remote_event(home: &str, id: &str, status: &str, updated_at: i64) -> String {
+        json!({
+            "v": 1,
+            "home": home,
+            "id": id,
+            "title": format!("Task {}", id),
+            "status": status,
+            "account": if status == "claimed" { "a1" } else { "" },
+            "priority": "normal",
+            "tries": if status == "pending" { 0 } else { 1 },
+            "created_at": 1_000,
+            "updated_at": updated_at,
+            "deleted": false,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn remote_task_events_dedupe_stale_and_conflict_rules() {
+        with_home("remote_board", || {
+            let now = 10_000_000i64;
+            // First event from the home PC lands in the cache.
+            let first = remote_event("PC-B", "b1", "pending", 2_000);
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-1", &first, now),
+                Ok(TaskApplyOutcome::Applied)
+            );
+            let rows = remote_tasks();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].home, "PC-B");
+            assert_eq!(rows[0].status, "pending");
+
+            // Duplicate event id is a no-op even if the text differs.
+            let changed = remote_event("PC-B", "b1", "done", 9_000);
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-1", &changed, now),
+                Ok(TaskApplyOutcome::Duplicate)
+            );
+            // Same state with a new event id is a duplicate, not a second row.
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-2", &first, now),
+                Ok(TaskApplyOutcome::Duplicate)
+            );
+            assert_eq!(remote_tasks().len(), 1);
+            assert_eq!(remote_tasks()[0].status, "pending");
+
+            // Older state from the same home is stale (home PC is authoritative).
+            let older = remote_event("PC-B", "b1", "done", 1_000);
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-3", &older, now),
+                Ok(TaskApplyOutcome::Stale)
+            );
+            assert_eq!(remote_tasks()[0].status, "pending");
+
+            // Same timestamp with a different state is a conflict and keeps the stored row.
+            let conflict = remote_event("PC-B", "b1", "failed", 2_000);
+            let err = apply_remote_task_event("PC-B", "ev-4", &conflict, now).unwrap_err();
+            assert!(err.contains("conflicting task event"), "{}", err);
+            assert_eq!(remote_tasks()[0].status, "pending");
+
+            // An event whose home does not match the signed peer is refused.
+            let forged = remote_event("PC-C", "b1", "done", 9_000);
+            let err = apply_remote_task_event("PC-B", "ev-5", &forged, now).unwrap_err();
+            assert!(err.contains("does not match peer"), "{}", err);
+            assert_eq!(remote_tasks()[0].status, "pending");
+
+            // A task id already owned by another home is refused (one home per task).
+            let other_home = remote_event("PC-C", "b1", "done", 9_000);
+            let err = apply_remote_task_event("PC-C", "ev-6", &other_home, now).unwrap_err();
+            assert!(err.contains("already belongs to home PC-B"), "{}", err);
+
+            // Newer state from the home PC wins and updates the single row.
+            let claimed = remote_event("PC-B", "b1", "claimed", 3_000);
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-7", &claimed, now),
+                Ok(TaskApplyOutcome::Applied)
+            );
+            let rows = remote_tasks();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].status, "claimed");
+            assert_eq!(rows[0].account, "a1");
+
+            // A tombstone hides the task; an older replay cannot bring it back.
+            let removed = json!({
+                "v": 1,
+                "home": "PC-B",
+                "id": "b1",
+                "status": "done",
+                "priority": "normal",
+                "created_at": 1_000,
+                "updated_at": 4_000,
+                "deleted": true,
+            })
+            .to_string();
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-8", &removed, now),
+                Ok(TaskApplyOutcome::Applied)
+            );
+            assert!(remote_tasks().is_empty());
+            let replay = remote_event("PC-B", "b1", "done", 3_500);
+            assert_eq!(
+                apply_remote_task_event("PC-B", "ev-9", &replay, now),
+                Ok(TaskApplyOutcome::Stale)
+            );
+            assert!(remote_tasks().is_empty());
+        });
+    }
+
+    #[test]
+    fn board_entries_merge_homes_keep_one_home_for_local_ids_and_use_columns() {
+        let now = 10_000_000i64;
+        let mut local = task("l1", "pending", 0, "high", now - 5_000);
+        local.project = "local-proj".into();
+        let mut remote = vec![
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "b-wait".into(),
+                title: "Remote wait".into(),
+                status: "pending".into(),
+                priority: "normal".into(),
+                created_at: now - 4_000,
+                updated_at: now - 4_000,
+                ..RemoteTask::default()
+            },
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "b-run".into(),
+                title: "Remote run".into(),
+                status: "claimed".into(),
+                account: "a2".into(),
+                priority: "normal".into(),
+                created_at: now - 3_000,
+                updated_at: now - 2_000,
+                ..RemoteTask::default()
+            },
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "b-fail".into(),
+                title: "Remote fail".into(),
+                status: "failed".into(),
+                priority: "normal".into(),
+                created_at: now - 3_000,
+                updated_at: now - 1_000,
+                ..RemoteTask::default()
+            },
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "b-done".into(),
+                title: "Remote done".into(),
+                status: "done".into(),
+                priority: "normal".into(),
+                created_at: now - 3_000,
+                updated_at: now - 500,
+                ..RemoteTask::default()
+            },
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "b-old-done".into(),
+                title: "Old done".into(),
+                status: "done".into(),
+                priority: "normal".into(),
+                created_at: now - 90_000_000,
+                updated_at: now - BOARD_DONE_WINDOW_MS - 1,
+                ..RemoteTask::default()
+            },
+            // Collides with the local task id: the local home PC wins.
+            RemoteTask {
+                home: "PC-B".into(),
+                id: "l1".into(),
+                title: "Shadow".into(),
+                status: "done".into(),
+                priority: "normal".into(),
+                created_at: now - 1_000,
+                updated_at: now - 1_000,
+                ..RemoteTask::default()
+            },
+        ];
+        let view = board_entries(std::slice::from_ref(&local), "PC-A", &remote, now);
+        let ids = |list: &[BoardEntry]| {
+            list.iter()
+                .map(|e| e.task.id.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(ids(&view.waiting), "l1,b-wait");
+        assert_eq!(ids(&view.running), "b-run");
+        assert_eq!(ids(&view.needs_you), "b-fail");
+        assert_eq!(ids(&view.done), "b-done");
+        assert!(!view.waiting[0].remote);
+        assert_eq!(view.waiting[0].home, "PC-A");
+        assert!(view.waiting[1].remote);
+        assert_eq!(view.waiting[1].home, "PC-B");
+        assert_eq!(view.running[0].task.account, "a2");
+
+        let snap = board_snapshot_json(std::slice::from_ref(&local), "PC-A", &remote, now);
+        assert_eq!(snap["home"], "PC-A");
+        assert_eq!(snap["columns"]["waiting"].as_array().unwrap().len(), 2);
+        assert_eq!(snap["columns"]["waiting"][1]["home"], "PC-B");
+        assert_eq!(snap["columns"]["waiting"][1]["remote"], true);
+        assert_eq!(snap["columns"]["running"][0]["worker"], "PC-B/a2");
+        assert_eq!(snap["columns"]["waiting"][0]["home"], "PC-A");
+        assert_eq!(snap["counts"]["done"], 1);
+
+        // A local task using a remote id hides the remote row on the local board.
+        let mut shadow = task("b-run", "pending", 0, "normal", now - 100);
+        shadow.title = "Local run".into();
+        let view2 = board_entries(&[shadow], "PC-A", &remote, now);
+        assert_eq!(ids(&view2.running), "");
+        assert_eq!(ids(&view2.waiting), "b-wait,b-run");
+        assert!(
+            view2
+                .waiting
+                .iter()
+                .all(|e| !e.remote || e.task.id != "b-run")
+        );
+        remote.clear();
+    }
+
+    #[test]
+    fn task_board_event_json_fits_bus_limit_and_redacts_fields() {
+        with_home("remote_board_fit", || {
+            let now = 10_000_000i64;
+            let mut t = task("l-fit", "failed", 2, "normal", now - 5_000);
+            t.updated_at = now - 1_000;
+            t.title = format!("reset password: hunter2 {}", "Título ".repeat(40));
+            t.project = "proj/with a long name ".repeat(10);
+            t.result = format!(
+                "password: hunter2 {} \"quotes\" {}",
+                "résultat ".repeat(300),
+                "x".repeat(1_500)
+            );
+            t.check = "é".repeat(400);
+            let ev = local_task_event(&t, "PC-A", now);
+            let text = task_board_event_json(ev.clone(), now).unwrap();
+            assert!(text.len() <= MAX_TASK_EVENT_BYTES, "len {}", text.len());
+            assert!(text.len() < crate::bus::MAX_BUS_TEXT, "len {}", text.len());
+            let parsed: TaskBoardEvent = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed.home, "PC-A");
+            assert_eq!(parsed.id, "l-fit");
+            assert!(!parsed.title.contains("hunter2"), "{}", parsed.title);
+            assert!(parsed.title.contains("[redacted]"), "{}", parsed.title);
+            assert!(parsed.result.len() <= REMOTE_RESULT_CHARS);
+            assert!(!parsed.result.contains("hunter2"), "{}", parsed.result);
+            assert!(parsed.check.len() <= 120);
+            assert_eq!(
+                apply_remote_task_event("PC-A", "fit-1", &text, now),
+                Ok(TaskApplyOutcome::Applied)
+            );
+            let rows = remote_tasks();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "l-fit");
+            assert!(rows[0].result.len() <= REMOTE_RESULT_CHARS);
+            // Raw peer JSON with a long result and secret title is sanitized.
+            let raw = serde_json::to_string(&ev).unwrap();
+            let clean = sanitize_task_board_text(&raw, now).unwrap();
+            assert!(clean.len() <= MAX_TASK_EVENT_BYTES);
+            let reparsed: TaskBoardEvent = serde_json::from_str(&clean).unwrap();
+            assert!(!reparsed.title.contains("hunter2"), "{}", reparsed.title);
+            assert!(!reparsed.result.contains("hunter2"), "{}", reparsed.result);
+            assert!(sanitize_task_board_text("not json", now).is_err());
+        });
     }
 }

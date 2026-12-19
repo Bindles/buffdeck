@@ -73,7 +73,18 @@ The kanban plan for the next autonomy work is
   automatic recovery pass shows a **RECOVERED** pill, and the card shows the
   daily recovery-cap hint. Cards from a paused, failed, or cancelled build
   show **BUILD NOT ACTIVE** instead of **RETRY**. Finished cards leave
-  **DONE** after 24 hours.
+  **DONE** after 24 hours. With paired PCs, the same four columns also show
+  tasks from those PCs over signed `agent` trust: each remote card carries a
+  `HOME <PC>` pill and its worker as `<PC>/<account>` (no local RETRY button),
+  and the card starts a throttled (4 s) publish/pull sync while paired peers
+  exist. Active file claims from this PC and paired PCs appear on a `CLAIMS`
+  row. The home PC is the only writer of its tasks; `messages`-only peers stay
+  passive, duplicates and older events are ignored, conflicts are refused,
+  and local tasks win an id collision. Task-board events are redacted and
+  byte-capped before they go on the bus and sanitized as structured JSON on
+  receive; remote claims are pulled and replayed from the local bus before a
+  local claim is checked. See
+  [CROSS-PC-TASKS.md](CROSS-PC-TASKS.md) for the rules and limits.
 - **Status and blockers:** the card and `buffdeck-msg autonomy status` show
   board counts, active/paused/failed builds, idle workers, blockers (no signed
   in brain, failed or stuck tasks, failed or paused builds, no worker), the
@@ -301,6 +312,16 @@ buffdeck-msg task rm <id>
   `task reopen` puts it back to `pending` and clears account and result.
 - `task claim <id> <aN>` checks that `aN` is signed in, idle and not the
   enabled brain account.
+- `task board [--json]` pulls peer bus events and prints the merged WAITING /
+  RUNNING / NEEDS YOU / DONE board (local + paired PCs, each row's home PC,
+  worker `<PC>/<account>`, and active claims from every PC).
+- `task assign <id> <PC>/aN` assigns a task to a worker. A local task can be
+  claimed for a local account. A task on another PC goes as a signed
+  `POST /task-assign` to its home PC; both sides need peer trust `agent` (or
+  `control`), the receiver allows at most 10 assigns per peer per minute,
+  and the worker PC must be the task's home PC. The home PC claims it for a
+  local account through the same signed-in, idle, not-brain, and build/deps
+  checks. It never changes login, pairing, trust, or settings.
 - Lease: a claimed task has a 60-minute lease (`TASK_LEASE_MS`). BuffDeck
   checks every 30 seconds; when the lease ran out and the owner has no
   working chat, the task goes back to `pending` (with its tries kept). If it

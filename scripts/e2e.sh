@@ -39,7 +39,9 @@
 #            failing verify keeps the error and reopens the task; VISUAL screenshots
 #   code     CODE workspace: seeded git repo, code CLI status/files/diff,
 #            worktree create/list/remove, and a 1280x720 CODE screenshot
-#   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route
+#   link     two paired instances on loopback: LAN mail, shared bus, /pair/auto route,
+#            shared task board (task + claim from both PCs), signed remote assign,
+#            /task-assign signature check, no remote settings path
 #   coord    coordinator lease claim/renew/status/release, bus pull with no
 #            peers, signed /bus-pull route present
 #   claims   shared file claims: claim, conflict refused, list, wrong-owner
@@ -4382,6 +4384,159 @@ PY
   done
   if [ "$status" != "400" ] || ! printf '%s' "$out" | grep -Fq "bad beacon id"; then
     fail "POST /pair/auto gave '$status' (want 400 bad beacon id): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # 4) Shared task board: one task on each PC; both boards show both homes in
+  #    the same WAITING column, and every row names its home PC.
+  local ta tb ok i
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" task add "Link task from A" --project link-a 2>&1)"
+  rc=$?
+  ta="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ :]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$ta" ]; then
+    fail "task add on LINK-A failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" task add "Link task from B" --project link-b 2>&1)"
+  rc=$?
+  tb="$(printf '%s\n' "$out" | sed -n 's/^task added \([^ :]*\): .*$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$tb" ]; then
+    fail "task add on LINK-B failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  link_board_has() { # link_board_has <home> <cfg> <column> <id> <home_pc> [worker]
+    local bout
+    bout="$(msg_cmd "$1" "$2" task board --json 2>/dev/null)" || return 1
+    printf '%s' "$bout" | python3 -c '
+import json, sys
+col, tid, home, worker = sys.argv[1:5]
+try:
+    v = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+rows = v.get("columns", {}).get(col, [])
+row = next((r for r in rows if r.get("id") == tid), None)
+if not row or row.get("home") != home:
+    sys.exit(1)
+if worker and row.get("worker") != worker:
+    sys.exit(1)
+raise SystemExit(0)
+' "$3" "$4" "$5" "${6:-}"
+  }
+  ok=0
+  for i in $(seq 1 40); do
+    if link_board_has "$D/a/home" "$D/a/cfg" waiting "$ta" LINK-A \
+      && link_board_has "$D/a/home" "$D/a/cfg" waiting "$tb" LINK-B \
+      && link_board_has "$D/b/home" "$D/b/cfg" waiting "$ta" LINK-A \
+      && link_board_has "$D/b/home" "$D/b/cfg" waiting "$tb" LINK-B; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "task board did not show both PCs' tasks in WAITING: $(msg_cmd "$D/a/home" "$D/a/cfg" task board 2>&1 | head -c 400)"
+    return 1
+  fi
+  # Plain board output shows column headings, home labels, and claims.
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" task board 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "[LINK-B] $tb" \
+    || ! printf '%s\n' "$out" | grep -Fq "[LINK-A] $ta" \
+    || ! printf '%s\n' "$out" | grep -Fq "CLAIMS ("; then
+    fail "task board text output was wrong: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+
+  # 5) Claims cross the LAN over signed agent trust and show on the board.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" claim src/link.rs --note link --ttl 120 --owner LINK-A/a1 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed src/link.rs by LINK-A/a1"; then
+    fail "claim on LINK-A failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  ok=0
+  for i in $(seq 1 40); do
+    out="$(msg_cmd "$D/b/home" "$D/b/cfg" claims 2>&1)" || true
+    if printf '%s\n' "$out" | grep -Fq "src/link.rs" \
+      && printf '%s\n' "$out" | grep -Fq "LINK-A/a1"; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "LINK-B did not see LINK-A's claim: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" claim src/link.rs --owner LINK-B/a1 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "claimed by LINK-A/a1"; then
+    fail "LINK-A's remote claim did not block LINK-B's claim (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  ok=0
+  for i in $(seq 1 40); do
+    out="$(msg_cmd "$D/a/home" "$D/a/cfg" task board --json 2>/dev/null)" || true
+    if printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    v = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+raise SystemExit(0 if any(c.get("path") == "src/link.rs" and c.get("owner") == "LINK-A/a1" for c in v.get("claims", [])) else 1)
+'; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "LINK-A's board did not include the claim: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+
+  # 6) Signed remote assign: LINK-A assigns LINK-B's task to LINK-B/a1; both
+  #    boards move it to RUNNING with home LINK-B and worker LINK-B/a1.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" task assign "$tb" LINK-B/a1 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "assigned $tb to LINK-B/a1"; then
+    fail "remote task assign failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  ok=0
+  for i in $(seq 1 40); do
+    if link_board_has "$D/a/home" "$D/a/cfg" running "$tb" LINK-B LINK-B/a1 \
+      && link_board_has "$D/b/home" "$D/b/cfg" running "$tb" LINK-B LINK-B/a1 \
+      && link_board_has "$D/a/home" "$D/a/cfg" waiting "$ta" LINK-A \
+      && link_board_has "$D/b/home" "$D/b/cfg" waiting "$ta" LINK-A; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "assigned task not in RUNNING on both boards: $(msg_cmd "$D/a/home" "$D/a/cfg" task board 2>&1 | head -c 400)"
+    return 1
+  fi
+
+  # 7) Remote task route stays signed; there is no remote settings route.
+  out="$(python3 - "$P1" <<'PY'
+import http.client, json, sys
+port = int(sys.argv[1])
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+c.request("POST", "/task-assign", body=json.dumps({"id": "x", "worker": "LINK-B/a1"}), headers={"Content-Type": "application/json"})
+r = c.getresponse()
+print("assign", r.status, r.read().decode())
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+c.request("POST", "/settings", body="{}", headers={"Content-Type": "application/json"})
+r = c.getresponse()
+print("settings", r.status)
+PY
+)" 2>/dev/null
+  if ! printf '%s\n' "$out" | grep -Fq "assign 403 " \
+    || ! printf '%s' "$out" | grep -Fq "missing signature" \
+    || ! printf '%s\n' "$out" | grep -Fq "settings 404"; then
+    fail "remote task-assign/settings gate was wrong: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
   return 0

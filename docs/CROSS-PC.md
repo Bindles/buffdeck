@@ -8,7 +8,7 @@ This guide covers the ports, firewall, pairing, and the build workflow.
 
 | Port | Protocol | Use |
 | --- | --- | --- |
-| TCP `8791` (default fleet port; `settings.json` `fleet_port`, for example `8792`) | HTTP | Fleet snapshot `/fleet`, signed `/msg`, `/mail`, `/bus`, `/pair/complete`, `/pair/auto`, `/ctl-action` |
+| TCP `8791` (default fleet port; `settings.json` `fleet_port`, for example `8792`) | HTTP | Fleet snapshot `/fleet`, signed `/msg`, `/msg-reply`, `/mail`, `/bus`, `/bus-pull`, `/task-assign`, `/pair/complete`, `/pair/auto`, `/ctl-action` |
 | UDP `8790` | Discovery | LAN discovery beacons (override: `BUFFDECK_DISCOVERY_PORT`) |
 
 Change the fleet port in **CONFIG → FLEET** (or `settings.json` `fleet_port`)

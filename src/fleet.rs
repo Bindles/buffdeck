@@ -363,6 +363,7 @@ fn handle_fleet_conn(
         | ("POST", "/mail")
         | ("POST", "/bus")
         | ("POST", "/bus-pull")
+        | ("POST", "/task-assign")
         | ("POST", "/ctl-action")
         | ("POST", "/pair/complete")
         | ("POST", "/pair/auto") => {

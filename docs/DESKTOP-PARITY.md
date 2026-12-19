@@ -525,7 +525,7 @@ only, and the sibling paths it must not touch.
 - [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md) — multi-provider slots, grouped left sidebar, Accounts manager, and provider adapters.
 - [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) — checked provider terms, free tiers, Luna, ChatGPT, and Hermes analysis.
 - [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
-- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM8 and AM10 done; AM9 open).
+- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM10 done; optional AM-B1–AM-B4 backlog).
 - [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
 - [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
 - [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.

@@ -232,8 +232,8 @@ a2a bridge. Delivered in this work tree:
   `autonomy-mode` e2e suite.
 
 Delivered since: AM5 scheduled hours, AM6 limits, AM7 auto-recovery, AM8
-digest, and AM10 goal-to-project. AM9 (multi-PC task board) stays open on the
-board.
+digest, AM9 multi-PC task board, and AM10 goal-to-project. Optional
+AM-B1–AM-B4 remain in the autonomy backlog.
 
 ## Post-1.0: Freebuff Desktop parity
 
@@ -280,15 +280,21 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
   the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3
   wave): `cargo fmt --check` clean; `cargo check` clean; `cargo test
-  --quiet` = 559 passed + 5 ignored (main) and 10 passed (helper); `node
-  --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 363.9s`
+  --quiet` = 564 passed + 5 ignored (main) and 10 passed (helper); `node
+  --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 372.6s`
   (0 FAIL). After one audit pass, snapshot skipped-baseline classification,
   baseline+result byte/changed/skipped/path caps, size-before-read undo,
   mid-turn follow-up baseline handling, PREVIEW overall read deadline and
   3xx without-location refusal, AM10 root-parent/symlink and single-flight
   guards, and the `codepreview` input registration were fixed and the gate
-  was rerun. `README.md`, `TASKS.md`, `CHANGELOG.md`, and the boards are
-  updated; `buffdeck --version` prints `1.0.0`. Left before tagging `v1.0.0`:
+  was rerun; the AM9 wave then added the multi-PC task board and its
+  unit/link checks, and its single audit pass fixed long/secret task-board
+  events on the bus (sender field redaction + byte caps, structured JSON
+  sanitization on `/bus` and `/bus-pull`), duplicate-event reapplication
+  after a trust upgrade, remote-claim replay/pull before local claims, and
+  a drafts test env lock, then reran the gate. `README.md`, `TASKS.md`,
+  `CHANGELOG.md`, and the boards are updated; `buffdeck --version` prints
+  `1.0.0`. Left before tagging `v1.0.0`:
   user OK, tag and push, CI (never ran on GitHub), a real Windows/macOS build,
   live provider CLI spikes (WB8b), and installing the release archive on a
   clean home. `cargo clippy` could not run (component not installed in the WSL

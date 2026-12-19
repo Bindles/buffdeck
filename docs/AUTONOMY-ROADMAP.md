@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-19; AM6, AM7, AM8, and AM10 are DONE; AM9 is next). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM1–AM10 are DONE; optional AM-B1–AM-B4 remain in the backlog). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -256,7 +256,7 @@ only, and the sibling paths it must not touch.
   end clears an active mode; 2 unit tests; `autonomy-mode` e2e checks the file
   and the `digest:` status line; the card shows `DIGEST: <path>`.
 
-### AM9 — Multi-PC task board (L)
+### AM9 — Multi-PC task board (L) — DONE (2026-12-19)
 
 - **Owns:** `src/autonomy.rs`, `src/claims.rs`, `src/fleet.rs`,
   `src/views_autonomy.rs`, `src/control.rs`, `docs/CROSS-PC-TASKS.md`,
@@ -270,6 +270,55 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** `scripts/e2e.sh link` shows a task from both PCs in the right
   columns; unit tests cover conflict and duplicate events; no new remote
   settings path.
+- **Status (2026-12-19):** DONE. `src/autonomy.rs` adds `TaskBoardEvent`,
+  `RemoteTask`, `apply_remote_task_event`, `board_entries`, and
+  `board_snapshot_json`; `<home>/remote_tasks.json` (0600, 200 rows, 400 seen
+  event ids) caches remote rows. The event `home` must match the signed peer,
+  a task id belongs to one home PC, the newest `updated_at` wins, stale,
+  duplicate event id, and duplicate state are no-ops, same-timestamp conflicts
+  are refused, tombstones stop replay resurrection, and a local task id wins
+  over a remote row on this PC's board. `Control::sync_local_task_board`
+  publishes compact events on bus topic `task-board` (and tombstones) with
+  `/bus` push plus `/bus-pull` replay and per-peer cursors; side effects need
+  `agent`/`control` trust, while `messages` stays passive. Events are
+  normalized, redacted field-by-field, and byte-capped on the home PC before
+  serialization (`TaskBoardEvent::normalized`, `task_board_event_json`, hard
+  cap 1900 bytes under the 2000-byte bus line); `/bus` and `/bus-pull` parse
+  and sanitize structured `task-board` JSON with `sanitize_task_board_text`
+  instead of plain-text redaction over the JSON envelope, refusing malformed
+  push text and skipping bad pulled events. Duplicate `/bus` events re-run
+  side effects under current trust (so a `messages`-trust event applies after
+  a human upgrade), and `handle_claim_from` / `handle_claims` pull peer bus
+  events and replay local `claims` events before checking local claims.
+  `POST /ctl/task-board` and `buffdeck-msg task board [--json]` return the
+  merged WAITING / RUNNING / NEEDS YOU / DONE columns with each row's home PC,
+  remote flag, and worker `<PC>/<account>`, plus local and remote claims.
+  `views_autonomy.rs` shows remote cards with a `HOME <PC>` pill, a worker
+  PC/account pill, no local RETRY button, a `CLAIMS` row, and a `FROM PEERS`
+  count; the card starts a throttled (4 s) background publish/pull while
+  paired PCs exist and remote events trigger a redraw on the next app tick.
+  `buffdeck-msg task assign <id> <PC>/aN` sends a signed `POST /task-assign`
+  from the requester to the task's home PC; both sides require `agent` trust,
+  the receiver limits it to 10 requests per peer per minute, the worker PC
+  must be the task home PC, and the home PC claims the task for a local
+  account through the existing `handle_task_claim` checks. Requests are
+  audited; `/task-assign` rejects unsigned calls with 403 and `/settings` is
+  404; trust changes stay human-only. Five new unit tests cover duplicate,
+  stale, conflict, wrong-home, one-home, local-wins, column merge, trust
+  refusal, remote claims, the assign rate limit, long/secret event transport
+  and redaction under the bus limit, duplicate replay after a trust upgrade,
+  and claim replay after restart. The `link` e2e creates one task
+  on each PC, checks both boards see both homes in WAITING, crosses a claim
+  and blocks a conflicting one, assigns LINK-B's task to `LINK-B/a1` from
+  LINK-A, and checks both boards move it to RUNNING with home `LINK-B` and
+  worker `LINK-B/a1`, plus the signature/settings gates. **Limits:** remote
+  rows are cache copies; task ids are not home-prefixed; remote assign claims
+  only a home-PC local account (no remote chat launch, `task-result`, or
+  offline assign outbox yet); remote claims are a memory cache rebuilt from
+  `claims` bus events (pulled before local claims and replayed after restart),
+  not a separate lease store; task-board events are accepted only directly
+  from the home PC (no multi-hop relay); the two-PC board UI is not
+  pointer-clicked in sway.
 
 ### AM10 — Auto-create a project from a goal (M) — DONE (2026-12-19)
 

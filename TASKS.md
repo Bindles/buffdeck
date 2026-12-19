@@ -56,10 +56,25 @@ buttons on chat rows and VISUAL cards).
 **PD3 wave (2026-12-19, parallel delivery):** ran three file-disjoint cards in
 one wave: **PD3-W1 / DP6** embedded local-only CODE preview, **PD3-W2 / DP7**
 per-turn snapshots and UNDO TURN, and **PD3-W3 / AM10** goal-to-project.
-Unit tests are green (559 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 363.9s`).
-WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job sync, DP-B5
-goal templates, and AM9 stay open.
+**AM9 wave (2026-12-19, user direction "Continue with autonomys features"):**
+**AM9** multi-PC task board is DONE: home-PC `task-board` bus events and a
+0600 remote cache with duplicate, stale, conflict, one-home, and tombstone
+rules; merged WAITING / RUNNING / NEEDS YOU / DONE board in the VISUAL
+AUTONOMY card (HOME pill, worker PC/account, CLAIMS row, 4 s background
+sync), `buffdeck-msg task board [--json]`, and `buffdeck-msg task assign <id>
+<PC>/aN` over signed `agent` trust with a 10/min per-peer limit on `/task-
+assign` and no new remote settings path. The `link` e2e covers a task from
+both PCs in the right columns, a cross-PC claim, and signed remote assign.
+After the single audit pass, task-board events are redacted/byte-capped on the
+sender and sanitized as structured JSON on `/bus` and `/bus-pull` (no valid
+task vanishes on the 2000-byte bus line and free-text redaction cannot corrupt
+the JSON), duplicate `/bus` events re-run side effects after a trust upgrade,
+remote claims are pulled and replayed from the local bus before local claim
+checks, and the drafts test uses the shared env lock. Unit tests are green
+(564 passed + 5 ignored main, 10 helper); `hosted` Node tests pass (2);
+`./scripts/e2e.sh all` = `all 30 suites passed in 372.6s`. Optional
+AM-B1–AM-B4, WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job
+sync, and DP-B5 goal templates stay open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -87,7 +102,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (559 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (564 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -300,12 +315,12 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PD3 wave) |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (AM9 wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
 | [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP7, DP9–DP12, DP-B1–DP-B4 done; DP-B5 backlog |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM8 and AM10 done; AM9 next |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM10 done; optional AM-B1–AM-B4 backlog |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle

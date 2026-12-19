@@ -15,7 +15,7 @@ use crate::threads;
 use crate::util::now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -93,6 +93,10 @@ const MAX_PENDING_PER_TARGET: usize = 8;
 const PREVIEW_CHARS: usize = 72;
 /// Most remote `/msg` prompts accepted from one peer per minute.
 pub const REMOTE_MSG_PER_MIN: usize = 10;
+/// Most remote `/task-assign` requests accepted from one peer per minute.
+pub const REMOTE_TASK_PER_MIN: usize = 10;
+/// Serializes local task-board snapshot publishing and its map file.
+static TASK_PUBLISH_LOCK: Mutex<()> = Mutex::new(());
 /// How long task dispatch stays off an account after a quota error (15 min).
 pub const QUOTA_PAUSE_MS: i64 = 15 * 60 * 1000;
 
@@ -735,6 +739,11 @@ struct Inner {
     remote_claims: Vec<crate::claims::Claim>,
     /// Recent `/msg` arrival times per peer (10 per minute limit).
     msg_rate: HashMap<String, Vec<i64>>,
+    /// Recent `/task-assign` arrivals per peer (10 per minute limit).
+    task_rate: HashMap<String, Vec<i64>>,
+    /// Local task ids and updated_at values already published to peers.
+    task_published: BTreeMap<String, i64>,
+    task_published_loaded: bool,
 }
 
 impl SavedPending {
@@ -1096,6 +1105,10 @@ pub struct Control {
     /// PLAN mode gate: while the visible chat composer is in PLAN, BuffDeck
     /// build writes and verify runs are refused (set by `views_chat.rs`).
     plan_block: AtomicBool,
+    /// Last time the autonomy card started a background board sync (ms).
+    task_board_sync_ms: AtomicI64,
+    /// Remote file claims were replayed from the local bus once.
+    claims_replayed: AtomicBool,
 }
 
 // ------------------------------------------------------------------ setup
@@ -1223,6 +1236,8 @@ impl Control {
             a2a_inflight: AtomicBool::new(false),
             a2a_last_ms: AtomicI64::new(0),
             plan_block: AtomicBool::new(false),
+            task_board_sync_ms: AtomicI64::new(0),
+            claims_replayed: AtomicBool::new(false),
         });
         {
             let ctl = ctl.clone();
@@ -2385,7 +2400,7 @@ impl Control {
     }
 
     /// Local PC label used as the sender name in signed requests.
-    fn local_pc_name(&self) -> String {
+    pub fn local_pc_name(&self) -> String {
         let name = self
             .inner
             .lock()
@@ -2952,6 +2967,92 @@ impl Control {
             let url = format!("http://{}/bus", p.addr);
             let _ = signed_post_json(&url, &body, 2500, &p.name, &local_name);
         }
+        if topic == "tasks" {
+            self.sync_local_task_board(&local_name);
+        }
+    }
+
+    /// Publish changed local tasks as compact `task-board` bus events and push
+    /// them to paired PCs. The home PC is the only writer of its task state;
+    /// the local `tasks.json` stays the source of truth.
+    fn sync_local_task_board(&self, local_name: &str) {
+        let _sync = TASK_PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (routes, mut published) = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            if !g.task_published_loaded {
+                g.task_published = crate::autonomy::load_published_tasks();
+                g.task_published_loaded = true;
+            }
+            (g.routes.clone(), g.task_published.clone())
+        };
+        let tasks = crate::autopilot::list(None, None);
+        let now = now_ms();
+        let mut local_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut events: Vec<crate::autonomy::TaskBoardEvent> = Vec::new();
+        for t in &tasks {
+            local_ids.insert(t.id.clone());
+            let ev = crate::autonomy::local_task_event(t, local_name, now);
+            if published.get(&t.id).copied() == Some(ev.updated_at) {
+                continue;
+            }
+            events.push(ev);
+        }
+        let mut gone: Vec<String> = published
+            .keys()
+            .filter(|id| !local_ids.contains(*id))
+            .cloned()
+            .collect();
+        gone.sort();
+        for id in gone {
+            events.push(crate::autonomy::task_deleted_event(&id, local_name, now));
+        }
+        if events.is_empty() {
+            return;
+        }
+        let list = peers::load_peers();
+        let mut changed = false;
+        for ev in &events {
+            let Ok(text) = crate::autonomy::task_board_event_json(ev.clone(), now) else {
+                break;
+            };
+            let from = format!("{}/tasks", local_name);
+            let Ok(stored) =
+                crate::bus::append("", crate::autonomy::TASK_BOARD_TOPIC, &from, &text, now)
+            else {
+                // Bus rate limit or write error: keep this task unpublished so
+                // the next local change retries it.
+                break;
+            };
+            for p in &routes.peers {
+                if peers::find_peer(&list, &p.name).is_none() {
+                    continue;
+                }
+                let body = json!({
+                    "id": stored.id,
+                    "topic": stored.topic,
+                    "from": "tasks",
+                    "text": stored.text,
+                    "at": stored.at,
+                })
+                .to_string();
+                let url = format!("http://{}/bus", p.addr);
+                let _ = signed_post_json(&url, &body, 2500, &p.name, local_name);
+            }
+            if ev.deleted {
+                published.remove(&ev.id);
+            } else {
+                published.insert(ev.id.clone(), ev.updated_at);
+            }
+            changed = true;
+        }
+        if changed {
+            if let Ok(mut g) = self.inner.lock() {
+                g.task_published = published.clone();
+            }
+            let _ = crate::autonomy::save_published_tasks(&published);
+        }
     }
 
     /// One-line text for a task/memory bus mirror.
@@ -3039,19 +3140,46 @@ impl Control {
     /// Pull bus events from one paired PC since its cursor and merge them.
     /// Side effects of one pulled bus event: coordinator lease and claims from
     /// peers with agent trust.
-    fn on_pulled_event(&self, peer: &str, topic: &str, text: &str, now: i64) {
-        if topic != "coordinator" && topic != "claims" {
+    fn on_pulled_event(&self, peer: &str, event_id: &str, topic: &str, text: &str, now: i64) {
+        if topic != "coordinator" && topic != "claims" && topic != crate::autonomy::TASK_BOARD_TOPIC
+        {
             return;
         }
         if !self.peer_trust(peer).allows_chat() {
             return;
         }
-        if topic == "coordinator" {
-            if let Ok(lease) = serde_json::from_str::<crate::xpc::CoordinatorLease>(text) {
-                let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
+        match topic {
+            "coordinator" => {
+                if let Ok(lease) = serde_json::from_str::<crate::xpc::CoordinatorLease>(text) {
+                    let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
+                }
             }
-        } else {
-            self.record_remote_claim(peer, text, now);
+            "claims" => self.record_remote_claim(peer, text, now),
+            crate::autonomy::TASK_BOARD_TOPIC => self.record_remote_task(peer, event_id, text, now),
+            _ => {}
+        }
+    }
+
+    /// Remember one task state event from a paired PC with agent trust. The
+    /// home PC is the only writer; conflicts and duplicates are ignored.
+    fn record_remote_task(&self, peer: &str, event_id: &str, text: &str, now: i64) {
+        match crate::autonomy::apply_remote_task_event(peer, event_id, text, now) {
+            Ok(crate::autonomy::TaskApplyOutcome::Applied) => {
+                // Redraw the autonomy card on the next app tick.
+                if let Ok(mut g) = self.inner.lock() {
+                    g.touch();
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                bd_log!(
+                    info,
+                    "control",
+                    "remote task board event ignored peer={} reason={}",
+                    peer,
+                    e
+                );
+            }
         }
     }
 
@@ -3076,7 +3204,7 @@ impl Control {
                 let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
                 let topic = e.get("topic").and_then(|x| x.as_str()).unwrap_or("");
                 let from = e.get("from").and_then(|x| x.as_str()).unwrap_or("");
-                let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let raw_text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
                 let raw_at = e.get("at").and_then(|x| x.as_i64()).unwrap_or(0);
                 let at = if raw_at > 0 {
                     raw_at.clamp(now - 5 * 60_000, now + 60_000)
@@ -3084,17 +3212,39 @@ impl Control {
                     now
                 };
                 let seq = e.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
-                match crate::bus::append(id, topic, from, text, at) {
+                let text = if topic == crate::autonomy::TASK_BOARD_TOPIC {
+                    match crate::autonomy::sanitize_task_board_text(raw_text, now) {
+                        Ok(t) => t,
+                        Err(err) => {
+                            // A malformed structured event will never become valid;
+                            // skip it and keep the cursor moving for later events.
+                            bd_log!(
+                                info,
+                                "control",
+                                "bus pull from {} skipped bad task-board seq {}: {}",
+                                peer,
+                                seq,
+                                err
+                            );
+                            count += 1;
+                            last_seq = last_seq.max(seq);
+                            continue;
+                        }
+                    }
+                } else {
+                    raw_text.to_string()
+                };
+                match crate::bus::append(id, topic, from, &text, at) {
                     Ok(_) => {
                         merged += 1;
                         count += 1;
                         last_seq = last_seq.max(seq);
-                        self.on_pulled_event(peer, topic, text, now);
+                        self.on_pulled_event(peer, id, topic, &text, now);
                     }
                     Err(err) if err.contains("duplicate") => {
                         count += 1;
                         last_seq = last_seq.max(seq);
-                        self.on_pulled_event(peer, topic, text, now);
+                        self.on_pulled_event(peer, id, topic, &text, now);
                     }
                     Err(err) => {
                         // Stop before this event so the next pull retries it;
@@ -3265,7 +3415,6 @@ impl Control {
         ttl_ms: Option<u64>,
         from_slot: Option<usize>,
     ) -> Value {
-        let now = now_ms();
         let owner = if from_slot.is_some() {
             self.local_actor_label(from_slot)
         } else {
@@ -3277,6 +3426,12 @@ impl Control {
         let ttl = ttl_ms
             .unwrap_or(crate::claims::DEFAULT_CLAIM_TTL_MS as u64)
             .clamp(1_000, crate::claims::MAX_CLAIM_TTL_MS as u64) as i64;
+        // Pull peer bus events first so an offline/restart peer's claim is known,
+        // then rebuild from the local bus in case the app restarted.
+        let _ = self.handle_bus_pull(None);
+        self.replay_remote_claims();
+        self.claims_replayed.store(true, Ordering::Release);
+        let now = now_ms();
         let remote: Vec<crate::claims::Claim> = self
             .inner
             .lock()
@@ -3388,12 +3543,78 @@ impl Control {
                     until_ms,
                 });
             }
+            // Redraw the autonomy card on the next app tick.
+            g.touch();
         }
     }
 
-    /// `POST /ctl/claims`: active file claims, sorted by path.
+    /// Rebuild remote claim mirrors from `claims` events on the local bus,
+    /// accepting only events whose sender prefix is a paired PC with agent
+    /// (or control) trust. Bus order keeps a later release over a claim.
+    fn replay_remote_claims(&self) {
+        let list = peers::load_peers();
+        if list.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        for ev in crate::bus::events() {
+            if ev.topic != "claims" {
+                continue;
+            }
+            let Some((peer, _)) = ev.from.split_once('/') else {
+                continue;
+            };
+            let peer = peer.trim();
+            let Some(p) = list.iter().find(|p| p.name.eq_ignore_ascii_case(peer)) else {
+                continue;
+            };
+            if !p.trust.allows_chat() {
+                continue;
+            }
+            self.record_remote_claim(peer, &ev.text, now);
+        }
+    }
+
+    fn replay_remote_claims_once(&self) {
+        if self.claims_replayed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.replay_remote_claims();
+    }
+
+    /// Active file claims from this PC plus mirrored claims from paired PCs,
+    /// sorted by path (the board and `buffdeck-msg claims` share this list).
+    pub fn active_claims(&self, now: i64) -> Vec<crate::claims::Claim> {
+        self.replay_remote_claims_once();
+        let mut out = crate::claims::active(now);
+        if let Ok(g) = self.inner.lock() {
+            for c in &g.remote_claims {
+                if c.until_ms > now
+                    && !out
+                        .iter()
+                        .any(|x| x.path == c.path && x.owner.eq_ignore_ascii_case(&c.owner))
+                {
+                    out.push(c.clone());
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.path.cmp(&b.path).then_with(|| {
+                a.owner
+                    .to_ascii_lowercase()
+                    .cmp(&b.owner.to_ascii_lowercase())
+            })
+        });
+        out
+    }
+
+    /// `POST /ctl/claims`: active file claims, sorted by path. Pulls peer bus
+    /// events and rebuilds remote mirrors from the local bus first.
     pub fn handle_claims(&self) -> Value {
-        let claims = crate::claims::active(now_ms());
+        let _ = self.handle_bus_pull(None);
+        self.replay_remote_claims();
+        self.claims_replayed.store(true, Ordering::Release);
+        let claims = self.active_claims(now_ms());
         json!({"ok": true, "claims": claims})
     }
 
@@ -4144,6 +4365,229 @@ impl Control {
         }
     }
 
+    /// `POST /ctl/task-board`: merged task board from this PC and paired PCs
+    /// (same four columns, each row tagged with its home PC), plus active claims
+    /// from every PC. `pull` asks peers for bus events after the saved cursor.
+    pub fn handle_task_board(&self, pull: bool) -> Value {
+        let local_name = self.local_pc_name();
+        self.sync_local_task_board(&local_name);
+        if pull {
+            let _ = self.handle_bus_pull(None);
+        }
+        let now = now_ms();
+        let tasks = crate::autopilot::list(None, None);
+        let remote = crate::autonomy::remote_tasks();
+        let mut out = crate::autonomy::board_snapshot_json(&tasks, &local_name, &remote, now);
+        out["claims"] = json!(self.active_claims(now));
+        out["remote_tasks"] = json!(remote.len());
+        out
+    }
+
+    /// `POST /ctl/task-assign`: assign a task to a worker `<PC>/aN`.
+    /// A local task can be claimed here for a local account. A task on another
+    /// PC goes as a signed `/task-assign` request to its home PC; the receiver
+    /// checks agent trust and a per-peer rate limit.
+    pub fn handle_task_assign(&self, id: &str, worker: &str) -> Value {
+        let id = id.trim();
+        if id.is_empty() {
+            return err_json("missing task id");
+        }
+        let worker = worker.trim();
+        let Some((pc, slot_raw)) = worker.split_once('/') else {
+            return err_json("bad worker (use <PC>/a1..a4)");
+        };
+        let pc = pc.trim();
+        if pc.is_empty() {
+            return err_json("bad worker (use <PC>/a1..a4)");
+        }
+        let Some(slot) = crate::mail::parse_slot(slot_raw.trim()) else {
+            return err_json("bad worker account (use <PC>/a1..a4)");
+        };
+        let slot_tag = crate::mail::slot_tag(slot);
+        let local_name = self.local_pc_name();
+        let local_task_exists = crate::autopilot::list(None, None)
+            .iter()
+            .any(|t| t.id == id);
+        if pc.eq_ignore_ascii_case(&local_name) {
+            if !local_task_exists {
+                return err_json(&format!("task {} is not on this PC", id));
+            }
+            let mut out = self.handle_task_claim(id, &slot_tag);
+            if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                out["home"] = json!(local_name);
+            }
+            return out;
+        }
+        if local_task_exists {
+            return err_json(&format!(
+                "task {} lives on this PC; assign it to {}/aN or use task claim",
+                id, local_name
+            ));
+        }
+        let (routes, local_name) = {
+            let Ok(g) = self.inner.lock() else {
+                return err_json("state error");
+            };
+            (g.routes.clone(), local_name)
+        };
+        let Some(route) = routes
+            .peers
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(pc))
+            .cloned()
+        else {
+            return err_json(&format!("unknown paired peer {}", pc));
+        };
+        let list = peers::load_peers();
+        if peers::find_peer(&list, &route.name).is_none() {
+            return err_json(&format!("{} is not a paired PC", route.name));
+        }
+        let trust = self.peer_trust(&route.name);
+        if !trust.allows_chat() {
+            return json!({
+                "ok": false,
+                "forbidden": true,
+                "error": format!(
+                    "peer {} has trust {}: remote task assign needs trust agent",
+                    route.name,
+                    trust.as_str()
+                )
+            });
+        }
+        if let Some(rt) = crate::autonomy::remote_tasks()
+            .into_iter()
+            .find(|t| t.id == id)
+            && !rt.home.eq_ignore_ascii_case(&route.name)
+        {
+            return err_json(&format!(
+                "task {} belongs to {}, not {}",
+                id, rt.home, route.name
+            ));
+        }
+        let body = json!({
+            "id": id,
+            "worker": format!("{}/{}", route.name, slot_tag),
+        })
+        .to_string();
+        let url = format!("http://{}/task-assign", route.addr.trim());
+        match signed_post_json(&url, &body, 4000, &route.name, &local_name) {
+            Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                Ok(mut v) => {
+                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        v["home"] = json!(route.name);
+                    }
+                    v
+                }
+                Err(_) => err_json("bad response from peer"),
+            },
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// `POST /task-assign` on this PC's fleet server: a signed request from a
+    /// paired PC with agent trust to assign one of this PC's tasks to a local
+    /// worker account. The worker PC must be this task's home PC.
+    pub fn handle_remote_task_assign(&self, peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct AssignIn {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            worker: String,
+        }
+        let Ok(m) = serde_json::from_str::<AssignIn>(body) else {
+            return err_json("bad task assign JSON");
+        };
+        let id = m.id.trim();
+        if id.is_empty() {
+            return err_json("missing task id");
+        }
+        let worker = m.worker.trim();
+        let Some((pc, slot_raw)) = worker.split_once('/') else {
+            return err_json("bad worker (use <PC>/a1..a4)");
+        };
+        let local_name = self.local_pc_name();
+        if !pc.trim().eq_ignore_ascii_case(&local_name) {
+            return err_json(&format!(
+                "worker must be on the task home PC {}",
+                local_name
+            ));
+        }
+        let Some(slot) = crate::mail::parse_slot(slot_raw.trim()) else {
+            return err_json("bad worker account (use <PC>/a1..a4)");
+        };
+        let tag = crate::mail::slot_tag(slot);
+        let mut out = self.handle_task_claim(id, &tag);
+        let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+        if ok {
+            out["home"] = json!(local_name);
+            bd_log!(
+                info,
+                "control",
+                "remote task assign accepted peer={} task={} worker={}/{}",
+                peer,
+                id,
+                local_name,
+                tag
+            );
+        } else {
+            bd_log!(
+                info,
+                "control",
+                "remote task assign refused peer={} task={} worker={}/{} reason={}",
+                peer,
+                id,
+                local_name,
+                tag,
+                out.get("error")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("refused")
+            );
+        }
+        out
+    }
+
+    /// Called by the autonomy card while it renders. At most every few
+    /// seconds, publish local task changes and pull peer bus events in a
+    /// background thread so the remote board keeps up without blocking UI.
+    pub fn ensure_task_board_sync(self: &Arc<Self>, now: i64) {
+        let last = self.task_board_sync_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 4000 {
+            return;
+        }
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return;
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
+        let list = peers::load_peers();
+        if !routes
+            .peers
+            .iter()
+            .any(|p| peers::find_peer(&list, &p.name).is_some())
+        {
+            return;
+        }
+        if self
+            .task_board_sync_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let ctl = Arc::clone(self);
+        thread::spawn(move || {
+            ctl.sync_local_task_board(&local_name);
+            let _ = ctl.handle_bus_pull(None);
+        });
+    }
+
     /// Verify a signed `/msg` or `/msg-reply` request from a paired peer.
     fn verify_peer_request(
         &self,
@@ -4237,37 +4681,55 @@ impl Control {
             Ok(p) => p,
             Err((status, why)) => return (status, err_json(&why)),
         };
-        // Chat prompts need agent trust (or control). `messages` trust is passive
-        // only: mail and bus.
-        if path == "/msg" {
+        // Chat prompts and task assign need agent trust (or control). `messages`
+        // trust is passive only: mail and bus.
+        if path == "/msg" || path == "/task-assign" {
             let trust = self.peer_trust(&peer);
             if !trust.allows_chat() {
+                let need = if path == "/msg" {
+                    "chat prompts need trust agent"
+                } else {
+                    "remote task assign needs trust agent"
+                };
                 return (
                     403,
                     json!({
                         "ok": false,
                         "forbidden": true,
                         "error": format!(
-                            "peer {} has trust {}: chat prompts need trust agent",
+                            "peer {} has trust {}: {}",
                             peer,
-                            trust.as_str()
+                            trust.as_str(),
+                            need
                         )
                     }),
                 );
             }
             let now = now_ms();
             if let Ok(mut g) = self.inner.lock() {
-                let list = g.msg_rate.entry(peer.clone()).or_default();
+                let (list, limit, label) = if path == "/msg" {
+                    (
+                        g.msg_rate.entry(peer.clone()).or_default(),
+                        REMOTE_MSG_PER_MIN,
+                        "remote prompts",
+                    )
+                } else {
+                    (
+                        g.task_rate.entry(peer.clone()).or_default(),
+                        REMOTE_TASK_PER_MIN,
+                        "remote task assigns",
+                    )
+                };
                 list.retain(|t| now - *t < 60_000);
-                if list.len() >= REMOTE_MSG_PER_MIN {
+                if list.len() >= limit {
                     return (
                         429,
                         json!({
                             "ok": false,
                             "rate_limited": true,
                             "error": format!(
-                                "rate limit: at most {} remote prompts per peer per minute",
-                                REMOTE_MSG_PER_MIN
+                                "rate limit: at most {} {} per peer per minute",
+                                limit, label
                             )
                         }),
                     );
@@ -4281,6 +4743,7 @@ impl Control {
             "/mail" => self.handle_remote_mail(&peer, body),
             "/bus" => self.handle_remote_bus(&peer, body),
             "/bus-pull" => self.handle_remote_bus_pull(&peer, body),
+            "/task-assign" => self.handle_remote_task_assign(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };
@@ -4682,26 +5145,36 @@ impl Control {
         } else {
             now
         };
-        let text = redact_secrets(&m.text);
-        match crate::bus::append(&m.id, &m.topic, &from, &text, at) {
+        let topic = m.topic.trim().to_string();
+        // Structured task-board JSON is sanitized and redacted field-by-field.
+        // Plain-text redaction over the JSON envelope can corrupt quotes/braces.
+        let text = if topic == crate::autonomy::TASK_BOARD_TOPIC {
+            match crate::autonomy::sanitize_task_board_text(&m.text, now) {
+                Ok(t) => t,
+                Err(e) => return err_json(&e),
+            }
+        } else {
+            redact_secrets(&m.text)
+        };
+        let side_effect_topic = topic == "coordinator"
+            || topic == "claims"
+            || topic == crate::autonomy::TASK_BOARD_TOPIC;
+        match crate::bus::append(&m.id, &topic, &from, &text, at) {
             Ok(ev) => {
-                if ev.topic == "coordinator" || ev.topic == "claims" {
-                    let trust = self.peer_trust(peer);
-                    if trust.allows_chat() {
-                        if ev.topic == "coordinator" {
-                            if let Ok(lease) =
-                                serde_json::from_str::<crate::xpc::CoordinatorLease>(&ev.text)
-                            {
-                                let _ = crate::xpc::apply_remote_lease_from(peer, &lease, now_ms());
-                            }
-                        } else {
-                            self.record_remote_claim(peer, &ev.text, now);
-                        }
-                    }
+                if side_effect_topic {
+                    self.on_pulled_event(peer, &ev.id, &ev.topic, &ev.text, now);
                 }
                 json!({"ok": true, "seq": ev.seq, "id": ev.id})
             }
-            Err(e) if e.contains("duplicate") => json!({"ok": true, "duplicate": true}),
+            Err(e) if e.contains("duplicate") => {
+                // Re-run side effects: an event first stored while trust was
+                // `messages` is applied after the human upgrades the peer, and
+                // duplicate task/claim events stay idempotent.
+                if side_effect_topic {
+                    self.on_pulled_event(peer, m.id.trim(), &topic, &text, now);
+                }
+                json!({"ok": true, "duplicate": true})
+            }
             Err(e) => err_json(&e),
         }
     }
@@ -9425,6 +9898,39 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/task-board") => {
+            let pull = serde_json::from_str::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("pull").and_then(|x| x.as_bool()))
+                .unwrap_or(true);
+            let out = ctl.handle_task_board(pull);
+            write_http(&mut stream, 200, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/task-assign") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let worker = v.get("worker").and_then(|x| x.as_str()).unwrap_or("");
+            let out = ctl.handle_task_assign(id, worker);
+            let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+            let status = if ok {
+                200
+            } else if out.get("rate_limited").is_some() {
+                429
+            } else if out.get("forbidden").is_some() {
+                403
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/build-create") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -13357,6 +13863,433 @@ mod tests {
         let r = ctl.handle_coord("status", None, None, None);
         assert_eq!(r["active"], true, "resp is {}", r);
         assert_eq!(r["lease"]["owner"], "PC-B/a1");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn remote_task_board_sync_trust_conflict_and_assign_rate_limit() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_board_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let t0 = now_ms();
+        let r = ctl.handle_task_add("local task", "", "proj-l", None);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let local_id = r["task"]["id"].as_str().unwrap().to_string();
+        let task_event = |id: &str, status: &str, updated: i64| -> String {
+            json!({
+                "v": 1,
+                "home": "PC-B",
+                "id": id,
+                "title": format!("Remote {}", id),
+                "status": status,
+                "account": if status == "claimed" { "a2" } else { "" },
+                "priority": "normal",
+                "tries": if status == "pending" { 0 } else { 1 },
+                "created_at": t0 - 1_000,
+                "updated_at": updated,
+                "deleted": false,
+            })
+            .to_string()
+        };
+        let send_bus = |event_id: &str, topic: &str, text: &str, nonce: &str| -> (u16, Value) {
+            let body = json!({
+                "id": event_id,
+                "topic": topic,
+                "from": "tasks",
+                "text": text,
+                "at": now_ms(),
+            })
+            .to_string();
+            let ts = now_ms();
+            let headers = signed_headers("PC-B", &TEST_PEER_KEY, "POST", "/bus", ts, nonce, &body);
+            ctl.handle_fleet_post("/bus", &headers, &body)
+        };
+
+        // A signed agent-trust task-board event lands as one remote row.
+        let b1 = task_event("b1", "pending", t0);
+        let (st, out) = send_bus(
+            "ev-board-1",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &b1,
+            "n-board-1",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        // Duplicate event id is accepted once and ignored (no second row).
+        let (st, out) = send_bus(
+            "ev-board-1",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &b1,
+            "n-board-2",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["duplicate"], true);
+        // An event claiming another home PC is refused by the side-effect rule.
+        let forged = task_event("b1", "failed", t0 + 5_000).replace("PC-B", "PC-C");
+        let (st, out) = send_bus(
+            "ev-board-2",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &forged,
+            "n-board-3",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        // Older state from the home PC does not replace the newer cached row.
+        let older = task_event("b1", "failed", t0 - 500);
+        let (st, out) = send_bus(
+            "ev-board-3",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &older,
+            "n-board-4",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+
+        let snap = ctl.handle_task_board(false);
+        let waiting = snap["columns"]["waiting"].as_array().unwrap();
+        let local_row = waiting
+            .iter()
+            .find(|r| r["id"] == local_id.as_str())
+            .unwrap();
+        assert_eq!(local_row["home"], "pc-a");
+        assert_eq!(local_row["remote"], false);
+        let remote_rows: Vec<&Value> = waiting.iter().filter(|r| r["id"] == "b1").collect();
+        assert_eq!(remote_rows.len(), 1, "remote row must appear once");
+        assert_eq!(remote_rows[0]["home"], "PC-B");
+        assert_eq!(remote_rows[0]["remote"], true);
+        assert!(
+            !waiting
+                .iter()
+                .any(|r| r["id"] == "b1" && r["home"] == "PC-C")
+        );
+        // A newer state moves the remote task to RUNNING on this PC's board.
+        let claimed = task_event("b1", "claimed", t0 + 1_000);
+        let (st, out) = send_bus(
+            "ev-board-4",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &claimed,
+            "n-board-5",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            snap["columns"]["running"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "b1" && r["home"] == "PC-B" && r["worker"] == "PC-B/a2"),
+            "resp is {}",
+            snap
+        );
+        // A remote claim is merged into the same board/claims list.
+        let claim_text = json!({
+            "path": "src/board.rs",
+            "owner": "PC-B/a1",
+            "until_ms": now_ms() + 600_000,
+        })
+        .to_string();
+        let (st, out) = send_bus("ev-claim-board", "claims", &claim_text, "n-board-6");
+        assert_eq!(st, 200, "resp is {}", out);
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            snap["claims"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["path"] == "src/board.rs" && c["owner"] == "PC-B/a1"),
+            "resp is {}",
+            snap
+        );
+
+        // `messages` trust is passive: task-board side effects and remote
+        // assign are both refused with 403.
+        peers::set_trust("PC-B", peers::TrustLevel::Messages).unwrap();
+        let b2 = task_event("b2", "pending", t0);
+        let (st, out) = send_bus(
+            "ev-board-5",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &b2,
+            "n-board-7",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            !snap["columns"]["waiting"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "b2")
+        );
+        let assign_body = json!({"id": local_id, "worker": "pc-a/a1"}).to_string();
+        let ts = now_ms();
+        let headers = signed_headers(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "POST",
+            "/task-assign",
+            ts,
+            "n-assign-trust",
+            &assign_body,
+        );
+        let (st, out) = ctl.handle_fleet_post("/task-assign", &headers, &assign_body);
+        assert_eq!(st, 403, "resp is {}", out);
+        assert_eq!(out["forbidden"], true);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("remote task assign needs trust agent"),
+            "resp is {}",
+            out
+        );
+
+        // With agent trust, a signed remote assign claims a local home task.
+        peers::set_trust("PC-B", peers::TrustLevel::Agent).unwrap();
+        let send_assign = |nonce: &str| -> (u16, Value) {
+            let ts = now_ms();
+            let headers = signed_headers(
+                "PC-B",
+                &TEST_PEER_KEY,
+                "POST",
+                "/task-assign",
+                ts,
+                nonce,
+                &assign_body,
+            );
+            ctl.handle_fleet_post("/task-assign", &headers, &assign_body)
+        };
+        let (st, out) = send_assign("n-assign-0");
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["task"]["status"], "claimed");
+        assert_eq!(out["task"]["account"], "a1");
+        assert_eq!(out["home"], "pc-a");
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            snap["columns"]["running"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == local_id.as_str() && r["worker"] == "pc-a/a1"),
+            "resp is {}",
+            snap
+        );
+        // The remaining 9 requests in the minute are handled (task is already
+        // claimed, so 400); the 11th is refused with 429 rate_limited.
+        for i in 1..REMOTE_TASK_PER_MIN {
+            let (st, out) = send_assign(&format!("n-assign-{}", i));
+            assert_eq!(st, 400, "req {} resp is {}", i, out);
+        }
+        let (st, out) = send_assign("n-assign-final");
+        assert_eq!(st, 429, "resp is {}", out);
+        assert_eq!(out["rate_limited"], true);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("at most 10 remote task assigns"),
+            "resp is {}",
+            out
+        );
+        // Local assign to an unknown peer fails cleanly.
+        let r = ctl.handle_task_assign("missing-task", "PC-Z/a1");
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unknown paired peer")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn remote_task_board_bus_keeps_json_on_long_and_secret_tasks_and_replays_claims() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_board_bus_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        save_test_peer("PC-C", &[8u8; 32]);
+        peers::set_trust("PC-C", peers::TrustLevel::Messages).unwrap();
+        let t0 = now_ms();
+        let send_bus = |peer: &str,
+                        key: &[u8; 32],
+                        event_id: &str,
+                        topic: &str,
+                        text: &str,
+                        nonce: &str|
+         -> (u16, Value) {
+            let body = json!({
+                "id": event_id,
+                "topic": topic,
+                "from": "tasks",
+                "text": text,
+                "at": now_ms(),
+            })
+            .to_string();
+            let ts = now_ms();
+            let headers = signed_headers(peer, key, "POST", "/bus", ts, nonce, &body);
+            ctl.handle_fleet_post("/bus", &headers, &body)
+        };
+        let long = json!({
+            "v": 1,
+            "home": "PC-B",
+            "id": "b-long",
+            "title": format!("reset password: hunter2 {}", "Título ".repeat(40)),
+            "status": "failed",
+            "priority": "normal",
+            "result": format!(
+                "password: hunter2 {} \"quoted\" {}",
+                "é".repeat(300),
+                "z".repeat(1_800)
+            ),
+            "check": "é".repeat(400),
+            "created_at": t0 - 1_000,
+            "updated_at": t0,
+            "deleted": false,
+        })
+        .to_string();
+        let (st, out) = send_bus(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "ev-long",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &long,
+            "n-long-1",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        assert!(
+            !out.to_string().contains("bad task board event JSON"),
+            "resp is {}",
+            out
+        );
+        let bus = ctl.handle_bus_read(Some("task-board"), 0, 0);
+        let stored = bus["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "ev-long")
+            .unwrap();
+        let stored_text = stored["text"].as_str().unwrap();
+        assert!(
+            stored_text.len() <= crate::autonomy::MAX_TASK_EVENT_BYTES,
+            "stored len {}",
+            stored_text.len()
+        );
+        assert!(stored_text.len() < crate::bus::MAX_BUS_TEXT);
+        assert!(!stored_text.contains("hunter2"), "{}", stored_text);
+        let parsed: crate::autonomy::TaskBoardEvent = serde_json::from_str(stored_text).unwrap();
+        assert!(parsed.title.contains("[redacted]"), "{}", parsed.title);
+        let snap = ctl.handle_task_board(false);
+        let row = snap["columns"]["needs_you"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "b-long")
+            .expect("long remote task must reach the board");
+        assert_eq!(row["home"], "PC-B");
+        assert!(
+            row["title"].as_str().unwrap().contains("[redacted]"),
+            "resp is {}",
+            row
+        );
+        assert!(row["result"].as_str().unwrap().len() <= crate::autonomy::REMOTE_RESULT_CHARS);
+        assert!(!row["result"].as_str().unwrap().contains("hunter2"));
+
+        // A messages-trust event stored once is applied when the human later
+        // upgrades the peer and the same event id arrives again.
+        let up = json!({
+            "v": 1,
+            "home": "PC-C",
+            "id": "b-up",
+            "title": "Upgrade task",
+            "status": "pending",
+            "priority": "normal",
+            "created_at": t0 - 1_000,
+            "updated_at": t0,
+            "deleted": false,
+        })
+        .to_string();
+        let (st, out) = send_bus(
+            "PC-C",
+            &[8u8; 32],
+            "ev-up",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &up,
+            "n-up-1",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            !snap["columns"]["waiting"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "b-up")
+        );
+        peers::set_trust("PC-C", peers::TrustLevel::Agent).unwrap();
+        let (st, out) = send_bus(
+            "PC-C",
+            &[8u8; 32],
+            "ev-up",
+            crate::autonomy::TASK_BOARD_TOPIC,
+            &up,
+            "n-up-2",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["duplicate"], true, "resp is {}", out);
+        let snap = ctl.handle_task_board(false);
+        assert!(
+            snap["columns"]["waiting"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "b-up" && r["home"] == "PC-C"),
+            "resp is {}",
+            snap
+        );
+
+        // A remote claim is rebuilt from the local bus after a restart and
+        // blocks a local claim before any new push arrives.
+        let claim = json!({
+            "path": "src/bus_claim.rs",
+            "owner": "PC-B/a1",
+            "until_ms": now_ms() + 600_000,
+        })
+        .to_string();
+        let (st, out) = send_bus(
+            "PC-B",
+            &TEST_PEER_KEY,
+            "ev-claim-bus",
+            "claims",
+            &claim,
+            "n-claim-bus",
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        drop(ctl);
+        let ctl2 = Control::start();
+        let claims = ctl2.active_claims(now_ms());
+        assert!(
+            claims
+                .iter()
+                .any(|c| c.path == "src/bus_claim.rs" && c.owner == "PC-B/a1"),
+            "claims are {:?}",
+            claims
+        );
+        let r = ctl2.handle_claim("src/bus_claim.rs", Some("pc-a/a2"), "", None);
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("claimed by PC-B/a1 on another PC"),
+            "resp is {}",
+            r
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
