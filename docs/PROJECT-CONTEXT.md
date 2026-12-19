@@ -6,7 +6,85 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, and the NX wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, the NX wave 2026-12-19, and the PD4 wave 2026-12-19)
+
+- **PD4 wave (2026-12-19, parallel delivery):** four file-disjoint cards
+  landed together.
+  - **PD4-W1 LAN mesh + remote worker dispatch:** `agent_mesh::messages_for`
+    excludes only this PC's own posts, so a remote note from another PC with
+    the same alias is visible while own notes and broadcasts stay hidden.
+    `Control::handle_mesh_send` (`POST /ctl/mesh-send`) stores the note via
+    existing mesh validation/redaction and best-effort pushes the bus event
+    to paired peers with signed `/bus`; `buffdeck-msg mesh send` tries the app
+    endpoint first and falls back to local-only when the app is closed;
+    `buffdeck-msg mesh sync [<peer>]` pulls through `/ctl/bus-pull`; the app
+    tick calls the existing throttled 4 s background peer sync
+    (`ensure_task_board_sync`), so incoming mesh notes arrive without opening
+    AUTONOMY. Fleet `POST /worker-send` is signed and requires agent/control
+    trust (`messages` returns 403), allows 20 requests per peer per minute,
+    and calls `worker_queue::enqueue` so Freebuff/Desktop/Reserved refusals,
+    secret redaction, 8 KB one-line cleanup, and queue caps are unchanged;
+    audit rows log peer/target/job id without prompt text. Local
+    `POST /ctl/worker-send` enqueues locally or dispatches to a paired peer;
+    `buffdeck-msg worker send [--pc NAME] <target> <text>` needs the local app
+    for `--pc` and never falls back to a local job; `--pc`/`-p` parse only
+    before the target so prompt text that contains them stays text. Unsigned
+    `/worker-send` is 403. New tests: `agent_mesh` 7 (remote same-alias/own
+    exclusion),
+    `control::tests::mesh_send_handler_stores_note_and_refuses_bad_targets`,
+    `control::tests::remote_worker_send_requires_agent_trust_cleans_and_rate_limits`,
+    `worker_queue` 8, `msg_cli::queue_arg_tests::worker_send_options_parse_only_before_target`. `link` e2e checks A->B mesh note, remote same-alias
+    visibility, own note hidden, `mesh sync`, `worker send --pc LINK-B kilo`
+    delivered by LINK-B's fake Kilo provider and recorded in B's queue, and
+    unsigned `/worker-send` 403. **Limits:** `worker status`/cancel stay local
+    to the target PC (no queue replication); mesh send with the sender app
+    closed is local-only (no offline outbox; `mesh sync` only pulls); remote
+    dispatch needs both apps running and agent trust.
+  - **PD4-W2 CODE preview external browser + HTTPS:** `src/preview.rs` adds a
+    shared loopback parser, `validate_browser_url` (loopback HTTP/HTTPS only),
+    `browser_open_command` (Linux `xdg-open`, macOS `open`, Windows
+    `rundll32.exe url.dll,FileProtocolHandler`, no shell), and
+    `open_in_browser` spawning with null stdio, reaping the child on a
+    background thread, and using the `BUFFDECK_PREVIEW_BROWSER` test override;
+    `ok=true` means the process spawned (its later exit status is not checked).
+    Embedded readable preview stays HTTP-only text and points HTTPS users to
+    OPEN IN BROWSER. CODE adds `code-preview-open`,
+    `CodeUi.preview_browser_note` (`Sent to your browser: ...`), updated
+    placeholder and hint text, and logs `[code] preview open in browser
+    ok=<bool> url=<...> err=<...>`. 10 preview tests (4 browser handoff) cover
+    validation/command building. `code` e2e clicks OPEN IN BROWSER for an HTTP
+    page and an HTTPS loopback URL with a temp fake browser, checks the log and
+    browser argument, and takes `preview-https.png` (viewed at 1280x720:
+    refusal guidance, sent note, both buttons fit). **Limits:** not an embedded
+    webview (external browser only, so JS/CSS/images run there; spawn success
+    is not proof the browser opened); tested with a fake browser in WSL/Linux;
+    real Windows/macOS browser launch not exercised.
+  - **PD4-W3 WB8b provider spike harness:** `scripts/provider-spikes.sh` checks
+    documented binary candidates in fresh temp homes, runs only `timeout 10s
+    env -i PATH=... LANG=... TERM=dumb HOME=<temp> XDG_*=<temp> TMPDIR=<temp>
+    <binary> --version`, strips ANSI/control bytes, records absent CLIs and
+    NOT RUN live status, supports `--out`/`--date`/`--force`, refuses overwrite
+    and invalid dates; `docs/spikes/2026-12-19-provider-spikes.md` has the
+    results (WSL: OpenCode 1.19.6, Kilo 7.10.0; Antigravity/Junie/Hermes
+    missing; Freebuff launcher failed because `node` is missing), manual steps,
+    and the ignored `studio::tests::live_review` command. **Limits:** the
+    harness makes no network calls and reads no real home, but `--version` is
+    not sandboxed; live login/quota/terms/pricing checks remain blocked.
+  - **PD4-W4 WORKBENCH hover cards:** `src/workbench.rs` adds `HoverCard`,
+    `project_hover_key`/`session_hover_key`, `project_hover_card`,
+    `session_hover_card`, and a unit test; `views_workbench.rs` adds
+    `WorkbenchUi.hover_card`/`hover_key`, GPUI `on_hover(cx.listener(...))` on
+    project/working/settled rows (`on_hover` is available through
+    `gpui_kit::*`; earlier "no hover event" notes were wrong), and the
+    `wb-hover-card` absolute overlay near the top of the sidebar showing kind,
+    title, full path/project, `W n · S n`, status, and details; stale hover
+    clears on select/filter. Logs `[workbench] hover: <kind> · <title>` and
+    `[workbench] hover: clear`. `workbench` e2e now has a pointer-move-only
+    virtual-pointer mode, hovers a project row (1280x720 `hover.png` viewed:
+    HOVER card for alpha-app with full path, `W 0 · S 0`, `no git · now ·
+    WB-PC`), checks a WORKING row hover log, and checks clear after moving
+    away. **Limits:** wide workbench only; 420x800 hover overlay and per-slot
+    tooltips not tested.
 
 - **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
   `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
@@ -263,10 +341,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   blocked and clears `brain_enabled` when workers-only away starts. Provider
   tasks stay busy while their PTY is alive. E2E `providers` sets
   `brain_enabled: true`, acks off and checks `worker-away` (Kilo) and
-  `worker-night` (OpenCode) with no Freebuff start. **Limits:** the worker
-  queue stays local (no LAN queue replication); paired peers can call the
-  signed `/ctl/task-dispatch` endpoint; remote Freebuff prompt injections
-  remain ack-gated.
+  `worker-night` (OpenCode) with no Freebuff start. **Limits:** each PC keeps
+  its own worker queue (no queue replication); paired peers can call signed
+  `/ctl/task-dispatch` and, since PD4-W1, `/worker-send` (agent/control trust,
+  20/min) or use `worker send --pc`; `worker status`/cancel stay on the target
+  PC; remote Freebuff prompt injections remain ack-gated.
 - **Workbench sidebar detail UI (WB9 core):** Working/Settled groups per
   project with counts, collapse/expand chevrons, selected-project path + W/S
   counts, `wbsearch` case-insensitive search, NEW, ASK, MAP (ProjMap), provider
@@ -280,8 +359,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   selected-project details line (`branch · age · computer` from
   `workbench::project_details`) and a violet `MESH n` pill when the local
   `freebuff` alias has unread mesh notes (`agent_mesh::unread_count`, checked
-  at most every 2 s by `wb_poll`). Hover tooltips are not rendered because
-  the GPUI kit has no hover event.
+  at most every 2 s by `wb_poll`). PD4-W4 adds real hover cards (`wb-hover-card`)
+  for project and WORKING/SETTLED rows through GPUI `on_hover`: full title,
+  path/project, `W n · S n`, status, and `branch · age · computer`, with
+  `[workbench] hover:` log/clear lines.
 - **Fixed in this pass:** `ProviderId` serde accepts short aliases
   (`opencode`, `freebuff`, `desktop`, `junie`, `luna`, `local`, `byok`) in
   addition to snake_case; partial `provider_slots` JSON entries such as
@@ -403,9 +484,8 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   Windows build or macOS app; live provider CLI spikes (WB8b) and a live
   two-provider parallel launch assertion beyond `providers`; away/night/brain
   auto-dispatch to provider workers was still open at RD time (closed by the
-  WB9 follow-up wave); LAN mesh/job sync is not
-  implemented; hover tooltips are not rendered (the GPUI kit has no hover
-  event); any computer-use alternative (Open Interpreter is a documented
+  WB9 follow-up wave); LAN mesh/job sync and hover tooltips were still open at
+  RD time (both closed by PD4-W1/W4); any computer-use alternative (Open Interpreter is a documented
   candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or tested);
   a real iPhone Shortcuts run or `sshd` login; publishing `hosted/` to remote
   `gh-pages` (no push); live hosted inference (the ignored
@@ -546,9 +626,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 - **Not yet verified (PD3 wave, 2026-12-19):** `cargo clippy` (component not
   installed in the WSL toolchain); CI workflows never ran on GitHub; no real
   Windows build or macOS app; live provider CLI spikes (WB8b); PREVIEW has
-  no webview (JavaScript, CSS layout, and images do not run; text only),
-  HTTPS is not fetched, each request runs synchronously on the UI thread with
-  the 1.5 s overall deadline, and candidate detection is heuristic; turn
+  no embedded webview in the readable preview (JavaScript, CSS layout, and
+  images do not run there; text only) and HTTPS is not fetched in-app (PD4-W2
+  adds OPEN IN BROWSER to hand loopback HTTP/HTTPS URLs to the system
+  browser), while in-app requests still run synchronously on the UI thread
+  with the 1.5 s overall deadline, and candidate detection is heuristic; turn
   snapshots work only in git work trees (projects over 10,000 git-listed paths
   skip snapshots with a clear note), capture/finalize/undo run synchronously
   on the UI thread, the queue delivery path is wired to the same code but the
@@ -682,7 +764,44 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   filter chips cap at 4 options per kind; remote adaptive ticks are unit-tested
   without an e2e `remote_tasks.json` fixture; WB8b live provider spikes, LAN
   mesh/job sync, webview/HTTPS preview, and R5 tag/push/CI/real Windows/macOS
-  build remain open; all PO/GT/AM9/PD3 unverified items above still apply.
+  build remained open at NX time (LAN sync, remote dispatch, hover cards, and
+  an external-browser HTTPS option landed in PD4; WB8b harness DONE, live
+  checks and R5 remain open); all PO/GT/AM9/PD3 unverified items above still apply.
+
+- **Verified (PD4 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 585 passed + 5 ignored
+  (590 total main) and 10 passed (helper); `bash -n scripts/e2e.sh` and `bash
+  -n scripts/provider-spikes.sh` clean; focused `link` PASS 7.6s (mesh note
+  A->B, remote same-alias visible, own hidden, `mesh sync`, `worker send --pc
+  LINK-B kilo` delivered by B's fake Kilo provider, unsigned `/worker-send`
+  403), `code` PASS 28.3s (OPEN IN BROWSER HTTP + HTTPS fake-browser clicks),
+  `workbench` PASS 15.9s (project hover log + viewed `hover.png`, WORKING row
+  hover log, clear log); full `./scripts/e2e.sh all` = `all 30 suites passed
+  in 387.3s` (0 FAIL) in headless sway. Screenshots viewed:
+  `code/preview.png` (OPEN IN BROWSER button fits beside RELOAD, updated
+  hint), `code/preview-https.png` (readable HTTPS error + `Sent to your
+  browser` note), and `workbench/wide/hover.png` (HOVER card for alpha-app
+  with full path, `W 0 · S 0`, `no git · now · WB-PC`). New/refreshed copies
+  in `docs/screenshots/`: `code-preview-1280x720.png` (OPEN IN BROWSER),
+  `code-preview-https-1280x720.png`, and `workbench-hover-1280x720.png`. After
+  the single audit pass: `worker send` options parse only before the target
+  (unit test added), `open_in_browser` reaps the child on a background thread
+  and the note says `Sent to your browser` (spawn success only), and the
+  harness uses `env -i`, strips control bytes, and states that `--version` is
+  not sandboxed; focused `link`, `code`, and `workbench` were rerun after the
+  fixes.
+- **Not yet verified (PD4 wave, 2026-12-19):** `cargo clippy` (component not
+  installed); real provider logins/quotas/terms/pricing/host rules and the
+  ignored Studio live review were not run (OpenCode/Kilo versions found,
+  Antigravity/Junie/Hermes missing, Freebuff WSL binary lacks `node`); the
+  external browser opener was exercised with a fake browser on WSL/Linux only
+  (Windows `rundll32` and macOS `open` command builders are unit-tested, real
+  launch not run); no embedded webview was added; `worker status`/cancel stay
+  local to the target PC and mesh send with the sender app closed stays local;
+  hover was checked on the wide 1280x720 workbench only (session row by log,
+  overlay placement by project screenshot), not at 420x800 or per-slot; R5
+  tag/push/CI/real Windows/macOS build remain open; all earlier unverified
+  items still apply.
 
 ## Source map
 
@@ -778,14 +897,18 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   - `buffdeck-msg mesh inbox [--peek]`
   - `buffdeck-msg mesh wait [--timeout N]`
   - `buffdeck-msg mesh status`
-- Inbox excludes the reader's own messages (including its own broadcasts).
+- Inbox excludes this PC's own messages (including its own broadcasts); remote posts from another PC with the same alias stay visible.
 - Direct notes and broadcasts are delivered by seq; no replay after cursor
   advance; `--peek` does not move the cursor.
 - Zero tokens, zero API calls, zero extra service cost; suitable for handoffs
   like "tests pass" or "step 1 done" without user clutter.
-- Notes are **local to this PC for now**; mesh notes are not pushed to paired
-  LAN peers yet (`control.rs` pushes generic bus posts, but the CLI writes the
-  local bus directly). LAN mesh sync is optional future work.
+- With BuffDeck running, `buffdeck-msg mesh send` uses the app endpoint so
+  the note is pushed to paired LAN peers over signed `/bus`; the app pulls
+  peer bus events every 4 s (background task-board sync) and
+  `buffdeck-msg mesh sync [<peer>]` pulls on demand. Remote notes from another
+  PC show even when they use the reader's alias; only this PC's own notes are
+  hidden. If the sender's app is closed, the note is stored locally only (no
+  offline outbox). Notes remain passive bus data and never inject prompts.
 - Provider PTY tabs set `BUFFDECK_AGENT`; `send` refuses `desktop`/`reserved`,
   and Freebuff notes stay passive (never auto-injected).
 
@@ -824,8 +947,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   STOP/RELAUNCH, and `wbprompt`. At <980 px the sidebar is replaced by a
   compact PROJECTS strip (search, MAP, clickable project chips) plus a
   FREEBUFF / ASK HOSTED switch and provider chips (roster only under ASK), and
-  terminal controls wrap. Hover tooltips (branch, age, computer) are not
-  rendered; selected-project path + W/S counts are.
+  terminal controls wrap. Hovering a project or session row shows the
+  `wb-hover-card` overlay (full title, path/project, W/S counts, status, and
+  branch · age · computer); selected-project path + W/S counts stay visible
+  without hover.
 - The Providers & Fair Use card lives in CONFIG and shows: fair-use text, ack
   button, CLI/Desktop counters, simultaneous warning, CAP EXCEEDED when 2
   Desktop emails, automation opt-in, 8 slot rows with ON/OFF toggles, primary
@@ -843,22 +968,32 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    auto-dispatch cannot claim worker tasks under the hard cap (the suites
    assert this). Run e2e in WSL from this Windows checkout with
    `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`.
-2. **Real provider spikes (WB8b, open):** verify current install/login
-   commands, quotas, and third-party PTY host rules for OpenCode, Kilo,
-   Antigravity, Junie Lite (Lite offer validity), and Hermes ACP
-   (`docs/spikes/` not yet created). Re-verify hosted endpoint pricing and
-   logging with the ignored `studio::tests::live_review` test in a temp home.
+2. **Real provider spikes (WB8b, harness DONE; live checks blocked):**
+   `scripts/provider-spikes.sh` and `docs/spikes/2026-12-19-provider-spikes.md`
+   record local binary/version checks only (OpenCode 1.19.6 and Kilo 7.10.0
+   found; Antigravity/Junie/Hermes missing; Freebuff WSL launcher lacks
+   `node`). Verify current install/login commands, quotas, and third-party PTY
+   host rules for OpenCode, Kilo, Antigravity, Junie Lite (Lite offer
+   validity), and Hermes ACP manually in temp homes. Re-verify hosted endpoint
+   pricing and logging with the ignored `studio::tests::live_review` test in a
+   temp home (NOT RUN).
 3. **Away/night + worker queue (DONE 2026-12-19):** away/night/autonomy
    auto-dispatch and task dispatch now route ready work to enabled non-Freebuff
    worker slots while Freebuff stays double-ack gated; AM6 caps guard these
    autonomous paths. Explicit human `task dispatch` remains uncapped by design.
-4. **LAN mesh/worker sync:** mesh notes and worker jobs are local to this PC;
-   optional bridge through the existing control/peer layer is future work.
-5. **Hover details (optional):** the selected-project details line (branch,
-   age, computer) and the `MESH n` unread pill shipped in RD-W4, and the
-   per-slot `model_preference` editor already exists in CONFIG. Per-project
-   hover tooltips are not rendered because the GPUI kit has no hover event;
-   never auto-inject Freebuff.
+4. **LAN mesh/worker sync (DONE 2026-12-19, PD4-W1):** mesh notes push/pull
+   over signed peer `/bus` when the app runs (`mesh sync` pulls on demand),
+   and `worker send --pc <peer>` / signed `/worker-send` dispatch a job to a
+   paired PC's local queue (agent/control trust, 20/min, Freebuff refused).
+   Limits: no queue replication (`worker status`/cancel stay local); mesh
+   send with the sender app closed stays local; remote dispatch needs both
+   apps running.
+5. **Hover details (DONE 2026-12-19, PD4-W4):** selected-project details line
+   and `MESH n` pill remain, and hovering project/session rows now shows the
+   `wb-hover-card` overlay via GPUI `on_hover` (project and WORKING rows
+   checked by e2e + viewed screenshot; 420x800 hover not tested). Per-slot
+   `model_preference` editor already exists in CONFIG; never auto-inject
+   Freebuff.
 6. **Docs hygiene:** historical `docs/NIGHT-LOG.md` entries mention 10 h tests;
    they are kept as history with a note that the live limit is now 6 h.
 7. **WB11 (DONE 2026-12-19):** Freebuff center workflow (D20) and iPhone
@@ -868,7 +1003,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    `scripts/iphone-ssh-setup.sh` + `docs/IPHONE.md` finish the Shortcuts SSH
    path, and `hosted/` gains a web manifest, Home Screen icons and safe-area
    CSS. Evidence and screenshots: see TASKS.md and `studio` e2e.
-8. **GT follow-ups:** optional AM-B2–AM-B4 autonomy backlog, live provider
-   CLI spikes (WB8b), LAN mesh/job sync, and a real webview/HTTPS preview
-   option remain open. DP-B5 goal templates and AM-B1 are DONE (GT wave);
-   DP6, DP7, AM9, and AM10 are DONE.
+8. **Remaining open items:** live provider login/quota/terms verification
+   (WB8b harness DONE; CLIs/accounts missing in this environment, hosted live
+   review NOT RUN), R5 release gate (user OK, tag, push, CI, real Windows/macOS
+   build), and WB-B1 future slot (blocked by user direction). PD4 added LAN
+   mesh/worker dispatch, external-browser HTTP/HTTPS preview, and WORKBENCH
+   hover cards; there is still no embedded webview. DP-B5 goal templates, AM-B1,
+   AM-B2–AM-B4, DP6, DP7, AM9, and AM10 are DONE.

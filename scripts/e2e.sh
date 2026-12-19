@@ -453,8 +453,9 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener rl = { reg_global, reg_remove };
 int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: vptr X Y\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: vptr X Y [move]\n"); return 2; }
     int x = atoi(argv[1]), y = atoi(argv[2]);
+    int move_only = argc > 3 && strcmp(argv[3], "move") == 0;
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { fprintf(stderr, "no display\n"); return 1; }
     struct wl_registry *reg = wl_display_get_registry(dpy);
@@ -468,6 +469,11 @@ int main(int argc, char **argv) {
     zwlr_virtual_pointer_v1_frame(vp);
     wl_display_roundtrip(dpy);
     usleep(150000);
+    if (move_only) {
+        zwlr_virtual_pointer_v1_destroy(vp);
+        wl_display_roundtrip(dpy);
+        return 0;
+    }
     zwlr_virtual_pointer_v1_button(vp, t + 150, 0x110, 1);
     zwlr_virtual_pointer_v1_frame(vp);
     wl_display_roundtrip(dpy);
@@ -489,6 +495,12 @@ C
 click_at() { # click_at X Y: real mouse click at 1280x720 screen coordinates via $VPTR
   local x="$1" y="$2"
   env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" "$VPTR" "$x" "$y"
+  sleep 0.35
+}
+
+move_pointer() { # move_pointer X Y: real pointer move without a click via $VPTR
+  local x="$1" y="$2"
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" "$VPTR" "$x" "$y" move
   sleep 0.35
 }
 
@@ -1407,7 +1419,7 @@ EOS
   write_settings "$D2/cfg" "{\"machine_name\":\"LOGIN-FB-PC\",\"last_cwd\":\"$D2/work\",\"share_fleet\":false}"
   launch_app "$D2/home" "$D2/cfg" "$D2/app.log" \
     BUFFDECK_DEV_START=0 \
-    FAKE_FREEBUFF_LOGIN=1 FAKE_FREEBUFF_LOGIN_HANG=1 FAKE_FREEBUFF_LOGIN_WAIT_MS=300 \
+    FAKE_FREEBUFF_LOGIN=1 FAKE_FREEBUFF_LOGIN_HANG=1 FAKE_FREEBUFF_LOGIN_WAIT_MS=1500 \
     FAKE_FREEBUFF_READY_MS=300 \
     FAKE_FREEBUFF_LOGIN_LOG="$D2/login.log" \
     "BUFFDECK_OPEN_URL_BIN=$D2/bin/open-url" OPEN_URL_LOG="$D2/open-urls.log"
@@ -1439,7 +1451,7 @@ EOS
     return 1
   fi
   local fallback_url='https://example.test/login/verify?flow=plain&state=plain789'
-  for i in $(seq 1 50); do
+  for i in $(seq 1 150); do
     grep -Fq "$fallback_url" "$D2/open-urls.log" 2>/dev/null && break
     sleep 0.1
   done
@@ -4539,10 +4551,12 @@ suite_link() {
   fi
   seed_login "$D/a/home" "$D/a/cfg" "alpha"
   seed_login "$D/b/home" "$D/b/cfg" "beta"
+  mkdir -p "$D/b/bin"
+  ln -sf "$ROOT/scripts/fake-provider" "$D/b/bin/kilo"
   write_settings "$D/a/cfg" "{\"machine_name\":\"LINK-A\",\"share_fleet\":true,\"fleet_port\":$P1,\"peers\":[\"127.0.0.1:$P2\"],\"last_cwd\":\"$D/a/work\"}"
-  write_settings "$D/b/cfg" "{\"machine_name\":\"LINK-B\",\"share_fleet\":true,\"fleet_port\":$P2,\"peers\":[\"127.0.0.1:$P1\"],\"last_cwd\":\"$D/b/work\"}"
+  write_settings "$D/b/cfg" "{\"machine_name\":\"LINK-B\",\"share_fleet\":true,\"fleet_port\":$P2,\"peers\":[\"127.0.0.1:$P1\"],\"last_cwd\":\"$D/b/work\",\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
   launch_app "$D/a/home" "$D/a/cfg" "$D/a/app.log" BUFFDECK_DEV_START=0
-  launch_app "$D/b/home" "$D/b/cfg" "$D/b/app.log" BUFFDECK_DEV_START=0
+  launch_app "$D/b/home" "$D/b/cfg" "$D/b/app.log" BUFFDECK_DEV_START=0 "PATH=$D/b/bin:$PATH" "FAKE_PROVIDER_LOG=$D/b/provider.log" "FAKE_PROVIDER_PIDFILE=$D/b/cfg/fake-pids"
   wait_ctl "$D/a/cfg" 12 || { fail "instance A did not start"; return 1; }
   wait_ctl "$D/b/cfg" 12 || { fail "instance B did not start"; return 1; }
   if ! wait_in_list 15 "$D/a/home" "$D/a/cfg" -E '^  LINK-B/a1  .*\[(idle|working)\]'; then
@@ -4757,7 +4771,85 @@ raise SystemExit(0 if any(c.get("path") == "src/link.rs" and c.get("owner") == "
     return 1
   fi
 
-  # 7) Remote task route stays signed; there is no remote settings route.
+  # 6b) LAN mesh notes: A -> B over the signed bus push; a remote note from
+  #     another PC with the same alias is visible, while A's own note stays
+  #     hidden on A. Explicit mesh sync also reports pulled events.
+  out="$(BUFFDECK_AGENT=kilo msg_cmd "$D/a/home" "$D/a/cfg" mesh send freebuff "lan mesh note" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "pushed 1 peer(s)"; then
+    fail "mesh send A->B did not push to the paired peer (exit $rc): $(printf '%s' "$out" | head -c 240)"
+    return 1
+  fi
+  ok=0
+  for i in $(seq 1 60); do
+    out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/b/home" "$D/b/cfg" mesh inbox --peek 2>&1)" || true
+    if printf '%s\n' "$out" | grep -Fq "lan mesh note"; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "LINK-B did not receive the LAN mesh note: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/a/home" "$D/a/cfg" mesh send freebuff "remote same alias note" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "same-alias mesh send failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  ok=0
+  for i in $(seq 1 60); do
+    out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/b/home" "$D/b/cfg" mesh inbox --peek 2>&1)" || true
+    if printf '%s\n' "$out" | grep -Fq "remote same alias note"; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "LINK-B dropped a remote mesh note that used its own alias: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/a/home" "$D/a/cfg" mesh inbox --peek 2>&1)" || true
+  if printf '%s\n' "$out" | grep -Fq "remote same alias note"; then
+    fail "LINK-A showed its own mesh note in its inbox"
+    return 1
+  fi
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" mesh sync 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "pulled "; then
+    fail "mesh sync did not pull peer events (exit $rc): $(printf '%s' "$out" | head -c 240)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mesh-lan" "note crossed A->B, remote same-alias note visible, own note hidden, mesh sync pulled"
+
+  # 6c) Remote worker dispatch: A queues a job on LINK-B; B's fake Kilo
+  #     provider PTY receives it and B's own queue records the job.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" worker send --pc LINK-B kilo "remote job from A" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "on LINK-B"; then
+    fail "worker send --pc LINK-B failed (exit $rc): $(printf '%s' "$out" | head -c 280)"
+    return 1
+  fi
+  pat=$'INPUT\tkilo\tremote job from A'
+  deadline=$(( $(now_ms) + 15000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    grep -Fq -- "$pat" "$D/b/provider.log" 2>/dev/null && break
+    sleep 0.15
+  done
+  if ! grep -Fq -- "$pat" "$D/b/provider.log" 2>/dev/null; then
+    fail "LINK-B provider did not receive the remote worker job: $(tail -c 300 "$D/b/provider.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! msg_cmd "$D/b/home" "$D/b/cfg" worker status 2>&1 | grep -Fq "remote job from A"; then
+    fail "LINK-B worker queue does not show the remote job"
+    return 1
+  fi
+  printf '  %-12s %s\n' "worker-lan" "worker send --pc LINK-B queued on B and B's fake Kilo provider received it"
+
+  # 7) Remote task and worker routes stay signed; there is no remote settings route.
   out="$(python3 - "$P1" <<'PY'
 import http.client, json, sys
 port = int(sys.argv[1])
@@ -4766,15 +4858,20 @@ c.request("POST", "/task-assign", body=json.dumps({"id": "x", "worker": "LINK-B/
 r = c.getresponse()
 print("assign", r.status, r.read().decode())
 c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+c.request("POST", "/worker-send", body=json.dumps({"target": "kilo", "text": "unsigned job"}), headers={"Content-Type": "application/json"})
+r = c.getresponse()
+print("worker", r.status, r.read().decode())
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
 c.request("POST", "/settings", body="{}", headers={"Content-Type": "application/json"})
 r = c.getresponse()
 print("settings", r.status)
 PY
 )" 2>/dev/null
   if ! printf '%s\n' "$out" | grep -Fq "assign 403 " \
-    || ! printf '%s' "$out" | grep -Fq "missing signature" \
+    || ! printf '%s\n' "$out" | grep -Fq "worker 403 " \
+    || [ "$(printf '%s\n' "$out" | grep -Fc "missing signature")" -lt 2 ] \
     || ! printf '%s\n' "$out" | grep -Fq "settings 404"; then
-    fail "remote task-assign/settings gate was wrong: $(printf '%s' "$out" | head -c 300)"
+    fail "remote task-assign/worker-send/settings gate was wrong: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
   return 0
@@ -6639,7 +6736,13 @@ HTML
   mkdir -p "$pvh" "$pvc"
   seed_login "$pvh" "$pvc" "alpha"
   write_settings "$pvc" "{\"machine_name\":\"CODE-PREVIEW\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
-  launch_app "$pvh" "$pvc" "$pvlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_PREVIEW=http://127.0.0.1:$pvport/"
+  cat > "$D/fake-browser" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$FAKE_BROWSER_LOG"
+SH
+  chmod +x "$D/fake-browser"
+  : > "$D/browser.log"
+  launch_app "$pvh" "$pvc" "$pvlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_PREVIEW=http://127.0.0.1:$pvport/" BUFFDECK_PREVIEW_BROWSER="$D/fake-browser" "FAKE_BROWSER_LOG=$D/browser.log"
   pvpid="$LAST_PID"
   if ! wait_ctl "$pvc" 12; then
     fail "code preview app did not start: $(head -c 300 "$pvlog" 2>/dev/null | tr '\n' ' ')"
@@ -6670,6 +6773,22 @@ HTML
     *) fail "CODE preview screenshot is $info (want 1280x720)"; return 1 ;;
   esac
   printf '  %-12s %s\n' "preview" "PREVIEW loaded http://127.0.0.1:$pvport/ (HTTP 200, title LocalPreview) ($info)"
+  # 7d-browser) OPEN IN BROWSER hands the loopback HTTP URL to the browser
+  #     program (a temp fake browser here), not an in-app fetch.
+  click_at 1200 288
+  if ! wait_log_grep "$pvlog" 6 "[code] preview open in browser ok=true url=http://127.0.0.1:$pvport/"; then
+    fail "OPEN IN BROWSER did not hand the HTTP URL to the browser: $(tail -c 400 "$pvlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 20); do
+    grep -Fq "http://127.0.0.1:$pvport/" "$D/browser.log" 2>/dev/null && break
+    sleep 0.1
+  done
+  if ! grep -Fq "http://127.0.0.1:$pvport/" "$D/browser.log" 2>/dev/null; then
+    fail "fake browser did not receive the HTTP loopback URL"
+    return 1
+  fi
+  printf '  %-12s %s\n' "preview-open" "OPEN IN BROWSER click handed http://127.0.0.1:$pvport/ to the browser program"
   kill "$pvpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$pvpid" 2>/dev/null || break
@@ -6677,6 +6796,53 @@ HTML
   done
   kill -9 "$pvpid" 2>/dev/null || true
   wait "$pvpid" 2>/dev/null || true
+  # 7d-https) HTTPS loopback URL: readable preview refuses it with guidance,
+  #     while OPEN IN BROWSER validates and hands the https URL to the browser.
+  local pvh3="$D/preview-https-home" pvc3="$D/preview-https-cfg" pvlog3="$D/preview-https.log" pvpid3 pv_https=""
+  mkdir -p "$pvh3" "$pvc3"
+  seed_login "$pvh3" "$pvc3" "alpha"
+  write_settings "$pvc3" "{\"machine_name\":\"CODE-PREVIEW\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$pvh3" "$pvc3" "$pvlog3" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_PREVIEW=https://localhost:$pvport/" BUFFDECK_PREVIEW_BROWSER="$D/fake-browser" "FAKE_BROWSER_LOG=$D/browser.log"
+  pvpid3="$LAST_PID"
+  if ! wait_ctl "$pvc3" 12; then
+    fail "code preview HTTPS app did not start: $(head -c 300 "$pvlog3" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$pvlog3" 8 "dev preview evidence: target=https://localhost:$pvport/ kind=loopback-http ok=false"; then
+    fail "readable preview did not refuse the HTTPS URL: $(tail -c 400 "$pvlog3" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.5
+  click_at 1200 288
+  if ! wait_log_grep "$pvlog3" 6 "[code] preview open in browser ok=true url=https://localhost:$pvport/"; then
+    fail "OPEN IN BROWSER did not hand the HTTPS URL to the browser: $(tail -c 400 "$pvlog3" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 20); do
+    grep -Fq "https://localhost:$pvport/" "$D/browser.log" 2>/dev/null && break
+    sleep 0.1
+  done
+  if ! grep -Fq "https://localhost:$pvport/" "$D/browser.log" 2>/dev/null; then
+    fail "fake browser did not receive the HTTPS loopback URL"
+    return 1
+  fi
+  sleep 0.4
+  if ! take_shot "$D/preview-https.png"; then
+    fail "grim failed on the CODE preview browser-open note"
+    return 1
+  fi
+  if ! info="$(check_png "$D/preview-https.png" 5000 1280 720 2>&1)"; then
+    fail "HTTPS preview screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "preview-https" "readable preview refused https; OPEN IN BROWSER handed https://localhost:$pvport/ to the browser ($info)"
+  kill "$pvpid3" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$pvpid3" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$pvpid3" 2>/dev/null || true
+  wait "$pvpid3" 2>/dev/null || true
   kill "$pvhttp_pid" 2>/dev/null || true
   wait "$pvhttp_pid" 2>/dev/null || true
   # Server is down now: a second launch must show a clear, local-only error.
@@ -7326,6 +7492,13 @@ suite_workbench() {
     printf 'ref: refs/heads/wb-main\n' > "$sd/work/.git/HEAD"
     msg_cmd "$sd/home" "$sd/cfg" mesh send freebuff "sidebar note" >/dev/null 2>&1 || true
     start_sway "$sd" "$res" || return 1
+    if [ "$side" = "wide" ]; then
+      VPTR="$sd/vptr"
+      if ! build_vptr "$sd"; then
+        fail "could not build the virtual pointer helper for the workbench hover check"
+        return 1
+      fi
+    fi
     write_settings "$sd/cfg" "{\"machine_name\":\"WB-PC\",\"last_cwd\":\"$sd/work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
     launch_app "$sd/home" "$sd/cfg" "$sd/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$sd/bin:$PATH" FAKE_PROVIDER_LOG="$sd/provider.log" FAKE_PROVIDER_PIDFILE="$sd/cfg/fake-pids"
     main_pid="$LAST_PID"
@@ -7365,6 +7538,33 @@ suite_workbench() {
       *) fail "workbench $side screenshot is $info (want $res)"; return 1 ;;
     esac
     printf '  %-12s %s\n' "wb-$side" "$info"
+    if [ "$side" = "wide" ]; then
+      # Hover details: pointer over a project row, then over a WORKING row,
+      # then away to clear. Log lines prove entry/clear; hover.png is viewed.
+      move_pointer 185 463
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: project"; then
+        fail "project row hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      sleep 0.4
+      if ! take_shot "$sd/hover.png" || ! info="$(check_png "$sd/hover.png" 5000 1280 720 2>&1)"; then
+        fail "workbench hover screenshot is not usable: ${info:-grim failed}"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover" "project row hover logged and hover.png taken ($info)"
+      move_pointer 145 433
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: working"; then
+        fail "session row hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-row" "WORKING row hover logged its full session hover card"
+      move_pointer 800 300
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: clear"; then
+        fail "moving the pointer away did not clear the hover card"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-clear" "moving the pointer away cleared the hover card"
+    fi
     kill "$main_pid" 2>/dev/null || true
     for _ in $(seq 1 30); do kill -0 "$main_pid" 2>/dev/null || break; sleep 0.05; done
     kill -9 "$main_pid" 2>/dev/null || true

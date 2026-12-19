@@ -14,7 +14,7 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 | Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs; PLAN / BUILD composer guard (`src/plan.rs`, rule-based, not a sandbox) |
 | Accounts | One desktop sign-in (paid cap allows two) | Four CLI slots, HOLD, LOG OUT, LOG OUT ALL, login limits, brain failover, today's usage |
 | Parallel work | Parallel agents in separate worktrees | Parallel chats and accounts, Build Loop, Autonomous Mode, and now git worktrees in CODE |
-| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, safe text editor + preview, local-only readable preview tab, project-wide search, git status and diff viewer, MCP, terminal, command runner, worktrees |
+| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, safe text editor + preview, readable preview tab (HTTP-only text in-app) with OPEN IN BROWSER for loopback HTTP/HTTPS, project-wide search, git status and diff viewer, MCP, terminal, command runner, worktrees |
 | Review and undo | Per-turn diffs with inverse-patch undo | Git status and per-file diff viewer plus per-turn snapshots with changed-file list and **UNDO TURN** (capped, result-match guarded, never `git reset`) |
 | Terminal | Built-in shell with up to 12 live terminals | CLI PTY tabs now; command runner in CODE; general shell tabs are DP11 |
 | Automation | Mission mode, local scheduling | Brain, away and night mode, Build Loop, a2a bridge, Autonomous Mode kanban, Fleet across LAN PCs |
@@ -181,10 +181,18 @@ only, and the sibling paths it must not touch.
   read deadline, HTML text, and candidates. `BUFFDECK_DEV_CODE_PREVIEW` loads
   a target and logs `dev preview evidence:`. The `code` e2e serves a temp
   loopback page (`HTTP 200`, title `LocalPreview`, `preview.png`) and checks
-  the clear server-down error. **Limits:** no webview: JavaScript, CSS layout,
-  and images do not run; text only (600 lines, 400 chars/line); HTTPS is not
-  fetched; each request is synchronous on the UI thread; `localhost` uses
-  IPv4.
+  the clear server-down error. PD4-W2 adds **OPEN IN BROWSER**
+  (`code-preview-open`) for loopback HTTP/HTTPS URLs: `preview::validate_browser_url`
+  accepts only loopback hosts, `open_in_browser` spawns the system opener
+  (Linux `xdg-open`, macOS `open`, Windows `rundll32.exe
+  url.dll,FileProtocolHandler`) detached with a `BUFFDECK_PREVIEW_BROWSER`
+  test override, and the `code` e2e clicks it for HTTP and HTTPS with a temp
+  fake browser (log + browser argument checked; viewed screenshot).
+  **Limits:** no embedded webview: JavaScript, CSS layout, and images do not
+  run in the readable preview (600 lines, 400 chars/line); HTTPS is not
+  fetched in-app, only handed to the external browser; real Windows/macOS
+  browser launch is not exercised; each in-app request is synchronous on the
+  UI thread; `localhost` uses IPv4.
 
 ### DP7 — Per-turn snapshots and undo (L) — DONE (2026-12-19)
 

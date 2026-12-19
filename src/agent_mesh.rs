@@ -13,8 +13,9 @@
 //! - **Efficient / fast**: one append-only event log; `wait` polls cheaply and
 //!   returns as soon as an event appears. No queues to drain, no broker.
 //! - **Modern**: each provider gets a stable identity from its 8-slot map;
-//!   the same protocol works for every provider on this PC. Notes are local
-//!   to this PC for now; LAN sync for mesh notes is not wired yet.
+//!   the same protocol works for every provider on this PC. With BuffDeck
+//!   running, notes sync to paired PCs through the signed bus; without the app,
+//!   notes stay local on the shared bus.
 //! - **No ban risk**: passive notes only. Freebuff agents can read and write
 //!   notes during a human-started session, but the mesh never injects a prompt
 //!   into Freebuff, never signs in, and never runs automation.
@@ -162,8 +163,23 @@ fn event_to_message(ev: BusEvent) -> Option<MeshMessage> {
     })
 }
 
+/// True when `from_label` is a post from this PC under `alias` (legacy labels
+/// without a PC prefix count as local). Other PCs may use the same alias.
+fn is_own_post(from_label: &str, alias: &str, local_pc: &str) -> bool {
+    let from = from_label.trim();
+    match from.rsplit_once('/') {
+        Some((pc, tail)) => {
+            tail.eq_ignore_ascii_case(alias)
+                && !pc.trim().is_empty()
+                && pc.trim().eq_ignore_ascii_case(local_pc.trim())
+        }
+        None => from.eq_ignore_ascii_case(alias),
+    }
+}
+
 /// Messages addressed to `alias` plus broadcasts, after `since`, excluding
-/// the alias's own posts (a receiver never sees its own notes in the inbox).
+/// only this PC's own posts (a receiver never sees its own notes in the
+/// inbox). Remote notes with the same alias from another PC are included.
 pub fn messages_for(alias: &str, since: u64) -> Vec<MeshMessage> {
     let Ok(alias) = canonical_recipient(alias) else {
         return Vec::new();
@@ -172,12 +188,16 @@ pub fn messages_for(alias: &str, since: u64) -> Vec<MeshMessage> {
         return Vec::new();
     }
     let direct_topic = format!("agent.{}", alias);
+    let local_pc = local_pc_name();
     let mut out = Vec::new();
     for ev in bus::read(None, since, 0) {
         let Some(m) = event_to_message(ev) else {
             continue;
         };
-        if m.from_alias == alias {
+        // Only this PC's own posts are hidden. A note from another PC that
+        // uses the same alias (for example PC-B/freebuff) is a real incoming
+        // note for PC-A/freebuff and must stay visible.
+        if is_own_post(&m.from, &alias, &local_pc) {
             continue;
         }
         if m.broadcast || m.topic == direct_topic {
@@ -440,6 +460,60 @@ mod tests {
             let (still, _) = wait("opencode", 150).unwrap();
             assert!(still.is_empty());
             assert!(t0.elapsed().as_millis() >= 100);
+        });
+    }
+
+    #[test]
+    fn remote_same_alias_notes_are_visible_but_own_posts_are_hidden() {
+        with_mesh_home("remote_alias", || {
+            let local = local_pc_name();
+            let remote = format!("{}-other", local);
+            // Own direct note and own broadcast are hidden.
+            send("freebuff", "freebuff", "own direct", 1).unwrap();
+            send("freebuff", "all", "own broadcast", 2).unwrap();
+            // A remote PC using the same alias is a different sender.
+            bus::append(
+                "remote-mesh-1",
+                "agent.freebuff",
+                &format!("{}/freebuff", remote),
+                "remote direct",
+                3,
+            )
+            .unwrap();
+            bus::append(
+                "remote-mesh-2",
+                "agent.all",
+                &format!("{}/freebuff", remote),
+                "remote broadcast",
+                4,
+            )
+            .unwrap();
+            let msgs = messages_for("freebuff", 0);
+            assert_eq!(msgs.len(), 2, "msgs: {:?}", msgs);
+            assert!(msgs.iter().all(|m| m.text.starts_with("remote ")));
+            assert_eq!(msgs[0].from, format!("{}/freebuff", remote));
+            assert_eq!(msgs[0].from_alias, "freebuff");
+            assert!(msgs[1].broadcast);
+            // Another alias does not see freebuff's direct note, and own
+            // remote-labelled posts are still hidden for their own alias.
+            bus::append(
+                "own-remote-1",
+                "agent.kilo",
+                &format!("{}/kilo", local),
+                "own note",
+                5,
+            )
+            .unwrap();
+            let kilo = messages_for("kilo", 0);
+            assert!(
+                kilo.iter().all(|m| m.text != "own note"),
+                "kilo: {:?}",
+                kilo
+            );
+            assert!(
+                kilo.iter()
+                    .any(|m| m.broadcast && m.text == "remote broadcast")
+            );
         });
     }
 

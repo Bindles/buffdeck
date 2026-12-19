@@ -95,6 +95,65 @@ fn ctl_request(
     Ok(b.trim().to_string())
 }
 
+/// True when a local control call failed before the app handled it (closed
+/// app, stale ctl.env, or reset connection), so offline fallbacks are safe.
+fn ctl_unreachable(e: &str) -> bool {
+    e.starts_with("cannot connect")
+        || e.starts_with("bad response from BuffDeck")
+        || e.starts_with("cannot read")
+        || e.contains("Connection refused")
+        || e.contains("Connection reset")
+        || e.contains("broken pipe")
+}
+
+/// Print a `/ctl/bus-pull` response (single peer or all peers) and return the
+/// CLI exit code. Shared by `bus pull` and `mesh sync`.
+fn report_bus_pull(v: &Value) -> i32 {
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        eprintln!(
+            "buffdeck-msg: {}",
+            v.get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("bus pull failed")
+        );
+        return 1;
+    }
+    let mut errs = 0usize;
+    if let Some(errors) = v.get("errors").and_then(|x| x.as_array()) {
+        for e in errors {
+            if let Some(s) = e.as_str() {
+                eprintln!("buffdeck-msg: {}", s);
+                errs += 1;
+            }
+        }
+    }
+    if let Some(results) = v.get("results").and_then(|x| x.as_array()) {
+        if results.is_empty() {
+            if errs == 0 {
+                println!("No paired PCs to pull from.");
+                return 0;
+            }
+            return 1;
+        }
+        for r in results {
+            println!(
+                "pulled {} events from {} (head {})",
+                r.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
+                r.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
+                r.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+            );
+        }
+        return 0;
+    }
+    println!(
+        "pulled {} events from {} (head {})",
+        v.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
+        v.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
+        v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
+    );
+    0
+}
+
 fn print_help() {
     println!("buffdeck-msg — send messages between agents on this PC and LAN PCs");
     println!();
@@ -183,7 +242,10 @@ fn print_help() {
         "  buffdeck-msg mesh list                     show the 8 agent aliases (freebuff, opencode, kilo, antigravity, luna, local ...)"
     );
     println!(
-        "  buffdeck-msg mesh send <to|all> <text>    send a zero-token note to another agent (passive, no prompt injection)"
+        "  buffdeck-msg mesh send <to|all> <text>    send a zero-token note to another agent (syncs to paired PCs when BuffDeck runs)"
+    );
+    println!(
+        "  buffdeck-msg mesh sync [<peer>]            pull LAN mesh and bus events from paired PCs (needs BuffDeck running)"
     );
     println!(
         "  buffdeck-msg mesh inbox [--peek]           read new notes for this agent (cursor moves; --peek keeps it)"
@@ -193,7 +255,7 @@ fn print_help() {
     );
     println!("  buffdeck-msg phone    restricted SSH command for iPhone Shortcuts");
     println!(
-        "  buffdeck-msg worker send <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider (auto-launches it)"
+        "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider; --pc sends it to a paired PC (signed agent trust, BuffDeck running)"
     );
     println!(
         "  buffdeck-msg worker status | cancel <id> | clear       show, cancel, or clear worker jobs"
@@ -3021,6 +3083,37 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
     lines
 }
 
+/// Parse `worker send [--pc NAME] <target> <text...>`. Options are accepted
+/// only before the target so prompt text that contains `--pc`/`-p` stays text.
+fn parse_worker_send_args(rest: &[String]) -> Result<(Option<String>, String, String), String> {
+    let mut pc: Option<String> = None;
+    let mut i = 1;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--pc" | "-p" => {
+                let Some(val) = rest
+                    .get(i + 1)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                else {
+                    return Err("buffdeck-msg: --pc needs a paired PC name".to_string());
+                };
+                pc = Some(val.to_string());
+                i += 2;
+            }
+            _ => break,
+        }
+    }
+    let args = &rest[i..];
+    let Some(target) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Err(
+            "buffdeck-msg: usage: buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>"
+                .to_string(),
+        );
+    };
+    Ok((pc, target.to_string(), args[1..].join(" ")))
+}
+
 /// `buffdeck-msg worker ...`: queue prompts for non-Freebuff provider workers.
 /// Freebuff targets are refused by the queue itself.
 fn worker_cli(rest: &[String]) -> i32 {
@@ -3031,10 +3124,13 @@ fn worker_cli(rest: &[String]) -> i32 {
     let now = crate::util::now_ms();
     let usage = || {
         println!("Provider worker queue (non-Freebuff only; never injects Freebuff)");
-        println!("  buffdeck-msg worker send <alias|heavy|support> <text>");
+        println!("  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>");
         println!("  buffdeck-msg worker status | list");
         println!("  buffdeck-msg worker cancel <id>");
         println!("  buffdeck-msg worker clear");
+        println!(
+            "    --pc NAME sends the job to a paired PC over signed agent trust (needs BuffDeck running there and here); status stays local"
+        );
     };
     match sub.as_str() {
         "" | "help" | "-h" | "--help" | "status" | "list" | "ls" => {
@@ -3075,14 +3171,58 @@ fn worker_cli(rest: &[String]) -> i32 {
             0
         }
         "send" | "add" | "push" | "run" => {
-            let Some(target) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                eprintln!(
-                    "buffdeck-msg: usage: buffdeck-msg worker send <alias|heavy|support> <text>"
-                );
-                return 1;
+            let (pc, target, text) = match parse_worker_send_args(rest) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
             };
-            let text = rest[2..].join(" ");
-            match crate::worker_queue::enqueue(target, &text, now) {
+            if let Some(pc) = pc {
+                let body = json!({"target": target, "text": text, "peer": &pc}).to_string();
+                let env = match read_ctl_env() {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!(
+                            "buffdeck-msg: remote worker send needs BuffDeck running ({})",
+                            e
+                        );
+                        return 1;
+                    }
+                };
+                return match ctl_request(&env, "POST", "/ctl/worker-send", Some(&body), 9000) {
+                    Ok(resp) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                            eprintln!("buffdeck-msg: bad response from BuffDeck");
+                            return 1;
+                        };
+                        if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                            eprintln!(
+                                "buffdeck-msg: {}",
+                                v.get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("remote worker send failed")
+                            );
+                            return 1;
+                        }
+                        let job = v.get("job").cloned().unwrap_or(Value::Null);
+                        println!(
+                            "worker job {} queued for {} on {}",
+                            job.get("id").and_then(|x| x.as_str()).unwrap_or("?"),
+                            job.get("target")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or(target.as_str()),
+                            v.get("peer").and_then(|x| x.as_str()).unwrap_or(&pc)
+                        );
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        1
+                    }
+                };
+            }
+            match crate::worker_queue::enqueue(&target, &text, now) {
                 Ok(job) => {
                     let pending = crate::worker_queue::pending_count();
                     println!(
@@ -3287,11 +3427,15 @@ fn mesh_cli(rest: &[String]) -> i32 {
             println!("  all         broadcast to every agent inbox");
             println!();
             println!("usage: buffdeck-msg mesh send <to|all> <text>");
+            println!("       buffdeck-msg mesh sync [<peer>]");
             println!("       buffdeck-msg mesh inbox [--peek]");
             println!("       buffdeck-msg mesh wait [--timeout N]");
             println!("       buffdeck-msg mesh status");
             println!("       buffdeck-msg mesh whoami");
             println!("your alias comes from BUFFDECK_AGENT (set automatically in provider tabs).");
+            println!(
+                "send syncs to paired PCs while BuffDeck runs; mesh sync pulls missed events (needs BuffDeck)."
+            );
             0
         }
         "whoami" => {
@@ -3309,11 +3453,113 @@ fn mesh_cli(rest: &[String]) -> i32 {
                 eprintln!("buffdeck-msg: missing note text");
                 return 1;
             }
-            match crate::agent_mesh::send(&sender(), to, &text, now_ms()) {
+            let from = match crate::agent_mesh::clean_sender(&sender()) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let to_clean = match crate::agent_mesh::canonical_recipient(to) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let text_clean = match crate::agent_mesh::clean_text(&text) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            // With BuffDeck running, let the app store the note and push it to
+            // paired PCs over the signed bus. If the app is closed, fall back
+            // to the local bus so mesh notes still work offline.
+            if let Ok(env) = read_ctl_env() {
+                let body = json!({"to": &to_clean, "text": &text_clean, "from": &from}).to_string();
+                match ctl_request(&env, "POST", "/ctl/mesh-send", Some(&body), 6000) {
+                    Ok(resp) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                            eprintln!("buffdeck-msg: bad response from BuffDeck");
+                            return 1;
+                        };
+                        if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                            eprintln!(
+                                "buffdeck-msg: {}",
+                                v.get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("mesh send failed")
+                            );
+                            return 1;
+                        }
+                        let seq = v
+                            .get("event")
+                            .and_then(|e| e.get("seq"))
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0);
+                        let pushed = v
+                            .get("pushed")
+                            .and_then(|x| x.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        if pushed > 0 {
+                            println!(
+                                "sent seq {} to {} (pushed {} peer(s))",
+                                seq, to_clean, pushed
+                            );
+                        } else {
+                            println!("sent seq {} to {}", seq, to_clean);
+                        }
+                        if let Some(errs) = v.get("errors").and_then(|x| x.as_array()) {
+                            for e in errs {
+                                if let Some(s) = e.as_str() {
+                                    eprintln!("buffdeck-msg: {}", s);
+                                }
+                            }
+                        }
+                        return 0;
+                    }
+                    Err(e) if ctl_unreachable(&e) => {}
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        return 1;
+                    }
+                }
+            }
+            match crate::agent_mesh::send(&from, &to_clean, &text_clean, now_ms()) {
                 Ok(ev) => {
-                    println!("sent seq {} to {}", ev.seq, to.to_ascii_lowercase());
+                    println!("sent seq {} to {}", ev.seq, to_clean);
                     0
                 }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "sync" | "pull" => {
+            let env = match read_ctl_env() {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: mesh sync needs BuffDeck running ({})", e);
+                    return 1;
+                }
+            };
+            let peer = rest
+                .get(1)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let body = json!({"peer": peer}).to_string();
+            match ctl_request(&env, "POST", "/ctl/bus-pull", Some(&body), 12000) {
+                Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                    Ok(v) => report_bus_pull(&v),
+                    Err(_) => {
+                        eprintln!("buffdeck-msg: bad response from BuffDeck");
+                        1
+                    }
+                },
                 Err(e) => {
                     eprintln!("buffdeck-msg: {}", e);
                     1
@@ -3404,7 +3650,7 @@ fn mesh_cli(rest: &[String]) -> i32 {
         other => {
             eprintln!("buffdeck-msg: unknown mesh command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg mesh send <to|all> <text> | inbox [--peek] | wait [--timeout N] | status | list | whoami"
+                "usage: buffdeck-msg mesh send <to|all> <text> | sync [<peer>] | inbox [--peek] | wait [--timeout N] | status | list | whoami"
             );
             1
         }
@@ -3590,55 +3836,13 @@ fn bus_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                 .filter(|s| !s.is_empty());
             let body = json!({"peer": peer}).to_string();
             match ctl_request(env, "POST", "/ctl/bus-pull", Some(&body), 10000) {
-                Ok(resp) => {
-                    let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                Ok(resp) => match serde_json::from_str::<Value>(&resp) {
+                    Ok(v) => report_bus_pull(&v),
+                    Err(_) => {
                         eprintln!("buffdeck-msg: bad response from BuffDeck");
-                        return 1;
-                    };
-                    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-                        eprintln!(
-                            "buffdeck-msg: {}",
-                            v.get("error")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("bus pull failed")
-                        );
-                        return 1;
+                        1
                     }
-                    let mut errs = 0usize;
-                    if let Some(errors) = v.get("errors").and_then(|x| x.as_array()) {
-                        for e in errors {
-                            if let Some(s) = e.as_str() {
-                                eprintln!("buffdeck-msg: {}", s);
-                                errs += 1;
-                            }
-                        }
-                    }
-                    if let Some(results) = v.get("results").and_then(|x| x.as_array()) {
-                        if results.is_empty() {
-                            if errs == 0 {
-                                println!("No paired PCs to pull from.");
-                                return 0;
-                            }
-                            return 1;
-                        }
-                        for r in results {
-                            println!(
-                                "pulled {} events from {} (head {})",
-                                r.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
-                                r.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
-                                r.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
-                            );
-                        }
-                        return 0;
-                    }
-                    println!(
-                        "pulled {} events from {} (head {})",
-                        v.get("merged").and_then(|x| x.as_u64()).unwrap_or(0),
-                        v.get("peer").and_then(|x| x.as_str()).unwrap_or("?"),
-                        v.get("head").and_then(|x| x.as_u64()).unwrap_or(0)
-                    );
-                    0
-                }
+                },
                 Err(e) => {
                     eprintln!("buffdeck-msg: {}", e);
                     1
@@ -5199,6 +5403,43 @@ mod queue_arg_tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn worker_send_options_parse_only_before_target() {
+        let out = |v: &[&str]| parse_worker_send_args(&args(v));
+        assert_eq!(
+            out(&["send", "kilo", "check", "--pc", "flag"]).unwrap(),
+            (None, "kilo".to_string(), "check --pc flag".to_string())
+        );
+        assert_eq!(
+            out(&["send", "--pc", "LINK-B", "kilo", "run", "--pc", "x"]).unwrap(),
+            (
+                Some("LINK-B".to_string()),
+                "kilo".to_string(),
+                "run --pc x".to_string()
+            )
+        );
+        assert_eq!(
+            out(&["send", "-p", "LINK-B", "heavy", "do", "it"]).unwrap(),
+            (
+                Some("LINK-B".to_string()),
+                "heavy".to_string(),
+                "do it".to_string()
+            )
+        );
+        assert_eq!(
+            out(&["send", "kilo"]).unwrap(),
+            (None, "kilo".to_string(), String::new())
+        );
+        for bad in [
+            vec!["send"],
+            vec!["send", "--pc"],
+            vec!["send", "--pc", "-x", "kilo", "text"],
+            vec!["send", "-p", "LINK-B"],
+        ] {
+            assert!(out(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

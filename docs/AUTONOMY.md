@@ -83,7 +83,11 @@ The kanban plan for the next autonomy work is
   and local tasks win an id collision. Task-board events are redacted and
   byte-capped before they go on the bus and sanitized as structured JSON on
   receive; remote claims are pulled and replayed from the local bus before a
-  local claim is checked. See
+  local claim is checked. With BuffDeck running on both PCs, mesh notes sync
+  over signed peer `/bus` push/pull (`mesh sync` pulls on demand), and
+  `worker send --pc <peer>` (or signed `/worker-send`, agent/control trust,
+  20/min) enqueues a job in the target PC's local worker queue; `worker
+  status` and cancel stay on the target PC. See
   [CROSS-PC-TASKS.md](CROSS-PC-TASKS.md) for the rules and limits.
 - **Status and blockers:** the card and `buffdeck-msg autonomy status` show
   board counts, active/paused/failed builds, idle workers, blockers (no signed

@@ -280,10 +280,10 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
   the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3,
-  AM9, GT, PO, and NX waves): `cargo fmt --check` clean; `cargo check` clean;
-  `cargo test --quiet` = 576 passed + 5 ignored (main) and 10 passed (helper);
+  AM9, GT, PO, NX, and PD4 waves): `cargo fmt --check` clean; `cargo check` clean;
+  `cargo test --quiet` = 585 passed + 5 ignored (main, 590 total) and 10 passed (helper);
   `node --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all
-  30 suites passed in 378.7s` (0 FAIL). After one audit pass per wave:
+  30 suites passed in 387.3s` (0 FAIL). After one audit pass per wave:
   snapshot skipped-baseline classification, baseline+result
   byte/changed/skipped/path caps, size-before-read undo, mid-turn follow-up
   baseline handling, PREVIEW overall read deadline and 3xx without-location
@@ -306,12 +306,17 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
   help text, and a `--build` missing-value e2e check; and the NX wave made
   adaptive brain gaps include cached remote tasks, added a direct
   `/ctl/task-board` HTTP route test, and added filter-chip clicks plus a
-  viewed filter/history screenshot in `autonomy-mode`. The full
-  gate was rerun after each wave. `README.md`, `TASKS.md`, `CHANGELOG.md`,
+  viewed filter/history screenshot in `autonomy-mode`; and the PD4 wave added
+  LAN mesh sync + remote worker dispatch (`mesh send`/`mesh sync`,
+  `worker send --pc`, signed `/worker-send` with agent trust and 20/min),
+  CODE OPEN IN BROWSER for loopback HTTP/HTTPS, `scripts/provider-spikes.sh`
+  with dated notes, and WORKBENCH hover cards via GPUI `on_hover`. Its audit
+  pass fixes are noted in TASKS.md. `README.md`, `TASKS.md`, `CHANGELOG.md`,
   and the boards are updated; `buffdeck --version` prints `1.0.0`. Left before
   tagging `v1.0.0`: user OK, tag and push, CI (never ran on GitHub), a real
-  Windows/macOS build, live provider CLI spikes (WB8b), and installing the
-  release archive on a clean home. `cargo clippy` could not run (component not
+  Windows/macOS build, live provider login/quota/terms verification (WB8b
+  harness DONE, live checks NOT RUN), and installing the release archive on a
+  clean home. `cargo clippy` could not run (component not
   installed in the WSL toolchain).
 
 ## Release order

@@ -97,6 +97,8 @@ pub struct CodeUi {
     pub preview_target: String,
     /// Last PREVIEW result (None until RELOAD or a candidate click).
     pub preview_page: Option<crate::preview::PreviewPage>,
+    /// Short note after OPEN IN BROWSER (opened URL or a clear error).
+    pub preview_browser_note: String,
     /// Candidate preview targets for the loaded project folder.
     pub preview_candidates: Vec<crate::preview::Candidate>,
     /// Project folder the preview candidate list was built for.
@@ -143,6 +145,7 @@ impl Default for CodeUi {
             new_file_note: String::new(),
             preview_target: String::new(),
             preview_page: None,
+            preview_browser_note: String::new(),
             preview_candidates: Vec::new(),
             preview_folder: String::new(),
             dev_goal_template_done: false,
@@ -3030,6 +3033,7 @@ impl AppView {
         }
         self.code_ui.preview_target.clear();
         self.code_ui.preview_page = None;
+        self.code_ui.preview_browser_note.clear();
         self.code_ui.preview_candidates.clear();
         self.code_ui.preview_folder.clear();
     }
@@ -3056,7 +3060,40 @@ impl AppView {
         let ok = page.ok();
         self.code_ui.preview_target = page.target.clone();
         self.code_ui.preview_page = Some(page);
+        self.code_ui.preview_browser_note.clear();
         cx.notify();
+        ok
+    }
+
+    /// Hand the target in the PREVIEW input to the system default browser.
+    /// Accepts loopback HTTP or HTTPS URLs only; local HTML files stay in the
+    /// readable in-app preview. Never fetches the URL in-app. Returns true
+    /// when the browser opener process was spawned; its later exit status is
+    /// not checked.
+    pub fn code_preview_open_browser(&mut self, cx: &mut Context<Self>) -> bool {
+        let target = self.input_text("codepreview").trim().to_string();
+        let (ok, note, err_for_log) = match crate::preview::open_in_browser(&target) {
+            Ok(url) => (
+                true,
+                format!("Sent to your browser: {}", one_line(&url, 120)),
+                String::new(),
+            ),
+            Err(e) => {
+                let shown = one_line(&e, 180);
+                (false, format!("Browser open failed: {}", shown), shown)
+            }
+        };
+        self.code_ui.preview_browser_note = note;
+        cx.notify();
+        #[cfg(debug_assertions)]
+        bd_log!(
+            info,
+            "code",
+            "preview open in browser ok={} url={} err={}",
+            ok,
+            one_line(&target, 120),
+            err_for_log
+        );
         ok
     }
 
@@ -3082,7 +3119,7 @@ impl AppView {
             .flex_wrap()
             .child(div().flex_1().min_w(px(180.)).child(self.input_box(
                 "codepreview",
-                "index.html or http://127.0.0.1:3000/",
+                "index.html, http://127.0.0.1:3000/ or https://localhost:3000/",
                 window,
                 cx,
             )))
@@ -3092,6 +3129,13 @@ impl AppView {
                         this.code_preview_load(cx);
                     },
                 )),
+            )
+            .child(
+                button_base("code-preview-open", "OPEN IN BROWSER", p.cyan, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.code_preview_open_browser(cx);
+                    }),
+                ),
             );
 
         let cands = self.code_ui.preview_candidates.clone();
@@ -3194,6 +3238,21 @@ impl AppView {
         {
             status_row = status_row.child(pill("OFFLINE", p.rose, 0.12, p.rose));
         }
+        let mut browser_note_row = div();
+        if !self.code_ui.preview_browser_note.is_empty() {
+            let failed = self
+                .code_ui
+                .preview_browser_note
+                .starts_with("Browser open failed");
+            browser_note_row = div().w_full().flex_none().child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.5))
+                    .text_color(hx(if failed { p.rose } else { p.lime }))
+                    .whitespace_normal()
+                    .child(self.code_ui.preview_browser_note.clone()),
+            );
+        }
 
         let mut body = div()
             .id("code-preview-scroll")
@@ -3282,8 +3341,9 @@ impl AppView {
             .child(controls)
             .child(cand_row)
             .child(status_row)
+            .child(browser_note_row)
             .child(hint_line(
-                "Local-only readable preview: local HTML/text files inside the project folder and http://127.0.0.1, localhost, or [::1] URLs. No webview: scripts, CSS layout, images, and JavaScript do not run; remote redirects are refused. Limits: 512 KB file, 256 KB response, 1.5 s timeout, 600 lines.",
+                "Local-only readable preview: local HTML/text files inside the project folder and http://127.0.0.1, localhost, or [::1] URLs. No webview here: scripts, CSS layout, images, and JavaScript do not run; remote redirects are refused. Limits: 512 KB file, 256 KB response, 1.5 s timeout, 600 lines. OPEN IN BROWSER hands a loopback http:// or https:// URL to your default browser for real rendering and HTTPS; it never fetches the URL in-app.",
             ))
             .child(preview_pane)
             .into_any_element()

@@ -211,13 +211,20 @@ computer.
   and `task dispatch` / `/ctl/task-dispatch` route ready tasks to an idle
   enabled worker slot via this queue when Freebuff automation is off or has no
   idle signed-in account; explicit `--to <alias|heavy|support>` works and
-  refuses a busy alias. Jobs/mesh are local-only (no LAN queue sync); paired
-  peers can call the signed `/ctl/task-dispatch` endpoint.
-- **Agent mesh:** zero-token notes on the existing local bus (`agent.<alias>`
-  and `agent.all`), per-agent cursors, works without the app running:
-  `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status`.
-  Local to this PC for now (LAN mesh sync is not wired). Never injects prompts
-  into Freebuff slots; Desktop cannot send/receive.
+  refuses a busy alias. Each PC keeps its own worker queue (no queue
+  replication); paired peers can call the signed `/ctl/task-dispatch` and
+  `/worker-send` endpoints (agent/control trust, 20/min) or use
+  `worker send --pc <peer>`; `worker status`/cancel stay local to the target
+  PC.
+- **Agent mesh:** zero-token notes on the shared bus (`agent.<alias>` and
+  `agent.all`), per-agent cursors, works without the app running:
+  `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status|sync [<peer>]`.
+  With BuffDeck running, `mesh send` pushes to paired PCs over signed `/bus`
+  and the app pulls peer bus events every 4 s (`mesh sync` pulls on demand);
+  with the sender app closed notes stay local (no offline outbox). Remote
+  notes from another PC with the same alias stay visible; own-PC notes are
+  excluded. Never injects prompts into Freebuff slots; Desktop cannot
+  send/receive.
 - **Durable drafts:** `src/drafts.rs` atomically saves prompt inputs to
   `<buffdeck-home>/drafts.json` (+ `.bak` + flushed `drafts.journal`), restores
   on startup, and clears only after a successful send (`clear_input_sent` /
@@ -237,10 +244,13 @@ computer.
   roster only under ASK); the provider terminal header wraps and hides the
   composer draft badge at 420 px. The selected project shows a details line
   (git branch, folder age, computer from `settings.machine_name` or
-  `this PC`). Hover tooltips are not rendered because the GPUI kit has no
-  hover event. Project details are computed in `wb_poll` (on selection change
-  and at most every 2 s) and cached in `WorkbenchUi.details`, so the sidebar
-  render path does no file I/O. A violet `MESH n` pill shows in the sidebar
+  `this PC`). Hovering a project, working, or settled row shows the
+  `wb-hover-card` overlay via GPUI `on_hover` (full title, path/project,
+  `W n · S n`, status, and details; logs `[workbench] hover: <kind> · <title>`
+  and `hover: clear`; earlier "no hover event" notes were wrong). Project
+  details are computed in `wb_poll` (on selection change and at most every
+  2 s) and cached in `WorkbenchUi.details`, so the sidebar render path does
+  no file I/O. A violet `MESH n` pill shows in the sidebar
   FREEBUFF row and Freebuff center header when the local `freebuff` alias has
   unread mesh notes (`agent_mesh::unread_count`, peek-only, refreshed at most
   every 2 s by `wb_poll`).
@@ -269,7 +279,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 576 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 585 passed, 5 ignored (bin, 590 total) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -277,7 +287,10 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 378.7s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 387.3s). PD4 hooks and checks:
+`BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
+`code` e2e fake browser, and the virtual pointer helper has a `move` mode for
+`workbench` hover checks. New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and
@@ -314,8 +327,15 @@ cannot claim worker tasks (the suites assert this). With Freebuff acks off and
 an enabled provider, the `providers` suite asserts `worker-away` and
 `worker-night` route tasks to Kilo/OpenCode and no Freebuff brain starts.
 `cargo clippy` is not
-installed in the WSL toolchain; live provider CLI spikes and live hosted
-inference are not run.
+installed in the WSL toolchain; `scripts/provider-spikes.sh` checks local
+provider binaries/versions in temp homes (OpenCode/Kilo found; Antigravity,
+Junie, and Hermes missing; Freebuff WSL binary lacks `node`), while live
+logins, quotas, terms, hosted inference, and R5 release steps are not run.
+LAN mesh notes sync through signed peer `/bus` push/pull while BuffDeck runs
+(4 s background peer sync; `mesh sync` pulls on demand); `worker send --pc
+<peer>` dispatches through signed `/worker-send` (agent/control trust,
+20/min); both sides need the app running and `worker status` stays local to
+the target PC.
 
 ## Handoff for Astra 6.3 UI
 

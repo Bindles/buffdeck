@@ -7518,6 +7518,8 @@ impl AppView {
         if self.wb_poll() {
             dirty = true;
         }
+        // Background task-board + peer-bus sync (carries LAN mesh notes too).
+        self.control.ensure_task_board_sync(now);
         // Deliver queued non-Freebuff provider worker jobs (never Freebuff).
         if self.deliver_worker_jobs(now, cx) {
             dirty = true;

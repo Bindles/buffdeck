@@ -140,9 +140,36 @@ screenshot, viewed `FILTER` row with `ALL`, `P · A2A`, `P · E2E` selected,
 and limits updated). Unit tests: 576 passed + 5
 ignored (581 total) and 10 helper; focused `autonomy`, `autonomy-mode`, `brain`
 pass; full `./scripts/e2e.sh all` = `all 30 suites passed in 378.7s`.
-Open: WB8b (live provider CLI spikes), hover tooltips,
-LAN mesh/job sync, a real webview/HTTPS preview option, and the R5 release gate
-(user OK, tag, push, CI, real Windows/macOS build).
+**PD4 wave (2026-12-19, parallel delivery, user direction "Implement all those
+open tasks with /pd"):** four file-disjoint cards landed together: **PD4-W1**
+LAN mesh note sync + remote worker dispatch (`POST /ctl/mesh-send`, signed
+`POST /worker-send` with agent/control trust and 20/min rate limit,
+`buffdeck-msg worker send --pc <peer>`, `mesh sync [<peer>]`, app 4 s peer
+bus sync, remote same-alias mesh notes visible), **PD4-W2** CODE PREVIEW
+`OPEN IN BROWSER` for loopback HTTP/HTTPS (system browser handles real
+rendering/HTTPS; embedded preview stays local HTTP-only text), **PD4-W3**
+WB8b provider-spike harness (`scripts/provider-spikes.sh`,
+`docs/spikes/2026-12-19-provider-spikes.md`; opencode 1.19.6 and kilo 7.10.0
+found, antigravity/junie/hermes missing, Freebuff WSL binary lacks node; live
+login/quota/terms and hosted live review NOT RUN), and **PD4-W4** WORKBENCH
+hover cards using GPUI `on_hover` (project and WORKING/SETTLED rows, full
+path/counts/details, `wb-hover-card`, `[workbench] hover:` log and clear).
+Unit tests: 585 passed + 5 ignored (590 total) and 10 helper; focused `link`,
+`code`, `workbench` pass; full `./scripts/e2e.sh all` = `all 30 suites passed
+in 387.3s` on the final PD4 tree. After the single audit pass: `worker
+send` now parses `--pc`/`-p` only before the target so prompt text keeps such
+words, `open_in_browser` reaps its child on a background thread and the note
+says `Sent to your browser` (spawn success only), and the provider harness
+runs `env -i` in fresh temp homes, strips ANSI/control bytes, and states that
+`--version` is not sandboxed. The `login` e2e fallback fixture now waits 1.5 s
+(was 300 ms, shorter than one app tick) and polls 15 s for the fallback URL,
+so the full run no longer races that URL; focused `login` passed twice. New/refreshed viewed screenshots in
+`docs/screenshots/`: `code-preview-1280x720.png` (OPEN IN BROWSER),
+`code-preview-https-1280x720.png`, and `workbench-hover-1280x720.png`.
+Open: live provider login/quota/terms verification (WB8b harness is DONE
+but CLIs/accounts are missing in this environment), the R5 release gate
+(user OK, tag, push, CI, real Windows/macOS build), and the blocked WB-B1
+ChatGPT slot.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -171,7 +198,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
 | G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (571 + 10 tests; check/fmt clean; debug build succeeds) |
-| G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
+| G7 | Blazing-fast, low-cost agent communication | Zero-token mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection; LAN sync when BuffDeck runs | DONE (LAN mesh push/pull sync in PD4-W1; sender app closed stays local) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
 | G9 | No ban risk / 6 h night | Night max 6 h; Freebuff automation requires explicit acks; 1 CLI + 1 Desktop warned and non-default; 2 Desktop never | DONE |
@@ -254,12 +281,20 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   Freebuff still needs both acknowledgements and its brain loop is skipped
   while they are off; provider-only away and night start with Freebuff acks
   off. Provider tasks stay leased while their PTY is alive. The worker queue
-  file stays local (no LAN queue replication yet); paired peers can call the
-  signed `/ctl/task-dispatch` endpoint.
-- **Agent mesh:** `buffdeck-msg mesh send|inbox|wait|list|whoami|status` on the
-  shared bus topics `agent.<alias>` / `agent.all`; per-agent cursors; excludes
-  own notes and own broadcasts; zero tokens, works with app closed. Notes are
-  local to this PC for now; LAN mesh sync is not wired.
+  file stays local to each PC (no full queue replication); paired peers can
+  call the signed `/ctl/task-dispatch` endpoint and the signed `/worker-send`
+  endpoint (agent/control trust, 20/min per peer) or use
+  `buffdeck-msg worker send --pc <peer> <target> <text>` from a running app.
+  Remote jobs land in the target PC's local queue; `worker status` stays
+  local to that PC.
+- **Agent mesh:** `buffdeck-msg mesh send|inbox|wait|list|whoami|status|sync` on
+  the shared bus topics `agent.<alias>` / `agent.all`; per-agent cursors;
+  excludes own-PC notes and broadcasts (remote notes from another PC with the
+  same alias stay visible); zero tokens. With BuffDeck running, `mesh send`
+  pushes the note to paired PCs over signed `/bus`, the app pulls peer bus
+  events every 4 s, and `mesh sync [<peer>]` pulls on demand. Without the app
+  (sender closed) a note is stored locally only; offline outbox and `mesh sync`
+  pull-only limits remain.
 - **Drafts:** `drafts.json` (atomic, 0600) + `.bak` + flushed `drafts.journal`;
   autosaves 15 prompt/notes inputs with 250 ms coalescing + tick/shutdown
   flush; clears only after successful send; `.bak` is never overwritten by a
@@ -274,8 +309,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   automation stays blocked unless both acks are on (and the brain loop is
   skipped while blocked). Explicit `task dispatch --to <aN|provider|heavy|support>`;
   explicit provider targets refuse a busy alias; provider tasks stay leased
-  while their PTY is alive. **Limit:** the worker queue stays local (no LAN
-  queue sync); remote Freebuff prompt injections remain ack-gated.
+  while their PTY is alive. **Limit:** each PC keeps its own worker queue;
+  remote dispatch uses signed `/worker-send` (agent/control trust, 20/min) and
+  remote `worker status`/cancel stays on the target PC; remote Freebuff prompt
+  injections remain ack-gated.
 - **Audit fixes applied:** plain-login Freebuff gate; Freebuff CLI OFF blocks
   Deck/WORKBENCH/login; `LOG OUT ALL` resets one enabled account; provider PTY
   sessions stop in `shutdown()` and have STOP; provider saves flushed on
@@ -382,8 +419,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 
 | Board | Scope | Status / next |
 | --- | --- | --- |
-| [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PO wave) |
+| [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8a DONE; WB8b harness DONE, live provider checks blocked; PD4 done |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PD4 wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
@@ -412,10 +449,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB6.6 | Freebuff adapter + human-in-loop guard | DONE | `src/providers/freebuff.rs`, `autonomy.rs`, `brain.rs`, `night.rs`, `app.rs`; automation guards tested |
 | WB6.7 | Hermes ACP trial helper | DONE (helper only) | `src/providers/hermes_acp.rs`; disabled by default; non-Freebuff only; live Hermes capability spike not run |
 | WB7 | Slots across app/CLI/control + mesh | DONE | `agent_mesh.rs`, `msg_cli.rs`, `control.rs` `from_agent`, draft wiring in `app.rs`, guard wiring; provider worker queue added in WB9 |
-| WB8 | e2e, docs, spikes, screenshots | DONE (a); WB8b live spikes still open | `./scripts/e2e.sh all` = 30 suites pass in headless sway (WSL Ubuntu 24.04) with `scripts/fake-provider`/`fake-freebuff`; legacy fixtures migrated to 1 signed-in CLI account, `DEV_START=none`, debounced `ui_state` waits and new rail/dialog/button coordinates; live provider CLI spikes not run |
+| WB8 | e2e, docs, spikes, screenshots | DONE (a); WB8b harness DONE, live verification open | `./scripts/e2e.sh all` = 30 suites pass in headless sway (WSL Ubuntu 24.04) with `scripts/fake-provider`/`fake-freebuff`; legacy fixtures migrated to 1 signed-in CLI account, `DEV_START=none`, debounced `ui_state` waits and new rail/dialog/button coordinates; `scripts/provider-spikes.sh` + `docs/spikes/2026-12-19-provider-spikes.md` record local binary/version checks only; live login/quota/terms not run |
 | WB10 | Hosted Studio workbench, builds, phone, hosted web app | DONE (superseded in part by WB11) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs`, `src/phone.rs`, `hosted/`; 473 + 10 unit tests, 2 Node tests; `studio` and `phone` e2e suites pass |
 | WB11 | Freebuff center workflow + iPhone support | DONE (this wave) | `src/views_workbench.rs`, `src/views_studio.rs`, `src/pty_session.rs`, `src/phone.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md`, `hosted/`; unit + Node tests, `phone`/`studio`/`workbench`/`providers` e2e suites; see Backlog entry |
-| WB9 | Provider-worker automation + sidebar detail UI | DONE (core) | `src/worker_queue.rs`, `buffdeck-msg worker`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass. Open from original card: away/night/brain auto-dispatch still Freebuff-tab-only, LAN mesh sync, hover tooltip details (path + W/S counts shown for selected project instead) |
+| WB9 | Provider-worker automation + sidebar detail UI | DONE | `src/worker_queue.rs`, `buffdeck-msg worker send [--pc NAME]`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass; PD4 adds LAN mesh sync, remote worker dispatch, and hover cards |
 | PD-W1 | Parallel non-Freebuff worker delivery | DONE | `worker_queue::plan_tick` + per-slot auto-launch in `deliver_worker_jobs`; one job per ready slot per tick across slots, 1.8 s per-slot pacing; tests; `providers` e2e passes |
 | PD-W2 | AM8 autonomy digest | DONE | `autonomy.rs` `digest_text` / `AUTONOMY.md` written on STOP and away/night/brain end; `autonomy status` shows `digest:`; card shows `DIGEST:`; `autonomy-mode` e2e passes |
 | PD-W3 | DP10 MCP server manager | DONE | `src/mcp.rs`, CODE → MCP tab (`code-tab-mcp`), project `.agents/mcp.json` + read-only user `mcp.json`, confirmed add/remove, env names only, 7 tests; MCP panel viewed in the `code` screenshots and add/remove clicked in the `code` e2e |
@@ -423,7 +460,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | RD-W1 | AM7 auto-recovery reviewer | DONE | `recovery.json` daily cap (1 per task/build/day, 0600, atomic), `recover_failed_task` + `recovery` memory note, `reopen_recovered` fresh tries, failed-finalize and stale-lease reclaim hooks, board `RECOVERED` pill + cap hint; unit tests + `build` e2e exhaustion/cap check (`build-recover`); failed reopen releases its pass, corrupt file quarantined |
 | RD-W2 | DP8 PLAN/BUILD composer guard | DONE | `src/plan.rs` `wrap_prompt` + `PlanUi`, VISUAL CHAT MODE row/pills/labels, DECK PLAN state, atomic control plan gate blocks build/a2a/build-task/task-dispatch writes, plain tasks allowed; 4 tests + `ui` e2e real clicks and refused/allowed `build create` (`plan-mode`); send-time wrap covers DECK MESSAGE and queue drain, closing a chat clears PLAN and the gate follows the visible chat (off with no chat); DECK queue composer paused in PLAN, prompts queued in PLAN keep the prefix after switching to BUILD |
 | RD-W3 | DP11 embedded shell terminal tabs | DONE | `src/views_terminal.rs`, `pty_session::spawn_shell`/`pick_shell`, CODE → TERMINAL tab after MCP (cap 4 shells, LRU evict unattached, copy/close/scroll, no-sandbox note); tests (incl. `encode_key`, `scroll_offset_after`) + `code` e2e real tab click and `printf 'shell-ok\n'; exit` via dev hook (`term-tab`, `terminal`); wheel direction matches DECK, PTY size resynced on shell switch; keyboard path and 5-shell UI LRU not e2e |
-| RD-W4 | WB9 Polish: project details + mesh unread | DONE | `workbench.rs` `ProjectDetails` (`branch · age · computer` under the selected project), `agent_mesh::unread_count` + `wb_poll` 2 s refresh, `MESH n` pill in the sidebar FREEBUFF row and Freebuff center header; details computed in `wb_poll` (selection change, then every 2 s) and cached in `WorkbenchUi.details`; unit tests + `workbench` e2e seeds; screenshots viewed. Still no hover tooltip (GPUI kit has no hover event); per-slot model editor already existed |
+| RD-W4 | WB9 Polish: project details + mesh unread | DONE | `workbench.rs` `ProjectDetails` (`branch · age · computer` under the selected project), `agent_mesh::unread_count` + `wb_poll` 2 s refresh, `MESH n` pill in the sidebar FREEBUFF row and Freebuff center header; details computed in `wb_poll` (selection change, then every 2 s) and cached in `WorkbenchUi.details`; unit tests + `workbench` e2e seeds; screenshots viewed. Hover cards were added later in PD4-W4; per-slot model editor already existed |
 | PF-W1 | AM5 scheduled autonomy hours | DONE | `autonomy_schedule_start`/`end` settings, `ScheduledAutonomy`/`scheduled_autonomy_action`/`AutonomyScheduleInfo`, `autonomy_schedule_tick` from `night_tick` (60 s throttle, signed-in brain needed), status JSON schedule fields, `/ctl/autonomy` `schedule`, `buffdeck-msg autonomy schedule HH:MM HH:MM|off`, card `SCHEDULE` line + `SCHEDULED` pill, any manual off suppresses until window end, bare `schedule`/missing fields refused, status shows suppressed/overdue next; unit tests in `autonomy`/`night`/`config`; `autonomy-mode` e2e `autonomy-sched` |
 | PF-W2 | DP9 incognito chats | DONE | `pty_session::IncognitoTabs`, DECK **NEW INCOGNITO** + `INCOGNITO` pills, `history::HiddenChat`/`filter_hidden_chats`, `ScanRequest.hidden` filtering before stats + hidden live lookups, `live_for_exposed`/`exposed_live_tab` hiding from Fleet, `buffdeck-msg list`, Workbench, brain context and handoff targets, queue refusal/sanitize/status, restore filtering, close clears marks; unit tests; `lifecycle` e2e `incognito` check + `docs/screenshots/incognito-1280x720.png` |
 | PF-W3 | DP-B1 CODE project-wide search | DONE | `code::search_tree` (skip rules, binary/1 MiB limits, case-insensitive, per-file hit counts, 100 files / 500 hits cap, truncated flag), FILES search row (`codesearch`, `code-search-go`, `code-search-clear`), hit summary/rows, click opens preview, empty/no-match/error states; 5 unit tests; file cap counts matches only; long-line previews keep the match; `BUFFDECK_DEV_CODE_SEARCH*`; `code` e2e `search` check + `docs/screenshots/code-search-1280x720.png` |
@@ -439,6 +476,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | NX-W2 | `/ctl/task-board` route + combined filter coverage | DONE | `handle_task_board_http` helper used by the POST route (default/filter/history/invalid types/malformed JSON), control test `task_board_http_route_filters_projects_builds_and_old_history` checks project/build/combined/history and old reports; `autonomy` e2e adds combined `--project e2e --build b-none` and `--build old-build --history` checks |
 | NX-W3 | VISUAL filter/history UI verification | DONE | `autonomy-mode` seeds an old e2e report, clicks P · E2E, takes/views 1280x720 `visual.png` (FILTER chips + OLDER REPORTS pill), then pointer-clicks ALL, B · OLD-SHIP, ALL, P · E2E, CLEAR FILTER and checks `[autonomy] board filter:` log lines; `autonomy_board_filter_set` logs one-line sanitized filter state |
 | NX-W4 | Docs consistency sweep + tasklist update | DONE | TASKS.md new NX wave/rows/evidence, AUTONOMY-ROADMAP AM-B2–B4/NX notes, AUTONOMY.md remote-aware ticks and tested UI, PROJECT-CONTEXT current state/verified/unverified/source map, README/CHANGELOG/AGENTS counts and feature notes, ROADMAP-1.0 R5 gate, WORKBENCH-ROADMAP status, DESKTOP-PARITY footer; stale backlog links fixed |
+| PD4-W1 | LAN mesh note sync + remote worker dispatch | DONE | `agent_mesh::messages_for` excludes only own-PC posts (remote same-alias notes visible); `POST /ctl/mesh-send` stores + best-effort signed `/bus` pushes to paired peers; `buffdeck-msg mesh send` uses the app endpoint with local fallback; `mesh sync [<peer>]`; app tick runs the existing 4 s peer bus sync; `RP` signed `POST /worker-send` requires agent/control trust (messages 403), 20/min per peer, uses `worker_queue::enqueue` so Freebuff/Desktop/Reserved refusal, text cleaning/redaction and caps hold; `POST /ctl/worker-send` + `worker send --pc <peer> <target> <text>` (needs local app, never falls back local); audit log without prompt text; unit tests in agent_mesh/control/worker_queue; `link` e2e mesh A->B, remote same-alias, own hidden, `mesh sync`, remote worker job delivered by LINK-B fake Kilo, unsigned `/worker-send` 403 |
+| PD4-W2 | CODE PREVIEW `OPEN IN BROWSER` + HTTPS loopback | DONE | `preview::validate_browser_url` accepts loopback http/https only with strict checks; `browser_open_command`/`open_in_browser` spawns the system opener with null stdio and reaps the child on a background thread (Linux `xdg-open`, macOS `open`, Windows `rundll32.exe url.dll,FileProtocolHandler`; `BUFFDECK_PREVIEW_BROWSER` test override); `ok=true` means the process spawned (later exit status not checked); readable preview stays HTTP-only text and points HTTPS users to OPEN IN BROWSER; CODE button `code-preview-open`, `Sent to your browser` note row, updated hints; 10 preview unit tests (6 DP6 + 4 browser handoff); `code` e2e clicks OPEN IN BROWSER for an HTTP page and an HTTPS loopback URL with a temp fake browser, checks logs + browser arg, screenshot viewed; no embedded webview, real browser launch tested only via fake program on Linux/WSL |
+| PD4-W3 | WB8b provider spike harness + dated notes | DONE (harness); live checks blocked | `scripts/provider-spikes.sh` checks documented binary candidates in fresh temp homes, runs only `--version` under `timeout 10s env -i` (current PATH/LANG, `TERM=dumb`, temp HOME/XDG/TMPDIR), strips ANSI/control bytes from output, records missing CLIs and NOT RUN live status, supports `--out`/`--date`/`--force`, refuses overwrite and bad dates; `docs/spikes/2026-12-19-provider-spikes.md` generated (WSL: opencode 1.19.6, kilo 7.10.0 found; antigravity/junie/hermes missing; Freebuff binary found but `node` missing); manual steps + ignored `studio::tests::live_review` command documented; harness makes no network calls and reads no real home, but `--version` is not sandboxed |
+| PD4-W4 | WORKBENCH hover cards (GPUI `on_hover`) | DONE | `workbench::HoverCard` + `project_hover_card`/`session_hover_card` + stable keys and unit test; project rows (`wb-proj-*`) and working/settled rows (`wb-work-*`/`wb-settled-*`) use `on_hover(cx.listener(...))`; `wb-hover-card` overlay near top of sidebar shows title, full path/project, `W n · S n`, `STATUS`, and `branch · age · computer`; stale hover cleared on select/filter; `[workbench] hover: <kind> · <title>` and `hover: clear` log lines; `workbench` e2e moves the real pointer over a project row, views 1280x720 `hover.png`, checks working-row hover log and clear after moving away; selected-project details line unchanged |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -460,7 +501,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | D13 | **1 CLI + 1 Desktop simultaneous:** allowed at hard cap, shows a warning, **not the default workflow**; Desktop monitor off by default; **2 Desktop NEVER** | DONE | `freebuff_account_warning`, `SIMULTANEOUS_WARNING`, `TWO_DESKTOP_WARNING`, cap tests |
 | D14 | **Night/away limit:** maximum **6 hours**, overnight only | DONE | `NIGHT_MAX_MS = 6h` in `src/night.rs` |
 | D15 | **Freebuff automation opt-in:** requires `freebuff_ack` AND `freebuff_automation_ack`; otherwise `auto_dispatch=false` and away/night/queue/injection blocked | DONE | `config.rs` sanitize + guards in `brain.rs`/`autonomy.rs`/`night.rs`/`app.rs`; default false |
-| D16 | **Agent mesh:** zero-token passive local notes on shared bus (`agent.<alias>`, `agent.all`), per-agent cursors, CLI works without app; no Freebuff prompt injection; Desktop cannot send/receive | DONE (local-only) | `agent_mesh.rs`, `msg_cli.rs`, `control.rs`; unit tests; LAN sync backlog |
+| D16 | **Agent mesh:** zero-token passive notes on shared bus (`agent.<alias>`, `agent.all`), per-agent cursors, CLI works without app; no Freebuff prompt injection; Desktop cannot send/receive; LAN push/pull when app runs (`mesh send` via `/ctl/mesh-send`, `mesh sync`, 4 s tick sync) | DONE (LAN sync via PD4-W1; sender-closed local fallback) | `agent_mesh.rs`, `msg_cli.rs`, `control.rs`; unit tests; `link` e2e mesh A->B/sync/remote worker |
 | D17 | **Durable drafts:** autosave every prompt/notes input atomically with backup + flush journal; recover at startup; clear only after successful send | DONE | `drafts.rs`, `app.rs`, `views_chat.rs`, `views_workbench.rs`; tests |
 | D18 | **Astra 6.3 context:** keep roadmap, kanban, decisions, and architecture in-repo and update them every cycle | ONGOING | AGENTS.md, PROJECT-CONTEXT.md, TASKS.md, WORKBENCH-ROADMAP.md |
 | D19 | **Hosted Studio:** hosted zero-price Studio (Kilo AI Gateway / AI Horde); fixed endpoints, zero-price check before each prompt, no user keys, no shell, no automatic tool calls, no computer use. Default-pane part and the Free-only guard are UPDATED by D20: Studio is the ASK helper only since WB11. | UPDATED by D20 | `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`, `hosted/providers.mjs` |
@@ -504,20 +545,20 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Desktop sign-ins exceed cap outside the app | WB2, WB3 | Read-only count; CAP EXCEEDED; block launch/promote; user signs out in Desktop; never edit files | DONE |
 | Prompt loss (long prompts, crash, failed send) | drafts | Atomic drafts.json + `.bak` + flushed journal; clear only after success; tests | DONE |
 | Agent comms spam/overwhelm or accidental Freebuff injection | mesh | Bus notes only; own notes excluded; cursors prevent replay; no Freebuff injection; CLI passive | DONE |
-| Free tiers/terms change (Antigravity, Junie Lite, Kilo, OpenCode roster) | WB6.1–6.4/WB8 | Adapters have warnings; live spikes still needed; model roles not hard-coded | OPEN |
-| Hermes ACP trial fails or adds risk | WB6.7/WB8 | Disabled by default; non-Freebuff ACP only; live spike not run | OPEN |
+| Free tiers/terms change (Antigravity, Junie Lite, Kilo, OpenCode roster) | WB6.1–6.4/WB8 | Adapters have warnings; `scripts/provider-spikes.sh` checks local binaries/versions in temp homes; live login/quota/terms verification still needed (WB8b notes date 2026-12-19); model roles not hard-coded | OPEN (harness DONE; live checks blocked) |
+| Hermes ACP trial fails or adds risk | WB6.7/WB8 | Disabled by default; non-Freebuff ACP only; harness records Hermes missing in this environment; live capability spike not run | OPEN (harness only) |
 | Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | Migrated to 1 signed-in CLI account / 6 h night; `./scripts/e2e.sh all` passes 30/30 in headless sway (WSL Ubuntu 24.04, 2026-12-19) | CLOSED |
-| Hosted free endpoints change price, rate limit, or logging | WB10 | Fixed public endpoints, zero-price catalog check before each prompt, model identity check on the reply, 150 s timeout, no keys, data-use warning in UI | OPEN (re-verify live) |
+| Hosted free endpoints change price, rate limit, or logging | WB10 | Fixed public endpoints, zero-price catalog check before each prompt, model identity check on the reply, 150 s timeout, no keys, data-use warning in UI; ignored live review test documented in `docs/spikes/2026-12-19-provider-spikes.md` (NOT RUN) | OPEN (re-verify live) |
 | Hosted helper has no computer use; hosted chat becomes the default again | WB11 | Freebuff is the center workflow (D20): default Chat pane is the Freebuff center, Studio opens only under ASK, Free-only guard removed so real CLIs launch; revisit only when the user names another computer-use-capable agent | BY USER DIRECTION (2026-12-19) |
 | No computer-use alternative is wired; other agents need the desktop | WB12 | Handoff queue to Freebuff in the Freebuff center (`Use in Freebuff` → chat composer, human presses Enter); `docs/COMPUTER-USE.md` lists alternatives and the live-test rule before Open Interpreter could take slot 7 | MITIGATED (2026-12-19) |
 | iPhone SSH key too broad or leaked | WB11 | Setup script installs one key with `command="…buffdeck-msg phone",restrict`; the helper accepts only help/status/send/cancel as data; status never shows prompt text; LAN-only SSH advice in `docs/IPHONE.md` | MITIGATED |
-| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; selected-project details line (`branch · age · computer`) and `MESH n` unread pill added (RD-W4); hover tooltips are not rendered because the GPUI kit has no hover event | CLOSED for WORKBENCH basics; hover tooltip not possible in kit |
+| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; selected-project details line (`branch · age · computer`) and `MESH n` unread pill added (RD-W4); PD4-W4 adds real `wb-hover-card` hover details for project and session rows (1280×720 `hover.png` viewed; 420×800 hover not tested) | CLOSED for WORKBENCH basics; hover covered on wide layout |
 | PLAN mode is a rule-based guard, not a sandbox; prompts queued in PLAN keep the prefix after a switch to BUILD; the DECK queue composer is paused in PLAN | DP8 | The composer, DECK MESSAGE box, and queue drain prefix prompts with the chat's current PLAN mode and the control gate blocks build/task writes; a closed chat drops its PLAN mode, the gate follows the visible chat (off when no chat or another screen is shown), and chats start in BUILD; the UI states the CLI agent is not sandboxed | KNOWN LIMIT (2026-12-19) |
 | Auto-recovery could loop or burn tries/limits | AM7 | One recovery per task and build per day (`recovery.json`, 0600, atomic, capped); when the cap holds the task and build stay `failed`; a failed reopen releases its reservation and a corrupt file is quarantined; manual RETRY is unchanged; recovery writes a memory note | DONE |
 | Embedded shell runs with user permissions; extra idle shells | DP11 | Tab says shells run as the user, not in a sandbox; max 4 live shells, least recently used unattached closes first; shells stop on app shutdown and workspace clear | DONE |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
-| Away/night/brain auto-dispatch reaches enabled provider workers while Freebuff stays ack-gated | WB9 follow-up (DONE 2026-12-19) | `worker_queue::pick_auto_worker` chooses an idle enabled Heavy/Support provider slot; `tick_auto_dispatch`, `brain_set_away`, `autonomy_enable`, `night_set`, and `tick_brain` route ready tasks there when Freebuff automation is off or no idle signed-in worker exists; explicit `task dispatch --to <alias|heavy|support>` refuses busy aliases; provider tasks stay busy while their PTY is alive; Freebuff brain loop is skipped while blocked. Unit tests + `providers` e2e (`worker-away` Kilo, `worker-night` OpenCode, acks off, no Freebuff start) and `autonomy-mode` pass; LAN queue sync, live provider CLIs, and real remote `/ctl/task-dispatch` calls remain open | DONE (routing), OPEN (LAN/live) |
-| Mesh notes and worker jobs are local-only; LAN sync/remote worker dispatch not implemented | WB9 follow-up | Docs say local-only; optional future card can push mesh notes/jobs through control/peers | OPEN |
+| Away/night/brain auto-dispatch reaches enabled provider workers while Freebuff stays ack-gated | WB9 follow-up (DONE 2026-12-19) | `worker_queue::pick_auto_worker` chooses an idle enabled Heavy/Support provider slot; `tick_auto_dispatch`, `brain_set_away`, `autonomy_enable`, `night_set`, and `tick_brain` route ready tasks there when Freebuff automation is off or no idle signed-in worker exists; explicit `task dispatch --to <alias|heavy|support>` refuses busy aliases; provider tasks stay busy while their PTY is alive; Freebuff brain loop is skipped while blocked. Unit tests + `providers` e2e (`worker-away` Kilo, `worker-night` OpenCode, acks off, no Freebuff start) and `autonomy-mode` pass; PD4-W1 adds remote worker dispatch (`worker send --pc` / `/worker-send`) and LAN mesh sync; live provider CLIs remain unverified | DONE (routing + LAN dispatch), OPEN (live provider checks) |
+| Remote worker dispatch or mesh notes could be abused or leak across PCs | WB9 follow-up / PD4-W1 | Mesh notes use passive bus events + signed `/bus` push/pull with existing peer trust; `/worker-send` is signed, requires agent/control trust (`messages` is 403), limited to 20 requests per peer per minute, runs through `worker_queue::enqueue` (Freebuff/Desktop/Reserved refusal, redaction, 8 KB one-line, 32 pending cap), logs peer/target/job id only; `worker status` and cancel remain local to the target PC; sender app closed stores mesh notes locally only | DONE (LAN), with local-only `worker status` and offline-sender limits |
 | Unread mesh notes are easy to miss | RD-W4 | Sidebar FREEBUFF row and Freebuff center header show a violet `MESH n` pill when the local `freebuff` alias has unread notes; `unread_count` peeks only (no cursor move) and `wb_poll` refreshes it at most every 2 s; local alias only | DONE (local) |
 
 ## Backlog / next cards
@@ -670,7 +711,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     selection change and at most every 2 s, cached in `WorkbenchUi.details`
     (no file reads in the sidebar render path). `workbench` e2e seeds `.git/HEAD` and a mesh
     note; screenshots viewed (`wb-main · now · WB-PC`, `MESH 1`). Hover
-    tooltips are not rendered (GPUI kit has no hover event).
+    tooltips were not rendered at RD time; PD4-W4 added real GPUI `on_hover`
+    hover cards later.
   - **Audit hardening (after one audit pass):** PLAN wraps at send time for
     DECK MESSAGE and queue drain (idempotent), closing a chat clears PLAN and
     refreshes the gate, the empty CHAT view unlocks the gate; terminal wheel
@@ -1154,18 +1196,94 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     CONFIG `AUTONOMY` switch remain unclicked; report cache still assumes
     temp+rename writes; live provider spikes (WB8b), LAN mesh/job sync,
     webview/HTTPS preview and R5 release steps stay open human/external work.
-- **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
-  Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
-  `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored
-  `studio::tests::live_review` test in a temp home.
-- **WB9 follow-ups:** away/night/autonomy auto-dispatch and `task dispatch`
-  now route to the non-Freebuff worker queue (done 2026-12-19; Freebuff
-  targets stay double-ack gated or skipped); optional LAN mesh/job sync
-  through control/peers stays open. Done in RD-W4:
-  the selected-project details line (branch/age/computer) and the subtle
-  `MESH n` unread pill in the sidebar FREEBUFF row and Freebuff center header.
-  Per-slot hover tooltips are not rendered (the GPUI kit has no hover event);
-  the per-slot model preference editor already exists in CONFIG
+- **PD4 wave (DONE 2026-12-19, parallel delivery, "Implement all those tasks
+  with /pd"):** four file-disjoint cards landed together:
+  - **PD4-W1 (LAN mesh + remote worker dispatch):** `agent_mesh::messages_for`
+    hides only this PC's posts so remote notes from another PC with the same
+    alias appear; `POST /ctl/mesh-send` stores the note via existing
+    mesh validation/redaction and best-effort pushes it to paired peers over
+    signed `/bus`; `buffdeck-msg mesh send` uses the app endpoint when
+    running and falls back to local-only when closed; `mesh sync [<peer>]`
+    pulls through `/ctl/bus-pull`; the app tick calls the existing 4 s
+    background peer sync so incoming notes arrive without opening AUTONOMY.
+    Signed `POST /worker-send` requires paired agent/control trust (`messages`
+    403), allows 20 requests per peer per minute, and calls
+    `worker_queue::enqueue` (Freebuff/Desktop/Reserved refusal, redaction,
+    caps unchanged); `POST /ctl/worker-send` and
+    `buffdeck-msg worker send [--pc NAME] <target> <text>` dispatch remotely
+    from a running app and never silently fall back to a local job. `--pc` /
+    `-p` options parse only before the target so prompt text that contains
+    them stays text. Audit log rows omit prompt text. Tests: agent_mesh (7),
+    `mesh_send_handler` (1), `remote_worker_send` (1), worker_queue (8), and
+    `worker_send_options_parse_only_before_target` (1); `link` e2e checks A->B mesh
+    note, remote same-alias visibility, own note hidden, `mesh sync`,
+    `worker send --pc LINK-B kilo` delivered by LINK-B's fake Kilo provider
+    and shown in B's queue, and unsigned `/worker-send` 403. **Limits:**
+    `worker status`/cancel stay local to the target PC; sender-app-closed mesh
+    notes stay local (no offline outbox; `mesh sync` only pulls); remote
+    dispatch needs both apps running and agent trust.
+  - **PD4-W2 (CODE preview external browser):** `src/preview.rs` adds a shared
+    loopback parser, `validate_browser_url` (loopback HTTP/HTTPS only),
+    `browser_open_command` (Linux `xdg-open`, macOS `open`, Windows
+    `rundll32.exe url.dll,FileProtocolHandler`, no shell), and
+    `open_in_browser` spawning with null stdio, reaping the child on a
+    background thread, and using the `BUFFDECK_PREVIEW_BROWSER` test override;
+    `ok=true` means the opener process spawned (its later exit status is not
+    checked). Embedded readable preview stays HTTP-only text and tells HTTPS
+    users to use OPEN IN BROWSER. CODE adds the `code-preview-open` button,
+    `preview_browser_note` row (`Sent to your browser: ...`), and updated
+    placeholder/hint text; logs `[code] preview open in browser ok=... url=...
+    err=...`. Tests: 10 preview tests (4 browser handoff); `code` e2e clicks
+    OPEN IN BROWSER for HTTP and HTTPS loopback URLs with a temp fake browser,
+    checks the log and browser argument, and takes `preview-https.png` (viewed:
+    error guidance, sent note, both buttons fit at 1280x720; copied to
+    `docs/screenshots/code-preview-https-1280x720.png`, and
+    `code-preview-1280x720.png` refreshed). **Limits:** not an embedded
+    webview (external browser only; spawn success is not proof the browser
+    opened); tested with a fake browser in WSL/Linux; real Windows/macOS
+    browser launch not exercised.
+  - **PD4-W3 (WB8b spike harness):** `scripts/provider-spikes.sh` checks
+    documented provider binary candidates in fresh temp homes with timeout,
+    runs only `--version` under `env -i` (current `PATH`/`LANG`, `TERM=dumb`,
+    temp `HOME`/`XDG_*`/`TMPDIR`), strips ANSI/control bytes from captured
+    output, records absent CLIs and NOT RUN live status, supports
+    `--out`/`--date`/`--force`, refuses overwrite and invalid dates, and writes
+    dated Markdown with manual steps and the ignored
+    `studio::tests::live_review` command. Generated
+    `docs/spikes/2026-12-19-provider-spikes.md`: OpenCode 1.19.6 and Kilo
+    7.10.0 found, Antigravity/Junie/Hermes missing, Freebuff WSL launcher
+    failed because `node` is missing. **Limits:** the harness makes no network
+    calls and reads no real home, but `--version` is not sandboxed (the CLI can
+    still read system files or use the network); live login/quota/terms/pricing
+    checks remain blocked.
+  - **PD4-W4 (WORKBENCH hover cards):** `src/workbench.rs` adds `HoverCard`,
+    stable keys, `project_hover_card`/`session_hover_card` (full label, path,
+    `W/S` counts, status, details; one-line caps) and a unit test;
+    `src/views_workbench.rs` adds `WorkbenchUi.hover_card`/`hover_key` and
+    GPUI `on_hover(cx.listener(...))` on project, working, and settled rows
+    (`on_hover` is available through `gpui_kit::*`; earlier "no hover event"
+    notes were wrong). `wb-hover-card` is an absolute overlay near the top of
+    the sidebar (no layout shift, no pointer block); stale hover clears on
+    select/filter; logs `[workbench] hover: <kind> · <title>` and
+    `[workbench] hover: clear`. `workbench` e2e uses a new pointer-move-only
+    virtual-pointer mode to hover a project row and a WORKING row, checks the
+    log/clear lines, and takes 1280x720 `hover.png` (viewed: `HOVER` card for
+    alpha-app with full path, `W 0 · S 0`, `no git · now · WB-PC`; copied to
+    `docs/screenshots/workbench-hover-1280x720.png`).
+    **Limits:** hover covered on the wide 1280x720 workbench only; 420x800
+    hover overlay and per-slot tooltips not tested.
+- **WB8b (next):** harness DONE (PD4-W3); live provider verification still
+  open in temp homes (OpenCode, Kilo, Antigravity, Junie Lite offer, Hermes
+  ACP) with dated notes in `docs/spikes/`; re-verify hosted endpoint
+  pricing/logging with the ignored `studio::tests::live_review` test in a
+  temp home. No provider CLIs except OpenCode/Kilo versions were available,
+  and no live login/quota/terms check was run.
+- **WB9 follow-ups:** away/night/autonomy auto-dispatch, task dispatch, LAN
+  mesh sync, remote worker dispatch, and WORKBENCH hover cards are DONE
+  (PD4-W1/W4); `worker status`/cancel stay local to the target PC, mesh send
+  with the sender app closed stays local, and live provider CLIs remain
+  unverified. Done in RD-W4: selected-project details line and `MESH n` pill.
+  The per-slot model preference editor already exists in CONFIG
   (`views_accounts.rs` `SLOT_INPUT_IDS`). Never auto-inject Freebuff; never 2
   Desktop.
 - **WB-B1:** future ChatGPT/Codex slot; blocked until user asks.

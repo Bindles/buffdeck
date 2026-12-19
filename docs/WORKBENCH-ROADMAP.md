@@ -1,15 +1,15 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 576 passed + 5
-ignored main unit tests (581 total) and 10 helper tests green (PD2 wave added
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 585 passed + 5
+ignored main unit tests (590 total) and 10 helper tests green (PD2 wave added
 AM6 autonomy limits, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
 DP-B4 DECK launcher polish; PD3 wave adds DP6 local-only CODE preview, DP7
 per-turn snapshots and UNDO TURN, and AM10 goal-to-project; GT wave added goal
 templates; PO wave added AM-B2–B4 autonomy notifications, adaptive brain
 ticks, board filters/history, and caches; NX wave added remote-aware adaptive
 ticks, `/ctl/task-board` HTTP coverage, and filter-chip/history UI click
-checks). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
+checks; PD4 wave adds LAN mesh push/pull + `mesh sync`, remote worker dispatch (`worker send --pc`, `/worker-send`), CODE OPEN IN BROWSER for loopback HTTP/HTTPS, WB8b provider spike harness + dated notes, and WORKBENCH hover cards via GPUI `on_hover`). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
 queue, `ask-free` CLI, `phone` forced command, and the `hosted/` browser
@@ -29,9 +29,11 @@ delivery (`plan_tick`, multi-slot auto-launch, one job per ready slot per tick,
 1.8 s per-slot pacing). **RD-W4 (WB9 polish, 2026-12-19) is DONE:** the
 selected project shows a `branch · age · computer` details line, and a violet
 `MESH n` pill appears in the sidebar FREEBUFF row and Freebuff center header
-when the local `freebuff` alias has unread mesh notes. Still open: WB8b live
-provider spikes, hover tooltip fields (the GPUI kit has no hover event), LAN
-mesh/job sync. **WB9-R (2026-12-19) is DONE:** away/night/autonomy
+when the local `freebuff` alias has unread mesh notes. **PD4 (2026-12-19) is
+DONE:** hover cards for project/session rows, LAN mesh push/pull with
+`mesh sync`, and remote worker dispatch (`worker send --pc`) landed; still
+open: WB8b live provider login/quota/terms verification and the R5 release
+gate (user OK, tag, push, CI, real OS builds). **WB9-R (2026-12-19) is DONE:** away/night/autonomy
 auto-dispatch and task dispatch route to enabled non-Freebuff worker slots
 with Freebuff acks off while the Freebuff brain loop stays blocked. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
@@ -120,8 +122,8 @@ All decisions D1–D12 are **ACCEPTED** (D11 DONE). Summary:
   (OpenCode/Kilo); disabled by default; Freebuff stays direct PTY.
 - **Workbench:** new default WORKBENCH; left sidebar grouped by project folder
   with Working/Settled groups, collapse/expand, search, New chat, Map, and
-  provider sessions grouped under their folder (hover tooltips are not
-  rendered); Chat/Code switch; keep DECK.
+  provider sessions grouped under their folder (project/session hover cards
+  since PD4); Chat/Code switch; keep DECK.
 
 ## Proposed 8-slot map (canonical)
 
@@ -179,7 +181,7 @@ Rules:
 | M1 Parallel core | WB2, WB3, WB4, WB6.1, WB6.2 | Caps, Accounts UI, workbench model, OpenCode/Kilo adapters compile and pass unit tests; no real credential paths touched |
 | M2 Workbench, launch, rest of adapters | WB5, WB6.0, WB6.3, WB6.4, WB6.6, WB6.7 | WORKBENCH renders grouped sidebar + Chat/Code; launch gate works; spikes recorded; Freebuff guard tests pass |
 | M3 Integration across app | WB7 | Full `cargo test` green; CLI help shows 8 slots; Freebuff auto-send guards wired at all call sites |
-| M4 Proof and docs | WB8 | e2e `providers`/`workbench` suites pass; fmt/check/test/build green; README/docs updated. Still open: legacy suite migration + full `all` run, live provider spikes, hover tooltip details |
+| M4 Proof and docs | WB8 | e2e `providers`/`workbench` suites pass; fmt/check/test/build green; README/docs updated. DONE: legacy suite migration + full `all` run, hover tooltip details (PD4-W4); still open: live provider login/quota/terms verification (WB8b harness DONE) |
 
 Rules for waves:
 - Flat waves only (subagents cannot spawn subagents); width ≤ 6.
@@ -612,8 +614,9 @@ Rules for waves:
   run; screenshots not captured. These remain in WB8.
 - **WB9 next:** provider-worker automation (role-based dispatch/queue/away for
   non-Freebuff PTYs, gating only Freebuff targets) and the remaining sidebar
-  detail UI (Working/Settled groups, collapse, hover, Map/Search). Mesh notes
-  are local-only today; LAN sync is optional future work.
+  detail UI (Working/Settled groups, collapse, hover, Map/Search). Hover cards
+  and LAN mesh/worker dispatch are DONE since PD4-W1/W4 (`worker status` and
+  cancel stay local; mesh send with the sender app closed stays local).
 
 ## Backlog
 
@@ -667,8 +670,9 @@ Rules for waves:
     420×800 non-blank screenshots); screenshots inspected (fixed narrow
     clipping). **Not done:** legacy e2e migration and `./scripts/e2e.sh all`;
     live provider CLI spikes; away/night/brain auto-dispatch on non-Freebuff
-    workers; hover tooltip fields; LAN mesh/job sync. Legacy suite
-    `write_settings` still sets ack flags for old fixtures.
+    workers; hover tooltip fields; LAN mesh/job sync (hover cards and LAN
+    sync were closed later by PD4-W1/W4; live provider spikes remain open).
+    Legacy suite `write_settings` still sets ack flags for old fixtures.
 
 - **WB9 polish (RD-W4, 2026-12-19):**
   - `workbench.rs`: `ProjectDetails`, `parse_git_head`, `git_branch`,
@@ -679,7 +683,8 @@ Rules for waves:
     selection change and at most every 2 s into `WorkbenchUi.details`, and
     `views_workbench.rs` shows `branch · age · computer` under the selected
     project path from that cache (no file I/O on every repaint). Hover
-    tooltips are still not rendered (the GPUI kit has no hover event).
+    tooltips were not rendered at RD time; PD4-W4 later added real GPUI
+    `on_hover` hover cards.
   - `agent_mesh.rs`: `unread_count(alias)` peeks at unread notes without
     moving the cursor (invalid, read-only, or missing bus → 0).
     `WorkbenchUi.mesh_unread` is refreshed at most every 2 s by `wb_poll` for
@@ -720,7 +725,8 @@ Rules for waves:
   turns); `autonomy-mode` e2e PASS 6.3s; full `./scripts/e2e.sh all` =
   `all 30 suites passed in 344.3s`. **Not verified:** live provider CLIs, LAN queue sync, real
   provider `task done` round trip, and remote peer calls to
-  `/ctl/task-dispatch`.
+  `/ctl/task-dispatch` (PD4-W1 later added LAN mesh sync and remote worker
+  dispatch; live provider checks remain unverified).
 
 ### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19; Studio is the ASK helper only and the Free-only guard is removed since WB11)
 

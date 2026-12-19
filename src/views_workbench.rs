@@ -20,7 +20,7 @@ use crate::util::{now_ms, one_line};
 use crate::views_common::page_header;
 use crate::views_settings::msg_row;
 use crate::widgets::*;
-use crate::workbench::{WbGroup, WbView, group_projects};
+use crate::workbench::{HoverCard, WbGroup, WbView, group_projects};
 
 const WB_SIDEBAR_W: f32 = 232.0;
 const WB_ROWS: u16 = 34;
@@ -77,6 +77,10 @@ pub struct WorkbenchUi {
     pub details_path: String,
     /// Last time the project details were refreshed (throttles disk reads).
     pub details_checked_ms: i64,
+    /// Hover card content for the sidebar row under the pointer.
+    pub hover_card: Option<HoverCard>,
+    /// Stable key of the hovered row (`project:...`, `working:...`, `settled:...`).
+    pub hover_key: String,
 }
 
 impl WorkbenchUi {
@@ -104,6 +108,8 @@ impl WorkbenchUi {
             details: None,
             details_path: String::new(),
             details_checked_ms: 0,
+            hover_card: None,
+            hover_key: String::new(),
         }
     }
 
@@ -238,11 +244,81 @@ impl AppView {
         self.wb_ui.project_cache.clone()
     }
 
+    /// Details for a hovered project folder; empty paths skip all disk reads.
+    fn wb_hover_details(&self, path: &str) -> Option<crate::workbench::ProjectDetails> {
+        let path = path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let modified_ms = dir_mtime(Path::new(path))
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Some(crate::workbench::project_details(
+            path,
+            modified_ms,
+            now_ms(),
+            &self.settings.machine_name,
+        ))
+    }
+
+    fn wb_apply_hover(&mut self, key: String, card: Option<HoverCard>, cx: &mut Context<Self>) {
+        let Some(card) = card else {
+            self.wb_hover_leave(&key, cx);
+            return;
+        };
+        if self.wb_ui.hover_key == key && self.wb_ui.hover_card.as_ref() == Some(&card) {
+            return;
+        }
+        self.wb_ui.hover_key = key;
+        self.wb_ui.hover_card = Some(card);
+        if let Some(card) = self.wb_ui.hover_card.as_ref() {
+            crate::log::log_line(
+                crate::log::Level::Info,
+                "workbench",
+                &format!("hover: {}", card.log_summary()),
+            );
+        }
+        cx.notify();
+    }
+
+    fn wb_hover_project(&mut self, group: &WbGroup, cx: &mut Context<Self>) {
+        let key = crate::workbench::project_hover_key(group);
+        let details = self.wb_hover_details(&group.path);
+        let card = crate::workbench::project_hover_card(group, details.as_ref());
+        self.wb_apply_hover(key, card, cx);
+    }
+
+    fn wb_hover_session(
+        &mut self,
+        group: &WbGroup,
+        label: &str,
+        working: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = crate::workbench::session_hover_key(group, label, working);
+        let details = self.wb_hover_details(&group.path);
+        let card = crate::workbench::session_hover_card(group, label, working, details.as_ref());
+        self.wb_apply_hover(key, card, cx);
+    }
+
+    fn wb_hover_leave(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.wb_ui.hover_key == key {
+            self.wb_ui.hover_key.clear();
+            if self.wb_ui.hover_card.take().is_some() {
+                crate::log::log_line(crate::log::Level::Info, "workbench", "hover: clear");
+                cx.notify();
+            }
+        }
+    }
+
     fn wb_select_project(&mut self, path: String, cx: &mut Context<Self>) {
         if path.trim().is_empty() {
             return;
         }
         self.wb_ui.selected_path = path.clone();
+        self.wb_ui.hover_key.clear();
+        self.wb_ui.hover_card = None;
         self.set_input_text("cwd", path.clone());
         self.set_input_text("codepath", path.clone());
         // Force CODE workspace to load the new folder on its next render.
@@ -809,6 +885,33 @@ impl AppView {
             .filter(|g| g.matches(&query))
             .cloned()
             .collect();
+        // Drop hover state when its row left the list (search/filter change).
+        if !self.wb_ui.hover_key.is_empty() {
+            let key = self.wb_ui.hover_key.clone();
+            let mut valid = false;
+            'rows: for g in &visible {
+                if key == crate::workbench::project_hover_key(g) {
+                    valid = true;
+                    break;
+                }
+                for it in &g.working {
+                    if key == crate::workbench::session_hover_key(g, it, true) {
+                        valid = true;
+                        break 'rows;
+                    }
+                }
+                for it in &g.settled {
+                    if key == crate::workbench::session_hover_key(g, it, false) {
+                        valid = true;
+                        break 'rows;
+                    }
+                }
+            }
+            if !valid {
+                self.wb_ui.hover_key.clear();
+                self.wb_ui.hover_card = None;
+            }
+        }
         let active_path = {
             let sel = self.wb_ui.selected_path.clone();
             if !sel.is_empty() {
@@ -1084,6 +1187,15 @@ impl AppView {
             if total > 0 {
                 row = row.child(pill(format!("{}", total), p.muted, 0.10, p.muted));
             }
+            let hover_group = g.clone();
+            row = row.on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered {
+                    this.wb_hover_project(&hover_group, cx);
+                } else {
+                    let key = crate::workbench::project_hover_key(&hover_group);
+                    this.wb_hover_leave(&key, cx);
+                }
+            }));
             col = col.child(row);
             if selected && !g.path.is_empty() {
                 col = col.child(
@@ -1152,6 +1264,8 @@ impl AppView {
                         p.lime,
                     )));
                     for (ii, it) in g.working.iter().take(5).enumerate() {
+                        let hover_group = g.clone();
+                        let hover_label = it.clone();
                         sub = sub.child(
                             div()
                                 .id(format!("wb-work-{}-{}", gi, ii))
@@ -1163,6 +1277,18 @@ impl AppView {
                                 .pl(px(4.))
                                 .rounded(px(5.))
                                 .hover(|s| s.bg(hxa(p.text, 0.05)))
+                                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                                    if *hovered {
+                                        this.wb_hover_session(&hover_group, &hover_label, true, cx);
+                                    } else {
+                                        let key = crate::workbench::session_hover_key(
+                                            &hover_group,
+                                            &hover_label,
+                                            true,
+                                        );
+                                        this.wb_hover_leave(&key, cx);
+                                    }
+                                }))
                                 .child(dot(p.lime, true))
                                 .child(
                                     div()
@@ -1193,6 +1319,8 @@ impl AppView {
                         p.muted,
                     )));
                     for (ii, it) in g.settled.iter().take(5).enumerate() {
+                        let hover_group = g.clone();
+                        let hover_label = it.clone();
                         sub = sub.child(
                             div()
                                 .id(format!("wb-settled-{}-{}", gi, ii))
@@ -1204,6 +1332,23 @@ impl AppView {
                                 .pl(px(4.))
                                 .rounded(px(5.))
                                 .hover(|s| s.bg(hxa(p.text, 0.05)))
+                                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                                    if *hovered {
+                                        this.wb_hover_session(
+                                            &hover_group,
+                                            &hover_label,
+                                            false,
+                                            cx,
+                                        );
+                                    } else {
+                                        let key = crate::workbench::session_hover_key(
+                                            &hover_group,
+                                            &hover_label,
+                                            false,
+                                        );
+                                        this.wb_hover_leave(&key, cx);
+                                    }
+                                }))
                                 .child(dot(p.faint, false))
                                 .child(
                                     div()
@@ -1348,7 +1493,65 @@ impl AppView {
                 p.muted,
             ))
             .child(self.studio_roster(false, cx));
-        col.into_any_element()
+        let hover_card = self.wb_ui.hover_card.clone();
+        let mut outer = div()
+            .relative()
+            .w(px(WB_SIDEBAR_W))
+            .h_full()
+            .flex_none()
+            .child(col);
+        if let Some(card) = hover_card {
+            let mut tip = div()
+                .id("wb-hover-card")
+                .absolute()
+                .top(px(146.))
+                .left(px(9.))
+                .right(px(9.))
+                .p(px(8.))
+                .rounded(px(9.))
+                .bg(hx(p.panel_hi))
+                .border_1()
+                .border_color(hxa(p.violet, 0.55))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_label("HOVER", p.violet))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.))
+                        .text_color(hx(p.text))
+                        .whitespace_normal()
+                        .child(card.title.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(card.subtitle.clone()),
+                );
+            for line in &card.lines {
+                tip = tip.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(line.clone()),
+                );
+            }
+            outer = outer.child(tip);
+        }
+        outer.into_any_element()
     }
 
     /// Compact project picker for narrow windows (<980 px), where the full

@@ -5,11 +5,14 @@
 //! (`127.0.0.1`, `localhost`, or `[::1]`) with a short timeout and a byte cap.
 //! HTML is rendered to readable lines; scripts, styles, and remote redirects
 //! are stripped/refused. Nothing here contacts a non-loopback address.
+//! A separate browser handoff validates a loopback HTTP or HTTPS URL and
+//! opens it in the system default browser for real rendering (no webview).
 
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -111,12 +114,34 @@ impl LoopbackUrl {
     }
 }
 
-/// Validate a loopback-only HTTP URL. Rejects remote hosts, credentials,
-/// non-http schemes, spaces/control/non-ASCII characters, and bad ports.
-pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
+/// A validated loopback URL handed to the system default browser. It keeps
+/// the scheme (`http` or `https`) and the normalized `host:port`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserUrl {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub host_header: String,
+}
+
+impl BrowserUrl {
+    pub fn display(&self) -> String {
+        format!("{}://{}{}", self.scheme, self.host_header, self.path)
+    }
+}
+
+/// Parse a loopback URL. In-app preview only allows `http`; browser handoff
+/// allows `http` and `https`. Both use the same strict host, port, path, and
+/// character checks.
+fn parse_loopback(raw: &str, allow_https: bool) -> Result<BrowserUrl, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err("Enter a local HTML file or an http://127.0.0.1 URL.".into());
+        return Err(if allow_https {
+            "Enter an http:// or https:// loopback URL (127.0.0.1, localhost, or [::1]).".into()
+        } else {
+            "Enter a local HTML file or an http://127.0.0.1 URL.".into()
+        });
     }
     if raw.len() > 2048 {
         return Err("URL is longer than 2048 characters.".into());
@@ -128,16 +153,35 @@ pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
         return Err("URL must use ASCII characters.".into());
     }
     let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return Err("Only http:// loopback URLs are supported; HTTPS is not fetched.".into());
-    }
     if lower.starts_with("//") {
         return Err("Scheme-relative URLs are not allowed.".into());
     }
-    if !lower.starts_with("http://") {
+    let (scheme, rest, default_port) = if lower.starts_with("http://") {
+        ("http", &raw[7..], 80u16)
+    } else if lower.starts_with("https://") {
+        if allow_https {
+            ("https", &raw[8..], 443u16)
+        } else {
+            return Err(
+                "Only http:// loopback URLs are supported in the readable preview; use OPEN IN BROWSER for https:// loopback URLs."
+                    .into(),
+            );
+        }
+    } else if allow_https {
+        return Err(
+            "OPEN IN BROWSER accepts only http:// or https:// loopback URLs (127.0.0.1, localhost, or [::1])."
+                .into(),
+        );
+    } else {
         return Err("Use a local HTML file or an http://127.0.0.1 URL.".into());
+    };
+    if allow_https
+        && raw
+            .chars()
+            .any(|c| matches!(c, '"' | '`' | '<' | '>' | '|' | '^' | '{' | '}'))
+    {
+        return Err("URL contains characters that are not allowed for browser handoff.".into());
     }
-    let rest = &raw[7..];
     let cut = rest
         .find(|c| c == '/' || c == '?' || c == '#')
         .unwrap_or(rest.len());
@@ -176,10 +220,13 @@ pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
         "localhost" => "localhost".to_string(),
         "[::1]" => "[::1]".to_string(),
         _ => {
-            return Err(
+            return Err(if allow_https {
+                "Browser handoff loads local addresses only (127.0.0.1, localhost, or [::1])."
+                    .into()
+            } else {
                 "Preview loads local addresses only (http://127.0.0.1, http://localhost, or http://[::1])."
-                    .into(),
-            );
+                    .into()
+            });
         }
     };
     let port = match port_raw {
@@ -192,7 +239,7 @@ pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
                 _ => return Err("URL port must be a number from 1 to 65535.".into()),
             }
         }
-        None => 80,
+        None => default_port,
     };
     let no_fragment = tail.split('#').next().unwrap_or("");
     let mut path = if no_fragment.is_empty() {
@@ -214,12 +261,83 @@ pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
         path = "/".into();
     }
     let host_header = format!("{}:{}", host, port);
-    Ok(LoopbackUrl {
+    Ok(BrowserUrl {
+        scheme: scheme.to_string(),
         host,
         port,
         path,
         host_header,
     })
+}
+
+/// Validate a loopback-only HTTP URL for the readable in-app preview.
+/// Rejects remote hosts, credentials, https, non-http schemes, spaces/control/
+/// non-ASCII characters, and bad ports.
+pub fn validate_url(raw: &str) -> Result<LoopbackUrl, String> {
+    let u = parse_loopback(raw, false)?;
+    Ok(LoopbackUrl {
+        host: u.host,
+        port: u.port,
+        path: u.path,
+        host_header: u.host_header,
+    })
+}
+
+/// Validate a loopback-only HTTP or HTTPS URL for the system browser handoff.
+/// Uses the same strict checks as [`validate_url`] and keeps the scheme.
+pub fn validate_browser_url(raw: &str) -> Result<BrowserUrl, String> {
+    parse_loopback(raw, true)
+}
+
+/// Pure command builder for the system browser handoff. `os` is the value of
+/// `std::env::consts::OS` (`linux`, `macos`, `windows`, ...).
+/// Windows uses `rundll32.exe` instead of `cmd /C start` so the URL is never
+/// parsed by a shell.
+pub fn browser_open_command(url: &str, os: &str) -> (String, Vec<String>) {
+    match os {
+        "windows" => (
+            "rundll32.exe".to_string(),
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        ),
+        "macos" => ("open".to_string(), vec![url.to_string()]),
+        _ => ("xdg-open".to_string(), vec![url.to_string()]),
+    }
+}
+
+/// Validate a loopback HTTP/HTTPS URL and open it in the system default
+/// browser, where JS, CSS, images, and HTTPS loopback dev servers work. The
+/// readable in-app preview never fetches the URL. `BUFFDECK_PREVIEW_BROWSER`
+/// overrides the opener program (the URL is passed as one argument) for
+/// tests and custom desktop setups. Returns the URL once the opener process
+/// spawned; the child is reaped on a background thread and its later exit
+/// status is not reported (a spawn failure is an error).
+pub fn open_in_browser(raw: &str) -> Result<String, String> {
+    let url = validate_browser_url(raw)?;
+    let display = url.display();
+    let override_program = std::env::var("BUFFDECK_PREVIEW_BROWSER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (program, args) = match override_program {
+        Some(program) => (program, vec![display.clone()]),
+        None => browser_open_command(&display, std::env::consts::OS),
+    };
+    let mut child = Command::new(&program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "Could not open your browser ({}): {}. URL: {}",
+                program, e, display
+            )
+        })?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(display)
 }
 
 fn map_connect_err(e: std::io::Error, url: &LoopbackUrl) -> String {
@@ -1556,6 +1674,107 @@ mod tests {
         ] {
             assert!(validate_url(bad).is_err(), "should reject {:?}", bad);
         }
+    }
+
+    #[test]
+    fn browser_url_validation_accepts_loopback_http_and_https() {
+        let u = validate_browser_url("HTTPS://LocalHost/app?x=1#frag").unwrap();
+        assert_eq!(u.scheme, "https");
+        assert_eq!(u.host, "localhost");
+        assert_eq!(u.port, 443);
+        assert_eq!(u.path, "/app?x=1");
+        assert_eq!(u.display(), "https://localhost:443/app?x=1");
+        let u = validate_browser_url("http://127.0.0.1:5173/app?x=1#frag").unwrap();
+        assert_eq!(u.scheme, "http");
+        assert_eq!(u.display(), "http://127.0.0.1:5173/app?x=1");
+        assert_eq!(
+            validate_browser_url("https://[::1]/x").unwrap().display(),
+            "https://[::1]:443/x"
+        );
+        assert_eq!(
+            validate_browser_url("https://127.0.0.1:8443")
+                .unwrap()
+                .display(),
+            "https://127.0.0.1:8443/"
+        );
+        assert_eq!(validate_browser_url("http://localhost").unwrap().port, 80);
+        assert_eq!(
+            validate_browser_url("https://localhost:3000/dashboard?tab=1")
+                .unwrap()
+                .display(),
+            "https://localhost:3000/dashboard?tab=1"
+        );
+    }
+
+    #[test]
+    fn browser_url_validation_rejects_remote_creds_schemes_and_bad_ports() {
+        for bad in [
+            "",
+            "http://example.com/",
+            "https://127.0.0.1.evil.test:3000/",
+            "https://192.168.1.5:3000/",
+            "http://user@127.0.0.1:3000/",
+            "https://user:pass@localhost:3000/",
+            "ftp://127.0.0.1:3000/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "//127.0.0.1:3000/",
+            "http://127.0.0.1:0/",
+            "https://localhost:70000/",
+            "http://localhost:abc/",
+            "http://127.0.0.1:3000/a b",
+            "http://127.0.0.1:3000/a\\b",
+            "https://localhost:3000/\u{00e9}",
+            "https://localhost:3000/<script>",
+            "https://localhost:3000/a\"b",
+            "https://localhost:3000/a`b",
+            "http://[::1/",
+            "index.html",
+        ] {
+            assert!(
+                validate_browser_url(bad).is_err(),
+                "should reject {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn in_app_preview_still_refuses_https_and_browser_handoff_rejects_non_urls() {
+        let err = validate_url("https://localhost:3000/").unwrap_err();
+        assert!(err.contains("OPEN IN BROWSER"), "err={}", err);
+        let page = load_target(None, "https://localhost:3000/");
+        assert!(!page.ok());
+        assert!(page.error.contains("OPEN IN BROWSER"), "err={}", page.error);
+        assert_eq!(page.status, None, "https must not be fetched in-app");
+        for bad in ["", "index.html", "https://example.com/", "ftp://localhost/"] {
+            let err = open_in_browser(bad).unwrap_err();
+            assert!(!err.is_empty(), "should refuse {:?}", bad);
+        }
+    }
+
+    #[test]
+    fn browser_open_command_builds_per_os_without_a_shell() {
+        let url = "https://localhost:3000/app?x=1&y=2";
+        let (p, a) = browser_open_command(url, "linux");
+        assert_eq!(p, "xdg-open");
+        assert_eq!(a, vec![url.to_string()]);
+        let (p, a) = browser_open_command(url, "macos");
+        assert_eq!(p, "open");
+        assert_eq!(a, vec![url.to_string()]);
+        let (p, a) = browser_open_command(url, "windows");
+        assert_eq!(p, "rundll32.exe");
+        assert_eq!(
+            a,
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()]
+        );
+        assert!(
+            !p.contains("cmd"),
+            "Windows handoff must not parse the URL with cmd"
+        );
+        let (p, a) = browser_open_command("http://127.0.0.1:5173/", "freebsd");
+        assert_eq!(p, "xdg-open");
+        assert_eq!(a, vec!["http://127.0.0.1:5173/".to_string()]);
     }
 
     #[test]

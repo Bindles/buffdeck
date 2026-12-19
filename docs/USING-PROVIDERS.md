@@ -67,8 +67,9 @@ WORKBENCH is the default screen and Freebuff is its center workflow:
   sessions are grouped under their project folder. Below 980 px the sidebar is
   replaced by a compact PROJECTS strip with the same search box, a MAP button,
   and clickable project chips, then a **FREEBUFF / ASK HOSTED** switch and one
-  chip per enabled or running provider. Hover tooltips (branch/age/computer)
-  are not rendered yet.
+  chip per enabled or running provider. On the wide layout, hovering a
+  project or session row shows a hover card (full title/path, W/S counts,
+  status, and branch/age/computer); 420x800 hover is not tested.
 - **Chat / Code switch:** Chat shows the Freebuff center, the hosted helper,
   or a live provider terminal; Code opens the existing CODE workspace.
 - **PROVIDERS rows:** one row per enabled or running non-Freebuff slot (with
@@ -152,8 +153,13 @@ buffdeck-msg worker clear
   a corrupt queue file is moved to `worker_jobs.json.corrupt-<ms>`. A job is
   marked `sending` before the prompt is typed, so a failed status write never
   retypes it. The WORKBENCH PROVIDERS header shows the pending
-  count. Jobs and mesh notes are local to this PC; LAN remote dispatch is not
-  wired.
+  count. Each PC keeps its own queue (`worker status`/cancel stay local). To
+  dispatch to a paired PC with BuffDeck running on both sides, run
+  `buffdeck-msg worker send --pc <peer> <alias|heavy|support> <text>`; it uses
+  signed `POST /worker-send` (agent/control trust only; `messages` trust is
+  refused; 20 requests per peer per minute) and the same cleaning/redaction,
+  Freebuff refusal, and queue caps on the target PC. Remote job results stay
+  on the target PC (`worker status` there).
 - **Away, night, and task dispatch:** when Freebuff acks are off or no idle
   signed-in Freebuff worker exists, `buffdeck-msg task dispatch` and
   away/night/autonomy auto-dispatch send ready tasks to an idle enabled
@@ -177,6 +183,7 @@ buffdeck-msg mesh inbox          # new notes for this agent; moves cursor
 buffdeck-msg mesh inbox --peek   # read without moving cursor
 buffdeck-msg mesh wait --timeout 30
 buffdeck-msg mesh status
+buffdeck-msg mesh sync [<peer>]   # pull LAN bus/mesh events now (needs app running)
 ```
 
 - Addressable aliases: `freebuff`, `opencode`, `kilo`, `antigravity`, `luna`,
@@ -185,11 +192,16 @@ buffdeck-msg mesh status
   never auto-injected as prompts.
 - The sender is taken from `BUFFDECK_AGENT` when running inside a provider tab
   (or set `BUFFDECK_AGENT=<alias>` in your shell); otherwise it is `user`.
-- Notes are local to this PC for now; LAN mesh sync is not wired yet.
+- When BuffDeck is running, `mesh send` uses the app endpoint so the note is
+  pushed to paired PCs over signed `/bus`, and the app pulls peer bus events
+  every 4 s; `mesh sync [<peer>]` pulls on demand. Remote notes from another PC
+  show even when they use your alias; only this PC's own notes are hidden.
+  With the app closed, notes are stored locally only (no offline outbox).
 - Commands work with or without the BuffDeck app running; state is files under
   `BUFFDECK_HOME`.
 - Inbox shows direct notes for your alias plus broadcasts, oldest first, and
-  never your own notes. Each alias has its own cursor, so nothing is replayed.
+  excludes this PC's own notes. Each alias has its own cursor, so nothing is
+  replayed.
 - For structured handoff that needs a prompt or reply, use the existing
   `buffdeck-msg send` mailbox/router (Freebuff targets remain guarded).
 

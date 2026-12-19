@@ -243,6 +243,145 @@ impl ProjectDetails {
     }
 }
 
+/// Longest hover-card title kept (characters).
+pub const HOVER_TITLE_MAX: usize = 96;
+/// Longest hover-card path/subtitle kept (characters).
+pub const HOVER_SUB_MAX: usize = 140;
+/// Longest hover-card detail line kept (characters).
+pub const HOVER_LINE_MAX: usize = 160;
+
+/// Content of the WORKBENCH sidebar hover card for the row under the pointer.
+/// All text is one-line, trimmed, and bounded so a long path or label cannot
+/// overflow the narrow sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoverCard {
+    /// `project`, `working`, or `settled`.
+    pub kind: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    pub lines: Vec<String>,
+}
+
+impl HoverCard {
+    /// One-line log summary: `kind · title` capped at 80 characters.
+    pub fn log_summary(&self) -> String {
+        format!("{} · {}", self.kind, one_line(&self.title, 80))
+    }
+}
+
+/// Stable identity for one sidebar group: its path when present, otherwise its
+/// display name. Used to match hover state across list refreshes and search.
+pub fn project_identity(group: &WbGroup) -> String {
+    let path = group.path.trim();
+    if path.is_empty() {
+        format!("name:{}", group.name.trim())
+    } else {
+        path.to_string()
+    }
+}
+
+pub fn project_hover_key(group: &WbGroup) -> String {
+    format!("project:{}", project_identity(group))
+}
+
+pub fn session_hover_key(group: &WbGroup, label: &str, working: bool) -> String {
+    format!(
+        "{}:{}:{}",
+        if working { "working" } else { "settled" },
+        project_identity(group),
+        label.trim()
+    )
+}
+
+fn folder_from_path(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    if name.is_empty() {
+        "Unfiled".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn details_hover_line(details: Option<&ProjectDetails>) -> Option<String> {
+    let line = one_line(&details?.line(), HOVER_LINE_MAX);
+    (!line.is_empty()).then_some(line)
+}
+
+/// Hover card for a project row: full name, full path, W/S counts, and the
+/// cached project details line when available. Returns None for an empty group.
+pub fn project_hover_card(group: &WbGroup, details: Option<&ProjectDetails>) -> Option<HoverCard> {
+    let name = group.name.trim();
+    let path = group.path.trim();
+    if name.is_empty() && path.is_empty() {
+        return None;
+    }
+    let title = if name.is_empty() {
+        folder_from_path(path)
+    } else {
+        name.to_string()
+    };
+    let subtitle = if path.is_empty() {
+        "No folder path".to_string()
+    } else {
+        one_line(path, HOVER_SUB_MAX)
+    };
+    let mut lines = vec![format!(
+        "W {} · S {}",
+        group.working.len(),
+        group.settled.len()
+    )];
+    if let Some(line) = details_hover_line(details) {
+        lines.push(line);
+    }
+    Some(HoverCard {
+        kind: "project",
+        title: one_line(&title, HOVER_TITLE_MAX),
+        subtitle,
+        lines,
+    })
+}
+
+/// Hover card for a WORKING or SETTLED session row: the full row label (not the
+/// 25-character row clip), project name and path, status, counts, and details.
+pub fn session_hover_card(
+    group: &WbGroup,
+    label: &str,
+    working: bool,
+    details: Option<&ProjectDetails>,
+) -> Option<HoverCard> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let name = group.name.trim();
+    let path = group.path.trim();
+    let project = match (name.is_empty(), path.is_empty()) {
+        (false, false) => format!("{} · {}", name, path),
+        (false, true) => name.to_string(),
+        (true, false) => folder_from_path(path),
+        (true, true) => "Unfiled".to_string(),
+    };
+    let (kind, status) = if working {
+        ("working", "WORKING")
+    } else {
+        ("settled", "SETTLED")
+    };
+    let mut lines = vec![
+        format!("STATUS · {}", status),
+        format!("W {} · S {}", group.working.len(), group.settled.len()),
+    ];
+    if let Some(line) = details_hover_line(details) {
+        lines.push(line);
+    }
+    Some(HoverCard {
+        kind,
+        title: one_line(label, HOVER_TITLE_MAX),
+        subtitle: one_line(&project, HOVER_SUB_MAX),
+        lines,
+    })
+}
+
 /// Parse the contents of a git `HEAD` file without running git:
 /// `ref: refs/heads/<branch>` gives `<branch>`, a hex object id gives
 /// `detached <first 7>`, and anything else gives `no git`.
@@ -627,6 +766,95 @@ mod tests {
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(git_branch(plain.to_str().unwrap()), "no git");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hover_cards_show_project_and_session_details_with_safe_truncation() {
+        let group = WbGroup {
+            name: "BuffDeck".into(),
+            path: "/home/me/work/buffdeck".into(),
+            working: vec!["Kilo".into(), "Antigravity".into()],
+            settled: vec!["a2".into()],
+        };
+        let details = ProjectDetails {
+            branch: "main".into(),
+            age: "2h".into(),
+            computer: "RIG".into(),
+        };
+        let card = project_hover_card(&group, Some(&details)).unwrap();
+        assert_eq!(card.kind, "project");
+        assert_eq!(card.title, "BuffDeck");
+        assert_eq!(card.subtitle, "/home/me/work/buffdeck");
+        assert_eq!(card.lines[0], "W 2 · S 1");
+        assert_eq!(card.lines[1], "main · 2h · RIG");
+        assert_eq!(card.log_summary(), "project · BuffDeck");
+        // Working and settled rows keep the full label and status.
+        let work = session_hover_card(&group, "Antigravity", true, Some(&details)).unwrap();
+        assert_eq!(work.kind, "working");
+        assert_eq!(work.title, "Antigravity");
+        assert!(work.subtitle.contains("BuffDeck"));
+        assert!(work.subtitle.contains("/home/me/work/buffdeck"));
+        assert_eq!(work.lines[0], "STATUS · WORKING");
+        assert_eq!(work.lines[1], "W 2 · S 1");
+        assert_eq!(work.lines[2], "main · 2h · RIG");
+        let settled = session_hover_card(&group, "a2", false, None).unwrap();
+        assert_eq!(settled.kind, "settled");
+        assert_eq!(settled.lines[0], "STATUS · SETTLED");
+        assert_eq!(settled.lines.len(), 2);
+        // No details still gives counts; empty inputs are refused.
+        let no_details = project_hover_card(&group, None).unwrap();
+        assert_eq!(no_details.lines, vec!["W 2 · S 1".to_string()]);
+        assert!(project_hover_card(&WbGroup::default(), Some(&details)).is_none());
+        assert!(session_hover_card(&group, "  ", true, None).is_none());
+        // Unnamed groups fall back to the folder name and a missing path note.
+        let unnamed = WbGroup {
+            name: String::new(),
+            path: "/tmp/demo/".into(),
+            ..Default::default()
+        };
+        let c = project_hover_card(&unnamed, None).unwrap();
+        assert_eq!(c.title, "demo");
+        assert_eq!(c.subtitle, "/tmp/demo/");
+        let no_path = WbGroup {
+            name: "NoPath".into(),
+            path: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            project_hover_card(&no_path, None).unwrap().subtitle,
+            "No folder path"
+        );
+        // Long and multiline text is collapsed and capped safely (char-aware).
+        let long = format!("line one\nline two\t{}", "é".repeat(400));
+        let big = WbGroup {
+            name: long.clone(),
+            path: long.clone(),
+            working: vec![long.clone()],
+            settled: Vec::new(),
+        };
+        let c = project_hover_card(&big, None).unwrap();
+        assert!(!c.title.contains('\n'));
+        assert!(!c.subtitle.contains('\t'));
+        assert!(c.title.chars().count() <= HOVER_TITLE_MAX);
+        assert!(c.subtitle.chars().count() <= HOVER_SUB_MAX);
+        assert!(c.log_summary().chars().count() <= 90);
+        let s = session_hover_card(&big, &long, true, None).unwrap();
+        assert!(s.title.chars().count() <= HOVER_TITLE_MAX);
+        assert!(!s.title.contains('\n'));
+        let long_details = ProjectDetails {
+            branch: "b".repeat(500),
+            age: "now".into(),
+            computer: "RIG".into(),
+        };
+        let c = project_hover_card(&group, Some(&long_details)).unwrap();
+        assert!(c.lines[1].chars().count() <= HOVER_LINE_MAX);
+        // Keys stay stable across index changes and reflect kind/project/label.
+        assert_eq!(project_hover_key(&group), "project:/home/me/work/buffdeck");
+        assert_eq!(
+            session_hover_key(&group, "a2", false),
+            "settled:/home/me/work/buffdeck:a2"
+        );
+        assert_eq!(project_hover_key(&no_path), "project:name:NoPath");
     }
 
     #[test]
