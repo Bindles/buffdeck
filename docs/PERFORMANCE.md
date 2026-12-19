@@ -96,6 +96,67 @@ Tests: `cargo test util::text_cache` (4) and
 reads do not re-parse, same-length rewrites and deletions are seen at once,
 concurrent readers never see a torn value, and keys do not share entries.
 
+## Redraw, tick and search wave (2026-12-19)
+
+Measured in WSL Ubuntu 24.04 on the same PC with the test/debug profile (not
+release). History benchmark command:
+`cargo test --quiet bench_history_render_search -- --ignored --nocapture`
+(exit 0). Fixture: 1200 chats, 4 turns of 12-line answers, half match only
+inside answers, 50 pinned. It times `filter_chat_hits`, the filter/sort path
+`render_history` uses; GPUI row element construction is outside the timer.
+
+| History path | Before | After |
+| --- | --- | --- |
+| Query that hits only answer text | 4.90 ms/render | 2.45–3.02 ms/render (~1.6–2.0x) |
+| Empty query + pins | 3.37 ms/render | 0.15–0.18 ms/render (~19–23x) |
+
+Changes behind these numbers:
+
+- `views_history.rs` filters into borrowed index rows (`HistoryHit`: key, pin
+  flag, update time, answer hit) and clones only the selected chat, not every
+  matched chat. Keys are built once per chat, pin flags are precomputed before
+  the sort, and each answer is scanned once.
+- `history.rs` checks the whole answer with `util::contains_ci` before
+  splitting lines; `contains_ci` scans ASCII in place and falls back to
+  `to_lowercase` for non-ASCII text. `util::one_line` collapses whitespace in
+  one pass.
+- `history_meta.rs` caches the parsed `Arc<HistoryMeta>` in `TextCache`;
+  HISTORY and the DECK launcher share it and only parse when the file bytes
+  change.
+
+Related redraw and tick work (code paths, without a separate timing
+benchmark):
+
+- MESSAGES reuses cached grouped threads (`Control::threads_arc`, keyed by
+  message revision) and filters index lists instead of cloning thread rows.
+- The History detail card caches another terminal's owner pid for 1 s per chat;
+  it no longer reads the chat log tail on every redraw.
+- WORKBENCH shares its grouped project list as `Arc<Vec<WbGroup>>` and borrows
+  groups in the sidebar and narrow chips instead of deep-cloning for hover
+  closures; `Studio::select` is skipped when the project folder is unchanged.
+- The tick copies teams from settings.json at most once a second, rebuilds
+  message targets only when routes or the active tab change, and updates
+  sender context in place without allocating when the text is unchanged.
+  MESSAGES and the DECK message composer read the in-memory teams copy rather
+  than re-reading settings.json on each redraw.
+- Settings ticks read the catalog timestamp without cloning the catalog; the
+  rules tick skips local-clock and event work when no rules exist. DECK and
+  CODE TERMINAL widths come from PTY snapshot column counts (`CellRun.cols`)
+  and blank runs skip text rescans (`CellRun.blank`); the desktop card counts
+  today's threads without building a fleet snapshot.
+
+Checks: `cargo test --quiet` 595 passed + 6 ignored (main, 601 total; the
+ignored set includes `bench_history_render_search`) and 10 helper;
+`cargo test --quiet -- --ignored --nocapture bench_load_settings_cache`
+= 2.7 µs/call cached (settings.json 3278 bytes); `./scripts/e2e.sh all` =
+all 30 suites passed in 388.1 s.
+
+Limits: timings are test-profile runs on one PC, not release numbers and not
+averages over many samples. The benchmark covers filtering only, not row
+layout or GPU paint. No frame-rate, idle-CPU or memory measurement was taken
+for this wave. Live provider, hosted/free-model and R5 release checks still
+need the accounts or environment they require.
+
 ## What was not measured
 
 - First history scan time against the full real profile (only the 200-chat

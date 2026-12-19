@@ -628,6 +628,37 @@ pub struct SenderContext {
     pub cwd: String,
 }
 
+impl SenderContext {
+    const TITLE_MAX: usize = 200;
+    const PROMPT_MAX: usize = 400;
+    const REPLY_MAX: usize = 500;
+    const CWD_MAX: usize = 300;
+
+    /// Compare with the truncated incoming fields in place so an unchanged
+    /// context allocates no strings.
+    fn matches(&self, title: &str, last_prompt: &str, last_reply: &str, cwd: &str) -> bool {
+        self.title.chars().eq(title.chars().take(Self::TITLE_MAX))
+            && self
+                .last_prompt
+                .chars()
+                .eq(last_prompt.chars().take(Self::PROMPT_MAX))
+            && self
+                .last_reply
+                .chars()
+                .eq(last_reply.chars().take(Self::REPLY_MAX))
+            && self.cwd.chars().eq(cwd.chars().take(Self::CWD_MAX))
+    }
+
+    fn from_parts(title: &str, last_prompt: &str, last_reply: &str, cwd: &str) -> Self {
+        Self {
+            title: title.chars().take(Self::TITLE_MAX).collect(),
+            last_prompt: last_prompt.chars().take(Self::PROMPT_MAX).collect(),
+            last_reply: last_reply.chars().take(Self::REPLY_MAX).collect(),
+            cwd: cwd.chars().take(Self::CWD_MAX).collect(),
+        }
+    }
+}
+
 /// Extra options for one outgoing message: thread, broadcast, and handoff context.
 #[derive(Clone, Debug, Default)]
 pub struct SendOptions {
@@ -1121,6 +1152,8 @@ pub struct Control {
     task_board_sync_ms: AtomicI64,
     /// Remote file claims were replayed from the local bus once.
     claims_replayed: AtomicBool,
+    /// Grouped message threads, rebuilt only when the message revision moves.
+    threads_cache: Mutex<Option<(u64, Arc<Vec<ThreadRow>>)>>,
 }
 
 // ------------------------------------------------------------------ setup
@@ -1250,6 +1283,7 @@ impl Control {
             plan_block: AtomicBool::new(false),
             task_board_sync_ms: AtomicI64::new(0),
             claims_replayed: AtomicBool::new(false),
+            threads_cache: Mutex::new(None),
         });
         {
             let ctl = ctl.clone();
@@ -6323,6 +6357,24 @@ impl Control {
         }
     }
 
+    /// Grouped threads for the MESSAGES screen. The built list is cached by
+    /// message revision and shared as an `Arc`, so a redraw neither rebuilds
+    /// nor clones every thread timeline.
+    pub fn threads_arc(&self) -> Arc<Vec<ThreadRow>> {
+        let rev = self.revision();
+        if let Ok(cache) = self.threads_cache.lock()
+            && let Some((cached_rev, rows)) = cache.as_ref()
+            && *cached_rev == rev
+        {
+            return rows.clone();
+        }
+        let rows = Arc::new(self.threads());
+        if let Ok(mut cache) = self.threads_cache.lock() {
+            *cache = Some((rev, rows.clone()));
+        }
+        rows
+    }
+
     /// All message threads with ordered timelines, newest activity first.
     pub fn threads(&self) -> Vec<ThreadRow> {
         let Ok(g) = self.inner.lock() else {
@@ -6622,18 +6674,15 @@ impl Control {
         if slot >= MAX_PROFILES {
             return;
         }
-        let ctx = SenderContext {
-            title: title.chars().take(200).collect(),
-            last_prompt: last_prompt.chars().take(400).collect(),
-            last_reply: last_reply.chars().take(500).collect(),
-            cwd: cwd.chars().take(300).collect(),
-        };
         if let Ok(mut g) = self.inner.lock() {
             if g.sender_ctx.len() < MAX_PROFILES {
                 g.sender_ctx
                     .resize_with(MAX_PROFILES, SenderContext::default);
             }
-            g.sender_ctx[slot] = ctx;
+            if g.sender_ctx[slot].matches(title, last_prompt, last_reply, cwd) {
+                return;
+            }
+            g.sender_ctx[slot] = SenderContext::from_parts(title, last_prompt, last_reply, cwd);
         }
     }
 
@@ -6645,14 +6694,13 @@ impl Control {
         last_reply: &str,
         cwd: &str,
     ) {
-        let ctx = SenderContext {
-            title: title.chars().take(200).collect(),
-            last_prompt: last_prompt.chars().take(400).collect(),
-            last_reply: last_reply.chars().take(500).collect(),
-            cwd: cwd.chars().take(300).collect(),
-        };
         if let Ok(mut g) = self.inner.lock() {
-            g.last_sender_ctx = ctx;
+            if g.last_sender_ctx
+                .matches(title, last_prompt, last_reply, cwd)
+            {
+                return;
+            }
+            g.last_sender_ctx = SenderContext::from_parts(title, last_prompt, last_reply, cwd);
         }
     }
 
@@ -11186,6 +11234,88 @@ mod tests {
             .and_then(|s| s.split_whitespace().next())
             .unwrap_or("")
             .to_string()
+    }
+
+    #[test]
+    fn sender_context_cache_and_threads_arc() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_perf_test_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        // SAFETY: serialized by TEST_ENV_LOCK.
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+
+        // Same sender context: stored strings must not be rebuilt.
+        ctl.set_sender_context(0, "Title", "Prompt", "Reply", "/work");
+        let before = {
+            let g = ctl.inner.lock().unwrap();
+            g.sender_ctx[0].title.as_ptr()
+        };
+        ctl.set_sender_context(0, "Title", "Prompt", "Reply", "/work");
+        let after = {
+            let g = ctl.inner.lock().unwrap();
+            g.sender_ctx[0].title.as_ptr()
+        };
+        assert_eq!(before, after, "unchanged sender context is left in place");
+        let long = "\u{e9}".repeat(250);
+        ctl.set_sender_context(0, &long, "Prompt", "Reply", "/work");
+        {
+            let g = ctl.inner.lock().unwrap();
+            assert_eq!(g.sender_ctx[0].title.chars().count(), 200);
+        }
+        ctl.set_default_sender_context("T", "P", "R", "/c");
+        let d1 = {
+            let g = ctl.inner.lock().unwrap();
+            (
+                g.last_sender_ctx.title.as_ptr(),
+                g.last_sender_ctx.title.clone(),
+            )
+        };
+        ctl.set_default_sender_context("T", "P", "R", "/c");
+        let d2 = {
+            let g = ctl.inner.lock().unwrap();
+            (
+                g.last_sender_ctx.title.as_ptr(),
+                g.last_sender_ctx.title.clone(),
+            )
+        };
+        assert_eq!(d1, d2, "unchanged default sender context is left in place");
+
+        // Thread list cache: same Arc while the revision is unchanged, new Arc
+        // after a message changes it.
+        let a = ctl.threads_arc();
+        let b = ctl.threads_arc();
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "unchanged threads reuse the cached Arc"
+        );
+        let r = ctl.handle_send_ext(
+            "a2",
+            "cache test prompt",
+            Some(0),
+            false,
+            0,
+            mailbox::DEFAULT_HOLD_MS,
+            &SendOptions::default(),
+        );
+        assert_eq!(r["ok"], true);
+        let c = ctl.threads_arc();
+        assert!(
+            !Arc::ptr_eq(&a, &c),
+            "new message invalidates the thread cache"
+        );
+        assert!(
+            c.iter()
+                .any(|t| t.entries.iter().any(|e| e.text == "cache test prompt"))
+        );
+        let id = r["id"].as_str().unwrap_or("").to_string();
+        assert_eq!(ctl.handle_cancel(&id)["ok"], true);
+        let d = ctl.threads_arc();
+        assert!(!Arc::ptr_eq(&c, &d), "cancel invalidates the thread cache");
+        assert!(d.iter().any(|t| t.state == threads::ThreadState::Dropped));
+        let _ = ctl.take_injections();
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

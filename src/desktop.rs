@@ -697,14 +697,10 @@ pub fn merged_chats(profiles: &[Profile], desktop: &DesktopData) -> Vec<ChatSumm
     merge_chats(history::scan_history(profiles), desktop)
 }
 
-/// Compact live status of the desktop app for the fleet snapshot.
-pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
-    if !data.found {
-        return None;
-    }
+/// Desktop threads created or updated today (local day).
+pub fn today_threads(data: &DesktopData) -> u32 {
     let today = local_today_key();
-    let today_threads = data
-        .threads
+    data.threads
         .iter()
         .filter(|t| {
             let ts = if t.updated_at > 0 {
@@ -714,7 +710,15 @@ pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
             };
             day_key(ts) == today
         })
-        .count() as u32;
+        .count() as u32
+}
+
+/// Compact live status of the desktop app for the fleet snapshot.
+pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
+    if !data.found {
+        return None;
+    }
+    let today_count = today_threads(data);
     let working = data.threads.iter().filter(|t| t.working()).count() as u32;
     let active = data
         .threads
@@ -731,7 +735,7 @@ pub fn fleet_snapshot(data: &DesktopData) -> Option<DesktopSnapshot> {
         email: data.email.clone(),
         projects: data.projects.len() as u32,
         threads: data.threads.len() as u32,
-        today_threads,
+        today_threads: today_count,
         working: working > 0,
         status: "idle".into(),
         ..Default::default()

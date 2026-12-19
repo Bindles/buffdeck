@@ -3,7 +3,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppView;
-use crate::config;
 use crate::control::ThreadRow;
 use crate::theme::{hsa, hx, hxa, pal};
 use crate::threads::{self, EntryKind, ThreadState};
@@ -266,7 +265,7 @@ fn broadcast_header(
 impl AppView {
     pub fn render_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let all = self.control.threads();
+        let all = self.control.threads_arc();
         let query = self.input_text("msgq").trim().to_string();
         let who = self.input_text("msgwho").trim().to_string();
         let state_filter = match self.messages_state.as_str() {
@@ -275,9 +274,10 @@ impl AppView {
             "dropped" => Some(ThreadState::Dropped),
             _ => None,
         };
-        let filtered: Vec<ThreadRow> = all
+        let filtered_idx: Vec<usize> = all
             .iter()
-            .filter(|t| {
+            .enumerate()
+            .filter(|(_, t)| {
                 threads::matches_filter_parts(
                     t.state,
                     &t.participants,
@@ -287,23 +287,22 @@ impl AppView {
                     &query,
                 )
             })
-            .cloned()
+            .map(|(i, _)| i)
             .collect();
 
         // Normalize the selection: keep it only when the row is still shown.
         // With no selection, show the first visible thread (or the broadcast).
-        let mut broadcast_sel = self
-            .messages_broadcast
-            .clone()
-            .filter(|bid| !bid.is_empty() && filtered.iter().any(|t| &t.broadcast_id == bid));
+        let mut broadcast_sel = self.messages_broadcast.clone().filter(|bid| {
+            !bid.is_empty() && filtered_idx.iter().any(|&i| &all[i].broadcast_id == bid)
+        });
         let mut selected_tid = self
             .messages_selected
             .clone()
-            .filter(|tid| filtered.iter().any(|t| &t.id == tid));
+            .filter(|tid| filtered_idx.iter().any(|&i| &all[i].id == tid));
         if selected_tid.is_some() {
             broadcast_sel = None;
         } else if broadcast_sel.is_none() {
-            selected_tid = filtered.first().map(|t| t.id.clone());
+            selected_tid = filtered_idx.first().map(|&i| all[i].id.clone());
         }
         self.messages_selected = selected_tid.clone();
         self.messages_broadcast = broadcast_sel.clone();
@@ -373,7 +372,9 @@ impl AppView {
             .gap_2()
             .when(compact, |el| el.w_full().max_w(px(9999.)).h(relative(0.45)));
 
-        let teams_now = config::load_settings().teams;
+        // Teams come from the in-memory settings copy the tick keeps in step
+        // (once a second), so typing in the composer does not read disk.
+        let teams_now = self.settings.teams.clone();
         let mut compose = div()
             .flex()
             .flex_col()
@@ -557,7 +558,7 @@ impl AppView {
             .flex_col()
             .gap_1()
             .pb(px(4.));
-        if filtered.is_empty() {
+        if filtered_idx.is_empty() {
             let (title, sub) = if all.is_empty() {
                 (
                     "NO MESSAGES YET",
@@ -572,7 +573,8 @@ impl AppView {
             list = list.child(empty_state(title, sub, p.muted));
         }
         let mut done_b: Vec<String> = Vec::new();
-        for t in &filtered {
+        for &ti in &filtered_idx {
+            let t = &all[ti];
             if t.broadcast_id.is_empty() {
                 list = list.child(thread_row(
                     t,
@@ -586,12 +588,13 @@ impl AppView {
                 continue;
             }
             done_b.push(t.broadcast_id.clone());
-            let members: Vec<&ThreadRow> = filtered
+            let members: Vec<&ThreadRow> = filtered_idx
                 .iter()
+                .map(|&i| &all[i])
                 .filter(|m| m.broadcast_id == t.broadcast_id)
                 .collect();
             list = list.child(broadcast_header(
-                &all,
+                all.as_slice(),
                 &t.broadcast_id,
                 members.len(),
                 broadcast_sel.as_deref() == Some(t.broadcast_id.as_str()),
@@ -612,7 +615,7 @@ impl AppView {
         let detail: AnyElement = if let Some(t) = &selected_thread {
             self.render_thread_detail(t, window, cx)
         } else if let Some(bid) = &broadcast_sel {
-            self.render_broadcast_detail(bid, &all, cx)
+            self.render_broadcast_detail(bid, all.as_slice(), cx)
         } else {
             let (title, sub) = if all.is_empty() {
                 (

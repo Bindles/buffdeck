@@ -29,14 +29,26 @@ impl AppView {
     }
 
     /// Process id of another terminal's CLI that owns this chat, if any.
-    fn external_live_pid(&self, c: &ChatSummary) -> Option<u32> {
+    /// Cached for 1 s per chat so redraws do not read the chat log each time.
+    fn external_live_pid(&mut self, c: &ChatSummary) -> Option<u32> {
+        let key = c.key();
+        let now = now_ms();
+        if self.history_ui.external_pid_key == key
+            && now.saturating_sub(self.history_ui.external_pid_at) < 1_000
+        {
+            return self.history_ui.external_pid;
+        }
         let own: Vec<u32> = self
             .live
             .iter()
             .flatten()
             .filter_map(|l| l.session.pid)
             .collect();
-        crate::history::chat_external_pid(c, &own)
+        let pid = crate::history::chat_external_pid(c, &own);
+        self.history_ui.external_pid_key = key;
+        self.history_ui.external_pid_at = now;
+        self.history_ui.external_pid = pid;
+        pid
     }
 
     /// FIND CURRENT CHAT: clear filters, select the open chat, and keep open
@@ -91,7 +103,7 @@ impl AppView {
         let live_running = self.live_running_dirs();
         let query = self.input_text("search").trim().to_lowercase().to_string();
         let tools_only = self.history_selected_tools_only;
-        let meta = history_meta::load();
+        let meta = history_meta::load_shared();
         let account_filter = self.history_ui.account;
         let range = if self.history_ui.range.is_empty() {
             "all".to_string()
@@ -106,7 +118,9 @@ impl AppView {
         };
 
         let desktop_chats = self.chats.iter().filter(|c| c.is_desktop()).count();
-        let mut filtered = filter_chats(
+        // Filter and search in one pass over borrowed rows; only the selected
+        // chat is cloned, and each answer text is scanned at most once.
+        let mut rows = filter_chat_hits(
             &self.chats,
             &query,
             tools_only,
@@ -134,27 +148,24 @@ impl AppView {
                 }
             }
             if !live_keys.is_empty() {
-                filtered = current_first(filtered, &live_keys);
+                let (open, rest): (Vec<HistoryHit>, Vec<HistoryHit>) = rows
+                    .into_iter()
+                    .partition(|r| live_keys.iter().any(|k| k == &r.key));
+                rows = open;
+                rows.extend(rest);
                 current_hint =
                     current_chat_hint(live_keys.first().map(|s| s.as_str()), &self.chats);
             }
         }
-        let answer_hits: std::collections::HashMap<String, String> = if query.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            filtered
-                .iter()
-                .filter_map(|c| crate::history::answer_match(c, &query).map(|m| (c.key(), m)))
-                .collect()
-        };
         let selected_key = self
             .history_selected
             .clone()
-            .filter(|k| filtered.iter().any(|c| &c.key() == k))
-            .or_else(|| filtered.first().map(|c| c.key()));
-        let selected: Option<ChatSummary> = selected_key
+            .filter(|k| rows.iter().any(|r| &r.key == k))
+            .or_else(|| rows.first().map(|r| r.key.clone()));
+        let selected_idx = selected_key
             .as_ref()
-            .and_then(|k| filtered.iter().find(|c| &c.key() == k).cloned());
+            .and_then(|k| rows.iter().find(|r| &r.key == k).map(|r| r.idx));
+        let selected: Option<ChatSummary> = selected_idx.map(|i| self.chats[i].clone());
         // Load the selected chat's saved note into the note input when it changes.
         if let Some(c) = &selected {
             let key = c.key();
@@ -398,7 +409,7 @@ impl AppView {
                 .w_full()
                 .flex_none()
                 .child(section_label(
-                    format!("{} OF {} CHATS", filtered.len(), self.chats.len()),
+                    format!("{} OF {} CHATS", rows.len(), self.chats.len()),
                     p.muted,
                 ))
                 .when(!query.is_empty(), |el| {
@@ -430,7 +441,7 @@ impl AppView {
             .gap_2()
             .pb(px(4.));
 
-        if filtered.is_empty() {
+        if rows.is_empty() {
             list = list.child(if self.scanning && self.chats.is_empty() {
                 empty_state(
                     "SCANNING…",
@@ -452,13 +463,14 @@ impl AppView {
             });
         }
 
-        for c in &filtered {
-            let key_s = c.key();
+        for row in &rows {
+            let c = &self.chats[row.idx];
+            let key_s = &row.key;
             let is_sel = selected_key.as_deref() == Some(key_s.as_str());
-            let is_pinned = meta.is_pinned(&key_s);
-            let note_text = meta.note(&key_s).trim().to_string();
-            let tags_text = meta.tags(&key_s).join(" · ");
-            let answer_hit = answer_hits.get(&key_s).cloned().unwrap_or_default();
+            let is_pinned = row.pinned;
+            let note_text = meta.note(key_s).trim().to_string();
+            let tags_text = meta.tags(key_s).join(" · ");
+            let answer_hit = row.answer_hit.as_deref().unwrap_or("");
             let accent = accent_for_slot(c.slot);
             let is_desktop = c.is_desktop();
             let desktop_id = c.desktop.as_ref().map(|d| d.thread_id.clone());
@@ -476,7 +488,7 @@ impl AppView {
             let running = if let Some(d) = &c.desktop {
                 d.working()
             } else {
-                live_running.contains(&key_s)
+                live_running.contains(key_s)
             };
             let title = if let Some(d) = &c.desktop {
                 d.display_title()
@@ -541,7 +553,7 @@ impl AppView {
                 })
                 .when(!is_sel, |el| el.hover(|s| s.bg(hx(p.panel_hi))))
                 .on_click(cx.listener({
-                    let key_s = key_s.clone();
+                    let key_s = key_s.to_string();
                     let desktop_id = desktop_id.clone();
                     move |this, _, _, cx| {
                         this.history_selected = Some(key_s.clone());
@@ -1819,7 +1831,7 @@ impl AppView {
     ) -> AnyElement {
         let p = pal();
         let key = c.key();
-        let meta = history_meta::load();
+        let meta = history_meta::load_shared();
         let pinned = meta.is_pinned(&key);
         let tags: Vec<String> = meta.tags(&key).to_vec();
         let export_dir_default = crate::config::buffdeck_home().join("exports");
@@ -2101,9 +2113,86 @@ impl AppView {
     }
 }
 
+/// One matched History row, borrowing the chat by index from the current list.
+struct HistoryHit {
+    idx: usize,
+    key: String,
+    pinned: bool,
+    updated_at: i64,
+    answer_hit: Option<String>,
+}
+
+/// Filter and sort History chats by index. `query_lower` must be trimmed and
+/// lowercased by the caller. Each chat key is built once, answer text is
+/// scanned at most once, and the list is sorted with precomputed pin flags.
+fn filter_chat_hits(
+    chats: &[ChatSummary],
+    query_lower: &str,
+    tools_only: bool,
+    account: Option<usize>,
+    cutoff: i64,
+    meta: &history_meta::HistoryMeta,
+) -> Vec<HistoryHit> {
+    let q = query_lower.trim();
+    let mut rows: Vec<HistoryHit> = Vec::new();
+    for (idx, c) in chats.iter().enumerate() {
+        if tools_only && c.tool_calls == 0 {
+            continue;
+        }
+        if let Some(slot) = account
+            && c.slot != slot
+        {
+            continue;
+        }
+        if c.updated_at < cutoff {
+            continue;
+        }
+        let mut answer_hit = None;
+        if !q.is_empty() {
+            let desktop_match = c.desktop.as_ref().is_some_and(|d| {
+                contains_ci(&d.model, q)
+                    || contains_ci(&d.effort, q)
+                    || contains_ci(&d.location, q)
+                    || contains_ci(&d.outcome, q)
+                    || contains_ci(&d.project, q)
+            });
+            let field_match = desktop_match
+                || contains_ci(&c.title, q)
+                || contains_ci(&c.project, q)
+                || contains_ci(&c.project_root, q)
+                || contains_ci(&c.last_prompt, q)
+                || contains_ci(&c.first_prompt, q)
+                || c.prompts.iter().any(|x| contains_ci(x, q))
+                || c.tools.iter().any(|(t, _)| contains_ci(t, q));
+            // Keep the answer snippet even when a field also matches, as the
+            // row showed before; skip the chat only when nothing matches.
+            answer_hit = crate::history::answer_match_lower(c, q);
+            if !field_match && answer_hit.is_none() {
+                continue;
+            }
+        }
+        let key = c.key();
+        let pinned = meta.is_pinned(&key);
+        rows.push(HistoryHit {
+            idx,
+            key,
+            pinned,
+            updated_at: c.updated_at,
+            answer_hit,
+        });
+    }
+    rows.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.updated_at.cmp(&a.updated_at))
+    });
+    rows
+}
+
 /// Filter and sort History chats: text search (titles, prompts, tools, desktop
 /// fields, and answer text), TOOLS-only, account/desktop slot, and a date cutoff.
 /// Pinned chats sort first, then newest activity first.
+#[cfg(test)]
 pub fn filter_chats(
     chats: &[ChatSummary],
     query: &str,
@@ -2113,52 +2202,10 @@ pub fn filter_chats(
     meta: &history_meta::HistoryMeta,
 ) -> Vec<ChatSummary> {
     let q = query.trim().to_lowercase();
-    let mut out: Vec<ChatSummary> = chats
-        .iter()
-        .filter(|c| {
-            if tools_only && c.tool_calls == 0 {
-                return false;
-            }
-            if let Some(slot) = account
-                && c.slot != slot
-            {
-                return false;
-            }
-            if c.updated_at < cutoff {
-                return false;
-            }
-            if q.is_empty() {
-                return true;
-            }
-            if let Some(d) = &c.desktop
-                && (d.model.to_lowercase().contains(&q)
-                    || d.effort.to_lowercase().contains(&q)
-                    || d.location.to_lowercase().contains(&q)
-                    || d.outcome.to_lowercase().contains(&q)
-                    || d.project.to_lowercase().contains(&q))
-            {
-                return true;
-            }
-            if c.title.to_lowercase().contains(&q)
-                || c.project.to_lowercase().contains(&q)
-                || c.project_root.to_lowercase().contains(&q)
-                || c.last_prompt.to_lowercase().contains(&q)
-                || c.first_prompt.to_lowercase().contains(&q)
-                || c.prompts.iter().any(|x| x.to_lowercase().contains(&q))
-                || c.tools.iter().any(|(t, _)| t.to_lowercase().contains(&q))
-            {
-                return true;
-            }
-            crate::history::answer_match(c, &q).is_some()
-        })
-        .cloned()
-        .collect();
-    out.sort_by(|a, b| {
-        let pa = meta.is_pinned(&a.key());
-        let pb = meta.is_pinned(&b.key());
-        pb.cmp(&pa).then(b.updated_at.cmp(&a.updated_at))
-    });
-    out
+    filter_chat_hits(chats, &q, tools_only, account, cutoff, meta)
+        .into_iter()
+        .map(|r| chats[r.idx].clone())
+        .collect()
 }
 
 /// Local midnight today in milliseconds.
@@ -2199,6 +2246,7 @@ pub fn pinned_chats_with(
 
 /// Move chats whose key is in `keys` to the front, keeping the order of both
 /// groups. Used by FIND CURRENT CHAT so the open chat is easy to find.
+#[cfg(test)]
 pub fn current_first(chats: Vec<ChatSummary>, keys: &[String]) -> Vec<ChatSummary> {
     if keys.is_empty() {
         return chats;
@@ -2238,13 +2286,18 @@ pub struct HistoryUi {
     pub note_for: String,
     /// FIND CURRENT CHAT is on: open chats sort first in the list.
     pub show_current: bool,
+    /// `(chat key, checked at ms, pid)` cache for the detail card so redraws
+    /// do not read another terminal's chat log each time.
+    external_pid_key: String,
+    external_pid_at: i64,
+    external_pid: Option<u32>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatSummary, current_chat_hint, current_first, filter_chats, history_meta,
-        pinned_chats_with, start_of_today_ms,
+        ChatSummary, current_chat_hint, current_first, filter_chat_hits, filter_chats,
+        history_meta, pinned_chats_with, start_of_today_ms,
     };
     use crate::util::now_ms;
     use std::path::PathBuf;
@@ -2326,6 +2379,48 @@ mod tests {
     }
 
     #[test]
+    fn filter_keeps_answer_snippet_when_field_also_matches() {
+        let chats = vec![chat(
+            "both",
+            0,
+            1000,
+            0,
+            vec!["deploy checklist"],
+            vec![("deploy checklist", "the deploy finished cleanly")],
+        )];
+        let meta = history_meta::HistoryMeta::default();
+        let hits = filter_chat_hits(&chats, "deploy", false, None, i64::MIN, &meta);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].answer_hit.as_deref(),
+            Some("the deploy finished cleanly")
+        );
+    }
+
+    #[test]
+    fn filter_matches_unicode_fields_and_answers() {
+        let chats = vec![chat(
+            "u",
+            0,
+            1000,
+            0,
+            vec!["Caf\u{e9} menu"],
+            vec![("question", "the \u{dc}BERZEUGUNG works")],
+        )];
+        let meta = history_meta::HistoryMeta::default();
+        let field = filter_chats(&chats, "CAF\u{c9}", false, None, i64::MIN, &meta);
+        assert_eq!(field.len(), 1);
+        let answer = filter_chats(&chats, "\u{fc}ber", false, None, i64::MIN, &meta);
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].chat_id, "u");
+        assert_eq!(
+            crate::history::answer_match(&answer[0], "\u{fc}ber").as_deref(),
+            Some("the \u{dc}BERZEUGUNG works")
+        );
+        assert!(filter_chats(&chats, "missing", false, None, i64::MIN, &meta).is_empty());
+    }
+
+    #[test]
     fn filter_applies_account_tools_and_date() {
         let chats = vec![
             chat("a", 0, 10_000, 2, vec!["one"], vec![]),
@@ -2402,5 +2497,72 @@ mod tests {
         let now = now_ms();
         assert!(start <= now);
         assert!(now - start < 86_400_000 + 3_600_000);
+    }
+
+    /// Benchmark for the HISTORY search/list path: 1200 chats with 4 turns of
+    /// 12-line answers, half of which contain the query only in an answer.
+    /// Run with: cargo test bench_history_render_search -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_history_render_search() {
+        use std::time::Instant;
+        let mut chats: Vec<ChatSummary> = Vec::new();
+        for i in 0..1200 {
+            let mut answers: Vec<(String, String)> = Vec::new();
+            for t in 0..4 {
+                let mut answer = String::new();
+                for line in 0..12 {
+                    if line == 5 && i % 2 == 0 && t == 1 {
+                        answer.push_str("the Widget uses a warm cache for fast renders\n");
+                    } else {
+                        answer
+                            .push_str("ordinary progress line about the project files and tests\n");
+                    }
+                }
+                answers.push((format!("prompt {i}-{t}"), answer));
+            }
+            let refs: Vec<(&str, &str)> = answers
+                .iter()
+                .map(|(p, a)| (p.as_str(), a.as_str()))
+                .collect();
+            chats.push(chat(
+                &format!("chat-{i}"),
+                i % 4,
+                1_000_000 + i as i64,
+                (i % 3) as u32,
+                vec!["build the feature", "run the tests"],
+                refs,
+            ));
+        }
+        let mut meta = history_meta::HistoryMeta::default();
+        for i in (0..1200).step_by(24) {
+            meta.toggle_pin(&chats[i].key());
+        }
+        let q = "widget";
+        let iterations = 20;
+        // Render path: indices + one answer scan per chat; no chat clones.
+        let start = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..iterations {
+            let rows = filter_chat_hits(&chats, q, false, None, i64::MIN, &meta);
+            total += rows.len() + rows.iter().filter(|r| r.answer_hit.is_some()).count();
+        }
+        let search_ms = start.elapsed().as_secs_f64() * 1000.0 / iterations as f64;
+        // Empty query (list open, no search): filter and sort, no answers.
+        let start = Instant::now();
+        for _ in 0..iterations {
+            let rows = filter_chat_hits(&chats, "", false, None, i64::MIN, &meta);
+            total += rows.len();
+        }
+        let list_ms = start.elapsed().as_secs_f64() * 1000.0 / iterations as f64;
+        println!(
+            "history render search (1200 chats, query hits in answers): {search_ms:.3} ms/render"
+        );
+        println!("history render list   (1200 chats, empty query + pins): {list_ms:.3} ms/render");
+        assert_eq!(
+            filter_chat_hits(&chats, q, false, None, i64::MIN, &meta).len(),
+            600
+        );
+        assert!(total > 0);
     }
 }

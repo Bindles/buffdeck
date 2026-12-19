@@ -14,6 +14,12 @@ use crate::util::now_ms;
 #[derive(Clone, Debug, Default)]
 pub struct CellRun {
     pub text: String,
+    /// Character count of `text`, computed once when the snapshot is built so
+    /// terminal redraws do not recount every run.
+    pub cols: u16,
+    /// True when `text` contains only spaces, so redraws can skip it without
+    /// scanning the text.
+    pub blank: bool,
     pub fg: u32,
     pub bg: Option<u32>,
     pub bold: bool,
@@ -122,9 +128,12 @@ fn build_snapshot(screen: &vt100::Screen, cursor_focused: bool) -> ScreenSnapsho
                     && last.same_style(PLAIN_STYLE)
                 {
                     last.text.push(' ');
+                    last.cols = last.cols.saturating_add(1);
                 } else {
                     runs.push(CellRun {
                         text: String::from(" "),
+                        cols: 1,
+                        blank: true,
                         fg: PLAIN_STYLE.fg,
                         bg: PLAIN_STYLE.bg,
                         bold: false,
@@ -169,16 +178,24 @@ fn build_snapshot(screen: &vt100::Screen, cursor_focused: bool) -> ScreenSnapsho
                 dim: cell.dim(),
                 cursor: maybe_cursor,
             };
+            let piece_blank = piece.chars().all(|c| c == ' ');
             if let Some(last) = runs.last_mut()
                 && last.same_style(style)
             {
                 last.text.push_str(piece);
+                last.cols = last
+                    .cols
+                    .saturating_add(piece.chars().count().min(u16::MAX as usize) as u16);
+                last.blank = last.blank && piece_blank;
                 continue;
             }
             let mut text = String::with_capacity(piece.len().max(8));
             text.push_str(piece);
+            let cols = piece.chars().count().min(u16::MAX as usize) as u16;
             runs.push(CellRun {
                 text,
+                cols,
+                blank: piece_blank,
                 fg: style.fg,
                 bg: style.bg,
                 bold: style.bold,

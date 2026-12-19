@@ -43,7 +43,7 @@ fn is_blank_run(run: &CellRun) -> bool {
         && !run.bold
         && !run.italic
         && !run.underline
-        && run.text.chars().all(|c| c == ' ')
+        && run.blank
 }
 
 /// When `cap` or more shells are open, return the id of the least recently
@@ -901,7 +901,7 @@ impl AppView {
             {
                 let mut col = 0usize;
                 for run in runs {
-                    let run_cols = run.text.chars().count();
+                    let run_cols = usize::from(run.cols);
                     if col >= grid_cols {
                         break;
                     }

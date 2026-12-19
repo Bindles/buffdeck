@@ -1282,27 +1282,37 @@ pub fn chat_for_pid(profile: &Profile, pid: u32, since_ms: i64) -> Option<ChatSu
 /// First line of an AI answer that contains `query` (case-insensitive), trimmed
 /// and capped for a History list row. Searches every paired turn answer and the
 /// last AI reply; titles and prompts are not searched here.
+#[cfg(test)]
 pub fn answer_match(chat: &ChatSummary, query: &str) -> Option<String> {
     let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
+    answer_match_lower(chat, &needle)
+}
+
+/// Like [`answer_match`] with `needle_lower` already trimmed and lowercased.
+/// Returns the first matching answer line, or `None` for an empty needle.
+pub fn answer_match_lower(chat: &ChatSummary, needle_lower: &str) -> Option<String> {
+    if needle_lower.is_empty() {
         return None;
     }
-    let mut texts: Vec<&str> = chat
+    let texts = chat
         .turn_answers
         .iter()
         .map(|(_, answer)| answer.as_str())
-        .collect();
-    if !chat.last_ai.trim().is_empty() {
-        texts.push(&chat.last_ai);
-    }
+        .chain(std::iter::once(chat.last_ai.as_str()))
+        .filter(|text| !text.trim().is_empty());
     for text in texts {
+        // Most answers do not contain the query at all: one scan of the whole
+        // answer skips line splitting and trimming for every line.
+        if !crate::util::contains_ci(text, needle_lower) {
+            continue;
+        }
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if trimmed.to_lowercase().contains(&needle) {
-                return Some(answer_snippet(trimmed, &needle));
+            if crate::util::contains_ci(trimmed, needle_lower) {
+                return Some(answer_snippet(trimmed, needle_lower));
             }
         }
     }

@@ -101,7 +101,7 @@ fn is_blank_run(run: &CellRun) -> bool {
         && !run.bold
         && !run.italic
         && !run.underline
-        && run.text.chars().all(|c| c == ' ')
+        && run.blank
 }
 
 impl AppView {
@@ -198,8 +198,7 @@ impl AppView {
             .iter()
             .filter(|t| !t.archived && t.working())
             .count();
-        let snap = crate::desktop::fleet_snapshot(&self.desktop);
-        let today = snap.as_ref().map(|s| s.today_threads).unwrap_or(0);
+        let today = crate::desktop::today_threads(&self.desktop);
         let unseen = self.desktop_unseen.len();
         let open = self.deck_desktop_open;
         let mut header = div()
@@ -2287,7 +2286,7 @@ impl AppView {
             for (r, runs) in snap.rows.iter().take(visible_rows).enumerate() {
                 let mut col = 0usize;
                 for run in runs {
-                    let run_cols = run.text.chars().count();
+                    let run_cols = usize::from(run.cols);
                     if col >= 240 {
                         break;
                     }
@@ -2767,7 +2766,7 @@ impl AppView {
             .take(3)
             .cloned()
             .collect();
-        let meta = crate::history_meta::load();
+        let meta = crate::history_meta::load_shared();
         let pinned: Vec<_> = meta
             .ids_by_pin()
             .into_iter()
@@ -4425,7 +4424,9 @@ impl AppView {
         self.sync_panel();
         self.panel_poll_compare();
         let targets = self.message_targets();
-        let teams_now = crate::config::load_settings().teams;
+        // In-memory copy kept in step by the tick (once a second); no disk read
+        // on each composer redraw.
+        let teams_now = self.settings.teams.clone();
         let team_sel = self
             .msg_target
             .as_deref()

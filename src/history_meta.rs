@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,15 +30,20 @@ pub fn meta_path() -> PathBuf {
     crate::config::buffdeck_home().join("history_meta.json")
 }
 
-/// Load the metadata file. A missing or corrupt file gives an empty map, and
-/// empty entries (no pin, tag, or note) are dropped.
-pub fn load_from(path: &Path) -> HistoryMeta {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn parse_meta(text: Option<&str>) -> HistoryMeta {
+    let Some(text) = text else {
         return HistoryMeta::default();
     };
-    let mut meta: HistoryMeta = serde_json::from_str(&text).unwrap_or_default();
+    let mut meta: HistoryMeta = serde_json::from_str(text).unwrap_or_default();
     meta.chats.retain(|_, m| !m.is_empty());
     meta
+}
+
+/// Load the metadata file. A missing or corrupt file gives an empty map, and
+/// empty entries (no pin, tag, or note) are dropped.
+#[cfg(test)]
+pub fn load_from(path: &Path) -> HistoryMeta {
+    parse_meta(std::fs::read_to_string(path).ok().as_deref())
 }
 
 /// Write the metadata file through a temp file and rename.
@@ -54,8 +60,17 @@ pub fn save_to(path: &Path, meta: &HistoryMeta) -> Result<(), String> {
     Ok(())
 }
 
+/// Parsed metadata cache. HISTORY and the DECK launcher read this on every
+/// redraw; the JSON parse only runs when the file bytes change.
+static META_CACHE: crate::util::TextCache<Arc<HistoryMeta>> = crate::util::TextCache::new();
+
+/// Shared parsed metadata (cheap to clone; avoids re-parsing per redraw).
+pub fn load_shared() -> Arc<HistoryMeta> {
+    META_CACHE.get(&meta_path(), |text| Arc::new(parse_meta(text)))
+}
+
 pub fn load() -> HistoryMeta {
-    load_from(&meta_path())
+    (*load_shared()).clone()
 }
 
 pub fn save(meta: &HistoryMeta) -> Result<(), String> {
@@ -244,6 +259,38 @@ mod tests {
         assert!(!loaded.chats.contains_key("a"));
         assert!(loaded.is_pinned("b"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn load_shared_reuses_cache_and_sees_saved_changes() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("BUFFDECK_HOME");
+        let dir = temp_path("shared").parent().unwrap().to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe { std::env::set_var("BUFFDECK_HOME", &dir) };
+        let mut meta = HistoryMeta::default();
+        meta.toggle_pin("chat-a");
+        save(&meta).unwrap();
+        let a = load_shared();
+        let b = load_shared();
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "unchanged metadata returns the cached Arc"
+        );
+        assert!(a.is_pinned("chat-a"));
+        meta.set_note("chat-a", "keep me");
+        save(&meta).unwrap();
+        let c = load_shared();
+        assert!(!Arc::ptr_eq(&a, &c), "saved metadata is reloaded");
+        assert_eq!(c.note("chat-a"), "keep me");
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_HOME", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

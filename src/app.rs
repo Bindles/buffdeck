@@ -613,6 +613,13 @@ pub struct AppView {
     pub control: Arc<Control>,
     /// Last routes snapshot given to the router; the message box reads targets from it.
     pub routes: Routes,
+    /// Incremented on every `update_routes`, so the tick rebuilds message
+    /// targets only when routes change.
+    routes_rev: u64,
+    /// `(routes_rev, active_tab)` when `sync_msg_target` last ran.
+    msg_target_synced: (u64, Option<usize>),
+    /// Last time the tick copied teams from settings.json (throttled).
+    last_teams_sync_ms: i64,
     pub peers: PeerPoller,
     pub peer_states: Vec<PeerState>,
     pub fleet_server: Option<FleetServer>,
@@ -1129,6 +1136,9 @@ impl AppView {
             history_selected: None,
             control,
             routes: Routes::default(),
+            routes_rev: 0,
+            msg_target_synced: (u64::MAX, None),
+            last_teams_sync_ms: 0,
             peers,
             peer_states: Vec::new(),
             fleet_server: None,
@@ -2944,6 +2954,13 @@ impl AppView {
     /// Keep `msg_target` on an offered target when the chosen chat goes away.
     /// Runs from the tick so render never changes model state.
     fn sync_msg_target(&mut self) {
+        // Routes only change through `update_routes`; rebuilding the target
+        // labels every tick is wasted work once a valid target is chosen.
+        let key = (self.routes_rev, self.active_tab);
+        if self.msg_target.is_some() && self.msg_target_synced == key {
+            return;
+        }
+        self.msg_target_synced = key;
         let targets = self.message_targets();
         if let Some(sel) = self.selected_message_target(&targets) {
             let target = sel.target.clone();
@@ -3259,7 +3276,7 @@ impl AppView {
     /// Keep the Control handoff context in step with the live tabs so
     /// `buffdeck-msg ask/send --with-context` can include it.
     fn sync_sender_context(&mut self) {
-        let mut active: Option<(String, String, String, String)> = None;
+        let mut active: Option<usize> = None;
         for tab in 0..MAX_CHAT_TABS {
             let Some(live) = self.live[tab].as_ref() else {
                 continue;
@@ -3279,17 +3296,19 @@ impl AppView {
                 &live.cwd,
             );
             if self.active_tab == Some(tab) || active.is_none() {
-                active = Some((
-                    chat.title.clone(),
-                    chat.last_prompt.clone(),
-                    chat.last_ai.clone(),
-                    live.cwd.clone(),
-                ));
+                active = Some(tab);
             }
         }
-        if let Some((title, prompt, reply, cwd)) = active {
-            self.control
-                .set_default_sender_context(&title, &prompt, &reply, &cwd);
+        if let Some(tab) = active
+            && let Some(live) = self.live[tab].as_ref()
+            && let Some(chat) = live.chat.as_ref()
+        {
+            self.control.set_default_sender_context(
+                &chat.title,
+                &chat.last_prompt,
+                &chat.last_ai,
+                &live.cwd,
+            );
         }
     }
 
@@ -5000,6 +5019,7 @@ impl AppView {
             peers,
         };
         self.routes = routes.clone();
+        self.routes_rev = self.routes_rev.wrapping_add(1);
         self.control.set_routes(routes);
         // A peer that is online again gets queued messages at once.
         for p in &self.routes.peers {
@@ -7526,11 +7546,15 @@ impl AppView {
         }
 
         // Named teams can change from the helper CLI at any time; keep the copy in
-        // step so pickers and saves never drop a team.
-        let disk_teams = config::load_settings().teams;
-        if disk_teams != self.settings.teams {
-            self.settings.teams = disk_teams;
-            dirty = true;
+        // step so pickers and saves never drop a team. Checking once a second
+        // avoids reading settings.json on every fast working tick.
+        if self.last_teams_sync_ms == 0 || now - self.last_teams_sync_ms >= 1_000 {
+            self.last_teams_sync_ms = now;
+            let disk_teams = config::load_settings().teams;
+            if disk_teams != self.settings.teams {
+                self.settings.teams = disk_teams;
+                dirty = true;
+            }
         }
 
         // Tabs that an incoming agent message asked us to start. This runs in the tick

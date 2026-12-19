@@ -2256,6 +2256,16 @@ impl AppView {
         self.settings_ui.catalog.lock().ok().and_then(|g| g.clone())
     }
 
+    /// Timestamp of the cached catalog without cloning its rows (tick path).
+    fn catalog_at(&self) -> i64 {
+        self.settings_ui
+            .catalog
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| c.at))
+            .unwrap_or(0)
+    }
+
     /// Start one background refresh of the CLI version, release manifest, and
     /// health checks when the cached snapshot is missing or older than 15 s.
     fn ensure_catalog_refresh(&mut self) {
@@ -3108,7 +3118,7 @@ impl AppView {
     pub fn budget_tick(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         let mut dirty = false;
-        let cat_at = self.catalog_snapshot().map(|c| c.at).unwrap_or(0);
+        let cat_at = self.catalog_at();
         if cat_at != self.settings_ui.catalog_seen {
             self.settings_ui.catalog_seen = cat_at;
             dirty = true;
@@ -3710,8 +3720,17 @@ impl AppView {
             self.settings_ui.rules_cache = crate::rules::load();
             self.settings_ui.rules_at = now;
         }
-        let Some(local_now) = crate::util::local_dt(now).map(|d| d.naive_local()) else {
-            return;
+        // No rules: skip the local-clock lookup and event evaluation on every
+        // fast tick, but still track live/working state for the next tick after
+        // a rule is added. With rules, a clock failure returns before the
+        // transition state is updated, same as before.
+        let local_now = if self.settings_ui.rules_cache.is_empty() {
+            None
+        } else {
+            match crate::util::local_dt(now).map(|d| d.naive_local()) {
+                Some(dt) => Some(dt),
+                None => return,
+            }
         };
         let mut events: Vec<crate::rules::Event> = Vec::new();
         for slot in 0..MAX_PROFILES {
@@ -3729,6 +3748,9 @@ impl AppView {
             self.settings_ui.prev_live[slot] = live_on;
         }
         self.settings_ui.prev_init = true;
+        let Some(local_now) = local_now else {
+            return;
+        };
         events.push(crate::rules::Event::Tick(local_now));
         let mut fired: Vec<crate::rules::Rule> = Vec::new();
         let mut refused: Option<String> = None;

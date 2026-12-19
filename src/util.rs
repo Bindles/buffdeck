@@ -77,16 +77,65 @@ pub fn fmt_datetime(ts_ms: i64) -> String {
 }
 
 pub fn one_line(s: &str, max_chars: usize) -> String {
-    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= max_chars {
-        collapsed
-    } else {
-        let cut: String = collapsed
-            .chars()
-            .take(max_chars.saturating_sub(1))
-            .collect();
-        format!("{}…", cut.trim_end())
+    // Collapse whitespace in one pass; this runs on every list row redraw.
+    let mut out = String::with_capacity(s.len().min(256));
+    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut started = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if started {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        out.push(ch);
+        count += 1;
+        started = true;
     }
+    if count <= max_chars {
+        return out;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let cut: String = out.chars().take(keep).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Case-insensitive substring check for an already-lowercased ASCII needle.
+/// ASCII text avoids allocating a lowercased copy on every field check.
+pub fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        let first = n[0];
+        let last = h.len() - n.len();
+        let mut i = 0;
+        while i <= last {
+            if h[i].eq_ignore_ascii_case(&first) {
+                let mut j = 1;
+                while j < n.len() && h[i + j].eq_ignore_ascii_case(&n[j]) {
+                    j += 1;
+                }
+                if j == n.len() {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        return false;
+    }
+    haystack.to_lowercase().contains(needle_lower)
 }
 
 /// Chat ids look like `2026-12-16T00-45-58.746Z`.
@@ -348,6 +397,22 @@ mod text_cache_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(cache.get_keyed("k2", &a, parse_key), "1");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn one_line_and_contains_ci_fast_paths() {
+        assert_eq!(
+            super::one_line("  hello   world \n next ", 40),
+            "hello world next"
+        );
+        assert_eq!(super::one_line("abcdef", 4), "abc…");
+        assert_eq!(super::one_line("abc def", 5), "abc…");
+        assert_eq!(super::one_line("h\u{e9}llo w\u{f6}rld", 8), "h\u{e9}llo w…");
+        assert_eq!(super::one_line("   ", 5), "");
+        assert!(super::contains_ci("The Widget uses a cache", "widget"));
+        assert!(!super::contains_ci("The Widget uses a cache", "gadget"));
+        assert!(super::contains_ci("Die \u{dc}BERZEUGUNG", "\u{fc}ber"));
+        assert!(!super::contains_ci("short", "longer needle"));
     }
 
     #[test]

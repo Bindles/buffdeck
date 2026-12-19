@@ -52,7 +52,7 @@ pub struct WorkbenchUi {
     pub focus: FocusHandle,
     pub selected_path: String,
     pub projects_loaded_ms: i64,
-    pub project_cache: Vec<WbGroup>,
+    pub project_cache: Arc<Vec<WbGroup>>,
     /// Project paths whose session lists are collapsed in the sidebar.
     pub collapsed: Vec<String>,
     /// Last time a worker job was typed into each provider slot.
@@ -95,7 +95,7 @@ impl WorkbenchUi {
             focus,
             selected_path: String::new(),
             projects_loaded_ms: 0,
-            project_cache: Vec::new(),
+            project_cache: Arc::new(Vec::new()),
             collapsed: Vec::new(),
             worker_last_sent: [0; providers::MAX_SLOTS],
             worker_pending: 0,
@@ -155,7 +155,7 @@ impl AppView {
     /// Grouped projects: active project first, then recent folders under
     /// `~/Projects` (or PROJMAP_ROOT), folders of live tabs, and provider
     /// session folders. Each project splits its sessions into Working/Settled.
-    fn wb_projects(&mut self) -> Vec<WbGroup> {
+    fn wb_projects(&mut self) -> Arc<Vec<WbGroup>> {
         let now = now_ms();
         if now.saturating_sub(self.wb_ui.projects_loaded_ms) > 4_000
             || self.wb_ui.project_cache.is_empty()
@@ -239,7 +239,7 @@ impl AppView {
                     (name, path, items)
                 })
                 .collect();
-            self.wb_ui.project_cache = group_projects(&entries, 24);
+            self.wb_ui.project_cache = Arc::new(group_projects(&entries, 24));
         }
         self.wb_ui.project_cache.clone()
     }
@@ -936,11 +936,7 @@ impl AppView {
         let groups = self.wb_projects();
         let query = self.input_text("wbsearch").trim().to_string();
         let searching = !query.is_empty();
-        let visible: Vec<WbGroup> = groups
-            .iter()
-            .filter(|g| g.matches(&query))
-            .cloned()
-            .collect();
+        let visible: Vec<&WbGroup> = groups.iter().filter(|g| g.matches(&query)).collect();
         // Drop hover state when its row left the list (search/filter change).
         if !self.wb_ui.hover_key.is_empty() {
             let key = self.wb_ui.hover_key.clone();
@@ -1243,7 +1239,7 @@ impl AppView {
             if total > 0 {
                 row = row.child(pill(format!("{}", total), p.muted, 0.10, p.muted));
             }
-            let hover_group = g.clone();
+            let hover_group: WbGroup = (**g).clone();
             row = row.on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 if *hovered {
                     this.wb_hover_project(&hover_group, cx);
@@ -1320,7 +1316,7 @@ impl AppView {
                         p.lime,
                     )));
                     for (ii, it) in g.working.iter().take(5).enumerate() {
-                        let hover_group = g.clone();
+                        let hover_group: WbGroup = (**g).clone();
                         let hover_label = it.clone();
                         sub = sub.child(
                             div()
@@ -1375,7 +1371,7 @@ impl AppView {
                         p.muted,
                     )));
                     for (ii, it) in g.settled.iter().take(5).enumerate() {
-                        let hover_group = g.clone();
+                        let hover_group: WbGroup = (**g).clone();
                         let hover_label = it.clone();
                         sub = sub.child(
                             div()
@@ -1569,11 +1565,7 @@ impl AppView {
         let p = pal();
         let groups = self.wb_projects();
         let query = self.input_text("wbsearch").trim().to_string();
-        let visible: Vec<WbGroup> = groups
-            .iter()
-            .filter(|g| g.matches(&query))
-            .cloned()
-            .collect();
+        let visible: Vec<&WbGroup> = groups.iter().filter(|g| g.matches(&query)).collect();
         let active_path = {
             let sel = self.wb_ui.selected_path.clone();
             if !sel.is_empty() {
@@ -1586,7 +1578,7 @@ impl AppView {
         for (gi, g) in visible.iter().take(6).enumerate() {
             let selected = !g.path.is_empty() && g.path == active_path;
             let path = g.path.clone();
-            let hover_group = g.clone();
+            let hover_group: WbGroup = (**g).clone();
             let hover_key = crate::workbench::project_hover_key(g);
             let label = if g.total() > 0 {
                 format!("{} ({})", one_line(&g.name, 14), g.total())
@@ -2711,7 +2703,9 @@ impl AppView {
             .child(code_btn)
             .into_any_element();
         let summary = self.wb_provider_cwd();
-        self.wb_ui.studio.select(summary.clone());
+        if self.wb_ui.studio.project != summary {
+            self.wb_ui.studio.select(summary.clone());
+        }
         let header = page_header(
             if vw < 480.0 { "WORK" } else { "WORKBENCH" },
             &format!(

@@ -6,8 +6,36 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, the NX wave 2026-12-19, the PD4 wave 2026-12-19, and the PD5 wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, the NX wave 2026-12-19, the PD4 wave 2026-12-19, the PD5 wave 2026-12-19, and the perf wave 2026-12-19)
 
+- **Perf wave (2026-12-19, user direction "Make the app much faster and perf
+  optimized"):** redraw and tick reductions with no new features.
+  `views_history.rs` adds `HistoryHit` and `filter_chat_hits` (one key build
+  and pin lookup per chat, single answer scan, selected chat cloned only);
+  `filter_chats` and `current_first` are test-only (`#[cfg(test)]`). `history.rs` adds
+  `answer_match_lower` with a whole-answer `util::contains_ci` precheck
+  (ASCII fast path, Unicode lowercased fallback); `util::one_line` is a
+  single pass; `history_meta.rs` caches `Arc<HistoryMeta>` in `TextCache`
+  (`load_shared`, used by HISTORY and the DECK launcher). Ignored benchmark
+  `bench_history_render_search` (test profile, 1200 chats) measured
+  answer-only search 4.90 -> 2.45–3.02 ms/render and empty query + pins
+  3.37 -> 0.15–0.18 ms/render. `control.rs` adds `threads_arc` (cached by
+  message revision) and `sender_ctx_matches` in-place comparison so unchanged
+  sender context allocates nothing; `views_messages.rs` uses `threads_arc`
+  and index lists. History caches the external owner pid for 1 s per chat
+  (`AppView.external_pid_cache`). `views_workbench.rs` shares
+  `Arc<Vec<WbGroup>>` and borrows group refs in the sidebar/narrow chips;
+  `Studio::select` is skipped when the folder is unchanged. `app.rs` adds
+  `routes_rev`, `msg_target_synced`, and a 1 s teams-sync throttle;
+  MESSAGES and the DECK composer read `self.settings.teams`; `views_settings.rs`
+  uses `catalog_at` and skips rules tick work with no rules; `pty_session.rs`
+  stores `CellRun.cols` and `CellRun.blank` for DECK and CODE TERMINAL
+  widths/blank checks; `desktop::today_threads`
+  serves the DECK desktop card without a fleet snapshot. Tests: 595 passed +
+  6 ignored (main, 601 total) and 10 helper; `./scripts/e2e.sh all` = all 30
+  suites passed in 388.1s. **Limits:** benchmark is test-profile filter only
+  on one PC, no release/frame-rate/memory numbers; teams pickers follow the
+  1 s tick copy; external-owner pid can be up to 1 s stale after takeover.
 - **PD5 wave (2026-12-19, parallel delivery):** closes the three PD4 limits.
   - **PD5-W1 remote worker admin:** `fleet.rs` allows signed `POST
     /worker-list` and `POST /worker-cancel`; `control.rs` requires

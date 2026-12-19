@@ -197,6 +197,24 @@ cross-process file lock, and quarantines corrupt JSON on read and write; the
 `mesh sync`; `VPTR_W`/`VPTR_H` are local to the workbench suite; docs state
 event-id dedupe and that the narrow overlay covers the provider controls
 below the chip.
+**Perf wave (2026-12-19, user direction "Make the app much faster and perf
+optimized"):** lowered per-render and per-tick work without new features.
+HISTORY filters into borrowed index rows and scans answers once (ignored
+test-profile benchmark `bench_history_render_search`, 1200 chats: answer-only
+search 4.90 -> 2.45–3.02 ms/render, empty query + pins 3.37 -> 0.15–0.18
+ms/render ~19–23x), with a shared parsed `history_meta` `Arc` cache and
+single-pass `one_line`/`contains_ci`. MESSAGES uses cached `threads_arc` and
+index filtering; History caches the external owner pid for 1 s per chat;
+WORKBENCH shares project groups as `Arc` and stops deep-cloning hover data;
+tick teams sync is 1 Hz, message-target sync is change-gated, sender context
+updates skip allocations when unchanged, and MESSAGES/DECK composers read the
+in-memory teams copy; settings ticks avoid catalog clones and empty rules
+work; DECK and CODE terminal run widths and blank checks use PTY snapshot
+columns. Unit tests: 595 passed
++ 6 ignored (601 main, includes the ignored bench) and 10 helper; full
+`./scripts/e2e.sh all` = `all 30 suites passed in 388.1s`. Limits: timings are
+test-profile filter-only on one PC, not release; no frame-rate or memory
+numbers; teams in the MESSAGES/DECK pickers follow the 1 s tick copy.
 Open: live provider login/quota/terms verification (WB8b harness is DONE
 but CLIs/accounts are missing in this environment), the R5 release gate
 (user OK, tag, push, CI, real Windows/macOS build), and the blocked WB-B1
