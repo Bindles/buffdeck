@@ -214,14 +214,18 @@ computer.
   refuses a busy alias. Each PC keeps its own worker queue (no queue
   replication); paired peers can call the signed `/ctl/task-dispatch` and
   `/worker-send` endpoints (agent/control trust, 20/min) or use
-  `worker send --pc <peer>`; `worker status`/cancel stay local to the target
-  PC.
+  `worker send --pc <peer>`. Remote admin uses signed `/worker-list` and
+  `/worker-cancel` (agent/control trust, separate 30/min limit, newest 20
+  jobs): `worker status --pc <peer>` and `worker cancel --pc <peer> <id>`
+  (pending jobs only).
 - **Agent mesh:** zero-token notes on the shared bus (`agent.<alias>` and
   `agent.all`), per-agent cursors, works without the app running:
   `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status|sync [<peer>]`.
   With BuffDeck running, `mesh send` pushes to paired PCs over signed `/bus`
-  and the app pulls peer bus events every 4 s (`mesh sync` pulls on demand);
-  with the sender app closed notes stay local (no offline outbox). Remote
+  and the app pulls peer bus events every 4 s (`mesh sync` pulls on demand).
+  With the sender app closed, notes wait in the 0600 `mesh-outbox.json`
+  outbox (max 100, duplicate event ids replace earlier entries) and the next running app flushes them before bus
+  pull, removing an entry only when all paired peers accept it. Remote
   notes from another PC with the same alias stay visible; own-PC notes are
   excluded. Never injects prompts into Freebuff slots; Desktop cannot
   send/receive.
@@ -279,7 +283,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 585 passed, 5 ignored (bin, 590 total) + 10 passed (helper)
+cargo test --quiet          # 590 passed, 5 ignored (bin, 595 total) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -287,10 +291,11 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 387.3s). PD4 hooks and checks:
+all 30 suites (about 6 minutes; last run 387.3s). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
-`code` e2e fake browser, and the virtual pointer helper has a `move` mode for
-`workbench` hover checks. New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+`code` e2e fake browser; the virtual pointer helper has a `move` mode for
+`workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
+1280x720; 420x800 for the narrow hover check). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and
@@ -332,10 +337,14 @@ provider binaries/versions in temp homes (OpenCode/Kilo found; Antigravity,
 Junie, and Hermes missing; Freebuff WSL binary lacks `node`), while live
 logins, quotas, terms, hosted inference, and R5 release steps are not run.
 LAN mesh notes sync through signed peer `/bus` push/pull while BuffDeck runs
-(4 s background peer sync; `mesh sync` pulls on demand); `worker send --pc
-<peer>` dispatches through signed `/worker-send` (agent/control trust,
-20/min); both sides need the app running and `worker status` stays local to
-the target PC.
+(4 s background peer sync; `mesh sync` pulls on demand); with the sender app
+closed notes wait in the 0600 `mesh-outbox.json` outbox and flush when the
+app runs again. `worker send --pc <peer>` dispatches through signed
+`/worker-send` (agent/control trust, 20/min); `worker status --pc <peer>` and
+`worker cancel --pc <peer> <id>` use signed `/worker-list` and `/worker-cancel`
+(agent/control trust, separate 30/min limit, newest 20 jobs, pending cancel
+only). Remote dispatch/admin need the local app and a paired peer with agent
+or control trust; the remote queue itself is not replicated.
 
 ## Handoff for Astra 6.3 UI
 

@@ -6,8 +6,61 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, the NX wave 2026-12-19, and the PD4 wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, the NX wave 2026-12-19, the PD4 wave 2026-12-19, and the PD5 wave 2026-12-19)
 
+- **PD5 wave (2026-12-19, parallel delivery):** closes the three PD4 limits.
+  - **PD5-W1 remote worker admin:** `fleet.rs` allows signed `POST
+    /worker-list` and `POST /worker-cancel`; `control.rs` requires
+    agent/control trust (`messages` is 403), uses a separate
+    `REMOTE_WORKER_ADMIN_PER_MIN = 30` per-peer limiter, returns at most the
+    newest 20 jobs with 200-char text previews (`truncated` flag), and audits
+    peer/job id without prompt text. `POST /ctl/worker-list` and `POST
+    /ctl/worker-cancel` accept optional `peer` and proxy signed requests,
+    preserving 403/429 JSON. `buffdeck-msg worker status [--pc NAME]` and
+    `worker cancel [--pc NAME] <id>` parse options only before the positional;
+    local status/cancel/clear behavior without the app is unchanged. Remote
+    cancel applies only to pending jobs (`no pending worker job` otherwise).
+    New tests: `remote_worker_list_and_cancel_require_trust_and_rate_limit`,
+    `worker_admin_proxy_signs_peer_requests_and_maps_trust`,
+    `worker_pc_options_parse_only_before_positional`.
+  - **PD5-W1 mesh offline outbox:** `agent_mesh.rs` adds `OutboxEntry`,
+    `MAX_OUTBOX = 100`, 0600 atomic `mesh-outbox.json`, duplicate event ids
+    replace earlier entries, corrupt-file quarantine on read and write, a
+    cross-process `mesh-outbox.lock` (shared `worker_queue::with_lock_named`),
+    and `outbox_enqueue/pending/remove/clear`. When the sender app is
+    unreachable, the CLI fallback stores the note and prints `sent seq N to X
+    (local only; queued for LAN sync when BuffDeck starts)`.
+    `Control::push_bus_event` is shared by bus posts, mesh sends, `mirror_bus`,
+    and `flush_mesh_outbox`; `handle_bus_pull` flushes first so both the 4 s
+    `ensure_task_board_sync` thread and `mesh sync` flush; an entry is removed
+    only when every paired peer accepts (a paired peer with no current route
+    keeps it), and stays when there are no paired peers, missing routes, or a
+    push failure. New tests:
+    `mesh_outbox_persists_caps_dedupes_and_quarantines_corrupt` (includes two
+    concurrent enqueue threads and read-path quarantine) and
+    `mesh_outbox_flush_keeps_on_no_peer_or_failure_and_pushes_signed_bus`
+    (no peers, dead route, reachable + route-less paired peer, then retry).
+    **Limits:** the outbox needs every paired peer reachable to clear; `mesh
+    sync` itself still only pulls, and a failed or route-less peer keeps the
+    entry for retry.
+  - **PD5-W2 narrow hover:** `views_workbench.rs` extracts shared
+    `wb_hover_card_el(card, top, left, right)`; narrow `wb-nproj-*` chips use
+    `on_hover`, `main_col` is `relative()`, and the narrow overlay renders at
+    `(96., 8., 8.)` only when hovered (wide stays `(146., 9., 9.)`). Selecting
+    a chip clears hover. `workbench` e2e builds the virtual pointer for narrow,
+    sets `VPTR_W=420`/`VPTR_H=800` for real output extents, hovers the alpha-app
+    chip at (177,259), checks `[workbench] hover: project` and `hover: clear`,
+    and views `hover-420x800.png` (HOVER card readable, chip still visible;
+    copied to `docs/screenshots/workbench-hover-420x800.png`). **Limits:**
+    narrow project chip only; narrow session rows and per-slot tooltips are
+    untested; the overlay covers content below the chip while hovered.
+  - **PD5 e2e:** `link` adds remote `worker status --pc LINK-B`, remote cancel
+    of a second pending job before B's 1.8 s pacing sends it (B local status
+    shows cancelled, provider log has no cancelled input), unsigned
+    `/worker-list` + `/worker-cancel` 403 (missing signature count 4), and
+    offline outbox (stop A, CLI queue, restart A, poll B's inbox until the
+    automatic 4 s tick flushes the note, outbox entry cleared). `workbench`
+    adds narrow hover with `VPTR_W`/`VPTR_H` scoped local to `suite_workbench`.
 - **PD4 wave (2026-12-19, parallel delivery):** four file-disjoint cards
   landed together.
   - **PD4-W1 LAN mesh + remote worker dispatch:** `agent_mesh::messages_for`
@@ -36,10 +89,9 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
     `worker_queue` 8, `msg_cli::queue_arg_tests::worker_send_options_parse_only_before_target`. `link` e2e checks A->B mesh note, remote same-alias
     visibility, own note hidden, `mesh sync`, `worker send --pc LINK-B kilo`
     delivered by LINK-B's fake Kilo provider and recorded in B's queue, and
-    unsigned `/worker-send` 403. **Limits:** `worker status`/cancel stay local
-    to the target PC (no queue replication); mesh send with the sender app
-    closed is local-only (no offline outbox; `mesh sync` only pulls); remote
-    dispatch needs both apps running and agent trust.
+    unsigned `/worker-send` 403. **PD5 follow-up:** remote admin and the mesh
+    offline outbox close these limits (see the PD5 wave above); the queue is
+    still not replicated, and remote dispatch needs both apps and agent trust.
   - **PD4-W2 CODE preview external browser + HTTPS:** `src/preview.rs` adds a
     shared loopback parser, `validate_browser_url` (loopback HTTP/HTTPS only),
     `browser_open_command` (Linux `xdg-open`, macOS `open`, Windows
@@ -83,8 +135,8 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
     virtual-pointer mode, hovers a project row (1280x720 `hover.png` viewed:
     HOVER card for alpha-app with full path, `W 0 · S 0`, `no git · now ·
     WB-PC`), checks a WORKING row hover log, and checks clear after moving
-    away. **Limits:** wide workbench only; 420x800 hover overlay and per-slot
-    tooltips not tested.
+    away. **Limits at PD4 time:** wide workbench only; 420x800 hover and
+    per-slot tooltips not tested (420x800 project-chip hover landed in PD5-W2).
 
 - **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
   `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
@@ -344,8 +396,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   `worker-night` (OpenCode) with no Freebuff start. **Limits:** each PC keeps
   its own worker queue (no queue replication); paired peers can call signed
   `/ctl/task-dispatch` and, since PD4-W1, `/worker-send` (agent/control trust,
-  20/min) or use `worker send --pc`; `worker status`/cancel stay on the target
-  PC; remote Freebuff prompt injections remain ack-gated.
+  20/min) or use `worker send --pc`; since PD5, `worker status --pc` and
+  `worker cancel --pc` use signed `/worker-list` and `/worker-cancel`
+  (agent/control trust, separate 30/min, newest 20 jobs, pending cancel only);
+  remote Freebuff prompt injections remain ack-gated.
 - **Workbench sidebar detail UI (WB9 core):** Working/Settled groups per
   project with counts, collapse/expand chevrons, selected-project path + W/S
   counts, `wbsearch` case-insensitive search, NEW, ASK, MAP (ProjMap), provider
@@ -362,7 +416,9 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   at most every 2 s by `wb_poll`). PD4-W4 adds real hover cards (`wb-hover-card`)
   for project and WORKING/SETTLED rows through GPUI `on_hover`: full title,
   path/project, `W n · S n`, status, and `branch · age · computer`, with
-  `[workbench] hover:` log/clear lines.
+  `[workbench] hover:` log/clear lines. PD5-W2 adds narrow 420x800 project-chip
+  hover through the shared `wb_hover_card_el`, with the overlay at top 96 and
+  left/right 8 inside `main_col`.
 - **Fixed in this pass:** `ProviderId` serde accepts short aliases
   (`opencode`, `freebuff`, `desktop`, `junie`, `luna`, `local`, `byok`) in
   addition to snake_case; partial `provider_slots` JSON entries such as
@@ -796,12 +852,42 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   Antigravity/Junie/Hermes missing, Freebuff WSL binary lacks `node`); the
   external browser opener was exercised with a fake browser on WSL/Linux only
   (Windows `rundll32` and macOS `open` command builders are unit-tested, real
-  launch not run); no embedded webview was added; `worker status`/cancel stay
-  local to the target PC and mesh send with the sender app closed stays local;
-  hover was checked on the wide 1280x720 workbench only (session row by log,
-  overlay placement by project screenshot), not at 420x800 or per-slot; R5
-  tag/push/CI/real Windows/macOS build remain open; all earlier unverified
-  items still apply.
+    launch not run); no embedded webview was added; at PD4 time hovers were
+  checked on wide 1280x720 only (narrow 420x800 project hover landed in PD5),
+  and `worker status`/cancel and sender-closed mesh send were still local
+  (both closed in PD5); R5 tag/push/CI/real Windows/macOS build remain open;
+  all earlier unverified items still apply.
+- **Verified (PD5 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check --quiet` clean; `cargo test --quiet` = 590 passed + 5
+  ignored (595 total main) and 10 passed (helper); `bash -n scripts/e2e.sh`
+  clean; focused `link` PASS 9.8s (remote status, remote pending cancel,
+  unsigned `/worker-list`/`/worker-cancel` 403, offline outbox queue + restart
+  + automatic 4 s tick flush + clear) and `workbench` PASS 16.2s (narrow project chip hover log,
+  viewed `hover-420x800.png` 420x800, hover clear log; wide hover unchanged);
+  full `./scripts/e2e.sh all` = `all 30 suites passed in 387.3s` (0 FAIL).
+  Screenshot viewed and copied: `docs/screenshots/workbench-hover-420x800.png`
+  (narrow HOVER card for alpha-app with path, `W 0 · S 0`, `no git · now ·
+  WB-PC`, chip row still visible above it). `vptr` now reads `VPTR_W`/`VPTR_H`
+  output extents with 1280x720 defaults so narrow pointer moves reach exact
+  420x800 coordinates. After the single audit pass: `flush_mesh_outbox` marks
+  an entry done only when every paired peer acknowledged (a route-less paired
+  peer keeps it; unit test covers reachable plus route-less), the outbox uses
+  the shared cross-process file lock (`mesh-outbox.lock`) and quarantines
+  corrupt JSON on read and write (concurrent-enqueue test), `link` waits for
+  the automatic 4 s tick flush instead of calling `mesh sync`, and
+  `VPTR_W`/`VPTR_H` are local to `suite_workbench`.
+- **Not yet verified (PD5 wave, 2026-12-19):** `cargo clippy` (component not
+  installed); live provider login/quota/terms/pricing and hosted live review
+  still NOT RUN; remote worker admin is exercised in two-instance WSL e2e only
+  (real separate PCs, Windows/macOS peers, and a busy/offline peer during
+  admin calls not tested); cancel is covered for a pending job only; outbox
+  flush is covered in e2e on restart with one reachable peer, while no-peer,
+  dead-route, reachable-plus-route-less-peer, and concurrent enqueue are
+  unit-tested only (no three-PC e2e); narrow hover covers one
+  project chip at 420x800, not session rows, settled rows, per-slot tooltips,
+  or touch; R5 tag/push/CI/real Windows/macOS build remain open; all earlier
+  unverified items still apply.
+
 
 ## Source map
 
@@ -822,11 +908,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |
 | Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
 | Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |
-| Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting, `unread_count` (peek-only, no cursor move) |
-| Mesh CLI + bus bridge | `src/msg_cli.rs`, `src/control.rs` | `buffdeck-msg mesh ...`; `/ctl/bus-post` accepts `from_agent` |
+| Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting, `unread_count` (peek-only, no cursor move); PD5 offline outbox `mesh-outbox.json` (0600 atomic, max 100, dedupe, corrupt quarantine, enqueue/pending/remove/clear) |
+| Mesh CLI + bus bridge | `src/msg_cli.rs`, `src/control.rs` | `buffdeck-msg mesh ...`; `/ctl/bus-post` accepts `from_agent`; sender-closed `mesh send` queues outbox; `handle_bus_pull` flushes outbox via shared `push_bus_event` before pull; `/ctl/worker-list` and `/ctl/worker-cancel` optional peer proxy; signed fleet `/worker-list`, `/worker-cancel` (30/min admin, newest 20 jobs) |
 | Durable drafts | `src/drafts.rs` | Atomic JSON + `.bak` + flushed journal; `recover`, `save_draft`, `clear_draft` |
 | Workbench model | `src/workbench.rs` | Project groups with Working/Settled lists, `matches` search, provider rows, `WbView`, Freebuff gate helper; `ProjectDetails`/`project_details` (`branch · age · computer`) |
-| Workbench UI | `src/views_workbench.rs` | Freebuff center pane, hosted ASK helper pane (`hosted_open`), sidebar FREEBUFF block + PROVIDERS rows, grouped/collapsible/searchable sidebar, selected-project details line, `MESH n` unread pill (sidebar + Freebuff header, `wb_poll` 2 s refresh), NEW/ASK/MAP, Chat/Code switch, built-in provider PTY, `wb_auto_start_provider`, `deliver_worker_jobs`, `wbprompt` composer, narrow switch |
+| Workbench UI | `src/views_workbench.rs` | Freebuff center pane, hosted ASK helper pane (`hosted_open`), sidebar FREEBUFF block + PROVIDERS rows, grouped/collapsible/searchable sidebar, selected-project details line, `MESH n` unread pill (sidebar + Freebuff header, `wb_poll` 2 s refresh), NEW/ASK/MAP, Chat/Code switch, built-in provider PTY, `wb_auto_start_provider`, `deliver_worker_jobs`, `wbprompt` composer, narrow switch; wide and narrow 420x800 project/session hover cards via `wb_hover_card_el` |
 | Provider worker queue | `src/worker_queue.rs` | Durable `worker_jobs.json` queue, target validation/resolution, finish/cancel/clear, `plan_tick` parallel scheduling, tests; `buffdeck-msg worker` CLI in `msg_cli.rs` |
 | MCP server manager (DP10) | `src/mcp.rs`, `src/views_code.rs`, `src/app.rs` (`INPUT_IDS`) | CODE → MCP tab: project `.agents/mcp.json` + read-only user `mcp.json`, env names only, confirmed add/remove, path guards |
 | Autonomy digest (AM8) | `src/autonomy.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs` | `AUTONOMY.md` in `<home>/brain/` on STOP; `digest:` in status; `DIGEST:` on the card |
@@ -907,8 +993,13 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   peer bus events every 4 s (background task-board sync) and
   `buffdeck-msg mesh sync [<peer>]` pulls on demand. Remote notes from another
   PC show even when they use the reader's alias; only this PC's own notes are
-  hidden. If the sender's app is closed, the note is stored locally only (no
-  offline outbox). Notes remain passive bus data and never inject prompts.
+  hidden. If the sender's app is closed, the note is stored in the 0600
+  `mesh-outbox.json` outbox (max 100, duplicate event ids replace earlier
+  entries, corrupt quarantine on read/write, cross-process `mesh-outbox.lock`);
+  the next running app flushes it before bus pull, removes an entry only when
+  every paired peer accepts it, and keeps it when no peer is reachable, a
+  paired peer has no route, or a push fails. Notes remain passive bus data and
+  never inject prompts.
 - Provider PTY tabs set `BUFFDECK_AGENT`; `send` refuses `desktop`/`reserved`,
   and Freebuff notes stay passive (never auto-injected).
 
@@ -981,17 +1072,20 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    auto-dispatch and task dispatch now route ready work to enabled non-Freebuff
    worker slots while Freebuff stays double-ack gated; AM6 caps guard these
    autonomous paths. Explicit human `task dispatch` remains uncapped by design.
-4. **LAN mesh/worker sync (DONE 2026-12-19, PD4-W1):** mesh notes push/pull
-   over signed peer `/bus` when the app runs (`mesh sync` pulls on demand),
-   and `worker send --pc <peer>` / signed `/worker-send` dispatch a job to a
-   paired PC's local queue (agent/control trust, 20/min, Freebuff refused).
-   Limits: no queue replication (`worker status`/cancel stay local); mesh
-   send with the sender app closed stays local; remote dispatch needs both
-   apps running.
-5. **Hover details (DONE 2026-12-19, PD4-W4):** selected-project details line
-   and `MESH n` pill remain, and hovering project/session rows now shows the
-   `wb-hover-card` overlay via GPUI `on_hover` (project and WORKING rows
-   checked by e2e + viewed screenshot; 420x800 hover not tested). Per-slot
+4. **LAN mesh/worker sync (DONE 2026-12-19, PD4-W1 + PD5):** mesh notes
+   push/pull over signed peer `/bus` when the app runs (`mesh sync` pulls on
+   demand); sender-closed notes wait in the 0600 `mesh-outbox.json` (max 100)
+   and flush when the app runs and all paired peers accept; `worker send --pc`
+   / signed `/worker-send` dispatch a job to a paired PC's queue (agent/control
+   trust, 20/min, Freebuff refused); `worker status --pc` / `worker cancel --pc`
+   use signed `/worker-list` and `/worker-cancel` (agent/control trust, separate
+   30/min, newest 20 jobs, pending cancel only). Limits: no queue replication;
+   remote dispatch/admin need both apps running and a reachable paired peer.
+5. **Hover details (DONE 2026-12-19, PD4-W4 + PD5-W2):** selected-project
+   details line and `MESH n` pill remain; hovering wide project/session rows
+   shows `wb-hover-card`, and narrow 420x800 project chips show the shared card
+   at top 96 left/right 8 (chip hover and clear checked by e2e + viewed
+   screenshot; narrow session rows and per-slot tooltips untested). Per-slot
    `model_preference` editor already exists in CONFIG; never auto-inject
    Freebuff.
 6. **Docs hygiene:** historical `docs/NIGHT-LOG.md` entries mention 10 h tests;
@@ -1008,5 +1102,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    review NOT RUN), R5 release gate (user OK, tag, push, CI, real Windows/macOS
    build), and WB-B1 future slot (blocked by user direction). PD4 added LAN
    mesh/worker dispatch, external-browser HTTP/HTTPS preview, and WORKBENCH
-   hover cards; there is still no embedded webview. DP-B5 goal templates, AM-B1,
+   hover cards; PD5 added remote worker status/cancel, the mesh offline
+   outbox, and 420x800 narrow hover cards; there is still no embedded webview.
+   DP-B5 goal templates, AM-B1,
    AM-B2–AM-B4, DP6, DP7, AM9, and AM10 are DONE.

@@ -258,7 +258,7 @@ fn print_help() {
         "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider; --pc sends it to a paired PC (signed agent trust, BuffDeck running)"
     );
     println!(
-        "  buffdeck-msg worker status | cancel <id> | clear       show, cancel, or clear worker jobs"
+        "  buffdeck-msg worker status [--pc NAME] | cancel [--pc NAME] <id> | clear   show, cancel, or clear worker jobs (--pc uses a paired PC; needs BuffDeck running)"
     );
     println!(
         "  buffdeck-msg handoff send [--from NAME] <text>         ask Freebuff to do a computer-use task (loads in the Freebuff chat composer)"
@@ -3083,9 +3083,9 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
     lines
 }
 
-/// Parse `worker send [--pc NAME] <target> <text...>`. Options are accepted
-/// only before the target so prompt text that contains `--pc`/`-p` stays text.
-fn parse_worker_send_args(rest: &[String]) -> Result<(Option<String>, String, String), String> {
+/// Split `worker <cmd> [--pc NAME|-p NAME] ...` options. Options are accepted
+/// only before the first positional so prompt text or ids keep such words.
+fn worker_pc_and_args(rest: &[String]) -> Result<(Option<String>, &[String]), String> {
     let mut pc: Option<String> = None;
     let mut i = 1;
     while i < rest.len() {
@@ -3104,7 +3104,13 @@ fn parse_worker_send_args(rest: &[String]) -> Result<(Option<String>, String, St
             _ => break,
         }
     }
-    let args = &rest[i..];
+    Ok((pc, &rest[i..]))
+}
+
+/// Parse `worker send [--pc NAME] <target> <text...>`. Options are accepted
+/// only before the target so prompt text that contains `--pc`/`-p` stays text.
+fn parse_worker_send_args(rest: &[String]) -> Result<(Option<String>, String, String), String> {
+    let (pc, args) = worker_pc_and_args(rest)?;
     let Some(target) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return Err(
             "buffdeck-msg: usage: buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>"
@@ -3125,48 +3131,139 @@ fn worker_cli(rest: &[String]) -> i32 {
     let usage = || {
         println!("Provider worker queue (non-Freebuff only; never injects Freebuff)");
         println!("  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>");
-        println!("  buffdeck-msg worker status | list");
-        println!("  buffdeck-msg worker cancel <id>");
+        println!("  buffdeck-msg worker status [--pc NAME] | list");
+        println!("  buffdeck-msg worker cancel [--pc NAME] <id>");
         println!("  buffdeck-msg worker clear");
         println!(
-            "    --pc NAME sends the job to a paired PC over signed agent trust (needs BuffDeck running there and here); status stays local"
+            "    --pc NAME uses a paired PC over signed agent trust (needs BuffDeck running here and there); without --pc, status and cancel act on this PC and work with the app closed"
         );
     };
-    match sub.as_str() {
-        "" | "help" | "-h" | "--help" | "status" | "list" | "ls" => {
-            if matches!(sub.as_str(), "help" | "-h" | "--help") {
-                usage();
-                return 0;
-            }
-            let jobs = crate::worker_queue::jobs();
-            let pending = jobs.iter().filter(|j| j.is_pending()).count();
+    let print_local_status = || -> i32 {
+        let jobs = crate::worker_queue::jobs();
+        let pending = jobs.iter().filter(|j| j.is_pending()).count();
+        println!(
+            "worker queue: {} pending · {} kept jobs (Freebuff is never a worker target)",
+            pending,
+            jobs.len()
+        );
+        if jobs.is_empty() {
+            println!("no worker jobs yet. Use: buffdeck-msg worker send kilo \"run the tests\"");
+            return 0;
+        }
+        for j in jobs.iter().rev() {
+            let slot = j.slot.map(|s| format!(" slot {}", s)).unwrap_or_default();
+            let note = if j.note.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", j.note)
+            };
             println!(
-                "worker queue: {} pending · {} kept jobs (Freebuff is never a worker target)",
-                pending,
-                jobs.len()
+                "  {} -> {} · {}{}{} · {}",
+                j.id,
+                j.target,
+                j.status,
+                slot,
+                note,
+                crate::util::one_line(&j.text, 72)
+            );
+        }
+        0
+    };
+    match sub.as_str() {
+        "" => return print_local_status(),
+        "help" | "-h" | "--help" => {
+            usage();
+            return 0;
+        }
+        "status" | "list" | "ls" => {
+            let (pc, args) = match worker_pc_and_args(rest) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            };
+            if !args.is_empty() {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg worker status [--pc NAME]");
+                return 1;
+            }
+            let Some(pc) = pc else {
+                return print_local_status();
+            };
+            let env = match read_ctl_env() {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!(
+                        "buffdeck-msg: remote worker status needs BuffDeck running ({})",
+                        e
+                    );
+                    return 1;
+                }
+            };
+            let body = json!({"peer": &pc}).to_string();
+            let resp = match ctl_request(&env, "POST", "/ctl/worker-list", Some(&body), 9000) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                eprintln!("buffdeck-msg: bad response from BuffDeck");
+                return 1;
+            };
+            if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                eprintln!(
+                    "buffdeck-msg: {}",
+                    v.get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("remote worker status failed")
+                );
+                return 1;
+            }
+            let peer_name = v.get("peer").and_then(|x| x.as_str()).unwrap_or(&pc);
+            let pending = v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0);
+            let jobs = v
+                .get("jobs")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let kept = v
+                .get("total")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(jobs.len() as u64);
+            println!(
+                "worker queue on {}: {} pending · {} kept jobs (Freebuff is never a worker target)",
+                peer_name, pending, kept
             );
             if jobs.is_empty() {
-                println!(
-                    "no worker jobs yet. Use: buffdeck-msg worker send kilo \"run the tests\""
-                );
+                println!("no worker jobs on {}", peer_name);
                 return 0;
             }
-            for j in jobs.iter().rev() {
-                let slot = j.slot.map(|s| format!(" slot {}", s)).unwrap_or_default();
-                let note = if j.note.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", j.note)
-                };
+            for j in &jobs {
+                let slot = j
+                    .get("slot")
+                    .and_then(|x| x.as_u64())
+                    .map(|s| format!(" slot {}", s))
+                    .unwrap_or_default();
+                let note = j
+                    .get("note")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" · {}", s))
+                    .unwrap_or_default();
                 println!(
                     "  {} -> {} · {}{}{} · {}",
-                    j.id,
-                    j.target,
-                    j.status,
+                    j.get("id").and_then(|x| x.as_str()).unwrap_or("?"),
+                    j.get("target").and_then(|x| x.as_str()).unwrap_or("?"),
+                    j.get("status").and_then(|x| x.as_str()).unwrap_or("?"),
                     slot,
                     note,
-                    crate::util::one_line(&j.text, 72)
+                    crate::util::one_line(j.get("text").and_then(|x| x.as_str()).unwrap_or(""), 72)
                 );
+            }
+            if v.get("truncated").and_then(|x| x.as_bool()) == Some(true) {
+                println!("  … newest {} shown; older jobs are not listed", jobs.len());
             }
             0
         }
@@ -3238,10 +3335,61 @@ fn worker_cli(rest: &[String]) -> i32 {
             }
         }
         "cancel" | "rm" | "remove" => {
-            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg worker cancel <id>");
+            let (pc, args) = match worker_pc_and_args(rest) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return 1;
+                }
+            };
+            let Some(id) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg worker cancel [--pc NAME] <id>");
                 return 1;
             };
+            if args.len() != 1 {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg worker cancel [--pc NAME] <id>");
+                return 1;
+            }
+            if let Some(pc) = pc {
+                let env = match read_ctl_env() {
+                    Ok(e) => e,
+                    Err(e) => {
+                        eprintln!(
+                            "buffdeck-msg: remote worker cancel needs BuffDeck running ({})",
+                            e
+                        );
+                        return 1;
+                    }
+                };
+                let body = json!({"id": id, "peer": &pc}).to_string();
+                return match ctl_request(&env, "POST", "/ctl/worker-cancel", Some(&body), 9000) {
+                    Ok(resp) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&resp) else {
+                            eprintln!("buffdeck-msg: bad response from BuffDeck");
+                            return 1;
+                        };
+                        if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+                            eprintln!(
+                                "buffdeck-msg: {}",
+                                v.get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("remote worker cancel failed")
+                            );
+                            return 1;
+                        }
+                        println!(
+                            "worker job {} cancelled on {}",
+                            v.get("id").and_then(|x| x.as_str()).unwrap_or(id),
+                            v.get("peer").and_then(|x| x.as_str()).unwrap_or(&pc)
+                        );
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("buffdeck-msg: {}", e);
+                        1
+                    }
+                };
+            }
             if crate::worker_queue::cancel(id, now) {
                 println!("worker job {} cancelled", id);
                 0
@@ -3434,7 +3582,7 @@ fn mesh_cli(rest: &[String]) -> i32 {
             println!("       buffdeck-msg mesh whoami");
             println!("your alias comes from BUFFDECK_AGENT (set automatically in provider tabs).");
             println!(
-                "send syncs to paired PCs while BuffDeck runs; mesh sync pulls missed events (needs BuffDeck)."
+                "send syncs to paired PCs while BuffDeck runs; notes sent with the app closed queue for LAN sync; mesh sync pulls missed events and flushes the queue (needs BuffDeck)."
             );
             0
         }
@@ -3530,7 +3678,16 @@ fn mesh_cli(rest: &[String]) -> i32 {
             }
             match crate::agent_mesh::send(&from, &to_clean, &text_clean, now_ms()) {
                 Ok(ev) => {
-                    println!("sent seq {} to {}", ev.seq, to_clean);
+                    match crate::agent_mesh::outbox_enqueue(&ev) {
+                        Ok(()) => println!(
+                            "sent seq {} to {} (local only; queued for LAN sync when BuffDeck starts)",
+                            ev.seq, to_clean
+                        ),
+                        Err(e) => {
+                            println!("sent seq {} to {}", ev.seq, to_clean);
+                            eprintln!("buffdeck-msg: could not queue LAN sync: {}", e);
+                        }
+                    }
                     0
                 }
                 Err(e) => {
@@ -5437,6 +5594,35 @@ mod queue_arg_tests {
             vec!["send", "--pc"],
             vec!["send", "--pc", "-x", "kilo", "text"],
             vec!["send", "-p", "LINK-B"],
+        ] {
+            assert!(out(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn worker_pc_options_parse_only_before_positional() {
+        let out = |v: &[&str]| -> Result<(Option<String>, Vec<String>), String> {
+            worker_pc_and_args(&args(v)).map(|(pc, rest)| (pc, rest.to_vec()))
+        };
+        let (pc, rest) = out(&["status"]).unwrap();
+        assert!(pc.is_none() && rest.is_empty());
+        let (pc, rest) = out(&["status", "--pc", "LINK-B"]).unwrap();
+        assert_eq!(pc.as_deref(), Some("LINK-B"));
+        assert!(rest.is_empty());
+        let (pc, rest) = out(&["status", "-p", "LINK-B"]).unwrap();
+        assert_eq!(pc.as_deref(), Some("LINK-B"));
+        assert!(rest.is_empty());
+        let (pc, rest) = out(&["cancel", "--pc", "LINK-B", "w1-1"]).unwrap();
+        assert_eq!(pc.as_deref(), Some("LINK-B"));
+        assert_eq!(rest, args(&["w1-1"]));
+        // Options after the id stay positional so the CLI can reject them.
+        let (pc, rest) = out(&["cancel", "w1-1", "--pc", "LINK-B"]).unwrap();
+        assert!(pc.is_none());
+        assert_eq!(rest, args(&["w1-1", "--pc", "LINK-B"]));
+        for bad in [
+            vec!["status", "--pc"],
+            vec!["status", "--pc", "-x"],
+            vec!["cancel", "-p"],
         ] {
             assert!(out(&bad).is_err(), "{bad:?}");
         }

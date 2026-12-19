@@ -272,11 +272,16 @@ fn lock_is_stale(path: &Path) -> bool {
     }
 }
 
-/// Short cross-process lock so two CLI calls cannot lose a job. The lock file
-/// holds the owner pid; a dead owner or a lock older than 15 s is reclaimed so
-/// a crash cannot block the queue forever. A RAII guard removes the file on
-/// every exit path.
-fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// Short cross-process lock in `<home>/<lock_name>` so two CLI calls or the app
+/// cannot lose a read-modify-write. The lock file holds the owner pid; a dead
+/// owner or a lock older than 15 s is reclaimed so a crash cannot block the
+/// file forever. A RAII guard removes the lock on every exit path.
+pub(crate) fn with_lock_named<T>(
+    home: &Path,
+    lock_name: &str,
+    busy: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     struct Guard(PathBuf);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -284,7 +289,7 @@ fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T,
         }
     }
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    let lock = home.join("worker_jobs.lock");
+    let lock = home.join(lock_name);
     let mut guard = None;
     for _ in 0..200 {
         match fs::OpenOptions::new()
@@ -309,9 +314,18 @@ fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T,
         }
     }
     let Some(_guard) = guard else {
-        return Err("worker queue is busy; try again".into());
+        return Err(busy.into());
     };
     f()
+}
+
+fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    with_lock_named(
+        home,
+        "worker_jobs.lock",
+        "worker queue is busy; try again",
+        f,
+    )
 }
 
 fn trim_history(jobs: &mut Vec<WorkerJob>) {

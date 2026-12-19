@@ -12,7 +12,7 @@ broadcast targets are refused before any process starts or any text is typed;
 role targets use `target_for_role(..., false)` so Freebuff is never selected.
 Non-Freebuff worker jobs do not require `freebuff_ack` or
 `freebuff_automation_ack`, and Freebuff's own automatic paths stay behind both
-acks. Jobs are stored per PC in an owner-only queue (`worker_jobs.json`, 0600). A paired PC with agent/control trust can enqueue a job over signed `POST /worker-send` (20/min per peer) or `worker send --pc`; `worker status` and cancel stay local to the target PC. Text is sanitized (one line, control bytes stripped, common secrets redacted) and paced per slot. Away/night/autonomy auto-dispatch and task dispatch route
+acks. Jobs are stored per PC in an owner-only queue (`worker_jobs.json`, 0600). A paired PC with agent/control trust can enqueue a job over signed `POST /worker-send` (20/min per peer) or `worker send --pc`, read a bounded queue snapshot over signed `POST /worker-list`, and cancel a pending job over signed `POST /worker-cancel` (both admin routes use a separate 30/min per-peer limit, show at most the newest 20 jobs with 200-char previews, and audit without prompt text). Text is sanitized (one line, control bytes stripped, common secrets redacted) and paced per slot. Away/night/autonomy auto-dispatch and task dispatch route
 ready tasks to an idle enabled worker slot through this queue when Freebuff
 automation is off or no idle signed-in worker exists; Freebuff tabs stay
 blocked unless both acknowledgements are on.

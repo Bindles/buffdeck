@@ -465,7 +465,10 @@ int main(int argc, char **argv) {
     struct zwlr_virtual_pointer_v1 *vp = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(mgr, seat);
     wl_display_roundtrip(dpy);
     uint32_t t = 1000;
-    zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, 1280, 720);
+    const char *ew = getenv("VPTR_W"), *eh = getenv("VPTR_H");
+    uint32_t ext_w = (ew && atoi(ew) > 0) ? (uint32_t)atoi(ew) : 1280;
+    uint32_t ext_h = (eh && atoi(eh) > 0) ? (uint32_t)atoi(eh) : 720;
+    zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
     zwlr_virtual_pointer_v1_frame(vp);
     wl_display_roundtrip(dpy);
     usleep(150000);
@@ -492,15 +495,15 @@ C
       && gcc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client) ) >/dev/null 2>&1
 }
 
-click_at() { # click_at X Y: real mouse click at 1280x720 screen coordinates via $VPTR
+click_at() { # click_at X Y: real mouse click at ${VPTR_W:-1280}x${VPTR_H:-720} screen coordinates via $VPTR
   local x="$1" y="$2"
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" "$VPTR" "$x" "$y"
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" VPTR_W="${VPTR_W:-1280}" VPTR_H="${VPTR_H:-720}" "$VPTR" "$x" "$y"
   sleep 0.35
 }
 
 move_pointer() { # move_pointer X Y: real pointer move without a click via $VPTR
   local x="$1" y="$2"
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" "$VPTR" "$x" "$y" move
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" VPTR_W="${VPTR_W:-1280}" VPTR_H="${VPTR_H:-720}" "$VPTR" "$x" "$y" move
   sleep 0.35
 }
 
@@ -4543,7 +4546,7 @@ suite_link() {
   local D="$WORK/link"
   mkdir -p "$D/a/work" "$D/b/work"
   start_sway "$D" || return 1
-  local P1 P2
+  local P1 P2 apid
   read -r P1 P2 <<< "$(free_ports)"
   if [ -z "${P1:-}" ] || [ -z "${P2:-}" ]; then
     fail "could not pick two free loopback ports"
@@ -4556,6 +4559,7 @@ suite_link() {
   write_settings "$D/a/cfg" "{\"machine_name\":\"LINK-A\",\"share_fleet\":true,\"fleet_port\":$P1,\"peers\":[\"127.0.0.1:$P2\"],\"last_cwd\":\"$D/a/work\"}"
   write_settings "$D/b/cfg" "{\"machine_name\":\"LINK-B\",\"share_fleet\":true,\"fleet_port\":$P2,\"peers\":[\"127.0.0.1:$P1\"],\"last_cwd\":\"$D/b/work\",\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
   launch_app "$D/a/home" "$D/a/cfg" "$D/a/app.log" BUFFDECK_DEV_START=0
+  apid="$LAST_PID"
   launch_app "$D/b/home" "$D/b/cfg" "$D/b/app.log" BUFFDECK_DEV_START=0 "PATH=$D/b/bin:$PATH" "FAKE_PROVIDER_LOG=$D/b/provider.log" "FAKE_PROVIDER_PIDFILE=$D/b/cfg/fake-pids"
   wait_ctl "$D/a/cfg" 12 || { fail "instance A did not start"; return 1; }
   wait_ctl "$D/b/cfg" 12 || { fail "instance B did not start"; return 1; }
@@ -4849,6 +4853,49 @@ raise SystemExit(0 if any(c.get("path") == "src/link.rs" and c.get("owner") == "
   fi
   printf '  %-12s %s\n' "worker-lan" "worker send --pc LINK-B queued on B and B's fake Kilo provider received it"
 
+  # 6d) Remote worker admin: A reads LINK-B's bounded queue and cancels a
+  #     second job before B's 1.8 s pacing sends it to the fake provider.
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" worker status --pc LINK-B 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "worker queue on LINK-B:" \
+    || ! printf '%s\n' "$out" | grep -Fq "remote job from A"; then
+    fail "worker status --pc LINK-B failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" worker send --pc LINK-B kilo "cancel me from A" 2>&1)"
+  rc=$?
+  cid="$(printf '%s\n' "$out" | sed -n 's/^worker job \([^ ]*\) queued for .* on LINK-B$/\1/p' | head -1)"
+  if [ "$rc" -ne 0 ] || [ -z "$cid" ]; then
+    fail "second remote worker send failed (exit $rc): $(printf '%s' "$out" | head -c 280)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" worker cancel --pc LINK-B "$cid" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "worker job $cid cancelled on LINK-B"; then
+    fail "worker cancel --pc LINK-B $cid failed (exit $rc): $(printf '%s' "$out" | head -c 280)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/a/home" "$D/a/cfg" worker status --pc LINK-B 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "$cid" \
+    || ! printf '%s\n' "$out" | grep -Fq "cancelled"; then
+    fail "remote worker status did not show the cancelled job: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/b/home" "$D/b/cfg" worker status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "cancel me from A" \
+    || ! printf '%s\n' "$out" | grep -Fq "cancelled"; then
+    fail "LINK-B local worker status did not show the remote cancel: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  if grep -Fq -- $'INPUT\tkilo\tcancel me from A' "$D/b/provider.log" 2>/dev/null; then
+    fail "LINK-B provider received a job that was cancelled remotely"
+    return 1
+  fi
+  printf '  %-12s %s\n' "worker-admin" "worker status --pc LINK-B read the queue and worker cancel --pc cancelled a pending job"
+
   # 7) Remote task and worker routes stay signed; there is no remote settings route.
   out="$(python3 - "$P1" <<'PY'
 import http.client, json, sys
@@ -4862,6 +4909,14 @@ c.request("POST", "/worker-send", body=json.dumps({"target": "kilo", "text": "un
 r = c.getresponse()
 print("worker", r.status, r.read().decode())
 c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+c.request("POST", "/worker-list", body=json.dumps({"peer": "LINK-A"}), headers={"Content-Type": "application/json"})
+r = c.getresponse()
+print("worker-list", r.status, r.read().decode())
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+c.request("POST", "/worker-cancel", body=json.dumps({"id": "w1-1"}), headers={"Content-Type": "application/json"})
+r = c.getresponse()
+print("worker-cancel", r.status, r.read().decode())
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
 c.request("POST", "/settings", body="{}", headers={"Content-Type": "application/json"})
 r = c.getresponse()
 print("settings", r.status)
@@ -4869,11 +4924,59 @@ PY
 )" 2>/dev/null
   if ! printf '%s\n' "$out" | grep -Fq "assign 403 " \
     || ! printf '%s\n' "$out" | grep -Fq "worker 403 " \
-    || [ "$(printf '%s\n' "$out" | grep -Fc "missing signature")" -lt 2 ] \
+    || ! printf '%s\n' "$out" | grep -Fq "worker-list 403 " \
+    || ! printf '%s\n' "$out" | grep -Fq "worker-cancel 403 " \
+    || [ "$(printf '%s\n' "$out" | grep -Fc "missing signature")" -lt 4 ] \
     || ! printf '%s\n' "$out" | grep -Fq "settings 404"; then
-    fail "remote task-assign/worker-send/settings gate was wrong: $(printf '%s' "$out" | head -c 300)"
+    fail "remote task-assign/worker-send/worker-list/worker-cancel/settings gate was wrong: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
+
+  # 8) Offline outbox: stop A, queue a note through the CLI fallback, restart
+  #    A, and let the running app flush it to B.
+  kill "$apid" 2>/dev/null || true
+  for i in $(seq 1 60); do
+    kill -0 "$apid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$apid" 2>/dev/null || true
+  wait "$apid" 2>/dev/null || true
+  out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/a/home" "$D/a/cfg" mesh send freebuff "offline outbox note" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "queued for LAN sync when BuffDeck starts"; then
+    fail "offline mesh send did not queue in the outbox (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  if ! grep -Fq "offline outbox note" "$D/a/cfg/mesh-outbox.json" 2>/dev/null; then
+    fail "offline mesh send wrote no mesh-outbox.json entry"
+    return 1
+  fi
+  launch_app "$D/a/home" "$D/a/cfg" "$D/a/app.log" BUFFDECK_DEV_START=0
+  apid="$LAST_PID"
+  if ! wait_ctl "$D/a/cfg" 12; then
+    fail "LINK-A did not restart for the outbox flush"
+    return 1
+  fi
+  # Wait for the restarted app's automatic 4 s bus sync to flush the outbox.
+  ok=0
+  deadline=$(( $(now_ms) + 25000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    out="$(BUFFDECK_AGENT=freebuff msg_cmd "$D/b/home" "$D/b/cfg" mesh inbox --peek 2>&1)" || true
+    if printf '%s\n' "$out" | grep -Fq "offline outbox note"; then
+      ok=1
+      break
+    fi
+    sleep 0.4
+  done
+  if [ "$ok" -ne 1 ]; then
+    fail "restarted LINK-A did not flush the offline outbox to LINK-B: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  if grep -Fq "offline outbox note" "$D/a/cfg/mesh-outbox.json" 2>/dev/null; then
+    fail "mesh-outbox.json still holds the note after the peer accepted it"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mesh-outbox" "offline mesh send queued locally; restarted app flushed it to LINK-B and cleared the entry"
   return 0
 }
 
@@ -7481,7 +7584,7 @@ PY
 suite_workbench() {
   local D="$WORK/workbench"
   mkdir -p "$D"
-  local side png info main_pid deadline pat
+  local side png info main_pid deadline pat VPTR_W VPTR_H
   for side in wide narrow; do
     local sd="$D/$side" res="1280x720" minbytes=10000 root="$D/$side/projects"
     if [ "$side" = "narrow" ]; then res="420x800"; minbytes=5000; fi
@@ -7492,12 +7595,11 @@ suite_workbench() {
     printf 'ref: refs/heads/wb-main\n' > "$sd/work/.git/HEAD"
     msg_cmd "$sd/home" "$sd/cfg" mesh send freebuff "sidebar note" >/dev/null 2>&1 || true
     start_sway "$sd" "$res" || return 1
-    if [ "$side" = "wide" ]; then
-      VPTR="$sd/vptr"
-      if ! build_vptr "$sd"; then
-        fail "could not build the virtual pointer helper for the workbench hover check"
-        return 1
-      fi
+    VPTR="$sd/vptr"
+    if [ "$side" = "wide" ]; then VPTR_W=1280; VPTR_H=720; else VPTR_W=420; VPTR_H=800; fi
+    if ! build_vptr "$sd"; then
+      fail "could not build the virtual pointer helper for the workbench hover check"
+      return 1
     fi
     write_settings "$sd/cfg" "{\"machine_name\":\"WB-PC\",\"last_cwd\":\"$sd/work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
     launch_app "$sd/home" "$sd/cfg" "$sd/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$sd/bin:$PATH" FAKE_PROVIDER_LOG="$sd/provider.log" FAKE_PROVIDER_PIDFILE="$sd/cfg/fake-pids"
@@ -7564,6 +7666,26 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-clear" "moving the pointer away cleared the hover card"
+    else
+      # Narrow hover: the alpha-app chip shows the same project hover card at
+      # 420x800; pointer moves away to clear it. hover-420x800.png is viewed.
+      move_pointer 177 259
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: project"; then
+        fail "narrow project chip hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      sleep 0.4
+      if ! take_shot "$sd/hover-420x800.png" || ! info="$(check_png "$sd/hover-420x800.png" 5000 420 800 2>&1)"; then
+        fail "narrow hover screenshot is not usable: ${info:-grim failed}"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-narrow" "narrow project chip hover logged and hover-420x800.png taken ($info)"
+      move_pointer 300 500
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: clear"; then
+        fail "moving the pointer away did not clear the narrow hover card"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-narrow-clear" "moving the pointer away cleared the narrow hover card"
     fi
     kill "$main_pid" 2>/dev/null || true
     for _ in $(seq 1 30); do kill -0 "$main_pid" 2>/dev/null || break; sleep 0.05; done

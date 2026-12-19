@@ -280,10 +280,10 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
   the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3,
-  AM9, GT, PO, NX, and PD4 waves): `cargo fmt --check` clean; `cargo check` clean;
-  `cargo test --quiet` = 585 passed + 5 ignored (main, 590 total) and 10 passed (helper);
-  `node --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all
-  30 suites passed in 387.3s` (0 FAIL). After one audit pass per wave:
+  AM9, GT, PO, NX, PD4, and PD5 waves): `cargo fmt --check` clean; `cargo check`
+  clean; `cargo test --quiet` = 590 passed + 5 ignored (main, 595 total) and 10
+  passed (helper); `node --test hosted/providers.test.mjs` = 2 passed;
+  `scripts/e2e.sh all` = `all 30 suites passed in 387.3s` (0 FAIL). After one audit pass per wave:
   snapshot skipped-baseline classification, baseline+result
   byte/changed/skipped/path caps, size-before-read undo, mid-turn follow-up
   baseline handling, PREVIEW overall read deadline and 3xx without-location
@@ -310,8 +310,13 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
   LAN mesh sync + remote worker dispatch (`mesh send`/`mesh sync`,
   `worker send --pc`, signed `/worker-send` with agent trust and 20/min),
   CODE OPEN IN BROWSER for loopback HTTP/HTTPS, `scripts/provider-spikes.sh`
-  with dated notes, and WORKBENCH hover cards via GPUI `on_hover`. Its audit
-  pass fixes are noted in TASKS.md. `README.md`, `TASKS.md`, `CHANGELOG.md`,
+  with dated notes, and WORKBENCH hover cards via GPUI `on_hover`; and the PD5
+  wave added remote worker status/cancel (`/worker-list`, `/worker-cancel`,
+  agent/control trust, separate 30/min, newest 20 jobs, pending cancel only),
+  the mesh offline outbox (`mesh-outbox.json`, max 100, flushed before bus pull
+  when all paired peers accept), and 420x800 narrow project-chip hover cards
+  with the viewed `workbench-hover-420x800.png` screenshot. Their audit pass
+  fixes are noted in TASKS.md. `README.md`, `TASKS.md`, `CHANGELOG.md`,
   and the boards are updated; `buffdeck --version` prints `1.0.0`. Left before
   tagging `v1.0.0`: user OK, tag and push, CI (never ran on GitHub), a real
   Windows/macOS build, live provider login/quota/terms verification (WB8b

@@ -28,13 +28,17 @@ use crate::bus::{self, BusEvent};
 use crate::providers::ProviderId;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Longest mesh text (same as bus text).
 pub const MAX_MESH_TEXT: usize = bus::MAX_BUS_TEXT;
 /// Default and maximum `mesh wait` timeout in seconds.
 pub const DEFAULT_WAIT_SECS: u64 = 60;
 pub const MAX_WAIT_SECS: u64 = 900;
+/// Most unsent mesh notes kept for later LAN sync.
+pub const MAX_OUTBOX: usize = 100;
+/// Cross-process lock file next to `mesh-outbox.json`.
+const OUTBOX_LOCK_FILE: &str = "mesh-outbox.lock";
 
 pub fn topic_for(to: &str) -> Result<String, String> {
     let to = canonical_recipient(to)?;
@@ -329,6 +333,163 @@ pub fn format_message(m: &MeshMessage) -> String {
     )
 }
 
+/// One mesh note waiting to be pushed to paired PCs after the sender app was
+/// closed. Fields match the signed `/bus` payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxEntry {
+    pub id: String,
+    pub topic: String,
+    pub from_tail: String,
+    pub text: String,
+    pub at: i64,
+}
+
+fn outbox_path_in(home: &Path) -> PathBuf {
+    home.join("mesh-outbox.json")
+}
+
+fn sender_tail(label: &str) -> String {
+    let tail = label.trim().rsplit('/').next().unwrap_or("agent");
+    let tail: String = tail.chars().take(64).collect();
+    if tail.trim().is_empty() {
+        "agent".into()
+    } else {
+        tail
+    }
+}
+
+/// Load the outbox. A corrupt file is moved aside so it is never overwritten
+/// silently; the queue starts clean. Callers that write hold the file lock.
+fn outbox_load_in(home: &Path) -> Vec<OutboxEntry> {
+    let path = outbox_path_in(home);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<OutboxEntry>>(&raw) {
+        Ok(mut items) => {
+            if items.len() > MAX_OUTBOX {
+                items = items.split_off(items.len() - MAX_OUTBOX);
+            }
+            items
+        }
+        Err(_) => {
+            let stamp = crate::util::now_ms();
+            let quarantine = home.join(format!("mesh-outbox.json.corrupt-{}", stamp));
+            let _ = fs::rename(&path, &quarantine);
+            Vec::new()
+        }
+    }
+}
+
+fn outbox_save_in(home: &Path, items: &[OutboxEntry]) -> Result<(), String> {
+    fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    let path = outbox_path_in(home);
+    let tmp = home.join(format!("mesh-outbox.json.tmp.{}", std::process::id()));
+    fs::write(&tmp, body.as_bytes()).map_err(|e| e.to_string())?;
+    crate::platform::set_private(&tmp);
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(())
+}
+
+/// Queue one mesh bus event for LAN push when BuffDeck next runs. Duplicate
+/// ids replace the earlier entry; the oldest entries drop above [`MAX_OUTBOX`].
+pub fn outbox_enqueue(ev: &BusEvent) -> Result<(), String> {
+    let id: String = ev.id.trim().chars().take(64).collect();
+    if id.is_empty() {
+        return Err("missing mesh event id".into());
+    }
+    let topic = bus::clean_topic(&ev.topic)?;
+    let text =
+        crate::control::truncate_chars(&crate::control::collapse_text(&ev.text), MAX_MESH_TEXT);
+    if text.is_empty() {
+        return Err("empty mesh event text".into());
+    }
+    let entry = OutboxEntry {
+        id,
+        topic,
+        from_tail: sender_tail(&ev.from),
+        text,
+        at: ev.at,
+    };
+    let home = crate::config::buffdeck_home();
+    crate::worker_queue::with_lock_named(
+        &home,
+        OUTBOX_LOCK_FILE,
+        "mesh outbox is busy; try again",
+        || {
+            let mut items = outbox_load_in(&home);
+            if let Some(pos) = items.iter().position(|x| x.id == entry.id) {
+                items[pos] = entry;
+            } else {
+                items.push(entry);
+            }
+            while items.len() > MAX_OUTBOX {
+                items.remove(0);
+            }
+            outbox_save_in(&home, &items)
+        },
+    )
+}
+
+/// Read queued mesh notes without creating the outbox file. A corrupt file is
+/// quarantined under the cross-process lock.
+pub fn outbox_pending() -> Vec<OutboxEntry> {
+    let home = crate::config::buffdeck_home();
+    crate::worker_queue::with_lock_named(
+        &home,
+        OUTBOX_LOCK_FILE,
+        "mesh outbox is busy; try again",
+        || Ok(outbox_load_in(&home)),
+    )
+    .unwrap_or_default()
+}
+
+/// Remove entries by id after every paired peer accepted their `/bus` push.
+pub fn outbox_remove(ids: &[String]) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let home = crate::config::buffdeck_home();
+    crate::worker_queue::with_lock_named(
+        &home,
+        OUTBOX_LOCK_FILE,
+        "mesh outbox is busy; try again",
+        || {
+            let mut items = outbox_load_in(&home);
+            let before = items.len();
+            items.retain(|x| !ids.iter().any(|id| id == &x.id));
+            let removed = before.saturating_sub(items.len());
+            if removed > 0 {
+                outbox_save_in(&home, &items)?;
+            }
+            Ok(removed)
+        },
+    )
+}
+
+/// Drop all queued mesh notes.
+#[allow(dead_code)]
+pub fn outbox_clear() -> Result<(), String> {
+    let home = crate::config::buffdeck_home();
+    crate::worker_queue::with_lock_named(
+        &home,
+        OUTBOX_LOCK_FILE,
+        "mesh outbox is busy; try again",
+        || {
+            let path = outbox_path_in(&home);
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +706,97 @@ mod tests {
                 .unwrap()
                 .2
         );
+    }
+
+    #[test]
+    fn mesh_outbox_persists_caps_dedupes_and_quarantines_corrupt() {
+        with_mesh_home("outbox", || {
+            assert!(outbox_pending().is_empty());
+            let ev = send("kilo", "opencode", "queued note", 10).unwrap();
+            outbox_enqueue(&ev).unwrap();
+            outbox_enqueue(&ev).unwrap();
+            let items = outbox_pending();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].id, ev.id);
+            assert_eq!(items[0].topic, "agent.opencode");
+            assert_eq!(items[0].from_tail, "kilo");
+            assert_eq!(items[0].text, "queued note");
+            assert_eq!(items[0].at, 10);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(crate::config::buffdeck_home().join("mesh-outbox.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "outbox must be owner-only");
+            }
+            // Oldest entries drop above the cap, and ids stay unique.
+            for i in 0..(MAX_OUTBOX + 5) {
+                let bulk = BusEvent {
+                    seq: 0,
+                    id: format!("ev-{}", i),
+                    topic: "agent.opencode".into(),
+                    from: "PC-B/kilo".into(),
+                    text: format!("bulk note {}", i),
+                    at: i as i64,
+                };
+                outbox_enqueue(&bulk).unwrap();
+            }
+            let items = outbox_pending();
+            assert_eq!(items.len(), MAX_OUTBOX);
+            assert_eq!(items.first().unwrap().id, "ev-5");
+            assert_eq!(items.last().unwrap().id, format!("ev-{}", MAX_OUTBOX + 4));
+            assert_eq!(outbox_remove(&["ev-6".into()]).unwrap(), 1);
+            assert_eq!(outbox_remove(&["ev-6".into()]).unwrap(), 0);
+            assert_eq!(outbox_pending().len(), MAX_OUTBOX - 1);
+            outbox_clear().unwrap();
+            assert!(outbox_pending().is_empty());
+            // Concurrent CLI-style enqueues serialize on the file lock and
+            // none of the notes is lost.
+            let threads: Vec<_> = (0..2)
+                .map(|t| {
+                    std::thread::spawn(move || {
+                        for i in 0..5 {
+                            let ev = BusEvent {
+                                seq: 0,
+                                id: format!("c-{}-{}", t, i),
+                                topic: "agent.opencode".into(),
+                                from: "PC-B/kilo".into(),
+                                text: format!("concurrent {} {}", t, i),
+                                at: i as i64,
+                            };
+                            outbox_enqueue(&ev).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            for h in threads {
+                h.join().unwrap();
+            }
+            assert_eq!(outbox_pending().len(), 10);
+            outbox_clear().unwrap();
+            assert!(outbox_pending().is_empty());
+            // Corrupt JSON is quarantined on read and the next enqueue starts
+            // with a clean queue.
+            fs::write(
+                crate::config::buffdeck_home().join("mesh-outbox.json"),
+                "not json",
+            )
+            .unwrap();
+            assert!(outbox_pending().is_empty());
+            outbox_enqueue(&ev).unwrap();
+            assert_eq!(outbox_pending().len(), 1);
+            let quarantined = fs::read_dir(crate::config::buffdeck_home())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("mesh-outbox.json.corrupt-")
+                });
+            assert!(quarantined, "corrupt outbox should be quarantined");
+        });
     }
 }

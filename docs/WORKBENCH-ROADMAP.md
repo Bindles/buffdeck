@@ -1,15 +1,15 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 585 passed + 5
-ignored main unit tests (590 total) and 10 helper tests green (PD2 wave added
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 590 passed + 5
+ignored main unit tests (595 total) and 10 helper tests green (PD2 wave added
 AM6 autonomy limits, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
 DP-B4 DECK launcher polish; PD3 wave adds DP6 local-only CODE preview, DP7
 per-turn snapshots and UNDO TURN, and AM10 goal-to-project; GT wave added goal
 templates; PO wave added AM-B2–B4 autonomy notifications, adaptive brain
 ticks, board filters/history, and caches; NX wave added remote-aware adaptive
 ticks, `/ctl/task-board` HTTP coverage, and filter-chip/history UI click
-checks; PD4 wave adds LAN mesh push/pull + `mesh sync`, remote worker dispatch (`worker send --pc`, `/worker-send`), CODE OPEN IN BROWSER for loopback HTTP/HTTPS, WB8b provider spike harness + dated notes, and WORKBENCH hover cards via GPUI `on_hover`). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
+checks; PD4 wave adds LAN mesh push/pull + `mesh sync`, remote worker dispatch (`worker send --pc`, `/worker-send`), CODE OPEN IN BROWSER for loopback HTTP/HTTPS, WB8b provider spike harness + dated notes, and WORKBENCH hover cards via GPUI `on_hover`; PD5 wave adds remote `worker status --pc` / `worker cancel --pc` (`/worker-list`, `/worker-cancel`), the 0600 `mesh-outbox.json` offline outbox flushed on the next app run, and 420x800 narrow project-chip hover cards). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
 queue, `ask-free` CLI, `phone` forced command, and the `hosted/` browser
@@ -31,9 +31,11 @@ selected project shows a `branch · age · computer` details line, and a violet
 `MESH n` pill appears in the sidebar FREEBUFF row and Freebuff center header
 when the local `freebuff` alias has unread mesh notes. **PD4 (2026-12-19) is
 DONE:** hover cards for project/session rows, LAN mesh push/pull with
-`mesh sync`, and remote worker dispatch (`worker send --pc`) landed; still
-open: WB8b live provider login/quota/terms verification and the R5 release
-gate (user OK, tag, push, CI, real OS builds). **WB9-R (2026-12-19) is DONE:** away/night/autonomy
+`mesh sync`, and remote worker dispatch (`worker send --pc`) landed. **PD5
+(2026-12-19) is DONE:** remote worker status/cancel, the mesh offline outbox,
+and 420x800 narrow project-chip hover cards landed; still open: WB8b live
+provider login/quota/terms verification, narrow session-row hover, and the R5
+release gate (user OK, tag, push, CI, real OS builds). **WB9-R (2026-12-19) is DONE:** away/night/autonomy
 auto-dispatch and task dispatch route to enabled non-Freebuff worker slots
 with Freebuff acks off while the Freebuff brain loop stays blocked. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
@@ -615,8 +617,10 @@ Rules for waves:
 - **WB9 next:** provider-worker automation (role-based dispatch/queue/away for
   non-Freebuff PTYs, gating only Freebuff targets) and the remaining sidebar
   detail UI (Working/Settled groups, collapse, hover, Map/Search). Hover cards
-  and LAN mesh/worker dispatch are DONE since PD4-W1/W4 (`worker status` and
-  cancel stay local; mesh send with the sender app closed stays local).
+  and LAN mesh/worker dispatch are DONE since PD4-W1/W4; PD5 adds remote
+  `worker status --pc`/`worker cancel --pc` and the offline mesh outbox
+  (`mesh-outbox.json` flushed by the next running app); narrow 420x800 project
+  hover landed in PD5-W2 (narrow session rows still untested).
 
 ## Backlog
 
@@ -670,8 +674,10 @@ Rules for waves:
     420×800 non-blank screenshots); screenshots inspected (fixed narrow
     clipping). **Not done:** legacy e2e migration and `./scripts/e2e.sh all`;
     live provider CLI spikes; away/night/brain auto-dispatch on non-Freebuff
-    workers; hover tooltip fields; LAN mesh/job sync (hover cards and LAN
-    sync were closed later by PD4-W1/W4; live provider spikes remain open).
+    workers; hover tooltip fields; LAN mesh/job sync (hover cards, LAN
+    sync, remote worker admin, and the offline outbox were closed later by
+    PD4-W1/W4 and PD5; narrow project hover landed in PD5-W2; live provider
+    spikes remain open).
     Legacy suite `write_settings` still sets ack flags for old fixtures.
 
 - **WB9 polish (RD-W4, 2026-12-19):**

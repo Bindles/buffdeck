@@ -312,6 +312,62 @@ impl AppView {
         }
     }
 
+    /// Shared absolute hover-card overlay for the wide sidebar and the narrow
+    /// project strip. The caller supplies the placement inside a relative
+    /// parent; the card never takes part in layout.
+    fn wb_hover_card_el(&self, card: HoverCard, top: f32, left: f32, right: f32) -> AnyElement {
+        let p = pal();
+        let mut tip = div()
+            .id("wb-hover-card")
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .right(px(right))
+            .p(px(8.))
+            .rounded(px(9.))
+            .bg(hx(p.panel_hi))
+            .border_1()
+            .border_color(hxa(p.violet, 0.55))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label("HOVER", p.violet))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.))
+                    .text_color(hx(p.text))
+                    .whitespace_normal()
+                    .child(card.title.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(card.subtitle.clone()),
+            );
+        for line in &card.lines {
+            tip = tip.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child(line.clone()),
+            );
+        }
+        tip.into_any_element()
+    }
+
     fn wb_select_project(&mut self, path: String, cx: &mut Context<Self>) {
         if path.trim().is_empty() {
             return;
@@ -1501,55 +1557,7 @@ impl AppView {
             .flex_none()
             .child(col);
         if let Some(card) = hover_card {
-            let mut tip = div()
-                .id("wb-hover-card")
-                .absolute()
-                .top(px(146.))
-                .left(px(9.))
-                .right(px(9.))
-                .p(px(8.))
-                .rounded(px(9.))
-                .bg(hx(p.panel_hi))
-                .border_1()
-                .border_color(hxa(p.violet, 0.55))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(section_label("HOVER", p.violet))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.))
-                        .text_color(hx(p.text))
-                        .whitespace_normal()
-                        .child(card.title.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(p.muted))
-                        .whitespace_normal()
-                        .child(card.subtitle.clone()),
-                );
-            for line in &card.lines {
-                tip = tip.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(p.text_soft))
-                        .whitespace_normal()
-                        .child(line.clone()),
-                );
-            }
-            outer = outer.child(tip);
+            outer = outer.child(self.wb_hover_card_el(card, 146., 9., 9.));
         }
         outer.into_any_element()
     }
@@ -1578,6 +1586,8 @@ impl AppView {
         for (gi, g) in visible.iter().take(6).enumerate() {
             let selected = !g.path.is_empty() && g.path == active_path;
             let path = g.path.clone();
+            let hover_group = g.clone();
+            let hover_key = crate::workbench::project_hover_key(g);
             let label = if g.total() > 0 {
                 format!("{} ({})", one_line(&g.name, 14), g.total())
             } else {
@@ -1602,6 +1612,13 @@ impl AppView {
                             .border_color(hx(p.border))
                             .hover(|s| s.bg(hx(p.panel_hi)))
                     })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            this.wb_hover_project(&hover_group, cx);
+                        } else {
+                            this.wb_hover_leave(&hover_key, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.wb_select_project(path.clone(), cx);
                     }))
@@ -2727,6 +2744,7 @@ impl AppView {
             body = body.child(self.wb_project_sidebar(window, cx));
         }
         let mut main_col = div()
+            .relative()
             .flex()
             .flex_1()
             .min_w_0()
@@ -2760,6 +2778,11 @@ impl AppView {
                 .flex_col()
                 .child(main),
         );
+        if narrow && let Some(card) = self.wb_ui.hover_card.clone() {
+            // Below the narrow project strip so the overlay never covers the
+            // hovered project chip and cannot flicker the hover state.
+            main_col = main_col.child(self.wb_hover_card_el(card, 96., 8., 8.));
+        }
         body = body.child(main_col);
 
         div()

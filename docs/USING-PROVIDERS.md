@@ -67,9 +67,11 @@ WORKBENCH is the default screen and Freebuff is its center workflow:
   sessions are grouped under their project folder. Below 980 px the sidebar is
   replaced by a compact PROJECTS strip with the same search box, a MAP button,
   and clickable project chips, then a **FREEBUFF / ASK HOSTED** switch and one
-  chip per enabled or running provider. On the wide layout, hovering a
-  project or session row shows a hover card (full title/path, W/S counts,
-  status, and branch/age/computer); 420x800 hover is not tested.
+  chip per enabled or running provider. Hovering a project or session row on
+  the wide layout shows a hover card (full title/path, W/S counts, status, and
+  branch/age/computer); at 420x800, hovering a project chip shows the same
+  project hover card above the provider controls. Narrow session rows and
+  per-slot tooltips are not tested.
 - **Chat / Code switch:** Chat shows the Freebuff center, the hosted helper,
   or a live provider terminal; Code opens the existing CODE workspace.
 - **PROVIDERS rows:** one row per enabled or running non-Freebuff slot (with
@@ -153,13 +155,19 @@ buffdeck-msg worker clear
   a corrupt queue file is moved to `worker_jobs.json.corrupt-<ms>`. A job is
   marked `sending` before the prompt is typed, so a failed status write never
   retypes it. The WORKBENCH PROVIDERS header shows the pending
-  count. Each PC keeps its own queue (`worker status`/cancel stay local). To
-  dispatch to a paired PC with BuffDeck running on both sides, run
+  count. To dispatch to a paired PC with BuffDeck running on both sides, run
   `buffdeck-msg worker send --pc <peer> <alias|heavy|support> <text>`; it uses
   signed `POST /worker-send` (agent/control trust only; `messages` trust is
   refused; 20 requests per peer per minute) and the same cleaning/redaction,
   Freebuff refusal, and queue caps on the target PC. Remote job results stay
-  on the target PC (`worker status` there).
+  on the target PC, which keeps its own queue (no replication). From a running
+  app you can read and cancel remote jobs with
+  `buffdeck-msg worker status --pc <peer>` and
+  `buffdeck-msg worker cancel --pc <peer> <id>`: these use signed
+  `POST /worker-list` and `/worker-cancel` (agent/control trust, separate
+  30/min per-peer limit), show at most the newest 20 jobs with 200-char text
+  previews, and cancel only a pending job (a job already sent or finished
+  cannot be cancelled).
 - **Away, night, and task dispatch:** when Freebuff acks are off or no idle
   signed-in Freebuff worker exists, `buffdeck-msg task dispatch` and
   away/night/autonomy auto-dispatch send ready tasks to an idle enabled
@@ -196,7 +204,11 @@ buffdeck-msg mesh sync [<peer>]   # pull LAN bus/mesh events now (needs app runn
   pushed to paired PCs over signed `/bus`, and the app pulls peer bus events
   every 4 s; `mesh sync [<peer>]` pulls on demand. Remote notes from another PC
   show even when they use your alias; only this PC's own notes are hidden.
-  With the app closed, notes are stored locally only (no offline outbox).
+  With the app closed, `mesh send` queues the note in the owner-only
+  `mesh-outbox.json` outbox (max 100, duplicate event ids replace earlier entries); the next
+  running app flushes it before bus pull (4 s tick or `mesh sync`) and removes
+  an entry only after all paired peers accept it. With no paired peer or a
+  failed push the note stays queued for retry; `mesh sync` itself only pulls.
 - Commands work with or without the BuffDeck app running; state is files under
   `BUFFDECK_HOME`.
 - Inbox shows direct notes for your alias plus broadcasts, oldest first, and

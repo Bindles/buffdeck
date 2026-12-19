@@ -97,6 +97,12 @@ pub const REMOTE_MSG_PER_MIN: usize = 10;
 pub const REMOTE_TASK_PER_MIN: usize = 10;
 /// Most remote `/worker-send` jobs accepted from one peer per minute.
 pub const REMOTE_WORKER_PER_MIN: usize = 20;
+/// Most remote worker admin requests (status/cancel) accepted per peer per minute.
+pub const REMOTE_WORKER_ADMIN_PER_MIN: usize = 30;
+/// Newest jobs returned by a remote worker status snapshot.
+const REMOTE_WORKER_LIST_MAX: usize = 20;
+/// Longest prompt preview returned by a remote worker status snapshot.
+const REMOTE_WORKER_PREVIEW_CHARS: usize = 200;
 /// Serializes local task-board snapshot publishing and its map file.
 static TASK_PUBLISH_LOCK: Mutex<()> = Mutex::new(());
 /// How long task dispatch stays off an account after a quota error (15 min).
@@ -745,6 +751,8 @@ struct Inner {
     task_rate: HashMap<String, Vec<i64>>,
     /// Recent `/worker-send` arrivals per peer (20 per minute limit).
     worker_rate: HashMap<String, Vec<i64>>,
+    /// Recent `/worker-list` and `/worker-cancel` arrivals per peer (30/min).
+    worker_admin_rate: HashMap<String, Vec<i64>>,
     /// Local task ids and updated_at values already published to peers.
     task_published: BTreeMap<String, i64>,
     task_published_loaded: bool,
@@ -2884,16 +2892,16 @@ impl Control {
         from_agent: Option<&str>,
     ) -> Value {
         let text = redact_secrets(text);
-        let (local_name, routes) = {
+        let pc_name = {
             let Ok(g) = self.inner.lock() else {
                 return err_json("state error");
             };
-            (g.routes.pc_name.clone(), g.routes.clone())
+            g.routes.pc_name.clone()
         };
-        let local_name = if local_name.trim().is_empty() {
+        let local_name = if pc_name.trim().is_empty() {
             config::hostname()
         } else {
-            local_name.trim().to_string()
+            pc_name.trim().to_string()
         };
         let from_tail = match from_agent.map(str::trim).filter(|a| !a.is_empty()) {
             Some(raw) => match crate::agent_mesh::clean_sender(raw) {
@@ -2911,28 +2919,125 @@ impl Control {
             Err(e) => return err_json(&e),
         };
         // Push to paired peers (best effort; a failure does not undo the post).
-        let mut pushed: Vec<String> = Vec::new();
-        let mut errors: Vec<String> = Vec::new();
+        let (pushed, errors) = self.push_bus_event(&ev, &from_tail);
+        json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
+    }
+
+    /// Push one bus event to every currently paired PC over signed `/bus`.
+    /// Best effort: returns pushed peer names and per-peer error strings.
+    fn push_bus_event(
+        &self,
+        ev: &crate::bus::BusEvent,
+        from_tail: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let (local_name, routes) = {
+            let Ok(g) = self.inner.lock() else {
+                return (Vec::new(), vec!["state error".to_string()]);
+            };
+            (g.routes.pc_name.clone(), g.routes.clone())
+        };
+        let local_name = if local_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            local_name.trim().to_string()
+        };
         let list = peers::load_peers();
+        let body = json!({
+            "id": ev.id,
+            "topic": ev.topic,
+            "from": from_tail,
+            "text": ev.text,
+            "at": ev.at,
+        })
+        .to_string();
+        let mut pushed = Vec::new();
+        let mut errors = Vec::new();
         for p in &routes.peers {
             if peers::find_peer(&list, &p.name).is_none() {
                 continue;
             }
-            let body = json!({
-                "id": ev.id,
-                "topic": ev.topic,
-                "from": from_tail,
-                "text": ev.text,
-                "at": ev.at,
-            })
-            .to_string();
-            let url = format!("http://{}/bus", p.addr);
+            let url = format!("http://{}/bus", p.addr.trim());
             match signed_post_json(&url, &body, 2500, &p.name, &local_name) {
                 Ok(_) => pushed.push(p.name.clone()),
                 Err(e) => errors.push(format!("{}: {}", p.name, e)),
             }
         }
-        json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
+        (pushed, errors)
+    }
+
+    /// Push queued offline mesh notes to paired PCs. An entry stays queued
+    /// until every currently paired peer accepts the signed `/bus` event
+    /// (duplicates are safe). With no paired peers the queue stays pending
+    /// (capped by `agent_mesh::MAX_OUTBOX`). Stop after the first failed entry
+    /// so one background flush costs at most one peer round; the next sync
+    /// retries the kept entries.
+    pub fn flush_mesh_outbox(&self) -> Value {
+        let pending = crate::agent_mesh::outbox_pending();
+        if pending.is_empty() {
+            return json!({"ok": true, "flushed": 0, "kept": 0, "pushed": [], "errors": []});
+        }
+        let paired: Vec<String> = peers::load_peers().into_iter().map(|p| p.name).collect();
+        let mut done: Vec<String> = Vec::new();
+        let mut pushed_peers: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for item in &pending {
+            // Reuse the same signed /bus push as live posts. An entry is done
+            // only when every paired peer answered ok (at least one peer).
+            let ev = crate::bus::BusEvent {
+                seq: 0,
+                id: item.id.clone(),
+                topic: item.topic.clone(),
+                from: String::new(),
+                text: item.text.clone(),
+                at: item.at,
+            };
+            let (pushed, errs) = self.push_bus_event(&ev, &item.from_tail);
+            // Done only when every paired peer accepted; a paired peer with no
+            // current route is missing from `pushed` and keeps the entry.
+            let all_ok = !paired.is_empty()
+                && errs.is_empty()
+                && paired
+                    .iter()
+                    .all(|name| pushed.iter().any(|p| p.eq_ignore_ascii_case(name)));
+            for p in pushed {
+                if !pushed_peers.iter().any(|x| x == &p) {
+                    pushed_peers.push(p);
+                }
+            }
+            if all_ok {
+                done.push(item.id.clone());
+                continue;
+            }
+            for e in errs {
+                if errors.len() < 8 {
+                    errors.push(e);
+                }
+            }
+            break;
+        }
+        let removed = if done.is_empty() {
+            0
+        } else {
+            crate::agent_mesh::outbox_remove(&done).unwrap_or(0)
+        };
+        let kept = pending.len().saturating_sub(removed);
+        if removed > 0 {
+            bd_log!(
+                info,
+                "control",
+                "mesh outbox flushed entries={} kept={} peers={}",
+                removed,
+                kept,
+                pushed_peers.join(",")
+            );
+        }
+        json!({
+            "ok": true,
+            "flushed": removed,
+            "kept": kept,
+            "pushed": pushed_peers,
+            "errors": errors,
+        })
     }
 
     /// Append one agent-mesh note locally and push its bus event to paired
@@ -2947,44 +3052,13 @@ impl Control {
             Ok(ev) => ev,
             Err(e) => return err_json(&e),
         };
-        let (local_name, routes) = {
-            let Ok(g) = self.inner.lock() else {
-                return err_json("state error");
-            };
-            (g.routes.pc_name.clone(), g.routes.clone())
-        };
-        let local_name = if local_name.trim().is_empty() {
-            config::hostname()
-        } else {
-            local_name.trim().to_string()
-        };
         let from_tail = ev
             .from
             .rsplit_once('/')
             .map(|(_, tail)| tail)
             .unwrap_or("user")
             .to_string();
-        let list = peers::load_peers();
-        let mut pushed: Vec<String> = Vec::new();
-        let mut errors: Vec<String> = Vec::new();
-        for p in &routes.peers {
-            if peers::find_peer(&list, &p.name).is_none() {
-                continue;
-            }
-            let body = json!({
-                "id": ev.id,
-                "topic": ev.topic,
-                "from": from_tail,
-                "text": ev.text,
-                "at": ev.at,
-            })
-            .to_string();
-            let url = format!("http://{}/bus", p.addr);
-            match signed_post_json(&url, &body, 2500, &p.name, &local_name) {
-                Ok(_) => pushed.push(p.name.clone()),
-                Err(e) => errors.push(format!("{}: {}", p.name, e)),
-            }
-        }
+        let (pushed, errors) = self.push_bus_event(&ev, &from_tail);
         json!({"ok": true, "event": ev, "pushed": pushed, "errors": errors})
     }
 
@@ -2992,38 +3066,13 @@ impl Control {
     /// accounts and paired PCs can see it without polling files. Best effort:
     /// a failed mirror never fails the action, and nothing starts a chat.
     fn mirror_bus(&self, topic: &str, text: &str) {
-        let (local_name, routes) = {
-            let Ok(g) = self.inner.lock() else {
-                return;
-            };
-            (g.routes.pc_name.clone(), g.routes.clone())
-        };
-        let local_name = if local_name.trim().is_empty() {
-            config::hostname()
-        } else {
-            local_name.trim().to_string()
-        };
+        let local_name = self.local_pc_name();
         let from_label = format!("{}/buffdeck", local_name);
         let at = now_ms();
         let Ok(ev) = crate::bus::append("", topic, &from_label, text, at) else {
             return;
         };
-        let list = peers::load_peers();
-        for p in &routes.peers {
-            if peers::find_peer(&list, &p.name).is_none() {
-                continue;
-            }
-            let body = json!({
-                "id": ev.id,
-                "topic": ev.topic,
-                "from": "buffdeck",
-                "text": ev.text,
-                "at": ev.at,
-            })
-            .to_string();
-            let url = format!("http://{}/bus", p.addr);
-            let _ = signed_post_json(&url, &body, 2500, &p.name, &local_name);
-        }
+        let _ = self.push_bus_event(&ev, "buffdeck");
         if topic == "tasks" {
             self.sync_local_task_board(&local_name);
         }
@@ -3155,6 +3204,8 @@ impl Control {
     /// them locally (duplicates are ignored). Empty `peer` pulls from every
     /// paired PC. Advances the per-peer cursor to the peer's head.
     pub fn handle_bus_pull(&self, peer: Option<&str>) -> Value {
+        // Flush notes queued while this PC's app was closed before pulling.
+        let _ = self.flush_mesh_outbox();
         let (local_name, routes) = {
             let Ok(g) = self.inner.lock() else {
                 return err_json("state error");
@@ -4586,6 +4637,108 @@ impl Control {
         }
     }
 
+    /// Resolve one paired peer for a worker admin call, enforcing agent/control
+    /// trust and a LAN address. Shared by send, status, and cancel.
+    fn remote_worker_peer(&self, pc: &str, need: &str) -> Result<(RoutePeer, String), Value> {
+        let pc = pc.trim();
+        let routes = {
+            let Ok(g) = self.inner.lock() else {
+                return Err(err_json("state error"));
+            };
+            g.routes.clone()
+        };
+        let local_name = if routes.pc_name.trim().is_empty() {
+            config::hostname()
+        } else {
+            routes.pc_name.trim().to_string()
+        };
+        let Some(route) = routes
+            .peers
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(pc))
+            .cloned()
+        else {
+            return Err(err_json(&format!("unknown paired peer {}", pc)));
+        };
+        let list = peers::load_peers();
+        if peers::find_peer(&list, &route.name).is_none() {
+            return Err(err_json(&format!("{} is not a paired PC", route.name)));
+        }
+        let trust = self.peer_trust(&route.name);
+        if !trust.allows_chat() {
+            return Err(json!({
+                "ok": false,
+                "forbidden": true,
+                "error": format!(
+                    "peer {} has trust {}: {}",
+                    route.name,
+                    trust.as_str(),
+                    need
+                )
+            }));
+        }
+        if route.addr.trim().is_empty() {
+            return Err(err_json(&format!("{} has no LAN address", route.name)));
+        }
+        Ok((route, local_name))
+    }
+
+    /// Signed POST to one paired PC's worker endpoint with the shared timeout.
+    fn remote_worker_post(&self, pc: &str, need: &str, path: &str, body: &str) -> Value {
+        let (route, local_name) = match self.remote_worker_peer(pc, need) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let url = format!("http://{}{}", route.addr.trim(), path);
+        // Keep the peer's JSON on non-200 so forbidden/rate_limited flags reach
+        // the /ctl status mapping instead of collapsing into a generic 400.
+        match signed_post_status(&url, body, 6000, &route.name, &local_name) {
+            Ok((status, resp)) => match serde_json::from_str::<Value>(&resp) {
+                Ok(mut v) => {
+                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                        v["peer"] = json!(route.name);
+                    }
+                    v
+                }
+                Err(_) if status == 200 => err_json("bad response from peer"),
+                Err(_) => err_json(&format!("peer returned HTTP {}", status)),
+            },
+            Err(e) => err_json(&e),
+        }
+    }
+
+    /// Bounded worker snapshot for status: newest first, short prompt previews.
+    fn worker_jobs_snapshot() -> Value {
+        let jobs = crate::worker_queue::jobs();
+        let total = jobs.len();
+        let pending = jobs.iter().filter(|j| j.is_pending()).count();
+        let truncated = total > REMOTE_WORKER_LIST_MAX;
+        let items: Vec<Value> = jobs
+            .iter()
+            .rev()
+            .take(REMOTE_WORKER_LIST_MAX)
+            .map(|j| {
+                json!({
+                    "id": j.id,
+                    "target": j.target,
+                    "status": j.status,
+                    "slot": j.slot,
+                    "note": j.note,
+                    "created_at": j.created_at,
+                    "updated_at": j.updated_at,
+                    "text": truncate_chars(&j.text, REMOTE_WORKER_PREVIEW_CHARS),
+                })
+            })
+            .collect();
+        json!({
+            "ok": true,
+            "pending": pending,
+            "total": total,
+            "jobs": items,
+            "truncated": truncated,
+        })
+    }
+
     /// `POST /ctl/worker-send`: enqueue a worker job locally, or with `peer`
     /// dispatch it to a paired PC over signed `/worker-send` (agent trust).
     pub fn handle_worker_send(&self, target: &str, text: &str, peer: Option<&str>) -> Value {
@@ -4604,58 +4757,51 @@ impl Control {
         if clean_text.is_empty() {
             return err_json("missing worker text");
         }
-        let (local_name, routes) = {
-            let Ok(g) = self.inner.lock() else {
-                return err_json("state error");
-            };
-            (g.routes.pc_name.clone(), g.routes.clone())
-        };
-        let local_name = if local_name.trim().is_empty() {
-            config::hostname()
-        } else {
-            local_name.trim().to_string()
-        };
-        let Some(route) = routes
-            .peers
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(pc))
-            .cloned()
-        else {
-            return err_json(&format!("unknown paired peer {}", pc));
-        };
-        let list = peers::load_peers();
-        if peers::find_peer(&list, &route.name).is_none() {
-            return err_json(&format!("{} is not a paired PC", route.name));
-        }
-        let trust = self.peer_trust(&route.name);
-        if !trust.allows_chat() {
-            return json!({
-                "ok": false,
-                "forbidden": true,
-                "error": format!(
-                    "peer {} has trust {}: remote worker jobs need trust agent",
-                    route.name,
-                    trust.as_str()
-                )
-            });
-        }
-        if route.addr.trim().is_empty() {
-            return err_json(&format!("{} has no LAN address", route.name));
-        }
         let body = json!({"target": clean_target, "text": clean_text}).to_string();
-        let url = format!("http://{}/worker-send", route.addr.trim());
-        match signed_post_json(&url, &body, 6000, &route.name, &local_name) {
-            Ok(resp) => match serde_json::from_str::<Value>(&resp) {
-                Ok(mut v) => {
-                    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-                        v["peer"] = json!(route.name);
-                    }
-                    v
-                }
-                Err(_) => err_json("bad response from peer"),
-            },
-            Err(e) => err_json(&e),
+        self.remote_worker_post(
+            pc,
+            "remote worker jobs need trust agent",
+            "/worker-send",
+            &body,
+        )
+    }
+
+    /// `POST /ctl/worker-list`: local snapshot, or with `peer` ask a paired PC.
+    pub fn handle_worker_list(&self, peer: Option<&str>) -> Value {
+        let want = peer.map(str::trim).filter(|s| !s.is_empty());
+        let Some(pc) = want else {
+            return Self::worker_jobs_snapshot();
+        };
+        self.remote_worker_post(
+            pc,
+            "remote worker status needs trust agent",
+            "/worker-list",
+            "{}",
+        )
+    }
+
+    /// `POST /ctl/worker-cancel`: cancel a local pending job, or with `peer`
+    /// ask a paired PC over signed `/worker-cancel`.
+    pub fn handle_worker_cancel(&self, id: &str, peer: Option<&str>) -> Value {
+        let id = id.trim();
+        if id.is_empty() {
+            return err_json("missing worker job id");
         }
+        let want = peer.map(str::trim).filter(|s| !s.is_empty());
+        let Some(pc) = want else {
+            return if crate::worker_queue::cancel(id, now_ms()) {
+                json!({"ok": true, "cancelled": true, "id": id})
+            } else {
+                err_json(&format!("no pending worker job {}", id))
+            };
+        };
+        let body = json!({"id": id}).to_string();
+        self.remote_worker_post(
+            pc,
+            "remote worker cancel needs trust agent",
+            "/worker-cancel",
+            &body,
+        )
     }
 
     /// `POST /worker-send` on this PC's fleet server: a signed request from a
@@ -4696,6 +4842,64 @@ impl Control {
                 );
                 err_json(&e)
             }
+        }
+    }
+
+    /// `POST /worker-list` on this PC's fleet server: a signed status snapshot
+    /// for a paired PC with agent/control trust (newest jobs, short previews).
+    pub fn handle_remote_worker_list(&self, peer: &str, _body: &str) -> Value {
+        let out = Self::worker_jobs_snapshot();
+        bd_log!(
+            info,
+            "control",
+            "remote worker list peer={} jobs={} pending={}",
+            peer,
+            out["jobs"].as_array().map(|a| a.len()).unwrap_or(0),
+            out["pending"].as_u64().unwrap_or(0)
+        );
+        out
+    }
+
+    /// `POST /worker-cancel` on this PC's fleet server: a signed request from a
+    /// paired PC with agent/control trust to cancel one pending local job.
+    pub fn handle_remote_worker_cancel(&self, peer: &str, body: &str) -> Value {
+        #[derive(Deserialize)]
+        struct CancelIn {
+            #[serde(default)]
+            id: String,
+        }
+        let Ok(m) = serde_json::from_str::<CancelIn>(body) else {
+            return err_json("bad worker cancel JSON");
+        };
+        let id = m.id.trim();
+        if id.is_empty() {
+            return err_json("missing worker job id");
+        }
+        if id.chars().count() > 80
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return err_json("bad worker job id");
+        }
+        if crate::worker_queue::cancel(id, now_ms()) {
+            bd_log!(
+                info,
+                "control",
+                "remote worker cancel accepted peer={} job={}",
+                peer,
+                id
+            );
+            json!({"ok": true, "cancelled": true, "id": id})
+        } else {
+            bd_log!(
+                info,
+                "control",
+                "remote worker cancel refused peer={} job={} reason=not pending",
+                peer,
+                id
+            );
+            err_json(&format!("no pending worker job {}", id))
         }
     }
 
@@ -4897,17 +5101,20 @@ impl Control {
             Ok(p) => p,
             Err((status, why)) => return (status, err_json(&why)),
         };
-        // Chat prompts, task assign, and remote worker jobs need agent trust
+        // Chat prompts, task assign, and remote worker calls need agent trust
         // (or control). `messages` trust is passive only: mail and bus.
-        if path == "/msg" || path == "/task-assign" || path == "/worker-send" {
+        if matches!(
+            path,
+            "/msg" | "/task-assign" | "/worker-send" | "/worker-list" | "/worker-cancel"
+        ) {
             let trust = self.peer_trust(&peer);
             if !trust.allows_chat() {
-                let need = if path == "/msg" {
-                    "chat prompts need trust agent"
-                } else if path == "/task-assign" {
-                    "remote task assign needs trust agent"
-                } else {
-                    "remote worker jobs need trust agent"
+                let need = match path {
+                    "/msg" => "chat prompts need trust agent",
+                    "/task-assign" => "remote task assign needs trust agent",
+                    "/worker-send" => "remote worker jobs need trust agent",
+                    "/worker-list" => "remote worker status needs trust agent",
+                    _ => "remote worker cancel needs trust agent",
                 };
                 return (
                     403,
@@ -4925,24 +5132,27 @@ impl Control {
             }
             let now = now_ms();
             if let Ok(mut g) = self.inner.lock() {
-                let (list, limit, label) = if path == "/msg" {
-                    (
+                let (list, limit, label) = match path {
+                    "/msg" => (
                         g.msg_rate.entry(peer.clone()).or_default(),
                         REMOTE_MSG_PER_MIN,
                         "remote prompts",
-                    )
-                } else if path == "/task-assign" {
-                    (
+                    ),
+                    "/task-assign" => (
                         g.task_rate.entry(peer.clone()).or_default(),
                         REMOTE_TASK_PER_MIN,
                         "remote task assigns",
-                    )
-                } else {
-                    (
+                    ),
+                    "/worker-send" => (
                         g.worker_rate.entry(peer.clone()).or_default(),
                         REMOTE_WORKER_PER_MIN,
                         "remote worker jobs",
-                    )
+                    ),
+                    _ => (
+                        g.worker_admin_rate.entry(peer.clone()).or_default(),
+                        REMOTE_WORKER_ADMIN_PER_MIN,
+                        "remote worker admin requests",
+                    ),
                 };
                 list.retain(|t| now - *t < 60_000);
                 if list.len() >= limit {
@@ -4969,6 +5179,8 @@ impl Control {
             "/bus-pull" => self.handle_remote_bus_pull(&peer, body),
             "/task-assign" => self.handle_remote_task_assign(&peer, body),
             "/worker-send" => self.handle_remote_worker_send(&peer, body),
+            "/worker-list" => self.handle_remote_worker_list(&peer, body),
+            "/worker-cancel" => self.handle_remote_worker_cancel(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };
@@ -10111,6 +10323,53 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             };
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
+        ("POST", "/ctl/worker-list") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let peer = v.get("peer").and_then(|x| x.as_str());
+            let out = ctl.handle_worker_list(peer);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else if out.get("rate_limited").is_some() {
+                429
+            } else if out.get("forbidden").is_some() {
+                403
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
+        ("POST", "/ctl/worker-cancel") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return;
+            };
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let peer = v.get("peer").and_then(|x| x.as_str());
+            let out = ctl.handle_worker_cancel(id, peer);
+            let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                200
+            } else if out.get("rate_limited").is_some() {
+                429
+            } else if out.get("forbidden").is_some() {
+                403
+            } else {
+                400
+            };
+            write_http(&mut stream, status, "application/json", &out.to_string());
+        }
         ("POST", "/ctl/bus-read") => {
             let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
                 write_http(
@@ -14922,6 +15181,362 @@ mod tests {
                 .unwrap_or("")
                 .contains("unknown paired peer")
         );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn remote_worker_list_and_cancel_require_trust_and_rate_limit() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_worker_admin_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let now = now_ms();
+        let first = crate::worker_queue::enqueue("kilo", "first remote job", now).unwrap();
+        let _secret =
+            crate::worker_queue::enqueue("kilo", "Bearer sk-secret123 api_key=abc123", now + 1)
+                .unwrap();
+        let long = crate::worker_queue::enqueue(
+            "opencode",
+            &format!("{}TAILMARK", "x".repeat(260)),
+            now + 2,
+        )
+        .unwrap();
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        peers::set_trust("PC-B", peers::TrustLevel::Messages).unwrap();
+        let mut seq = 0usize;
+        let mut post = |path: &str, body: &str| -> (u16, Value) {
+            seq += 1;
+            let headers = signed_headers(
+                "PC-B",
+                &TEST_PEER_KEY,
+                "POST",
+                path,
+                now_ms(),
+                &format!("n-admin-{}", seq),
+                body,
+            );
+            ctl.handle_fleet_post(path, &headers, body)
+        };
+        // Passive messages trust cannot read or cancel remote worker jobs.
+        let (st, out) = post("/worker-list", "{}");
+        assert_eq!(st, 403, "resp is {}", out);
+        assert_eq!(out["forbidden"], true);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("remote worker status needs trust agent"),
+            "resp is {}",
+            out
+        );
+        let (st, out) = post("/worker-cancel", &json!({"id": &_secret.id}).to_string());
+        assert_eq!(st, 403, "resp is {}", out);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("remote worker cancel needs trust agent"),
+            "resp is {}",
+            out
+        );
+        assert!(
+            crate::worker_queue::pending()
+                .iter()
+                .any(|j| j.id == _secret.id)
+        );
+        // Unsigned requests are refused before trust checks.
+        let (st, _) = ctl.handle_fleet_post("/worker-list", &HashMap::new(), "{}");
+        assert_eq!(st, 403);
+        let (st, _) = ctl.handle_fleet_post("/worker-cancel", &HashMap::new(), "{}");
+        assert_eq!(st, 403);
+        // Agent trust returns newest jobs first with short, redacted previews.
+        peers::set_trust("PC-B", peers::TrustLevel::Agent).unwrap();
+        let (st, out) = post("/worker-list", "{}");
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["pending"], 3);
+        assert_eq!(out["total"], 3);
+        assert_eq!(out["truncated"], false);
+        let jobs = out["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs[0]["id"], long.id.as_str());
+        let preview = jobs[0]["text"].as_str().unwrap();
+        assert!(preview.chars().count() <= REMOTE_WORKER_PREVIEW_CHARS);
+        assert!(!preview.contains("TAILMARK"));
+        let listed = out.to_string();
+        assert!(
+            !listed.contains("sk-secret123"),
+            "secret leaked: {}",
+            listed
+        );
+        assert!(!listed.contains("abc123"), "api key leaked: {}", listed);
+        // The snapshot is bounded to the newest 20 jobs.
+        let mut last_id = String::new();
+        for i in 0..20 {
+            let j = crate::worker_queue::enqueue("kilo", &format!("bulk job {}", i), now + 10 + i)
+                .unwrap();
+            last_id = j.id;
+        }
+        let (st, out) = post("/worker-list", "{}");
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["pending"], 23);
+        assert_eq!(out["total"], 23);
+        assert_eq!(out["truncated"], true);
+        let jobs = out["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), REMOTE_WORKER_LIST_MAX);
+        assert_eq!(jobs[0]["id"], last_id.as_str());
+        // Remote cancel works once for a pending job.
+        let (st, out) = post("/worker-cancel", &json!({"id": &last_id}).to_string());
+        assert_eq!(st, 200, "resp is {}", out);
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["cancelled"], true);
+        assert_eq!(out["id"], last_id.as_str());
+        let (st, out) = post("/worker-cancel", &json!({"id": &last_id}).to_string());
+        assert_eq!(st, 400, "resp is {}", out);
+        assert_eq!(out["ok"], false);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("no pending worker job"),
+            "resp is {}",
+            out
+        );
+        assert!(
+            !crate::worker_queue::pending()
+                .iter()
+                .any(|j| j.id == last_id)
+        );
+        // Bad bodies and bad ids are refused.
+        let (st, out) = post("/worker-cancel", "not json");
+        assert_eq!(st, 400, "resp is {}", out);
+        let (st, out) = post("/worker-cancel", "{}");
+        assert_eq!(st, 400, "resp is {}", out);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("missing worker job id")
+        );
+        let (st, out) = post("/worker-cancel", r#"{"id":"../bad"}"#);
+        assert_eq!(st, 400, "resp is {}", out);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("bad worker job id")
+        );
+        // Status/cancel share a 30/min admin limit; worker-send keeps its own.
+        let mut accepted = 0usize;
+        let mut limited = false;
+        for _ in 0..40 {
+            let (st, out) = post("/worker-list", "{}");
+            if st == 200 {
+                accepted += 1;
+            } else {
+                assert_eq!(st, 429, "resp is {}", out);
+                assert_eq!(out["rate_limited"], true);
+                assert!(
+                    out["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("at most 30 remote worker admin requests"),
+                    "resp is {}",
+                    out
+                );
+                limited = true;
+                break;
+            }
+        }
+        assert!(limited, "admin limiter never triggered");
+        assert!(accepted <= REMOTE_WORKER_ADMIN_PER_MIN);
+        let (st, out) = post(
+            "/worker-send",
+            &json!({"target": "kilo", "text": "still allowed"}).to_string(),
+        );
+        assert_eq!(st, 200, "resp is {}", out);
+        // Local /ctl forms work directly; unknown peers fail cleanly.
+        let local = ctl.handle_worker_list(None);
+        assert_eq!(local["ok"], true, "resp is {}", local);
+        assert_eq!(local["truncated"], true);
+        let c = ctl.handle_worker_cancel(&first.id, None);
+        assert_eq!(c["ok"], true, "resp is {}", c);
+        assert_eq!(c["cancelled"], true);
+        let c = ctl.handle_worker_cancel(&first.id, None);
+        assert_eq!(c["ok"], false);
+        let c = ctl.handle_worker_cancel("   ", None);
+        assert_eq!(c["ok"], false);
+        let missing = ctl.handle_worker_list(Some("PC-Z"));
+        assert_eq!(missing["ok"], false);
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unknown paired peer")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn worker_admin_proxy_signs_peer_requests_and_maps_trust() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_worker_proxy_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut reqs = Vec::new();
+            for (i, path) in ["/worker-list", "/worker-cancel"].iter().enumerate() {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+                let req = read_http_request(&mut s, 64 * 1024).unwrap();
+                let body = if i == 0 {
+                    r#"{"ok":true,"pending":0,"total":0,"jobs":[],"truncated":false}"#
+                } else {
+                    r#"{"ok":true,"cancelled":true,"id":"w1-1"}"#
+                };
+                write_http(&mut s, 200, "application/json", body);
+                assert_eq!(req.path, *path);
+                reqs.push(req);
+            }
+            reqs
+        });
+        let mut routes = test_routes();
+        routes.peers.push(RoutePeer {
+            addr: format!("127.0.0.1:{}", port),
+            name: "PC-B".into(),
+            hostname: "pc-b".into(),
+            ok: true,
+            accounts: Vec::new(),
+        });
+        ctl.set_routes(routes);
+        // Messages trust stays local-only and never opens a socket.
+        peers::set_trust("PC-B", peers::TrustLevel::Messages).unwrap();
+        let out = ctl.handle_worker_list(Some("PC-B"));
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["forbidden"], true);
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("remote worker status needs trust agent")
+        );
+        peers::set_trust("PC-B", peers::TrustLevel::Agent).unwrap();
+        let out = ctl.handle_worker_list(Some("PC-B"));
+        assert_eq!(out["ok"], true, "resp is {}", out);
+        assert_eq!(out["peer"], "PC-B");
+        let out = ctl.handle_worker_cancel("w1-1", Some("PC-B"));
+        assert_eq!(out["ok"], true, "resp is {}", out);
+        assert_eq!(out["cancelled"], true);
+        assert_eq!(out["peer"], "PC-B");
+        let reqs = server.join().unwrap();
+        assert!(captured_signed_ok(&reqs[0], "pc-a", &TEST_PEER_KEY));
+        assert!(captured_signed_ok(&reqs[1], "pc-a", &TEST_PEER_KEY));
+        let b0: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        assert_eq!(b0, json!({}));
+        let b1: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        assert_eq!(b1["id"], "w1-1");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mesh_outbox_flush_keeps_on_no_peer_or_failure_and_pushes_signed_bus() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_mesh_outbox_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let ev = crate::agent_mesh::send("kilo", "opencode", "offline note", now_ms()).unwrap();
+        crate::agent_mesh::outbox_enqueue(&ev).unwrap();
+        // No paired peers: pulling leaves the entry queued.
+        let _ = ctl.handle_bus_pull(None);
+        assert_eq!(crate::agent_mesh::outbox_pending().len(), 1);
+        // A paired peer that is unreachable keeps the entry for retry.
+        save_test_peer("PC-C", &[7u8; 32]);
+        let dead = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let mut routes = test_routes();
+        routes.peers.push(RoutePeer {
+            addr: format!("127.0.0.1:{}", dead_port),
+            name: "PC-C".into(),
+            hostname: "pc-c".into(),
+            ok: false,
+            accounts: Vec::new(),
+        });
+        ctl.set_routes(routes);
+        let out = ctl.flush_mesh_outbox();
+        assert_eq!(out["ok"], true, "resp is {}", out);
+        assert_eq!(out["flushed"], 0);
+        assert_eq!(out["kept"], 1);
+        assert!(!out["errors"].as_array().unwrap().is_empty());
+        assert_eq!(crate::agent_mesh::outbox_pending().len(), 1);
+        // A reachable peer gets the push, but a second paired peer with no
+        // route keeps the entry queued.
+        save_test_peer("PC-B", &TEST_PEER_KEY);
+        save_test_peer("PC-D", &[8u8; 32]);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut reqs = Vec::new();
+            for body in [
+                r#"{"ok":true,"seq":1,"id":"x"}"#,
+                r#"{"ok":true,"seq":2,"id":"x"}"#,
+                r#"{"ok":true,"events":[],"head":0}"#,
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.set_read_timeout(Some(Duration::from_millis(3000)));
+                let req = read_http_request(&mut s, 64 * 1024).unwrap();
+                write_http(&mut s, 200, "application/json", body);
+                reqs.push(req);
+            }
+            reqs
+        });
+        let mut routes = test_routes();
+        routes.peers.push(RoutePeer {
+            addr: format!("127.0.0.1:{}", port),
+            name: "PC-B".into(),
+            hostname: "pc-b".into(),
+            ok: true,
+            accounts: Vec::new(),
+        });
+        ctl.set_routes(routes);
+        let partial = ctl.flush_mesh_outbox();
+        assert_eq!(partial["ok"], true, "resp is {}", partial);
+        assert_eq!(
+            partial["flushed"], 0,
+            "missing-route peer must keep the entry"
+        );
+        assert_eq!(partial["kept"], 1);
+        assert_eq!(crate::agent_mesh::outbox_pending().len(), 1);
+        // Remove the unreachable and route-less peers; now the only paired peer
+        // accepts, so the next pull flushes the outbox and removes the entry.
+        let mut list = peers::load_peers();
+        peers::remove_peer(&mut list, "PC-C");
+        peers::remove_peer(&mut list, "PC-D");
+        peers::save_peers(&list).unwrap();
+        let pulled = ctl.handle_bus_pull(None);
+        assert_eq!(pulled["ok"], true, "resp is {}", pulled);
+        assert!(crate::agent_mesh::outbox_pending().is_empty());
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs.len(), 3, "partial push, retry push, then bus pull");
+        assert_eq!(reqs[0].path, "/bus");
+        assert_eq!(reqs[1].path, "/bus");
+        assert_eq!(reqs[2].path, "/bus-pull");
+        assert!(captured_signed_ok(&reqs[0], "pc-a", &TEST_PEER_KEY));
+        assert!(captured_signed_ok(&reqs[1], "pc-a", &TEST_PEER_KEY));
+        let sent: Value = serde_json::from_str(&reqs[0].body).unwrap();
+        assert_eq!(sent["id"], ev.id.as_str());
+        assert_eq!(sent["topic"], "agent.opencode");
+        assert_eq!(sent["from"], "kilo");
+        assert_eq!(sent["text"], "offline note");
+        assert_eq!(sent["at"], ev.at);
         let _ = fs::remove_dir_all(&home);
     }
 

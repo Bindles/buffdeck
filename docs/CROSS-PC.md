@@ -8,7 +8,7 @@ This guide covers the ports, firewall, pairing, and the build workflow.
 
 | Port | Protocol | Use |
 | --- | --- | --- |
-| TCP `8791` (default fleet port; `settings.json` `fleet_port`, for example `8792`) | HTTP | Fleet snapshot `/fleet`, signed `/msg`, `/msg-reply`, `/mail`, `/bus`, `/bus-pull`, `/task-assign`, `/pair/complete`, `/pair/auto`, `/ctl-action` |
+| TCP `8791` (default fleet port; `settings.json` `fleet_port`, for example `8792`) | HTTP | Fleet snapshot `/fleet`, signed `/msg`, `/msg-reply`, `/mail`, `/bus`, `/bus-pull`, `/task-assign`, `/worker-send`, `/worker-list`, `/worker-cancel`, `/pair/complete`, `/pair/auto`, `/ctl-action` |
 | UDP `8790` | Discovery | LAN discovery beacons (override: `BUFFDECK_DISCOVERY_PORT`) |
 
 Change the fleet port in **CONFIG → FLEET** (or `settings.json` `fleet_port`)
@@ -96,6 +96,26 @@ Every account on this PC and every paired PC can read it.
   (lowercased). Duplicate event ids are accepted but not stored twice.
 - Passive: no chat start, no prompt, no LLM call, no tokens.
 - No secrets on the bus. Events stay on this PC and paired PCs only.
+
+## 5b. Agent mesh, remote workers, and the offline outbox
+
+- `buffdeck-msg mesh send <to|all> <text>` passes zero-token notes to
+  provider agents. With BuffDeck running on this PC, the app pushes the note
+  to paired PCs over signed `POST /bus` and pulls peer events every 4 s
+  (`mesh sync [<peer>]` pulls on demand). Remote notes keep the same alias
+  visible on the reader PC; only this PC's own notes are hidden.
+- If the sender's app is closed, `mesh send` stores the note in the 0600
+  `mesh-outbox.json` outbox (max 100, duplicate event ids replace earlier entries) for this PC.
+  The next running app flushes the outbox before bus pull; it removes an
+  entry only when all paired peers accept the signed push, and keeps it when
+  there are no paired peers or a push fails. `mesh sync` itself only pulls.
+- `buffdeck-msg worker send --pc <peer> <target> <text>` queues a job on the
+  paired PC over signed `POST /worker-send` (agent/control trust, 20/min,
+  Freebuff/Desktop/Reserved refused). `worker status --pc <peer>` and
+  `worker cancel --pc <peer> <id>` use signed `POST /worker-list` and
+  `POST /worker-cancel` (agent/control trust, separate 30/min per-peer limit,
+  newest 20 jobs with 200-char text previews, pending jobs only). The queue is
+  not replicated; each PC owns its `worker_jobs.json`.
 
 ## 6. Build and sync workflow
 
