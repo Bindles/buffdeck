@@ -11,7 +11,8 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 - **Provider worker queue (WB9):** `buffdeck-msg worker send <alias|heavy|support> <text>`
   queues durable jobs in `worker_jobs.json` (0600, locked, max 32 pending, 8 KB
-  one-line text) that work with the app closed; `worker status|cancel <id>|clear`
+  one-line text, control bytes stripped, common secrets redacted, stale-lock
+  recovery and corrupt-file quarantine) that work with the app closed; `worker status|cancel <id>|clear`
   inspect or edit them. The app tick auto-launches enabled non-Freebuff provider
   PTYs in their isolated profiles and delivers after a 1.5 s startup grace with
   1.8 s per-slot pacing; missing/disabled slots become clear job errors.
@@ -22,13 +23,15 @@ release tags use semantic versioning (`vX.Y.Z`).
   project with counts, collapse/expand chevrons, selected-project path + W/S
   counts, `wbsearch` case-insensitive search, NEW, CHAT, and MAP (ProjMap)
   controls; Freebuff tabs and provider sessions are grouped under their cwd
-  folder; narrow layout hides the sidebar, wraps the provider strip and
+  folder; narrow layout replaces the sidebar with a compact PROJECTS strip
+  (search, MAP, clickable project chips), wraps the provider strip and
   terminal actions, and keeps the composer on one line at 420×800.
 - **E2E `providers` and `workbench` suites + `scripts/fake-provider`:** fake
   official provider CLI for headless sway tests; covers worker delivery with
   Freebuff acks OFF, role-target selection, Freebuff/Desktop/Reserved/all
-  refusal, disabled-slot errors, no Freebuff launch, 8-slot CONFIG render, and
-  1280×720 / 420×800 WORKBENCH screenshots. Legacy suites are not migrated yet;
+  refusal, disabled-slot errors, no Freebuff launch, CONFIG screen render, and
+  1280×720 / 420×800 WORKBENCH screenshots (dimension/non-blank checks; look
+  inspected by hand). Legacy suites are not migrated yet;
   `./scripts/e2e.sh all` is not claimed to pass.
 - **Legacy settings migration coverage:** loading old 4-account/10-hour/paid
   fixtures keeps one CLI account, pads the 8 provider slots, keeps Desktop and
@@ -274,7 +277,12 @@ release tags use semantic versioning (`vX.Y.Z`).
   placeholder labels/roles/model hints; CONFIG account wording now states the
   hard cap on every plan instead of stale paid-plan/free-plan uplift text.
 - WORKBENCH at 420×800 no longer clips STOP/RELAUNCH or overlaps the composer
-  draft badge (terminal header wraps; draft badge hidden on narrow windows).
+  draft badge (terminal header wraps; draft badge hidden on narrow windows),
+  and project access stays available through the compact PROJECTS strip.
+- Audit hardening for worker jobs: strip terminal control bytes and redact
+  common secrets before storing/printing prompts; reclaim stale/dead-owner
+  locks and quarantine corrupt queue files; mark a job `sending` before typing
+  so a failed status write cannot retype it; throttle idle queue reads.
 - Task routing ignored token use because every candidate was passed 0.
 - A claimed task could stay stuck forever after a worker crash.
 - A task could be closed by an account that did not own it.

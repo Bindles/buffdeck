@@ -53,9 +53,10 @@ WORKBENCH is the default screen:
   the selected project shows its path and W/S counts. Use the search box
   (`wbsearch`) to filter projects, NEW to create a project, CHAT for a new
   chat, and MAP for ProjMap. Freebuff tabs and provider terminal sessions are
-  grouped under their project folder. Below 980 px the sidebar hides and the
-  provider strip stays visible. Hover tooltips (branch/age/computer) are not
-  rendered yet.
+  grouped under their project folder. Below 980 px the sidebar is replaced by
+  a compact PROJECTS strip with the same search box, a MAP button, and
+  clickable project chips above the wrapping provider strip. Hover tooltips
+  (branch/age/computer) are not rendered yet.
 - **Chat / Code switch:** Chat shows the active chat or provider terminal;
   Code opens the existing CODE workspace.
 - **Provider strip:** launch or focus a configured non-Freebuff provider.
@@ -96,8 +97,13 @@ buffdeck-msg worker clear
   during pacing; a disabled slot or missing binary becomes a job `error` with
   a clear note (fix it in CONFIG → PROVIDERS & FAIR USE and re-send).
 - **Limits:** one prompt per job, 8,000 characters max, collapsed to one line
-  (so a job cannot submit multiple prompts by accident); 32 pending jobs max;
-  last 40 finished jobs kept. The WORKBENCH PROVIDERS header shows the pending
+  (so a job cannot submit multiple prompts by accident), terminal control
+  bytes are stripped, and common secret shapes (Bearer tokens, API keys,
+  `token=...`) are redacted before storing; 32 pending jobs max; last 40
+  finished jobs kept. A leftover lock from a crashed process is reclaimed and
+  a corrupt queue file is moved to `worker_jobs.json.corrupt-<ms>`. A job is
+  marked `sending` before the prompt is typed, so a failed status write never
+  retypes it. The WORKBENCH PROVIDERS header shows the pending
   count. Jobs and mesh notes are local to this PC; LAN remote dispatch is not
   wired.
 - **Not included:** away/night mode, prompt queues, and brain auto-dispatch

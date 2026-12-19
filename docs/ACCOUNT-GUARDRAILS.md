@@ -12,7 +12,8 @@ broadcast targets are refused before any process starts or any text is typed;
 role targets use `target_for_role(..., false)` so Freebuff is never selected.
 Non-Freebuff worker jobs do not require `freebuff_ack` or
 `freebuff_automation_ack`, and Freebuff's own automatic paths stay behind both
-acks. Jobs are local to this PC, owner-only (`worker_jobs.json`, 0600), and
+acks. Jobs are local to this PC, owner-only (`worker_jobs.json`, 0600),
+sanitized (one line, control bytes stripped, common secrets redacted), and
 paced per slot. Away/night auto-dispatch still runs on Freebuff tabs only.
 
 ## Hard caps (all plans)

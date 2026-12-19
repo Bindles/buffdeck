@@ -1,7 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 465 + 10 unit
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 467 + 10 unit
 tests green. **WB8 is IN PROGRESS:** the new `providers` and `workbench` e2e
 suites pass and 1280×720 / 420×800 screenshots were checked; legacy e2e
 migration, `./scripts/e2e.sh all`, live provider spikes, and hover tooltip
@@ -597,13 +597,23 @@ Rules for waves:
     provider sessions grouped by cwd; sidebar renders collapse chevrons,
     Working/Settled sections with counts and 5-row caps, selected-project path
     + W/S counts, `wbsearch` input (INPUT_IDS is 61), NEW/CHAT/MAP buttons.
-    Narrow (<980 px) hides sidebar, wraps provider strip; terminal header wraps
-    and composer hides the draft badge at 420 px.
+    Narrow (<980 px) replaces sidebar with compact PROJECTS strip (search, MAP,
+    clickable chips), wraps provider strip; terminal header wraps and composer
+    hides the draft badge at 420 px. Sidebar cap is 24 with live/provider
+    folders before root folders.
   - **Fixes:** ProviderId serde aliases; partial `provider_slots` JSON entries
     normalize to the provider's own label/role/model; CONFIG account wording
     states the hard cap on every plan; legacy 4-account/10-hour migration test.
+  - **Audit hardening (after single audit pass):** worker text now strips
+    terminal control bytes and redacts common secrets before storage/status;
+    lock files carry the owner pid and dead/old locks are reclaimed; corrupt
+    `worker_jobs.json` is quarantined; `begin_send` marks `sending` before
+    typing and `finish` returns a `Result` so failed status writes cannot
+    duplicate prompts; queue reads throttle to 250 ms when idle; narrow
+    PROJECTS strip; tests now cover control/secret cleaning, stale lock,
+    corrupt quarantine, and begin/finish idempotency.
   - **Evidence:** `cargo fmt --check`, `cargo check` (0 warnings),
-    `cargo test --quiet` = 465 passed + 3 ignored (main) + 10 passed (helper),
+    `cargo test --quiet` = 467 passed + 3 ignored (main) + 10 passed (helper),
     `cargo build`; `./scripts/e2e.sh providers` PASS (1280×720 workbench +
     config screenshots); `./scripts/e2e.sh workbench` PASS (1280×720 and
     420×800 non-blank screenshots); screenshots inspected (fixed narrow

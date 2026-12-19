@@ -8,7 +8,7 @@ and Map controls, provider sessions grouped under projects, and a 420 px
 compact workbench layout. **WB8** now has `providers` and `workbench` e2e
 suites (headless sway + fake provider CLIs) plus 1280×720 and 420×800 visual
 checks; legacy e2e migration and live provider CLI spikes remain open. Unit
-tests are green (465 passed + 3 ignored main, 10 helper). The old task list is
+tests are green (467 passed + 3 ignored main, 10 helper). The old task list is
 archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -36,7 +36,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (465 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (467 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -82,18 +82,21 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   collapse/expand chevrons, item counts, selected-project path + W/S counts,
   case-insensitive search (`wbsearch`), NEW, CHAT (new chat), MAP (ProjMap),
   click-to-open; provider sessions and Freebuff tabs are grouped under their
-  project folder. Narrow (<980 px) mode hides the sidebar and shows the
-  wrapping provider strip; terminal controls wrap and the composer hides the
-  draft badge so 420×800 does not clip. Chat/Code switch reuses existing
+  project folder. Narrow (<980 px) mode replaces the sidebar with a compact PROJECTS strip
+  (search, MAP, clickable project chips) above the wrapping provider strip;
+  terminal controls wrap and the composer hides the draft badge so 420×800
+  does not clip. Chat/Code switch reuses existing
   chat/CODE rendering; 8-slot provider strip (non-Freebuff slots start off);
   built-in PTY with STOP/RELAUNCH; autosaved `wbprompt` composer.
 - **Provider workers (WB9 core):** `buffdeck-msg worker send <alias|heavy|support> <text>`
-  queues a durable job in `<buffdeck-home>/worker_jobs.json` (0600, locked,
-  max 32 pending, 8 KB one-line text); `worker status|cancel <id>|clear` reads
+  queues a durable job in `<buffdeck-home>/worker_jobs.json` (0600, stale-lock
+  recovery, corrupt-file quarantine, max 32 pending, 8 KB one-line text with
+  control bytes stripped and common secrets redacted); `worker status|cancel <id>|clear` reads
   it even when the app is closed. The running app resolves aliases or role
   targets (`target_for_role`, Freebuff skipped), auto-launches an enabled
-  non-Freebuff provider PTY without window focus, then delivers after a 1.5 s
-  startup grace with 1.8 s per-slot pacing. Freebuff/Desktop/Reserved/all are
+  non-Freebuff provider PTY, then marks the job `sending` before typing and
+  delivers after a 1.5 s startup grace with 1.8 s per-slot pacing so a failed
+  queue write can never deliver twice. Freebuff/Desktop/Reserved/all are
   refused before anything launches or types; Freebuff acks are not needed for
   non-Freebuff jobs. Disabled or missing providers become a clear job error.
   The WORKBENCH PROVIDERS header shows the pending job count.

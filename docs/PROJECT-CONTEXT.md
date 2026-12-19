@@ -35,8 +35,13 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   false)`, Freebuff skipped). App tick (`deliver_worker_jobs`) auto-launches an
   enabled provider PTY via the shared `wb_spawn_provider_pty` path and delivers
   after a 1.5 s startup grace with 1.8 s per-slot pacing; missing/disabled
-  provider becomes a job error with a note. Freebuff/Desktop/Reserved/all are
-  refused; Freebuff acks are not required for non-Freebuff jobs. WORKBENCH
+  provider becomes a job error with a note. Text is collapsed, control bytes
+  are stripped, and common secrets are redacted before storing; a corrupt
+  queue file is quarantined as `worker_jobs.json.corrupt-<ms>`; a dead-owner
+  or >15 s lock is reclaimed; a job is marked `sending` before typing so a
+  failed queue write cannot deliver it twice; queue reads are throttled to
+  250 ms when idle. Freebuff/Desktop/Reserved/all are refused; Freebuff acks
+  are not required for non-Freebuff jobs. WORKBENCH
   shows pending jobs in the PROVIDERS header. Away/night/auto-dispatch/brain
   still operate on Freebuff CLI tabs and stay double-ack gated; worker
   dispatch is on-demand via CLI and local-only (no LAN remote dispatch yet).
@@ -44,7 +49,12 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   project with counts, collapse/expand chevrons, selected-project path + W/S
   counts, `wbsearch` case-insensitive search, NEW, CHAT, MAP (ProjMap), provider
   sessions grouped under their cwd folder, and a compact 420 px layout (sidebar
-  hidden, provider strip wraps, terminal header wraps, draft badge hidden).
+  replaced by a PROJECTS strip with search, MAP and clickable project chips
+  above the wrapping provider strip; terminal header wraps; draft badge
+  hidden). Provider sessions are labeled by provider and counted as Working
+  while their PTY is alive (idle detection is not implemented). The sidebar
+  cache keeps up to 24 groups and adds live-tab/provider folders before recent
+  root folders so sessions are not pushed out by the cap.
   Hover tooltip details (branch/age/computer) are not rendered.
 - **Fixed in this pass:** `ProviderId` serde accepts short aliases
   (`opencode`, `freebuff`, `desktop`, `junie`, `luna`, `local`, `byok`) in
@@ -54,7 +64,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   CONFIG account wording now states the hard cap on every plan; WORKBENCH
   420×800 clipping fixed.
 - **Verified in this pass:** `cargo fmt --check`, `cargo check` (no warnings),
-  `cargo test --quiet` = 465 passed + 3 ignored (main) and 10 passed (helper),
+  `cargo test --quiet` = 467 passed + 3 ignored (main) and 10 passed (helper),
   `cargo build`; headless sway e2e suites `providers` and `workbench` pass with
   `scripts/fake-provider`; 1280×720 WORKBENCH, 420×800 WORKBENCH, and 1280×720
   CONFIG screenshots were inspected.
@@ -179,9 +189,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   Freebuff tabs are grouped under their cwd folder. Main pane is Chat (active
   chat/terminal) or Code (existing CODE workspace); 8-slot provider strip
   (non-Freebuff slots default OFF), built-in provider PTY with STOP/RELAUNCH,
-  pending worker job pill, and `wbprompt`. At <980 px the sidebar hides, the
-  provider strip wraps, and terminal controls wrap. Hover tooltips (branch,
-  age, computer) are not rendered; selected-project path + W/S counts are.
+  pending worker job pill, and `wbprompt`. At <980 px the sidebar is replaced
+  by a compact PROJECTS strip (search, MAP, clickable project chips) above
+  the wrapping provider strip, and terminal controls wrap. Hover tooltips
+  (branch, age, computer) are not rendered; selected-project path + W/S counts
+  are.
 - The Providers & Fair Use card lives in CONFIG and shows: fair-use text, ack
   button, CLI/Desktop counters, simultaneous warning, CAP EXCEEDED when 2
   Desktop emails, automation opt-in, 8 slot rows with ON/OFF toggles, primary

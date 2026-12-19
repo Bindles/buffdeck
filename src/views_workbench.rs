@@ -53,6 +53,8 @@ pub struct WorkbenchUi {
     pub worker_last_sent: [i64; providers::MAX_SLOTS],
     /// Pending worker queue count shown in the PROVIDERS header.
     pub worker_pending: usize,
+    /// Last time the worker queue file was checked (throttles disk reads).
+    pub workers_checked_ms: i64,
 }
 
 impl WorkbenchUi {
@@ -70,6 +72,7 @@ impl WorkbenchUi {
             collapsed: Vec::new(),
             worker_last_sent: [0; providers::MAX_SLOTS],
             worker_pending: 0,
+            workers_checked_ms: 0,
         }
     }
 
@@ -138,6 +141,17 @@ impl AppView {
             if Path::new(&self.wb_ui.selected_path).is_dir() {
                 add(&self.wb_ui.selected_path);
             }
+            // Live tabs and provider sessions come before recent root folders
+            // so a full root list can never push an active session out of the
+            // sidebar by hitting the group cap.
+            for tab in 0..crate::config::MAX_CHAT_TABS {
+                if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) {
+                    add(&live.cwd);
+                }
+            }
+            for run in self.wb_ui.sessions.iter().flatten() {
+                add(&run.cwd);
+            }
             if let Ok(rd) = std::fs::read_dir(&root) {
                 let mut dirs: Vec<PathBuf> = rd
                     .flatten()
@@ -154,14 +168,6 @@ impl AppView {
                         add(s);
                     }
                 }
-            }
-            for tab in 0..crate::config::MAX_CHAT_TABS {
-                if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) {
-                    add(&live.cwd);
-                }
-            }
-            for run in self.wb_ui.sessions.iter().flatten() {
-                add(&run.cwd);
             }
             let entries: Vec<(String, String, Vec<(String, bool)>)> = paths
                 .into_iter()
@@ -190,13 +196,13 @@ impl AppView {
                                 })
                                 .unwrap_or_else(|| format!("Provider {}", idx + 1));
                             let working = run.as_ref().is_some_and(|r| r.session.alive());
-                            items.push((format!("{} · worker", label), working));
+                            items.push((label, working));
                         }
                     }
                     (name, path, items)
                 })
                 .collect();
-            self.wb_ui.project_cache = group_projects(&entries, 10);
+            self.wb_ui.project_cache = group_projects(&entries, 24);
         }
         self.wb_ui.project_cache.clone()
     }
@@ -363,13 +369,25 @@ impl AppView {
     /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs stay
     /// pending while a provider starts (1.5 s grace) or while that slot is in
     /// its 1.8 s pacing window, so quick bursts do not collide in one TUI.
-    /// Freebuff is refused before anything is launched or typed.
+    /// Freebuff is refused before anything is launched or typed. A job is
+    /// marked `sending` before typing, so a failed queue write can never
+    /// deliver the same prompt twice.
     pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
-        let jobs = crate::worker_queue::pending();
-        if jobs.is_empty() {
+        // Throttle queue-file reads when there is nothing pending.
+        if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
+        {
             return false;
         }
+        self.wb_ui.workers_checked_ms = now;
+        let jobs = crate::worker_queue::pending();
         let mut changed = false;
+        if self.wb_ui.worker_pending != jobs.len() {
+            self.wb_ui.worker_pending = jobs.len();
+            changed = true;
+        }
+        if jobs.is_empty() {
+            return changed;
+        }
         let mut launched_this_tick = false;
         for job in jobs {
             let slot_idx = match crate::worker_queue::resolve_target(
@@ -378,7 +396,10 @@ impl AppView {
             ) {
                 Ok(i) => i,
                 Err(e) => {
-                    if crate::worker_queue::finish(&job.id, "error", None, &e, now) {
+                    if matches!(
+                        crate::worker_queue::finish(&job.id, "error", None, &e, now),
+                        Ok(true)
+                    ) {
                         self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
                         changed = true;
                     }
@@ -387,7 +408,10 @@ impl AppView {
             };
             let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
                 let e = format!("provider slot {} does not exist", slot_idx + 1);
-                if crate::worker_queue::finish(&job.id, "error", None, &e, now) {
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", None, &e, now),
+                    Ok(true)
+                ) {
                     self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
                     changed = true;
                 }
@@ -399,7 +423,10 @@ impl AppView {
             ) || !slot.enabled
             {
                 let e = format!("{} cannot take worker jobs", slot.label);
-                if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                    Ok(true)
+                ) {
                     self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
                     changed = true;
                 }
@@ -432,7 +459,10 @@ impl AppView {
                         cx.notify();
                     }
                     Err(e) => {
-                        if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                        if matches!(
+                            crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                            Ok(true)
+                        ) {
                             self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
                             changed = true;
                         }
@@ -443,8 +473,9 @@ impl AppView {
             let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) else {
                 continue;
             };
+            let session = run.session.clone();
             let age = now.saturating_sub(run.started_at_ms);
-            let bytes = run.session.bytes_since();
+            let bytes = session.bytes_since();
             if age < 1_500 || (bytes == 0 && age < 6_000) {
                 // Wait for the TUI to draw its prompt before typing.
                 continue;
@@ -453,25 +484,66 @@ impl AppView {
                 // Pace bursts into the same terminal.
                 continue;
             }
-            run.session.send_text(&job.text);
-            run.session.write_bytes(b"\r");
-            if run.session.alive() {
+            // Claim the job first: if this write fails, do not type anything
+            // (the job stays pending and is retried on the next tick).
+            match crate::worker_queue::begin_send(&job.id, slot_idx, now) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    let msg = format!("Worker queue busy: {}", e);
+                    if self.wb_ui.errors[slot_idx].as_deref() != Some(msg.as_str()) {
+                        self.wb_ui.errors[slot_idx] = Some(msg);
+                        changed = true;
+                    }
+                    continue;
+                }
+            }
+            if self.wb_ui.errors.get(slot_idx).is_some_and(|e| {
+                e.as_deref()
+                    .is_some_and(|m| m.starts_with("Worker queue busy:"))
+            }) {
+                self.wb_ui.errors[slot_idx] = None;
+            }
+            session.send_text(&job.text);
+            session.write_bytes(b"\r");
+            if session.alive() {
                 self.wb_ui.worker_last_sent[slot_idx] = now;
                 let note = format!("sent to {}", label);
-                if crate::worker_queue::finish(&job.id, "sent", Some(slot_idx), &note, now) {
-                    self.toast(
-                        format!("Worker job {} sent to {}.", job.id, label),
-                        pal().lime,
-                    );
-                    changed = true;
+                match crate::worker_queue::finish(&job.id, "sent", Some(slot_idx), &note, now) {
+                    Ok(true) => {
+                        self.toast(
+                            format!("Worker job {} sent to {}.", job.id, label),
+                            pal().lime,
+                        );
+                        changed = true;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        // The prompt was typed; the job stays `sending` and is
+                        // not retried, so it can never be delivered twice.
+                        self.toast(
+                            format!(
+                                "Worker job {} was typed into {}, but saving its status failed: {}",
+                                job.id, label, e
+                            ),
+                            pal().amber,
+                        );
+                        changed = true;
+                    }
                 }
             } else {
                 let e = format!("{} terminal closed before the job could be sent", label);
-                if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                    Ok(true)
+                ) {
                     self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
                     changed = true;
                 }
             }
+        }
+        if changed {
+            self.wb_ui.worker_pending = crate::worker_queue::pending_count();
         }
         changed
     }
@@ -624,7 +696,6 @@ impl AppView {
             // Session state moved between Working/Settled; refresh the sidebar.
             self.wb_ui.projects_loaded_ms = 0;
         }
-        self.wb_ui.worker_pending = crate::worker_queue::pending_count();
         changed
     }
 
@@ -1143,6 +1214,145 @@ impl AppView {
         col.into_any_element()
     }
 
+    /// Compact project picker for narrow windows (<980 px), where the full
+    /// sidebar is hidden. Keeps search, Map, and project switching reachable
+    /// at 420 px without stealing much height from the terminal.
+    fn wb_narrow_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let groups = self.wb_projects();
+        let query = self.input_text("wbsearch").trim().to_string();
+        let visible: Vec<WbGroup> = groups
+            .iter()
+            .filter(|g| g.matches(&query))
+            .cloned()
+            .collect();
+        let active_path = {
+            let sel = self.wb_ui.selected_path.clone();
+            if !sel.is_empty() {
+                sel
+            } else {
+                self.wb_current_path()
+            }
+        };
+        let mut chips = div().flex().flex_wrap().items_center().gap_1().w_full();
+        for (gi, g) in visible.iter().take(6).enumerate() {
+            let selected = !g.path.is_empty() && g.path == active_path;
+            let path = g.path.clone();
+            let label = if g.total() > 0 {
+                format!("{} ({})", one_line(&g.name, 14), g.total())
+            } else {
+                one_line(&g.name, 16)
+            };
+            chips = chips.child(
+                div()
+                    .id(format!("wb-nproj-{}", gi))
+                    .h(px(22.))
+                    .px(px(7.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .border_1()
+                    .when(selected, |el| {
+                        el.bg(hxa(p.cyan, 0.14)).border_color(hxa(p.cyan, 0.5))
+                    })
+                    .when(!selected, |el| {
+                        el.bg(hx(p.bg_deep))
+                            .border_color(hx(p.border))
+                            .hover(|s| s.bg(hx(p.panel_hi)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wb_select_project(path.clone(), cx);
+                    }))
+                    .child(icon(
+                        IconName::FolderOpen,
+                        if selected { p.cyan } else { p.muted },
+                        10.,
+                    ))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(8.5))
+                            .text_color(hx(if selected { p.text } else { p.text_soft }))
+                            .child(label),
+                    ),
+            );
+        }
+        if visible.len() > 6 {
+            chips = chips.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.))
+                    .text_color(hx(p.faint))
+                    .child(format!("+{} more · search", visible.len() - 6)),
+            );
+        }
+        if visible.is_empty() {
+            chips = chips.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(p.faint))
+                    .child(if query.trim().is_empty() {
+                        "No project folders yet."
+                    } else {
+                        "No projects match this search."
+                    }),
+            );
+        }
+        let col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label("PROJECTS", p.muted))
+                    .child(pill(format!("{}", groups.len()), p.muted, 0.10, p.muted))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("wb-narrow-map")
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(hxa(p.cyan, 0.4))
+                            .hover(|s| s.bg(hxa(p.cyan, 0.12)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_action("open-projmap", window, cx);
+                            }))
+                            .child(icon(IconName::FolderOpen, p.cyan, 10.))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(8.))
+                                    .text_color(hx(p.cyan))
+                                    .child("MAP"),
+                            ),
+                    ),
+            )
+            .child(
+                div().w_full().child(
+                    self.input_box("wbsearch", "Search projects…", window, cx)
+                        .w_full(),
+                ),
+            )
+            .child(chips);
+        col.into_any_element()
+    }
+
     fn wb_provider_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let mut row = div()
@@ -1574,6 +1784,7 @@ impl AppView {
             .flex_col()
             .gap_2();
         if narrow {
+            main_col = main_col.child(self.wb_narrow_projects(window, cx));
             main_col = main_col.child(self.wb_provider_strip(cx));
         }
         if let Some(sel) = self.wb_ui.active_slot

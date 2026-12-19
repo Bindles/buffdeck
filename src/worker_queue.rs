@@ -58,10 +58,21 @@ fn set_private(path: &Path) {
 #[cfg(not(unix))]
 fn set_private(_path: &Path) {}
 
-/// Keep the prompt on one line so a single job cannot submit several prompts
-/// into a terminal TUI by accident.
+/// Keep the prompt on one line and strip control bytes so a queued job can
+/// never inject terminal escapes, Ctrl-C/Ctrl-D, or submit several prompts.
+/// Common secret shapes are redacted before the text is stored or printed.
 pub fn clean_text(text: &str) -> String {
-    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stripped: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = crate::control::redact_secrets(&crate::control::collapse_text(&stripped));
     if clean.chars().count() <= MAX_WORKER_TEXT {
         return clean;
     }
@@ -144,6 +155,26 @@ fn load_in(home: &Path) -> Vec<WorkerJob> {
         .unwrap_or_default()
 }
 
+/// Load jobs for a write operation. A corrupt main file is moved aside as
+/// `worker_jobs.json.corrupt-<ms>` (never silently overwritten) and the queue
+/// starts clean; normal read-only status calls use `load_in` and never move
+/// files.
+fn load_for_update(home: &Path) -> Vec<WorkerJob> {
+    let path = jobs_path_in(home);
+    match fs::read_to_string(&path) {
+        Err(_) => Vec::new(),
+        Ok(raw) => match serde_json::from_str::<Vec<WorkerJob>>(&raw) {
+            Ok(jobs) => jobs,
+            Err(_) => {
+                let stamp = crate::util::now_ms();
+                let quarantine = home.join(format!("worker_jobs.json.corrupt-{}", stamp));
+                let _ = fs::rename(&path, &quarantine);
+                Vec::new()
+            }
+        },
+    }
+}
+
 fn save_in(home: &Path, jobs: &[WorkerJob]) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
@@ -162,33 +193,83 @@ fn save_in(home: &Path, jobs: &[WorkerJob]) -> Result<(), String> {
     Ok(())
 }
 
-/// Short cross-process lock so two CLI calls cannot lose a job.
+/// A lock file older than this is treated as left over from a crash.
+const LOCK_STALE_MS: i64 = 15_000;
+
+fn pid_alive(pid: u32) -> bool {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// True when an existing lock file belongs to a dead process or is too old.
+fn lock_is_stale(path: &Path) -> bool {
+    let age = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    if age > LOCK_STALE_MS {
+        return true;
+    }
+    let pid = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<u32>().ok()))
+        .unwrap_or(0);
+    !pid_alive(pid)
+}
+
+/// Short cross-process lock so two CLI calls cannot lose a job. The lock file
+/// holds the owner pid; a dead owner or a lock older than 15 s is reclaimed so
+/// a crash cannot block the queue forever. A RAII guard removes the file on
+/// every exit path.
 fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let lock = home.join("worker_jobs.lock");
-    let mut held = false;
+    let mut guard = None;
     for _ in 0..200 {
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&lock)
         {
-            Ok(_) => {
-                held = true;
+            Ok(mut f) => {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{}", std::process::id());
+                guard = Some(Guard(lock.clone()));
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if lock_is_stale(&lock) {
+                    let _ = fs::remove_file(&lock);
+                    continue;
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => return Err(e.to_string()),
         }
     }
-    if !held {
+    let Some(_guard) = guard else {
         return Err("worker queue is busy; try again".into());
-    }
-    let out = f();
-    let _ = fs::remove_file(&lock);
-    out
+    };
+    f()
 }
 
 fn trim_history(jobs: &mut Vec<WorkerJob>) {
@@ -217,7 +298,7 @@ pub fn enqueue(target: &str, text: &str, now: i64) -> Result<WorkerJob, String> 
     }
     let home = crate::config::buffdeck_home();
     with_lock(&home, || {
-        let mut jobs = load_in(&home);
+        let mut jobs = load_for_update(&home);
         if jobs.iter().filter(|j| j.is_pending()).count() >= MAX_PENDING {
             return Err(format!(
                 "worker queue is full ({}/{} pending). Wait for delivery or cancel a job.",
@@ -273,37 +354,65 @@ pub fn pending_count() -> usize {
 }
 
 /// Mark a pending job as sent, error, or cancelled with a short note.
-pub fn finish(id: &str, status: &str, slot: Option<usize>, note: &str, now: i64) -> bool {
+/// Mark a pending job as `sending` before anything is typed into a terminal.
+/// If this fails (stale lock, disk error), the caller must NOT type the prompt,
+/// so a job can never be delivered twice.
+pub fn begin_send(id: &str, slot: usize, now: i64) -> Result<bool, String> {
     let home = crate::config::buffdeck_home();
     with_lock(&home, || {
-        let mut jobs = load_in(&home);
+        let mut jobs = load_for_update(&home);
         let Some(j) = jobs.iter_mut().find(|j| j.id == id) else {
             return Ok(false);
         };
         if !j.is_pending() {
             return Ok(false);
         }
+        j.status = "sending".into();
+        j.slot = Some(slot);
+        j.updated_at = now;
+        save_in(&home, &jobs)?;
+        Ok(true)
+    })
+}
+
+/// Mark a job as sent, error, or cancelled with a short note. Accepts a job
+/// that is still pending or already in the `sending` state.
+pub fn finish(
+    id: &str,
+    status: &str,
+    slot: Option<usize>,
+    note: &str,
+    now: i64,
+) -> Result<bool, String> {
+    let home = crate::config::buffdeck_home();
+    with_lock(&home, || {
+        let mut jobs = load_for_update(&home);
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id) else {
+            return Ok(false);
+        };
+        if !(j.is_pending() || j.status == "sending") {
+            return Ok(false);
+        }
         j.status = status.to_string();
-        j.slot = slot;
+        j.slot = slot.or(j.slot);
         j.note = note.trim().chars().take(240).collect();
         j.updated_at = now;
         trim_history(&mut jobs);
         save_in(&home, &jobs)?;
         Ok(true)
     })
-    .unwrap_or(false)
 }
 
 /// Cancel one pending job. Returns true when it was still pending.
 pub fn cancel(id: &str, now: i64) -> bool {
-    finish(id, "cancelled", None, "cancelled by user", now)
+    finish(id, "cancelled", None, "cancelled by user", now).unwrap_or(false)
 }
 
 /// Remove finished jobs from the file, keeping pending jobs.
 pub fn clear_finished() -> usize {
     let home = crate::config::buffdeck_home();
     with_lock(&home, || {
-        let mut jobs = load_in(&home);
+        let mut jobs = load_for_update(&home);
         let before = jobs.len();
         jobs.retain(|j| j.is_pending());
         let removed = before.saturating_sub(jobs.len());
@@ -411,7 +520,14 @@ mod tests {
             let second = enqueue("heavy", "next", 1001).unwrap();
             assert_ne!(second.id, job.id);
             assert_eq!(pending().len(), 2);
-            assert!(finish(&job.id, "sent", Some(3), "sent to Kilo", 1002));
+            assert!(begin_send(&job.id, 3, 1002).unwrap());
+            assert!(!begin_send(&job.id, 3, 1002).unwrap(), "not pending twice");
+            assert!(!pending().iter().any(|j| j.id == job.id));
+            assert!(finish(&job.id, "sent", Some(3), "sent to Kilo", 1002).unwrap());
+            assert!(
+                !finish(&job.id, "sent", Some(3), "again", 1002).unwrap(),
+                "sent job is finished"
+            );
             assert_eq!(pending_count(), 1);
             let all = jobs();
             assert_eq!(
@@ -428,6 +544,63 @@ mod tests {
             assert_eq!(pending_count(), 0);
             assert_eq!(clear_finished(), 2);
             assert!(jobs().is_empty());
+        });
+    }
+
+    #[test]
+    fn control_bytes_and_secrets_are_stripped_before_storing() {
+        let dirty = "hello\u{1b}[31mRED\u{3}world\u{4} Bearer sk-secret123 api_key=abc123";
+        let clean = clean_text(dirty);
+        assert!(!clean.contains('\u{1b}'), "escape kept: {:?}", clean);
+        assert!(!clean.contains('\u{3}'), "Ctrl-C kept: {:?}", clean);
+        assert!(!clean.contains('\u{4}'), "Ctrl-D kept: {:?}", clean);
+        assert!(clean.contains("hello"), "text kept: {}", clean);
+        assert!(
+            clean.contains("[redacted]"),
+            "secret not redacted: {}",
+            clean
+        );
+        assert!(!clean.contains("sk-secret123"), "bearer leaked: {}", clean);
+        assert!(!clean.contains("abc123"), "api key leaked: {}", clean);
+        with_home("dirty", |_home| {
+            let job = enqueue("kilo", dirty, 77).unwrap();
+            assert!(!job.text.contains('\u{1b}'));
+            assert!(!job.text.contains("sk-secret123"));
+            let stored = fs::read_to_string(jobs_path_in(&crate::config::buffdeck_home())).unwrap();
+            assert!(!stored.contains("sk-secret123"), "secret stored on disk");
+            assert!(!stored.contains("\\u001b"));
+        });
+    }
+
+    #[test]
+    fn stale_lock_is_reclaimed_and_corrupt_queue_is_quarantined() {
+        with_home("recover", |home| {
+            // A lock file from a dead/out-of-range pid must not block queueing.
+            fs::write(home.join("worker_jobs.lock"), "4000000000\n").unwrap();
+            let job = enqueue("kilo", "after stale lock", 500).unwrap();
+            assert_eq!(job.target, "kilo");
+            assert!(
+                !home.join("worker_jobs.lock").exists(),
+                "guard removes lock"
+            );
+            // Corrupt JSON is moved aside, not overwritten.
+            fs::write(jobs_path_in(home), "{not json").unwrap();
+            let second = enqueue("opencode", "fresh job", 501).unwrap();
+            assert_ne!(second.id, job.id);
+            let kept: Vec<String> = fs::read_dir(home)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            assert!(
+                kept.iter()
+                    .any(|n| n.starts_with("worker_jobs.json.corrupt-")),
+                "corrupt file was not quarantined: {:?}",
+                kept
+            );
+            let loaded = jobs();
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded[0].id, second.id);
         });
     }
 

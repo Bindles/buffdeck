@@ -49,12 +49,14 @@
 #   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
 #            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
 #   scale    UI scale 90% and 125% render checks on deck, visual and settings
-#   providers 8-slot config + Providers & Fair Use card render; provider worker
+#   providers CONFIG screen render (Providers card is below the fold, covered by
+#            unit tests); provider worker
 #            queue delivers to enabled Kilo/OpenCode PTYs with Freebuff acks OFF;
 #            role target heavy skips Freebuff; Freebuff/Desktop/Reserved/all are
 #            refused; disabled slot becomes a clear error; no Freebuff CLI starts
 #   workbench WORKBENCH renders at 1280x720 and 420x800 with project groups,
-#            provider session and Worker job; screenshots checked with grim
+#            compact project chips/search/MAP on narrow, provider session and
+#            Worker job; screenshots checked with grim
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail

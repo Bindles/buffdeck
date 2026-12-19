@@ -37,7 +37,6 @@ pub struct WbGroup {
     pub working: Vec<String>,
     /// Sessions that are idle, waiting, or ended in this project.
     pub settled: Vec<String>,
-    pub active: usize,
 }
 
 impl WbGroup {
@@ -127,7 +126,6 @@ pub fn group_projects(
                 path: path.trim().to_string(),
                 working,
                 settled,
-                active: 0,
             });
         }
     }
