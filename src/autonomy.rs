@@ -76,6 +76,12 @@ impl AppView {
         } else {
             self.autonomy_last_action.clone()
         };
+        let digest_file = digest_path();
+        let digest = if digest_file.is_file() {
+            digest_file.display().to_string()
+        } else {
+            String::new()
+        };
         json!({
             "ok": true,
             "on": self.autonomy_active(),
@@ -103,6 +109,7 @@ impl AppView {
             "builds_failed": builds_failed,
             "blockers": blocker_lines,
             "next_step": step,
+            "digest": digest,
         })
     }
 
@@ -115,12 +122,17 @@ impl AppView {
     /// Clear the mode flag when away/night/brain/close paths end it. Callers
     /// publish the fresh status and redraw.
     pub fn autonomy_mark_off(&mut self, why: &str) {
+        let was_on = self.autonomy_on;
         self.autonomy_on = false;
-        self.autonomy_started_ms = 0;
         self.auto_dispatch_next_ms = 0;
+        if was_on {
+            // Write the digest while the last action and start time are intact.
+            self.write_autonomy_digest(why);
+        }
         if !why.trim().is_empty() {
             self.autonomy_last_action = why.trim().to_string();
         }
+        self.autonomy_started_ms = 0;
     }
 
     /// Turn AUTONOMOUS MODE on: pick a signed-in brain if needed, enable away
@@ -197,6 +209,8 @@ impl AppView {
     /// dispatches, or background imports start. The brain chat stays open.
     pub fn autonomy_disable(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let was = self.autonomy_active();
+        // Snapshot the running mode before STOP clears night/away and last_action.
+        let snap = self.digest_snapshot(self.autonomy_started_ms, &self.autonomy_last_action);
         self.autonomy_on = false;
         self.autonomy_started_ms = 0;
         self.auto_dispatch_next_ms = 0;
@@ -207,11 +221,63 @@ impl AppView {
         }
         self.autonomy_last_action = "Autonomous mode off".into();
         if was {
+            // STOP writes the mode summary for the user to read later.
+            self.write_autonomy_digest_snapshot("Stopped by user", &snap);
             bd_log!(info, "autonomy", "autonomous mode off");
             self.toast("Autonomous mode OFF.", pal().muted);
         }
         self.publish_brain_status();
         cx.notify();
+    }
+
+    /// Mode flags and action captured before STOP clears them, so the digest
+    /// describes the mode that was running, not the state after stopping.
+    fn digest_snapshot(&self, started_ms: i64, last_action: &str) -> DigestSnapshot {
+        DigestSnapshot {
+            started_ms,
+            last_action: last_action.to_string(),
+            brain: self.settings.brain_enabled,
+            away: self.brain_away,
+            night: self.night_on,
+            auto_dispatch: self.settings.auto_dispatch,
+            a2a_auto_import: self.settings.a2a_auto_import,
+        }
+    }
+
+    /// Write the AUTONOMY.md summary in the brain folder when the mode stops
+    /// (STOP, `autonomy off`, or an away/night end). Returns the file path.
+    pub fn write_autonomy_digest(&self, reason: &str) -> Option<std::path::PathBuf> {
+        let snap = self.digest_snapshot(self.autonomy_started_ms, &self.autonomy_last_action);
+        self.write_autonomy_digest_snapshot(reason, &snap)
+    }
+
+    fn write_autonomy_digest_snapshot(
+        &self,
+        reason: &str,
+        snap: &DigestSnapshot,
+    ) -> Option<std::path::PathBuf> {
+        let now = now_ms();
+        let tasks = crate::autopilot::list(None, None);
+        let builds = crate::build::list(None);
+        let idle = self.idle_account_labels();
+        let input = DigestInput {
+            now,
+            reason,
+            runs: self.autonomy_runs,
+            started_ms: snap.started_ms,
+            last_action: &snap.last_action,
+            brain: snap.brain,
+            away: snap.away,
+            night: snap.night,
+            auto_dispatch: snap.auto_dispatch,
+            a2a_auto_import: snap.a2a_auto_import,
+            tasks: &tasks,
+            builds: &builds,
+            idle_workers: idle.len(),
+            brain_ready: self.autonomy_ready(),
+            a2a_open: crate::a2a::open_direct_count_cached(now),
+        };
+        write_digest_file(&input)
     }
 
     /// Toggle AUTONOMOUS MODE from the card, brain dialog, or top bar.
@@ -583,6 +649,164 @@ pub fn next_step(
     "All quiet. Add a task or start a build.".into()
 }
 
+/// File name of the autonomy digest in the brain folder.
+pub const DIGEST_FILE: &str = "AUTONOMY.md";
+/// Longest autonomy digest kept.
+pub const DIGEST_MAX_LINES: usize = 60;
+pub const DIGEST_MAX_CHARS: usize = 8_000;
+
+/// Where the autonomy digest lives: `<buffdeck_home>/brain/AUTONOMY.md`.
+pub fn digest_path() -> std::path::PathBuf {
+    crate::brain::office_dir().join(DIGEST_FILE)
+}
+
+struct DigestSnapshot {
+    started_ms: i64,
+    last_action: String,
+    brain: bool,
+    away: bool,
+    night: bool,
+    auto_dispatch: bool,
+    a2a_auto_import: bool,
+}
+
+/// Plain inputs for the AUTONOMY.md digest (pure and easy to test).
+pub struct DigestInput<'a> {
+    pub now: i64,
+    pub reason: &'a str,
+    pub runs: u32,
+    pub started_ms: i64,
+    pub last_action: &'a str,
+    pub brain: bool,
+    pub away: bool,
+    pub night: bool,
+    pub auto_dispatch: bool,
+    pub a2a_auto_import: bool,
+    pub tasks: &'a [Task],
+    pub builds: &'a [Build],
+    pub idle_workers: usize,
+    pub brain_ready: bool,
+    pub a2a_open: usize,
+}
+
+fn word_on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// Build the plain-text AUTONOMY.md summary: what ran, board counts,
+/// blockers, and the next step. It never includes prompt text or secrets.
+pub fn digest_text(input: &DigestInput<'_>) -> String {
+    let now = input.now;
+    let columns = board(input.tasks, now);
+    let builds_active = input.builds.iter().filter(|b| b.status == "active").count();
+    let builds_paused = input.builds.iter().filter(|b| b.status == "paused").count();
+    let builds_failed = input.builds.iter().filter(|b| b.status == "failed").count();
+    let step = next_step(
+        input.tasks,
+        input.builds,
+        input.brain,
+        input.away || input.night,
+        input.auto_dispatch,
+        false,
+        input.idle_workers,
+        input.a2a_open,
+    );
+    let lines = blockers(
+        input.tasks,
+        input.builds,
+        input.idle_workers,
+        input.brain_ready,
+    );
+    let reason = one_line(input.reason, 120);
+    let reason = if reason.is_empty() {
+        "unknown".to_string()
+    } else {
+        reason
+    };
+    let action = one_line(input.last_action, 160);
+    let started = if input.started_ms > 0 {
+        crate::util::fmt_datetime(input.started_ms)
+    } else {
+        "not recorded".to_string()
+    };
+    let ran = if input.runs == 0 {
+        "no runs".to_string()
+    } else {
+        format!("{} {}", input.runs, plural(input.runs as usize, "run"))
+    };
+    let mut out = String::new();
+    out.push_str("# Autonomy digest\n\n");
+    out.push_str(&format!("When: {}\n", crate::util::fmt_datetime(now)));
+    out.push_str(&format!("Reason: {}\n", reason));
+    out.push_str(&format!(
+        "Mode: brain {} · away {} · night {} · auto-dispatch {} · a2a import {}\n",
+        word_on_off(input.brain),
+        word_on_off(input.away),
+        word_on_off(input.night),
+        word_on_off(input.auto_dispatch),
+        word_on_off(input.a2a_auto_import),
+    ));
+    out.push_str(&format!(
+        "Ran: {} · idle workers {} · started {}\n",
+        ran, input.idle_workers, started
+    ));
+    if !action.is_empty() {
+        out.push_str(&format!("Last action: {}\n", action));
+    }
+    out.push_str("\n## Board\n");
+    out.push_str(&format!(
+        "Waiting: {} · Running: {} · Needs you: {} · Done: {}\n",
+        columns.waiting.len(),
+        columns.running.len(),
+        columns.needs_you.len(),
+        columns.done.len()
+    ));
+    out.push_str(&format!(
+        "Builds: active {} · paused {} · failed {}\n\n",
+        builds_active, builds_paused, builds_failed
+    ));
+    out.push_str("## Blockers\n");
+    if lines.is_empty() {
+        out.push_str("- none\n");
+    } else {
+        for line in lines.iter().take(12) {
+            out.push_str(&format!("- {}\n", one_line(line, 200)));
+        }
+    }
+    out.push_str("\n## Next step\n");
+    out.push_str(&one_line(&step, 240));
+    out.push('\n');
+    let mut capped: String = String::new();
+    for (i, line) in out.lines().take(DIGEST_MAX_LINES).enumerate() {
+        if i > 0 {
+            capped.push('\n');
+        }
+        capped.push_str(line);
+    }
+    capped.push('\n');
+    if capped.chars().count() > DIGEST_MAX_CHARS {
+        capped = capped.chars().take(DIGEST_MAX_CHARS).collect();
+    }
+    capped
+}
+
+/// Write AUTONOMY.md in the brain folder. Returns the path on success.
+pub fn write_digest_file(input: &DigestInput<'_>) -> Option<std::path::PathBuf> {
+    let path = digest_path();
+    let dir = path.parent()?.to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    let text = digest_text(input);
+    let tmp = dir.join(format!("{}.tmp.{}", DIGEST_FILE, std::process::id()));
+    if std::fs::write(&tmp, text.as_bytes()).is_err() {
+        return None;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,5 +978,100 @@ mod tests {
 
         let needs = vec![task("bad", "failed", 2, "normal", 1)];
         assert!(next_step(&needs, no_builds, true, true, true, false, 1, 0).contains("Needs you"));
+    }
+
+    #[test]
+    fn digest_text_lists_run_board_blockers_next_step_and_reason() {
+        let now = 10_000_000i64;
+        let tasks = vec![
+            task("wait", "pending", 0, "normal", 1),
+            task("run", "claimed", 1, "normal", 2),
+            task("bad", "failed", 2, "normal", 3),
+            task("done", "done", 1, "normal", now - 1_000),
+        ];
+        let builds = vec![build("active"), build("failed"), build("paused")];
+        let input = DigestInput {
+            now,
+            reason: "Stopped by user",
+            runs: 2,
+            started_ms: now - 60_000,
+            last_action: "Manual run #2: build step, import check, next task",
+            brain: true,
+            away: false,
+            night: false,
+            auto_dispatch: true,
+            a2a_auto_import: false,
+            tasks: &tasks,
+            builds: &builds,
+            idle_workers: 1,
+            brain_ready: true,
+            a2a_open: 0,
+        };
+        let text = digest_text(&input);
+        assert!(text.starts_with("# Autonomy digest\n"), "{}", text);
+        assert!(text.contains("Reason: Stopped by user"));
+        assert!(
+            text.contains(
+                "Mode: brain on · away off · night off · auto-dispatch on · a2a import off"
+            )
+        );
+        assert!(text.contains("Ran: 2 runs · idle workers 1 · started "));
+        assert!(text.contains("Last action: Manual run #2"));
+        assert!(text.contains("Waiting: 1 · Running: 1 · Needs you: 1 · Done: 1"));
+        assert!(text.contains("Builds: active 1 · paused 1 · failed 1"));
+        assert!(text.contains("- 1 failed task"));
+        assert!(text.contains("- 1 failed build"));
+        assert!(text.contains("## Next step\n"));
+        assert!(text.ends_with('\n'));
+        // Task titles never enter the digest.
+        assert!(!text.contains("Task bad"));
+    }
+
+    #[test]
+    fn digest_text_handles_quiet_state_and_respects_caps() {
+        let now = 10_000_000i64;
+        let input = DigestInput {
+            now,
+            reason: "   ",
+            runs: 0,
+            started_ms: 0,
+            last_action: "",
+            brain: false,
+            away: false,
+            night: false,
+            auto_dispatch: false,
+            a2a_auto_import: false,
+            tasks: &[],
+            builds: &[],
+            idle_workers: 0,
+            brain_ready: true,
+            a2a_open: 0,
+        };
+        let text = digest_text(&input);
+        assert!(text.contains("Reason: unknown"));
+        assert!(text.contains("Ran: no runs · idle workers 0 · started not recorded"));
+        assert!(text.contains("Waiting: 0 · Running: 0 · Needs you: 0 · Done: 0"));
+        assert!(text.contains("## Blockers\n- none\n"));
+        assert!(!text.contains("Last action:"));
+        assert!(text.lines().count() <= DIGEST_MAX_LINES);
+        assert!(text.chars().count() <= DIGEST_MAX_CHARS);
+
+        // A pile of failed tasks stays one blocker line and the text is capped.
+        let many: Vec<Task> = (0..80)
+            .map(|i| task(&format!("f{}", i), "failed", 2, "normal", i))
+            .collect();
+        let long_action = "x".repeat(4_000);
+        let big = DigestInput {
+            runs: 500,
+            last_action: &long_action,
+            tasks: &many,
+            brain_ready: false,
+            ..input
+        };
+        let big_text = digest_text(&big);
+        assert_eq!(big_text.matches("- ").count(), 2);
+        assert!(big_text.lines().count() <= DIGEST_MAX_LINES);
+        assert!(big_text.chars().count() <= DIGEST_MAX_CHARS);
+        assert!(!big_text.contains(&long_action));
     }
 }

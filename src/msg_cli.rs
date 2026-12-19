@@ -2132,6 +2132,12 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                     }
                 }
                 println!("  runs: {}", get_u("runs"));
+                let digest = get_str("digest");
+                if digest.is_empty() {
+                    println!("  digest: none yet");
+                } else {
+                    println!("  digest: {}", digest);
+                }
                 let note = get_str("last_action");
                 if !note.is_empty() {
                     println!("  note: {}", note);

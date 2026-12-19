@@ -1,7 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 479 + 10 unit
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 489 + 10 unit
 tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
@@ -17,8 +17,10 @@ wave, 2026-12-19):** the computer-use handoff queue lets hosted replies
 the iPhone (`handoff <text>`) ask Freebuff to use the computer; the Freebuff
 center lists handoffs and **Use in Freebuff** loads the text into the Freebuff
 chat composer; `docs/COMPUTER-USE.md` records the workflow and the
-alternatives. Still open: WB8b live provider spikes, hover tooltip fields, LAN
-mesh/job sync, and non-Freebuff auto-dispatch. This board owns the
+alternatives. **PD-W1 is DONE (2026-12-19):** parallel provider-worker
+delivery (`plan_tick`, multi-slot auto-launch, one job per ready slot per tick,
+1.8 s per-slot pacing). Still open: WB8b live provider spikes, hover tooltip
+fields, LAN mesh/job sync, and unattended away/night non-Freebuff auto-dispatch. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -761,6 +763,23 @@ Rules for waves:
 - **Not verified:** Open Interpreter or any other alternative was not
   installed or tested (it stays a documented candidate); a real iPhone
   `handoff` run was not made (no iPhone/sshd here).
+
+### PD-W1 — Parallel provider-worker delivery (S) — DONE (2026-12-19)
+
+- **Owns:** `src/worker_queue.rs`, `src/views_workbench.rs`.
+- **Deliverable:** `worker_queue::plan_tick(jobs, resolve, slot_ready)` returns
+  at most one pending job per provider slot per tick in queue order;
+  `deliver_worker_jobs` auto-launches every stopped enabled non-Freebuff slot
+  with a pending job in the same tick (once per slot) and delivers one job per
+  ready slot in parallel, keeping the 1.5 s startup grace, 1.8 s per-slot
+  pacing, `begin_send`-before-typing, and the Freebuff/Desktop/Reserved
+  refusals.
+- **Evidence:** new unit test `plan_tick_gives_one_job_per_ready_slot_in_queue_order`
+  (two slots in one tick, same-slot hold, busy slot skipped, refused/unknown
+  target skipped); `cargo test --quiet worker_queue::` = 7 passed;
+  `./scripts/e2e.sh providers` PASS with Freebuff acks off; combined `all` run
+  in TASKS.md. The `deliver_worker_jobs` loop is covered by compile + the
+  `providers` e2e, not by a new multi-launch e2e assertion.
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

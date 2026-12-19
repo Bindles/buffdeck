@@ -215,7 +215,7 @@ only, and the sibling paths it must not touch.
   restore, and no queue use; e2e starts one incognito chat and checks it is
   absent from `list`, History, and restore while the tab still works.
 
-### DP10 — MCP server manager (M)
+### DP10 — MCP server manager (M) — DONE (2026-12-19)
 
 - **Owns:** `src/mcp.rs`, `src/views_code.rs`, `src/config.rs`,
   `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
@@ -229,6 +229,15 @@ only, and the sibling paths it must not touch.
   config is executable and must be reviewed.
 - **Acceptance:** unit tests for JSON validation, path scope, and secret-safe
   display; e2e adds and removes a server in a temp project; docs updated.
+- **Status (2026-12-19):** DONE. `src/mcp.rs` + CODE → MCP tab
+  (`code-tab-mcp`, `render_code_mcp`) list project `.agents/mcp.json` and
+  read-only user `<home>/mcp.json` servers (env names only, never values),
+  add/remove one project server with explicit CONFIRM clicks, atomic writes,
+  and symlink/path-scope guards; never starts a server. 7 unit tests cover
+  parsing, add/remove, validation, corrupt JSON, and path scope. The `code`
+  e2e clicks the MCP tab, ADD SERVER twice, and REMOVE twice against a temp
+  repo and checks `.agents/mcp.json` (one click only arms); the empty, armed,
+  added, armed-remove, and removed screenshots were viewed.
 
 ### DP11 — Embedded shell terminal tabs (M)
 
@@ -245,7 +254,7 @@ only, and the sibling paths it must not touch.
   `printf 'shell-ok\n'` in the shell and checks the screen text and clean
   exit.
 
-### DP12 — Cross-platform installers and packaging (M)
+### DP12 — Cross-platform installers and packaging (M) — DONE (2026-12-19)
 
 - **Owns:** `scripts/package.sh` (new), `scripts/install.sh`, `.github/workflows/`,
   `packaging/`, `README.md`, `docs/DESKTOP-PARITY.md`
@@ -259,6 +268,15 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** `bash -n scripts/package.sh` passes; CI workflow checks pass
   locally with `cargo test`; read-through confirms no publish or signing key
   steps; README install section matches the real outputs.
+- **Status (2026-12-19):** DONE. `scripts/package.sh` builds
+  `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`), an optional
+  `dpkg-deb` `.deb`, and a Windows zip from a supplied `.exe`; `docs/PACKAGING.md`
+  and README install/platform sections updated; CI adds Linux and Windows
+  package jobs (artifacts only, 14-day retention); `release.yml` stages the
+  release archive with the script. Dry-run in WSL verified tar/deb/zip contents
+  and install from the extracted tar (`buffdeck --version` = 1.0.0); no publish
+  or signing keys added. Workflows never ran on GitHub; no real Windows build
+  or macOS app.
 
 ## BACKLOG (later)
 

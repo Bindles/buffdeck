@@ -32,6 +32,7 @@ mod log;
 mod login;
 mod mail;
 mod mailbox;
+mod mcp;
 mod memory;
 mod msg_cli;
 mod night;

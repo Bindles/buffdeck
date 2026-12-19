@@ -57,20 +57,10 @@ jobs:
       - name: Stage release archive
         run: |
           set -euo pipefail
-          name="buffdeck-x86_64-linux"
-          stage="dist/$name"
           rm -rf dist
-          mkdir -p "$stage"
-          install -m 0755 target/release/buffdeck "$stage/buffdeck"
-          install -m 0755 scripts/install.sh "$stage/install.sh"
-          install -m 0644 packaging/buffdeck.desktop "$stage/buffdeck.desktop"
-          install -m 0644 packaging/buffdeck.svg "$stage/buffdeck.svg"
-          install -m 0644 README.md "$stage/README.md"
-          install -m 0644 LICENSE "$stage/LICENSE"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          scripts/package.sh --linux-binary target/release/buffdeck --out dist
           ls -l dist
-          cat "dist/$name.tar.gz.sha256"
+          cat dist/buffdeck-*-x86_64-linux.tar.gz.sha256
 
       - name: Extract release notes from CHANGELOG.md
         run: |
@@ -99,7 +89,7 @@ jobs:
             printf '## BuffDeck %s\n\n' "$version"
             cat "$notes"
             printf '\n### SHA-256\n\n```\n'
-            cat dist/buffdeck-x86_64-linux.tar.gz.sha256
+            cat dist/buffdeck-*-x86_64-linux.tar.gz.sha256
             printf '```\n'
           } > dist/notes.md
           cat dist/notes.md
@@ -111,8 +101,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" \
-            "dist/buffdeck-x86_64-linux.tar.gz" \
-            "dist/buffdeck-x86_64-linux.tar.gz.sha256" \
+            dist/buffdeck-*-x86_64-linux.tar.gz \
+            dist/buffdeck-*-x86_64-linux.tar.gz.sha256 \
             --title "BuffDeck $GITHUB_REF_NAME" \
             --notes-file dist/notes.md \
             --verify-tag

@@ -24,9 +24,15 @@ ask Freebuff to use the computer; the Freebuff center lists every handoff and
 **Use in Freebuff** loads it into the Freebuff chat composer (the human presses
 Enter). `docs/COMPUTER-USE.md` records the workflow and the computer-use
 alternatives (Open Interpreter is the best next candidate; none is wired yet).
-Unit tests are green (479 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain
-open.
+**PD wave (2026-12-19, parallel delivery, user direction "/pd continue the
+tasklist")** ran four file-disjoint cards in one wave: **PD-W1** parallel
+provider-worker delivery (`plan_tick`, multi-slot auto-launch), **PD-W2 / AM8**
+autonomy digest (`AUTONOMY.md` written on STOP), **PD-W3 / DP10** MCP server
+manager (CODE → MCP tab), and **PD-W4 / DP12** cross-platform packaging
+(`scripts/package.sh`, `docs/PACKAGING.md`, CI package checks).
+Unit tests are green (489 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2). WB8b (live provider CLI spikes), away/night provider
+auto-dispatch, and the other WB9 follow-ups remain open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -54,7 +60,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (467 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (489 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -176,15 +182,17 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   `docs/IPHONE.md` covers SSH server setup, WSL2 reachability, Shortcuts
   recipes, limits, and the hosted Home Screen page.
 - **Checks:** `cargo fmt --check` clean; `cargo check` clean; `cargo test
-  --quiet`: 479 passed, 5 ignored (main) + 10 passed (helper); `node --test
+  --quiet`: 489 passed, 5 ignored (main) + 10 passed (helper); `node --test
   hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu
-  24.04, headless sway, 2026-12-19): `all 30 suites passed in 319.1s` — the `studio` suite renders
+  24.04, headless sway, 2026-12-19): `all 30 suites passed in 326.7s` — the `studio` suite renders
   the Freebuff center (with a seeded handoff row) and ASK helper at 1366×800
   and 420×800, clicks **Ask hosted helper** and **Freebuff** with a real pointer
   at 1280×720, and checks the handoff → `loaded tab 0` → chat draft → VISUAL
   CHAT screenshot flow; the `phone` suite covers `help`, handoffs, the setup
-  script and the installed forced command. `cargo clippy` was not run
-  (component not installed in the WSL toolchain).
+  script and the installed forced command; the `code` suite checks the CODE
+  tabs, the `providers` suite checks non-Freebuff worker delivery with Freebuff
+  acks off, and `autonomy-mode` checks STOP → `AUTONOMY.md`. `cargo clippy`
+  was not run (component not installed in the WSL toolchain).
 
 ## Active boards
 
@@ -195,8 +203,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
-| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5 done; DP6–DP12 next |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM4 done; guard updates noted here |
+| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP10, DP12 done; DP6–DP9, DP11 next |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM4, AM8 done; AM5–AM7, AM9, AM10 next |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -224,6 +232,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB10 | Hosted Studio workbench, builds, phone, hosted web app | DONE (superseded in part by WB11) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs`, `src/phone.rs`, `hosted/`; 473 + 10 unit tests, 2 Node tests; `studio` and `phone` e2e suites pass |
 | WB11 | Freebuff center workflow + iPhone support | DONE (this wave) | `src/views_workbench.rs`, `src/views_studio.rs`, `src/pty_session.rs`, `src/phone.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md`, `hosted/`; unit + Node tests, `phone`/`studio`/`workbench`/`providers` e2e suites; see Backlog entry |
 | WB9 | Provider-worker automation + sidebar detail UI | DONE (core) | `src/worker_queue.rs`, `buffdeck-msg worker`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass. Open from original card: away/night/brain auto-dispatch still Freebuff-tab-only, LAN mesh sync, hover tooltip details (path + W/S counts shown for selected project instead) |
+| PD-W1 | Parallel non-Freebuff worker delivery | DONE | `worker_queue::plan_tick` + per-slot auto-launch in `deliver_worker_jobs`; one job per ready slot per tick across slots, 1.8 s per-slot pacing; tests; `providers` e2e passes |
+| PD-W2 | AM8 autonomy digest | DONE | `autonomy.rs` `digest_text` / `AUTONOMY.md` written on STOP and away/night/brain end; `autonomy status` shows `digest:`; card shows `DIGEST:`; `autonomy-mode` e2e passes |
+| PD-W3 | DP10 MCP server manager | DONE | `src/mcp.rs`, CODE → MCP tab (`code-tab-mcp`), project `.agents/mcp.json` + read-only user `mcp.json`, confirmed add/remove, env names only, 7 tests; MCP panel viewed in the `code` screenshots and add/remove clicked in the `code` e2e |
+| PD-W4 | DP12 packaging and installers | DONE | `scripts/package.sh` (Linux tar.gz, optional `.deb`, Windows zip), `docs/PACKAGING.md`, CI package jobs, release.yml staging; dry-run in WSL; CI never ran on GitHub |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -298,7 +310,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | iPhone SSH key too broad or leaked | WB11 | Setup script installs one key with `command="…buffdeck-msg phone",restrict`; the helper accepts only help/status/send/cancel as data; status never shows prompt text; LAN-only SSH advice in `docs/IPHONE.md` | MITIGATED |
 | UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
-| Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-Freebuff PTYs with acks off; away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
+| Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-freebuff PTYs with acks off and in parallel across slots (PD-W1: `plan_tick`, per-slot auto-launch); away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
 | Mesh notes and worker jobs are local-only; LAN sync/remote worker dispatch not implemented | WB9 follow-up | Docs say local-only; optional future card can push mesh notes/jobs through control/peers | OPEN |
 
 ## Backlog / next cards
@@ -349,6 +361,43 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   flow), `./scripts/e2e.sh all` = `all 30 suites passed in 319.1s`; screenshots
   `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
   `handoff-chat.png`.
+- **PD wave (DONE 2026-12-19, parallel delivery):** four file-disjoint cards
+  cut from this task list and run together, contracts fixed first, then one
+  combined check pass (489 + 10 unit tests, `all 30 suites passed in 326.7s`, plus the audit fixes below):
+  - **PD-W1 (WB9 follow-up):** parallel provider-worker delivery.
+    `worker_queue::plan_tick` gives at most one job per ready slot per tick in
+    queue order (unit test covers two slots in one tick, same-slot hold, busy
+    slot skip, bad target skip); `deliver_worker_jobs` auto-launches every
+    stopped enabled non-Freebuff slot with a pending job in the same tick (once
+    per slot) and types one job per ready slot in parallel while keeping the
+    1.5 s startup grace, 1.8 s per-slot pacing, `begin_send`-before-typing, and
+    the Freebuff/Desktop/Reserved refusals. `providers` e2e passes.
+  - **PD-W2 (AM8):** autonomy digest. `AppView::write_autonomy_digest` writes
+    `<home>/brain/AUTONOMY.md` on STOP (`autonomy_disable`) and when away/night/
+    brain end clears an active mode (`autonomy_mark_off`); content = mode,
+    runs, last action, board counts, blockers, next step (no task titles or
+    prompt text, capped 60 lines / 8,000 chars). `autonomy status` prints
+    `digest: <path>` (`none yet`); the card shows `DIGEST: <path>`. 2 new unit
+    tests; `autonomy-mode` e2e checks the file and status line.
+  - **PD-W3 (DP10):** MCP server manager. `src/mcp.rs` reads project
+    `.agents/mcp.json` (`mcpServers` or `servers`) and user `<home>/mcp.json`,
+    shows env variable names only (never values), adds/removes one project
+    server with path-scope and symlink guards and atomic writes, never touches
+    the user file or starts a server. CODE gains the **MCP** tab
+    (`code-tab-mcp`, `render_code_mcp`) with the trust note, project/user rows,
+    and confirmed ADD/REMOVE (`mcpname`/`mcpcmd` inputs; `INPUT_IDS` is 66).
+    7 unit tests; the panel was viewed in the `code` screenshots and the `code`
+    e2e clicks the MCP tab, ADD SERVER twice, and REMOVE twice against a temp
+    repo, checking `.agents/mcp.json` after each step (one click only arms).
+  - **PD-W4 (DP12):** packaging. `scripts/package.sh` builds
+    `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`), an optional
+    `dpkg-deb` `.deb` (`--deb`), and a Windows zip from a supplied `.exe`; no
+    downloads, signing, or publishing. `docs/PACKAGING.md`, README install /
+    platform sections, CI Linux + Windows package jobs (artifacts only, 14-day
+    retention), and `release.yml` archive staging use it (archive name is now
+    versioned). Dry-run in WSL: tar/deb/zip listed, install from the extracted
+    tar printed `buffdeck 1.0.0`, workflows parsed with `yaml.safe_load`.
+    Workflows never ran on GitHub; no real Windows build or macOS app.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

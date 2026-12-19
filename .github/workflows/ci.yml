@@ -63,6 +63,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Package Linux archives
+        run: scripts/package.sh --linux-binary target/release/buffdeck --deb --out dist
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: buffdeck-linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
   windows:
     name: Windows check and tests
     runs-on: windows-latest
@@ -82,6 +96,23 @@ jobs:
 
       - name: Unit tests
         run: cargo test
+
+      - name: Build for packaging check
+        run: cargo build
+
+      - name: Package Windows zip
+        shell: bash
+        run: bash scripts/package.sh --windows-only --windows-binary target/debug/buffdeck.exe --out dist
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: buffdeck-windows-package
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
 
   e2e:
     name: End-to-end checks

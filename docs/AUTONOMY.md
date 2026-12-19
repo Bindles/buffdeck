@@ -35,7 +35,10 @@ The kanban plan for the next autonomy work is
   dialog, or run `buffdeck-msg autonomy off`. STOP ends away mode (and night
   mode if it is on) so no new ticks or automatic dispatch start. The brain chat
   stays open as a normal chat, and the mode is runtime only: it is off after
-  every app restart.
+  every app restart. STOP writes a short `AUTONOMY.md` digest in the brain
+  folder (`<buffdeck-home>/brain/AUTONOMY.md`): mode state, runs, last action,
+  board counts, blockers, and the next step. The card shows the digest path,
+  and `buffdeck-msg autonomy status` prints `digest: <path>`.
 - **Task board:** the same card holds a kanban board with **WAITING**,
   **RUNNING**, **NEEDS YOU**, and **DONE** columns (up to 2 cards per column,
   with a count for more). Cards show project, build/stage, worker, tries,

@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, and WB12)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, and the PD wave 2026-12-19)
 
 - **Freebuff is the center workflow (WB11, 2026-12-19, D20):** the user asked
   to keep Freebuff at the center until another AI with real computer use is
@@ -48,6 +48,22 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   handoff `loaded`, and leaves Enter to the human. `BUFFDECK_DEV_HANDOFF=<id>`
   presses it at startup for e2e. Workflow and alternatives:
   [COMPUTER-USE.md](COMPUTER-USE.md).
+- **Parallel delivery wave (PD-W1..W4, 2026-12-19):** (1) `worker_queue::plan_tick`
+  plus per-slot auto-launch in `deliver_worker_jobs` deliver jobs to different
+  non-Freebuff provider slots in parallel in the same tick (at most one job per
+  ready slot per tick), keeping the 1.5 s startup grace and 1.8 s per-slot
+  pacing; (2) autonomy digest: `digest_snapshot` captures the running mode,
+  last action, and start time before STOP clears them, then
+  `write_autonomy_digest_snapshot` writes `<home>/brain/AUTONOMY.md` on STOP
+  and when a mode end clears an active mode, `autonomy_status_json` adds
+  `digest`, and the CLI/card show the path;
+  (3) `src/mcp.rs` + CODE **MCP** tab (`code-tab-mcp`) list project
+  `.agents/mcp.json` and read-only user `<home>/mcp.json` servers (env names
+  only), add/remove one project server with confirmation and path-scope
+  guards, and never start a server (`INPUT_IDS` is 66: `mcpname`, `mcpcmd`);
+  (4) `scripts/package.sh` builds the versioned Linux tar.gz + optional `.deb`
+  + Windows zip (from a supplied `.exe`), with `docs/PACKAGING.md`, CI package
+  jobs, and release.yml staging.
 - **iPhone support (WB11):** `src/phone.rs` provides `buffdeck-msg phone`, an
   SSH forced command that accepts only `help`, `status`, `send <provider>
   <prompt>`, `cancel <id>` and `handoff <text>` (data, never shell). `status`
@@ -80,9 +96,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   (`worker_jobs.json`, 0600, cross-process lock, max 32 pending, 8 KB one-line
   text). Targets are non-Freebuff aliases (`opencode`, `kilo`, `antigravity`,
   `luna`, `local`) or roles (`heavy`, `support` -> `target_for_role(...,
-  false)`, Freebuff skipped). App tick (`deliver_worker_jobs`) auto-launches an
-  enabled provider PTY via the shared `wb_spawn_provider_pty` path and delivers
-  after a 1.5 s startup grace with 1.8 s per-slot pacing; missing/disabled
+  false)`, Freebuff skipped). App tick (`deliver_worker_jobs`) auto-launches
+  every stopped enabled provider PTY with a pending job in the same tick via
+  the shared `wb_spawn_provider_pty` path and delivers one job per ready slot
+  in parallel (`plan_tick`), after a 1.5 s startup grace with 1.8 s per-slot
+  pacing; missing/disabled
   provider becomes a job error with a note. Text is collapsed, control bytes
   are stripped, and common secrets are redacted before storing; a corrupt
   queue file is quarantined as `worker_jobs.json.corrupt-<ms>`; a dead-owner
@@ -112,25 +130,30 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   CONFIG account wording now states the hard cap on every plan; WORKBENCH
   420×800 clipping fixed.
 - **Verified in this pass (2026-12-19, WSL Ubuntu 24.04):** `cargo fmt
-  --check` clean; `cargo check` clean; `cargo test --quiet` = 479 passed + 5
+  --check` clean; `cargo check` clean; `cargo test --quiet` = 489 passed + 5
   ignored (main) and 10 passed (helper); `node --test hosted/providers.test.mjs`
-  = 2 passed (plus `node --check hosted/app.mjs`, manifest JSON and icon size
-  checks); `./scripts/e2e.sh all` = `all 30 suites passed in 319.1s` in headless sway (2026-12-19;
-  `studio` renders the Freebuff center with a seeded handoff row and the ASK
-  helper at 1366×800 and 420×800, clicks **Ask hosted helper** and **Freebuff**
-  with a real pointer at 1280×720, and checks the handoff → `loaded tab 0` →
-  chat draft → VISUAL CHAT screenshot flow; `phone` covers `help`, `handoff`,
-  the handoff CLI, the setup script and the installed forced command).
-  `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
+  = 2 passed; `bash -n scripts/e2e.sh scripts/package.sh scripts/install.sh`
+  clean; `./scripts/e2e.sh all` = `all 30 suites passed in 326.7s` in headless sway. The focused
+  `code`, `providers`, `autonomy-mode`, `workbench`, and `phone` suites pass;
+  `autonomy-mode` checks STOP → `AUTONOMY.md` (running mode, real last action,
+  next step) and the `digest:` status line; `code` clicks the MCP tab, ADD
+  SERVER twice, and REMOVE twice and checks `.agents/mcp.json` after each step
+  (one click only arms); the four MCP screenshots were viewed. Packaging dry-run in WSL: tar/deb/zip contents listed, install from the
+  extracted tar printed `buffdeck 1.0.0`, workflows parsed with
+  `yaml.safe_load`. `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
   `handoff-chat.png`, `studio-wide.png`, `studio-narrow.png`,
-  `workbench-1280x720.png` and `workbench-420x800.png` were refreshed from this
-  run; the Freebuff center (with a handoff row) and the loaded chat composer
-  were viewed.
-- **Not yet verified:** any computer-use alternative (Open Interpreter is a
+  `workbench-1280x720.png` and `workbench-420x800.png` were refreshed from the
+  full run; the Freebuff center and loaded chat composer were viewed in WB12.
+- **Not yet verified:** user-level `mcp.json` read-only rows have unit tests
+  only (the e2e covers the project file, and the MCP inputs are prefilled by a
+  debug hook rather than typed); CI workflow changes never ran on GitHub; no
+  real Windows build or macOS app was packaged; no live two-provider parallel
+  launch assertion beyond the `providers` e2e; away/night/brain auto-dispatch to provider
+  workers is still open; any computer-use alternative (Open Interpreter is a
   documented candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or
-  tested), a real iPhone Shortcuts run or `sshd` login (no iPhone and no sshd
-  in the WSL loop), publishing `hosted/` to the remote `gh-pages` branch (no
-  push), live third-party CLIs (OpenCode, Kilo, Antigravity, Junie, Hermes),
+  tested); a real iPhone Shortcuts run or `sshd` login (no iPhone and no sshd
+  in the WSL loop); publishing `hosted/` to the remote `gh-pages` branch (no
+  push); live third-party CLIs (OpenCode, Kilo, Antigravity, Junie, Hermes);
   live hosted inference (the ignored `studio::tests::live_review` test needs a
   temp `BUFFDECK_HOME` and network) and a real Freebuff account launch;
   `cargo clippy` (component not installed in the WSL toolchain); hover tooltip
@@ -152,7 +175,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Durable drafts | `src/drafts.rs` | Atomic JSON + `.bak` + flushed journal; `recover`, `save_draft`, `clear_draft` |
 | Workbench model | `src/workbench.rs` | Project groups with Working/Settled lists, `matches` search, provider rows, `WbView`, Freebuff gate helper |
 | Workbench UI | `src/views_workbench.rs` | Freebuff center pane, hosted ASK helper pane (`hosted_open`), sidebar FREEBUFF block + PROVIDERS rows, grouped/collapsible/searchable sidebar, NEW/ASK/MAP, Chat/Code switch, built-in provider PTY, `wb_auto_start_provider`, `deliver_worker_jobs`, `wbprompt` composer, narrow switch |
-| Provider worker queue | `src/worker_queue.rs` | Durable `worker_jobs.json` queue, target validation/resolution, finish/cancel/clear, tests; `buffdeck-msg worker` CLI in `msg_cli.rs` |
+| Provider worker queue | `src/worker_queue.rs` | Durable `worker_jobs.json` queue, target validation/resolution, finish/cancel/clear, `plan_tick` parallel scheduling, tests; `buffdeck-msg worker` CLI in `msg_cli.rs` |
+| MCP server manager (DP10) | `src/mcp.rs`, `src/views_code.rs`, `src/app.rs` (`INPUT_IDS`) | CODE → MCP tab: project `.agents/mcp.json` + read-only user `mcp.json`, env names only, confirmed add/remove, path guards |
+| Autonomy digest (AM8) | `src/autonomy.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs` | `AUTONOMY.md` in `<home>/brain/` on STOP; `digest:` in status; `DIGEST:` on the card |
+| Packaging (DP12) | `scripts/package.sh`, `docs/PACKAGING.md`, `.github/workflows/*.yml` | Linux tar.gz + optional `.deb` + Windows zip; CI package artifacts; release staging |
 | E2E fake provider | `scripts/fake-provider` | Fake official CLI for e2e (`START`/`INPUT` log lines, pidfile); used by `providers`/`workbench` suites |
 | Accounts UI | `src/views_accounts.rs`, `src/views_settings.rs` | Providers & Fair Use card, 8-slot toggles, ack toggles |
 | App wiring | `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`, `src/main.rs` | `Nav::Workbench`, 40 actions/11 screens, draft autosave/restore, slot editing, guards, spawn gates |

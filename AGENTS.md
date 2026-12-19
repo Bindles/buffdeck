@@ -54,6 +54,23 @@ computer.
   composer. It never types into a Freebuff terminal: the human presses Enter.
   `docs/COMPUTER-USE.md` records the workflow and the alternatives (Open
   Interpreter is the best next candidate; none is wired).
+- **MCP server manager (DP10):** CODE has an **MCP** tab (`code-tab-mcp`,
+  `src/mcp.rs`): it lists project `.agents/mcp.json` (`mcpServers` or
+  `servers`) and read-only user `<home>/mcp.json` servers (env names only,
+  never values), and adds or removes one project server after a CONFIRM click
+  with symlink/path-scope guards and atomic writes. It never starts a server
+  and never changes the user file. `INPUT_IDS` is 66 (`mcpname`, `mcpcmd`).
+  The `code` e2e clicks the MCP tab, ADD SERVER twice, and REMOVE twice (one
+  click only arms) and checks `.agents/mcp.json`; `BUFFDECK_DEV_CODE_MCP`
+  prefills the add row for that run.
+- **Autonomy digest (AM8):** STOP or a mode end writes `<home>/brain/AUTONOMY.md`
+  with mode state, runs, last action, board counts, blockers, and next step;
+  `autonomy status` prints `digest: <path>` and the VISUAL OVERVIEW autonomy
+  card shows `DIGEST: <path>`.
+- **Packaging (DP12):** `scripts/package.sh` builds the versioned Linux
+  `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`), optional `.deb`
+  (`dpkg-deb`), and a Windows zip from a supplied `.exe`; CI checks package
+  contents without publishing. See `docs/PACKAGING.md`.
 - **Hosted web workbench:** `hosted/` (`index.html`, `app.mjs`, `style.css`,
   `providers.mjs`, `providers.test.mjs`, `manifest.webmanifest`, icons) offers
   the same helper roster in a browser with browser-local history and can be
@@ -84,7 +101,9 @@ computer.
   status write can never deliver it twice; queue reads are throttled to
   250 ms when idle.
   `worker status|cancel <id>|clear` reads/edits them. The running app
-  auto-launches an enabled non-Freebuff provider PTY and delivers after a
+  auto-launches every stopped enabled non-Freebuff provider PTY with a pending
+  job in the same tick and delivers jobs to different ready slots in parallel
+  (one job per ready slot per tick via `worker_queue::plan_tick`), after a
   1.5 s startup grace with 1.8 s per-slot pacing. Freebuff/Desktop/Reserved/all
   are refused; Freebuff acks are NOT needed for non-Freebuff jobs. Role
   targets (`heavy`/`support`) skip Freebuff via `target_for_role(..., false)`.
@@ -139,7 +158,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 479 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 489 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```

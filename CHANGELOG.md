@@ -9,6 +9,10 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Added
 
+- **Parallel provider-worker delivery (PD-W1):** queued worker jobs for different non-Freebuff providers now launch and deliver in parallel in the same tick (`worker_queue::plan_tick`, one job per ready slot per tick), while each provider keeps its 1.8 s pacing and 1.5 s startup grace; Freebuff stays refused.
+- **Autonomy digest (AM8):** STOP (or any mode end that clears an active mode) writes `<home>/brain/AUTONOMY.md` with mode state, runs, last action, board counts, blockers, and the next step. `buffdeck-msg autonomy status` shows `digest: <path>` and the VISUAL OVERVIEW card shows `DIGEST: <path>`.
+- **MCP server manager (DP10):** the CODE screen has an **MCP** tab that lists `.agents/mcp.json` (project) and `<home>/mcp.json` (user, read-only) MCP servers with command, enabled state, and env variable names only; project servers can be added or removed after a confirm click. It never starts a server and never shows env values.
+- **Packaging and installers (DP12):** `scripts/package.sh` builds `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`), an optional `.deb` when `dpkg-deb` is installed, and a Windows zip from a supplied `.exe`. `docs/PACKAGING.md` documents the outputs and limits; CI checks package contents on Linux and Windows without publishing; `release.yml` stages the release archive with the script.
 - **Computer-use handoffs for Freebuff (WB12):** hosted helpers, provider terminals, and the iPhone cannot use this PC, so they ask Freebuff. **Hand to Freebuff** on any ASK reply, `buffdeck-msg handoff send [--from NAME] <text>`, or the phone `handoff <text>` saves a request in `<home>/handoffs.json` (0600, locked, 8,000 chars, line breaks kept, control bytes stripped, secrets redacted, 32 open, corrupt-file quarantine). The Freebuff center lists them in **HANDOFFS · FOR FREEBUFF** with **Use in Freebuff** (opens VISUAL → CHAT for a live Freebuff tab and loads the text into the Freebuff chat composer; you press Enter), **Done**, and **Cancel**; the header shows handoff and provider-job counts and the sidebar FREEBUFF block shows waiting handoffs. `buffdeck-msg handoff status|done <id>|cancel <id>|clear` works from the CLI. Freebuff tabs stay human-started.
 - **Computer-use alternatives record (WB12):** `docs/COMPUTER-USE.md` explains the one-place workflow and compares computer-use options (Open Interpreter is the best next candidate; UI-TARS Desktop, Agent S3, Browser Use, Cua, Midscene, and the paid Gemini/OpenAI/Claude computer-use APIs). None is wired yet.
 - **Phone handoffs (WB12):** `buffdeck-msg phone` also accepts `handoff <text>` (max 8,000 chars; reply and status never echo the text) and `status` adds `N handoffs for Freebuff`.
@@ -21,6 +25,7 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Changed
 
+- **Release archive name (DP12):** the Linux archive is now versioned (`buffdeck-<version>-x86_64-linux.tar.gz`) and includes the `buffdeck-msg` wrapper and `docs/PACKAGING.md`; README install steps match.
 - **E2E migration (WB8a):** `scripts/e2e.sh` suites now seed one signed-in Freebuff CLI account, use `BUFFDECK_DEV_START=none` where no tab must start, wait for the debounced `ui_state.json` (`wait_ui_screen`), and use the 1280×720 rail coordinates for the seven primary items plus MORE (STATS at y=499) and the current brain dialog and DECK held-account buttons. Autonomy/autopilot/build suites assert the real 1-account behavior (the brain holds the only CLI account, so Freebuff auto-dispatch claims nothing). Added `studio` and `phone` suites. `./scripts/e2e.sh all` passes all 30 suites in headless sway (WSL Ubuntu 24.04).
 
 ### Fixed

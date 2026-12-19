@@ -134,8 +134,11 @@ buffdeck-msg worker clear
 - **How it runs:** jobs are saved in `<buffdeck-home>/worker_jobs.json` (0600)
   so queueing works even when BuffDeck is closed. The running app resolves the
   target, auto-launches that provider's PTY in its isolated profile folder if
-  needed, waits 1.5 s for startup, types the prompt, and paces bursts to the
-  same slot 1.8 s apart. A job waits as pending while the provider starts or
+  needed (every stopped provider with a pending job launches in the same tick),
+  waits 1.5 s for startup, types the prompt, and paces bursts to the
+  same slot 1.8 s apart. Jobs for different providers deliver in parallel in
+  the same tick, with at most one job per provider per tick. A job waits as
+  pending while the provider starts or
   during pacing; a disabled slot or missing binary becomes a job `error` with
   a clear note (fix it in CONFIG → PROVIDERS & FAIR USE and re-send).
 - **Limits:** one prompt per job, 8,000 characters max, collapsed to one line

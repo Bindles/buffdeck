@@ -358,6 +358,33 @@ pub fn pending_count() -> usize {
     pending().len()
 }
 
+/// Plan one delivery tick: at most one pending job per provider slot, in
+/// queue order (oldest first). `resolve` maps a target to its provider slot;
+/// `slot_ready` says whether that slot can take a prompt right now (enabled
+/// non-Freebuff, live, past startup grace, and outside the 1.8 s pacing
+/// window). Jobs whose target does not resolve are skipped here; the delivery
+/// loop finishes those as errors. Different slots can therefore receive a job
+/// in the same tick, while each slot gets at most one.
+pub fn plan_tick(
+    jobs: &[WorkerJob],
+    resolve: &dyn Fn(&str) -> Result<usize, String>,
+    slot_ready: &dyn Fn(usize) -> bool,
+) -> Vec<(usize, WorkerJob)> {
+    let mut used: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for job in jobs {
+        let Ok(slot) = resolve(&job.target) else {
+            continue;
+        };
+        if used.contains(&slot) || !slot_ready(slot) {
+            continue;
+        }
+        used.push(slot);
+        out.push((slot, job.clone()));
+    }
+    out
+}
+
 /// Mark a pending job as sent, error, or cancelled with a short note.
 /// Mark a pending job as `sending` before anything is typed into a terminal.
 /// If this fails (stale lock, disk error), the caller must NOT type the prompt,
@@ -607,6 +634,50 @@ mod tests {
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].id, second.id);
         });
+    }
+
+    #[test]
+    fn plan_tick_gives_one_job_per_ready_slot_in_queue_order() {
+        let job = |id: &str, target: &str, created_at: i64| WorkerJob {
+            id: id.into(),
+            target: target.into(),
+            text: format!("task {}", id),
+            created_at,
+            status: "pending".into(),
+            slot: None,
+            note: String::new(),
+            updated_at: created_at,
+        };
+        let jobs = vec![
+            job("w1-1", "kilo", 1),
+            job("w1-2", "kilo", 2),
+            job("w1-3", "opencode", 3),
+            job("w1-4", "antigravity", 4),
+            job("w1-5", "nope", 5),
+            job("w1-6", "opencode", 6),
+            job("w1-7", "freebuff", 7),
+        ];
+        let resolve = |t: &str| -> Result<usize, String> {
+            match t {
+                "kilo" => Ok(3),
+                "opencode" => Ok(2),
+                "antigravity" => Ok(4),
+                "freebuff" => Err("Freebuff is human-started only".into()),
+                other => Err(format!("unknown target {}", other)),
+            }
+        };
+        // Two ready slots each get one job in the same tick, while the second
+        // job for a slot, a not-ready slot and bad targets wait.
+        let plan = plan_tick(&jobs, &resolve, &|slot| slot != 4);
+        let got: Vec<(usize, &str)> = plan.iter().map(|(s, j)| (*s, j.id.as_str())).collect();
+        assert_eq!(got, vec![(3, "w1-1"), (2, "w1-3")]);
+        // No ready slots means no deliveries.
+        assert!(plan_tick(&jobs, &resolve, &|_| false).is_empty());
+        // When a slot's earliest job is skipped, a later job can use it, and a
+        // now-ready slot still gets planned in the same call.
+        let plan2 = plan_tick(&jobs, &resolve, &|slot| slot == 2 || slot == 4);
+        let got2: Vec<(usize, &str)> = plan2.iter().map(|(s, j)| (*s, j.id.as_str())).collect();
+        assert_eq!(got2, vec![(2, "w1-3"), (4, "w1-4")]);
     }
 
     #[test]

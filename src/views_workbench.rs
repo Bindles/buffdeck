@@ -376,12 +376,12 @@ impl AppView {
             .map_err(|(e, _)| e)
     }
 
-    /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs stay
-    /// pending while a provider starts (1.5 s grace) or while that slot is in
-    /// its 1.8 s pacing window, so quick bursts do not collide in one TUI.
-    /// Freebuff is refused before anything is launched or typed. A job is
-    /// marked `sending` before typing, so a failed queue write can never
-    /// deliver the same prompt twice.
+    /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs for
+    /// different provider slots deliver in parallel in the same tick, while
+    /// each slot keeps its own 1.5 s startup grace and 1.8 s pacing so bursts
+    /// never collide in one TUI. Freebuff is refused before anything is
+    /// launched or typed. A job is marked `sending` before typing, so a failed
+    /// queue write can never deliver the same prompt twice.
     pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         // Throttle queue-file reads when there is nothing pending.
         if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
@@ -398,8 +398,14 @@ impl AppView {
         if jobs.is_empty() {
             return changed;
         }
-        let mut launched_this_tick = false;
-        for job in jobs {
+        // First pass: finish jobs that can never run, auto-launch every
+        // stopped slot that has a pending job (at most once per slot per
+        // tick, so different providers start together), and mark the slots
+        // that are live, past their startup grace, and outside their pacing
+        // window.
+        let mut launched = [false; providers::MAX_SLOTS];
+        let mut ready = [false; providers::MAX_SLOTS];
+        for job in &jobs {
             let slot_idx = match crate::worker_queue::resolve_target(
                 &job.target,
                 &self.settings.provider_slots,
@@ -442,11 +448,6 @@ impl AppView {
                 }
                 continue;
             }
-            let label = if slot.label.trim().is_empty() {
-                slot.provider.alias().to_string()
-            } else {
-                slot.label.clone()
-            };
             let alive = self
                 .wb_ui
                 .sessions
@@ -454,12 +455,12 @@ impl AppView {
                 .and_then(|s| s.as_ref())
                 .is_some_and(|r| r.session.alive());
             if !alive {
-                if launched_this_tick {
+                if launched[slot_idx] {
                     continue;
                 }
                 match self.wb_auto_start_provider(slot_idx) {
                     Ok(label) => {
-                        launched_this_tick = true;
+                        launched[slot_idx] = true;
                         self.wb_ui.active_slot = Some(slot_idx);
                         self.toast(
                             format!("Worker auto-launched {} for job {}.", label, job.id),
@@ -483,9 +484,8 @@ impl AppView {
             let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) else {
                 continue;
             };
-            let session = run.session.clone();
             let age = now.saturating_sub(run.started_at_ms);
-            let bytes = session.bytes_since();
+            let bytes = run.session.bytes_since();
             if age < 1_500 || (bytes == 0 && age < 6_000) {
                 // Wait for the TUI to draw its prompt before typing.
                 continue;
@@ -494,6 +494,34 @@ impl AppView {
                 // Pace bursts into the same terminal.
                 continue;
             }
+            ready[slot_idx] = true;
+        }
+        // Second pass: type at most one job per ready slot, across all ready
+        // slots in the same tick.
+        let slots = &self.settings.provider_slots;
+        let plan = crate::worker_queue::plan_tick(
+            &jobs,
+            &|target| crate::worker_queue::resolve_target(target, slots),
+            &|slot| slot < providers::MAX_SLOTS && ready[slot],
+        );
+        for (slot_idx, job) in plan {
+            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+                continue;
+            };
+            let label = if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            };
+            let Some(session) = self
+                .wb_ui
+                .sessions
+                .get(slot_idx)
+                .and_then(|s| s.as_ref())
+                .map(|r| r.session.clone())
+            else {
+                continue;
+            };
             // Claim the job first: if this write fails, do not type anything
             // (the job stays pending and is retried on the next tick).
             match crate::worker_queue::begin_send(&job.id, slot_idx, now) {

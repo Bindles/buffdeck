@@ -4527,6 +4527,27 @@ PY
     fail "autonomy off did not return status to off: $(printf '%s' "$out" | head -c 400)"
     return 1
   fi
+  # 5b) STOP wrote the AUTONOMY.md digest in the brain folder; status shows it.
+  local digest="$D/cfg/brain/AUTONOMY.md"
+  if [ ! -s "$digest" ]; then
+    fail "autonomy off did not write $digest"
+    return 1
+  fi
+  if ! grep -Fq "# Autonomy digest" "$digest" \
+    || ! grep -Fq "Reason: Stopped by user" "$digest" \
+    || ! grep -Fq "Mode: brain on · away on · night off · auto-dispatch on" "$digest" \
+    || ! grep -Eq "^Last action: (Manual run #|Autonomous mode ON)" "$digest" \
+    || ! grep -Eq "Waiting: [0-9]+ · Running: [0-9]+ · Needs you: [0-9]+ · Done: [0-9]+" "$digest" \
+    || ! grep -A1 -F "## Next step" "$digest" | grep -Eq "Ready: dispatch|No idle worker account"; then
+    fail "autonomy digest is missing expected lines: $(head -c 500 "$digest" | tr '\n' ' ')"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "digest: $digest"; then
+    fail "autonomy status did not show the digest path: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-digest" "STOP wrote AUTONOMY.md with the running mode, real last action, board counts, blockers and next step"
   printf '  %-12s %s\n' "autonomy-off" "STOP returned autonomy to off"
 
   # 6) VISUAL OVERVIEW 1280x720 screenshot with the autonomy card and task board.
@@ -5038,6 +5059,133 @@ suite_code() {
   kill -9 "$main_pid" 2>/dev/null || true
   wait "$main_pid" 2>/dev/null || true
 
+  # 6b) MCP tab: project server list, ADD SERVER twice (arm then confirm),
+  #     REMOVE twice. One click arms and writes nothing.
+  local mh="$D/mcp-home" mc="$D/mcp-cfg" mlog="$D/mcp.log" mpid
+  mkdir -p "$mh" "$mc"
+  seed_login "$mh" "$mc" "alpha"
+  write_settings "$mc" "{\"machine_name\":\"CODE-MCP\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  rm -rf "$REPO/.agents"
+  launch_app "$mh" "$mc" "$mlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_MCP=demo-mcp|npx demo-mcp-server"
+  mpid="$LAST_PID"
+  if ! wait_ctl "$mc" 12; then
+    fail "code mcp app did not start: $(head -c 300 "$mlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.5
+  if ! kill -0 "$mpid" 2>/dev/null; then
+    fail "code mcp app exited before the MCP screenshot: $(head -c 300 "$mlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  click_at 439 250
+  sleep 0.5
+  if ! take_shot "$D/mcp-tab.png"; then
+    fail "grim failed on the CODE mcp tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/mcp-tab.png" 5000 1280 720 2>&1)"; then
+    fail "CODE mcp screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/visual.png" "$D/mcp-tab.png"; then
+    fail "MCP tab click did not open the MCP panel"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mcp-tab" "$info"
+  # First ADD SERVER click only arms CONFIRM ADD and writes no file.
+  click_at 1211 343
+  sleep 0.5
+  if [ -e "$REPO/.agents/mcp.json" ]; then
+    fail "one ADD SERVER click wrote .agents/mcp.json without CONFIRM ADD"
+    return 1
+  fi
+  if ! take_shot "$D/mcp-armed.png"; then
+    fail "grim failed on the armed MCP add"
+    return 1
+  fi
+  if cmp -s "$D/mcp-tab.png" "$D/mcp-armed.png"; then
+    fail "ADD SERVER click did not change the MCP panel to CONFIRM ADD"
+    return 1
+  fi
+  # Second click confirms and writes one project server.
+  click_at 1211 343
+  sleep 0.4
+  local mcp_ok=""
+  for i in $(seq 1 16); do
+    if [ -f "$REPO/.agents/mcp.json" ] \
+      && grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json" \
+      && grep -Fq '"command": "npx"' "$REPO/.agents/mcp.json" \
+      && grep -Fq '"demo-mcp-server"' "$REPO/.agents/mcp.json"; then
+      mcp_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$mcp_ok" ]; then
+    fail "CONFIRM ADD did not write demo-mcp to .agents/mcp.json: $(head -c 300 "$REPO/.agents/mcp.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$D/mcp-added.png"; then
+    fail "grim failed on the added MCP server"
+    return 1
+  fi
+  if ! info="$(check_png "$D/mcp-added.png" 5000 1280 720 2>&1)"; then
+    fail "CODE mcp added screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mcp-add" "MCP tab rendered, one click armed, CONFIRM ADD wrote demo-mcp to .agents/mcp.json ($info)"
+  # First REMOVE click arms CONFIRM REMOVE; the server stays in the file.
+  click_at 139 543
+  sleep 0.5
+  if ! grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json" 2>/dev/null; then
+    fail "one REMOVE click removed demo-mcp without CONFIRM REMOVE"
+    return 1
+  fi
+  if ! take_shot "$D/mcp-remove-armed.png"; then
+    fail "grim failed on the armed MCP remove"
+    return 1
+  fi
+  if cmp -s "$D/mcp-added.png" "$D/mcp-remove-armed.png"; then
+    fail "REMOVE click did not change the MCP panel to CONFIRM REMOVE"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mcp-arm-rm" "one REMOVE click armed CONFIRM REMOVE and kept demo-mcp"
+  # Second REMOVE click confirms and removes the project server.
+  click_at 161 548
+  sleep 0.4
+  local rm_ok=""
+  for i in $(seq 1 16); do
+    if [ ! -f "$REPO/.agents/mcp.json" ] || ! grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json"; then
+      rm_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$rm_ok" ]; then
+    fail "CONFIRM REMOVE did not remove demo-mcp from .agents/mcp.json: $(head -c 300 "$REPO/.agents/mcp.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$D/mcp-removed.png"; then
+    fail "grim failed after the MCP server was removed"
+    return 1
+  fi
+  if ! info="$(check_png "$D/mcp-removed.png" 5000 1280 720 2>&1)"; then
+    fail "CODE mcp removed screenshot is not usable: $info"
+    return 1
+  fi
+  if cmp -s "$D/mcp-added.png" "$D/mcp-removed.png"; then
+    fail "CONFIRM REMOVE did not change the MCP panel back to the empty list"
+    return 1
+  fi
+  printf '  %-12s %s\n' "mcp-remove" "CONFIRM REMOVE removed demo-mcp from .agents/mcp.json ($info)"
+  kill "$mpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$mpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$mpid" 2>/dev/null || true
+  wait "$mpid" 2>/dev/null || true
+
   # 7) RUN tab command runs in the project folder through the UI path
   #    (BUFFDECK_DEV_CODE_CMD hook), writes a file, and shows output.
   local rh="$D/run-home" rc="$D/run-cfg" rlog="$D/run.log" rpid
@@ -5112,7 +5260,7 @@ suite_code() {
     *) fail "tiny CODE screenshot is $info (want 420x800, ...)"; return 1 ;;
   esac
   printf '  %-12s %s\n' "tiny" "$info"
-  printf '  %-12s %s\n' "code-loop" "CLI status/files/diff, worktree create/remove, tab/file clicks, UI RUN and 420x800 passed"
+  printf '  %-12s %s\n' "code-loop" "CLI status/files/diff, worktree create/remove, tab/file clicks, MCP add/remove clicks, UI RUN and 420x800 passed"
   kill "$tpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$tpid" 2>/dev/null || break

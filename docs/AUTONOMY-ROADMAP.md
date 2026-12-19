@@ -166,7 +166,7 @@ only, and the sibling paths it must not touch.
   fails a verify check to the limit, sees one recovery pass, and sees the cap
   hold on the second failure.
 
-### AM8 — Autonomy digest (S)
+### AM8 — Autonomy digest (S) — DONE (2026-12-19)
 
 - **Owns:** `src/autonomy.rs`, `src/brain.rs`, `src/views_overview.rs`,
   `src/msg_cli.rs`, `scripts/e2e.sh`
@@ -178,6 +178,10 @@ only, and the sibling paths it must not touch.
   night `MORNING.md` report outside night mode. The card links the last digest.
 - **Acceptance:** unit test for digest text; e2e stops the mode and checks the
   file in the temp brain folder; docs updated.
+- **Status (2026-12-19):** DONE. `digest_text` / `write_autonomy_digest` in
+  `src/autonomy.rs` write `<home>/brain/AUTONOMY.md` on STOP and when a mode
+  end clears an active mode; 2 unit tests; `autonomy-mode` e2e checks the file
+  and the `digest:` status line; the card shows `DIGEST: <path>`.
 
 ### AM9 — Multi-PC task board (L)
 

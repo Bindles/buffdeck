@@ -263,6 +263,17 @@ impl AppView {
                     )),
             );
         }
+        let digest = crate::autonomy::digest_path();
+        if digest.is_file() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(format!("DIGEST: {}", digest.display())),
+            );
+        }
         for line in lines.iter().take(3) {
             card = card.child(
                 div()
