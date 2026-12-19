@@ -2223,6 +2223,7 @@ impl AppView {
         };
         let can_resume = !desktop && self.live.get(slot).and_then(|l| l.as_ref()).is_none();
         let key_click = key.clone();
+        let code_folder = crate::workbench::chat_project_folder(&c.project_root, &c.project);
 
         let mut meta = div()
             .flex()
@@ -2280,6 +2281,15 @@ impl AppView {
                     cx.notify();
                 })),
             );
+        if let Some(folder) = code_folder {
+            actions = actions.child(
+                button_base(format!("visual-code-{}", c.key()), "CODE", p.cyan, false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_folder_in_code(&folder, cx);
+                    }),
+                ),
+            );
+        }
         if can_resume {
             actions = actions.child(
                 button_base(

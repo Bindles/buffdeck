@@ -143,6 +143,230 @@ pub fn autonomy_schedule_info(
     }
 }
 
+// ------------------------------------------------------------------ autonomy limits (AM6)
+
+/// Durable daily dispatch ledger for AUTONOMOUS MODE limits.
+pub const LIMITS_FILE: &str = "autonomy_limits.json";
+static LIMITS_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LimitsLedger {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub dispatches: u32,
+}
+
+/// Current autonomy limits and counts for status JSON, CLI and the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutonomyLimitsInfo {
+    pub max_parallel: u32,
+    pub daily_cap: u32,
+    pub busy_workers: usize,
+    pub dispatches_today: u32,
+    pub day: String,
+    pub blocked: bool,
+    pub reason: String,
+}
+
+impl AutonomyLimitsInfo {
+    /// One compact line for the card and CLI status.
+    pub fn line(&self) -> String {
+        format!(
+            "{}/{} workers · {}/{} dispatches today ({})",
+            self.busy_workers, self.max_parallel, self.dispatches_today, self.daily_cap, self.day
+        )
+    }
+
+    /// Status JSON object (`limits` key in `autonomy_status_json`).
+    pub fn json(&self) -> Value {
+        json!({
+            "max_parallel": self.max_parallel,
+            "daily_cap": self.daily_cap,
+            "busy_workers": self.busy_workers,
+            "dispatches_today": self.dispatches_today,
+            "day": self.day,
+            "blocked": self.blocked,
+            "reason": self.reason,
+        })
+    }
+}
+
+/// Path of the daily limit ledger: `<buffdeck_home>/autonomy_limits.json`.
+pub fn limits_path() -> PathBuf {
+    crate::config::buffdeck_home().join(LIMITS_FILE)
+}
+
+fn normalize_limits(max_parallel: u32, daily_cap: u32) -> (u32, u32) {
+    let mp = if max_parallel == 0 {
+        crate::config::DEFAULT_AUTONOMY_MAX_PARALLEL
+    } else {
+        max_parallel
+    };
+    let mp = mp.clamp(
+        crate::config::MIN_AUTONOMY_PARALLEL,
+        crate::config::MAX_AUTONOMY_PARALLEL,
+    );
+    let dc = if daily_cap == 0 {
+        crate::config::DEFAULT_AUTONOMY_DAILY_CAP
+    } else {
+        daily_cap
+    };
+    let dc = dc.clamp(
+        crate::config::MIN_AUTONOMY_DAILY_CAP,
+        crate::config::MAX_AUTONOMY_DAILY_CAP,
+    );
+    (mp, dc)
+}
+
+/// Pure cap check: `Some(reason)` when automatic dispatch must stop.
+pub fn limits_block_reason(
+    max_parallel: u32,
+    daily_cap: u32,
+    busy_workers: usize,
+    dispatches_today: u32,
+) -> Option<String> {
+    let (mp, dc) = normalize_limits(max_parallel, daily_cap);
+    if dispatches_today >= dc {
+        return Some(format!(
+            "DAILY CAP {}/{} dispatches today",
+            dispatches_today.min(dc),
+            dc
+        ));
+    }
+    if busy_workers >= mp as usize {
+        return Some(format!(
+            "WORKER CAP {}/{} workers busy",
+            busy_workers.min(mp as usize),
+            mp
+        ));
+    }
+    None
+}
+
+fn load_limits_ledger_at(path: &std::path::Path) -> LimitsLedger {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LimitsLedger>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_limits_ledger_at(path: &std::path::Path, ledger: &LimitsLedger) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let Ok(body) = serde_json::to_string_pretty(ledger) else {
+        return false;
+    };
+    let tmp = dir.join(format!("{}.tmp.{}", LIMITS_FILE, std::process::id()));
+    if std::fs::write(&tmp, body.as_bytes()).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+/// Today's ledger; a record from another local day reads as zero dispatches.
+fn ledger_for_day(ledger: &LimitsLedger, day: &str) -> LimitsLedger {
+    if ledger.day == day {
+        LimitsLedger {
+            day: day.to_string(),
+            dispatches: ledger.dispatches,
+        }
+    } else {
+        LimitsLedger {
+            day: day.to_string(),
+            dispatches: 0,
+        }
+    }
+}
+
+fn limits_status_at(
+    max_parallel: u32,
+    daily_cap: u32,
+    busy_workers: usize,
+    now: i64,
+    path: &std::path::Path,
+) -> AutonomyLimitsInfo {
+    let day = crate::util::day_key(now);
+    let ledger = ledger_for_day(&load_limits_ledger_at(path), &day);
+    let (mp, dc) = normalize_limits(max_parallel, daily_cap);
+    let reason = limits_block_reason(mp, dc, busy_workers, ledger.dispatches).unwrap_or_default();
+    let blocked = !reason.is_empty();
+    AutonomyLimitsInfo {
+        max_parallel: mp,
+        daily_cap: dc,
+        busy_workers,
+        dispatches_today: ledger.dispatches,
+        day,
+        blocked,
+        reason,
+    }
+}
+
+/// Cap state and today's counts from the durable ledger.
+pub fn limits_status(
+    max_parallel: u32,
+    daily_cap: u32,
+    busy_workers: usize,
+    now: i64,
+) -> AutonomyLimitsInfo {
+    limits_status_at(max_parallel, daily_cap, busy_workers, now, &limits_path())
+}
+
+fn record_dispatch_at(now: i64, path: &std::path::Path) -> u32 {
+    let day = crate::util::day_key(now);
+    let mut ledger = ledger_for_day(&load_limits_ledger_at(path), &day);
+    ledger.dispatches = ledger.dispatches.saturating_add(1);
+    let _ = save_limits_ledger_at(path, &ledger);
+    ledger.dispatches
+}
+
+/// Record one automatic dispatch for today and return today's count.
+pub fn record_dispatch(now: i64) -> u32 {
+    let _g = LIMITS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    record_dispatch_at(now, &limits_path())
+}
+
+/// Busy workers: active CLI accounts (`cli_busy`) plus unique owners of
+/// claimed/verifying tasks (Freebuff slots and non-Freebuff provider aliases).
+pub fn busy_worker_count(tasks: &[Task], cli_busy: &[bool; MAX_PROFILES]) -> usize {
+    let mut labels: Vec<String> = Vec::new();
+    for (slot, busy) in cli_busy.iter().enumerate() {
+        if *busy {
+            labels.push(format!("a{}", slot + 1));
+        }
+    }
+    for t in tasks {
+        if !matches!(t.status.as_str(), "claimed" | "verifying") {
+            continue;
+        }
+        let owner = t.account.trim();
+        if owner.is_empty() {
+            continue;
+        }
+        let label = match crate::mail::parse_slot(owner) {
+            Some(slot) => format!("a{}", slot + 1),
+            None => owner.to_ascii_lowercase(),
+        };
+        if !labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+            labels.push(label);
+        }
+    }
+    labels.len()
+}
+
 impl AppView {
     /// True while the hands-free pipeline is active: the explicit switch,
     /// night mode, or away mode with auto-dispatch on.
@@ -167,6 +391,151 @@ impl AppView {
     fn autonomy_brain_ok(&self, account: usize) -> bool {
         self.account_block_reason(account).is_none()
             && self.profiles.get(account).is_some_and(|p| p.logged_in)
+    }
+
+    /// Busy workers right now: working CLI accounts plus unique claimed or
+    /// verifying task owners (Freebuff slots and provider aliases).
+    pub fn autonomy_busy_workers(&self, tasks: &[Task]) -> usize {
+        let mut cli_busy = [false; MAX_PROFILES];
+        for (slot, flag) in cli_busy.iter_mut().enumerate() {
+            *flag = self.account_busy(&format!("a{}", slot + 1));
+        }
+        busy_worker_count(tasks, &cli_busy)
+    }
+
+    /// Limits, today's dispatch count and cap state for this instant.
+    pub fn autonomy_limits_info(&self, now: i64, tasks: &[Task]) -> AutonomyLimitsInfo {
+        let busy = self.autonomy_busy_workers(tasks);
+        limits_status(
+            self.settings.autonomy_max_parallel,
+            self.settings.autonomy_daily_cap,
+            busy,
+            now,
+        )
+    }
+
+    /// Sync the visible blocker with the caps and current counts. Clears the
+    /// block (and the one-shot note) when there is room again or the day rolls.
+    pub fn autonomy_limits_sync(&mut self, now: i64, tasks: &[Task]) -> AutonomyLimitsInfo {
+        let info = self.autonomy_limits_info(now, tasks);
+        if info.blocked {
+            self.autonomy_cap_block = info.reason.clone();
+        } else {
+            self.autonomy_cap_block.clear();
+            self.autonomy_cap_notified.clear();
+        }
+        info
+    }
+
+    /// Check caps before automatic dispatch. Returns the reason when dispatch
+    /// must wait. Emits one toast and one log line per distinct stop.
+    pub fn autonomy_limits_check(
+        &mut self,
+        now: i64,
+        tasks: &[Task],
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> Option<String> {
+        let limits = self.autonomy_limits_sync(now, tasks);
+        if !limits.blocked {
+            return None;
+        }
+        let reason = limits.reason.clone();
+        if self.autonomy_cap_notified != reason {
+            self.autonomy_cap_notified = reason.clone();
+            let msg = format!("Auto-dispatch paused: {}", reason);
+            bd_log!(info, "autonomy", "limits stop: {}", reason);
+            self.toast(msg, pal().amber);
+            self.publish_brain_status();
+            cx.notify();
+        }
+        Some(reason)
+    }
+
+    /// Record one automatic dispatch and refresh the blocker at once (reaching
+    /// a cap on this dispatch sets the visible blocker immediately).
+    pub fn autonomy_note_dispatch(&mut self, now: i64, cx: &mut gpui_kit::Context<Self>) {
+        let _ = record_dispatch(now);
+        let tasks = crate::autopilot::list(None, None);
+        let _ = self.autonomy_limits_check(now, &tasks, cx);
+    }
+
+    /// SAVE LIMITS on the autonomy card: read `autolimpar` + `autolimdaily`,
+    /// validate (1-4, 1-999), save, and resume dispatch when room exists.
+    pub fn autonomy_limits_save(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let par_raw = self.input_text("autolimpar").trim().to_string();
+        let daily_raw = self.input_text("autolimdaily").trim().to_string();
+        if par_raw.is_empty() && daily_raw.is_empty() {
+            self.toast(
+                "Type a worker limit (1-4) or a daily dispatch cap (1-999).",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        let mut par = self
+            .settings
+            .autonomy_max_parallel
+            .clamp(1, crate::config::MAX_AUTONOMY_PARALLEL);
+        let mut daily = self
+            .settings
+            .autonomy_daily_cap
+            .clamp(1, crate::config::MAX_AUTONOMY_DAILY_CAP);
+        if !par_raw.is_empty() {
+            match par_raw.parse::<u32>() {
+                Ok(v) if (1..=4).contains(&v) => par = v,
+                _ => {
+                    self.toast("Worker limit must be 1 to 4.", pal().rose);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if !daily_raw.is_empty() {
+            match daily_raw.parse::<u32>() {
+                Ok(v) if (1..=999).contains(&v) => daily = v,
+                _ => {
+                    self.toast("Daily dispatch cap must be 1 to 999.", pal().rose);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let now = now_ms();
+        let tasks = crate::autopilot::list(None, None);
+        let before = self.autonomy_limits_info(now, &tasks);
+        self.settings.autonomy_max_parallel = par;
+        self.settings.autonomy_daily_cap = daily;
+        self.save_settings();
+        let after = self.autonomy_limits_sync(now, &tasks);
+        if !after.blocked {
+            self.auto_dispatch_next_ms = 0;
+        }
+        self.clear_input("autolimpar");
+        self.clear_input("autolimdaily");
+        let msg = format!(
+            "Autonomy limits: max {} workers · {} dispatches/day",
+            after.max_parallel, after.daily_cap
+        );
+        self.autonomy_last_action = msg.clone();
+        bd_log!(
+            info,
+            "autonomy",
+            "limits saved: parallel {} daily {} (was {} / {})",
+            after.max_parallel,
+            after.daily_cap,
+            before.max_parallel,
+            before.daily_cap
+        );
+        self.toast(
+            msg,
+            if after.blocked {
+                pal().amber
+            } else {
+                pal().cyan
+            },
+        );
+        self.publish_brain_status();
+        cx.notify();
     }
 
     /// Snapshot for the card and `buffdeck-msg autonomy status`.
@@ -200,7 +569,17 @@ impl AppView {
         let ready = self.autonomy_ready() || provider_workers;
         let a2a_hub = crate::a2a::resolve_hub().is_some();
         let a2a_open = crate::a2a::open_direct_count_cached(now);
-        let blocker_lines = blockers(&tasks, &builds, idle_workers, ready);
+        let busy_workers = self.autonomy_busy_workers(&tasks);
+        let limits = limits_status(
+            self.settings.autonomy_max_parallel,
+            self.settings.autonomy_daily_cap,
+            busy_workers,
+            now,
+        );
+        let mut blocker_lines = blockers(&tasks, &builds, idle_workers, ready);
+        if self.autonomy_active() && limits.blocked {
+            blocker_lines.push(format!("Auto-dispatch paused: {}", limits.reason));
+        }
         let step = next_step(
             &tasks,
             &builds,
@@ -261,6 +640,7 @@ impl AppView {
             "blockers": blocker_lines,
             "next_step": step,
             "digest": digest,
+            "limits": limits.json(),
             "schedule_on": sched.on,
             "schedule_start": sched.start,
             "schedule_end": sched.end,
@@ -287,6 +667,8 @@ impl AppView {
         // scheduled restart until the current window ends.
         self.autonomy_sched_suppressed = true;
         self.auto_dispatch_next_ms = 0;
+        self.autonomy_cap_block.clear();
+        self.autonomy_cap_notified.clear();
         if was_on {
             // Write the digest while the last action and start time are intact.
             self.write_autonomy_digest(why);
@@ -406,6 +788,8 @@ impl AppView {
         self.autonomy_sched_owned = false;
         self.autonomy_started_ms = 0;
         self.auto_dispatch_next_ms = 0;
+        self.autonomy_cap_block.clear();
+        self.autonomy_cap_notified.clear();
         if self.night_on {
             self.night_toggle(cx);
         } else if self.brain_away {
@@ -568,11 +952,40 @@ impl AppView {
 
     /// Run one manual autonomy cycle now: build step, optional a2a import,
     /// wake the brain tick when away mode is on, and dispatch one ready task.
+    /// Respects the autonomy worker and daily dispatch caps.
     pub fn autonomy_run_now(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let now = now_ms();
         let _ = self.control.build_step_in_background();
         if self.settings.a2a_auto_import {
             let _ = self.control.a2a_import_in_background();
+        }
+        let tasks = crate::autopilot::list(None, None);
+        let blocked_builds: Vec<String> = crate::build::list(None)
+            .into_iter()
+            .filter(|b| b.status != "active")
+            .map(|b| b.id)
+            .collect();
+        let pending_ready = tasks
+            .iter()
+            .filter(|t| {
+                t.status == "pending"
+                    && t.tries < MAX_TASK_TRIES
+                    && crate::autopilot::is_ready(t, &tasks)
+                    && (t.build_id.is_empty() || !blocked_builds.contains(&t.build_id))
+            })
+            .count();
+        if pending_ready > 0 {
+            if let Some(reason) = self.autonomy_limits_check(now, &tasks, cx) {
+                self.autonomy_last_action = format!(
+                    "Manual run paused at {} (raise the limit or wait for the next day)",
+                    reason
+                );
+                self.publish_brain_status();
+                cx.notify();
+                return;
+            }
+        } else {
+            let _ = self.autonomy_limits_sync(now, &tasks);
         }
         self.autonomy_runs = self.autonomy_runs.saturating_add(1);
         self.auto_dispatch_next_ms = now + 15_000;
@@ -595,6 +1008,7 @@ impl AppView {
                         format!("Dispatched {} to {}: {}", id, acct, title),
                         pal().lime,
                     );
+                    self.autonomy_note_dispatch(now, cx);
                 }
             } else {
                 let err = out
@@ -639,6 +1053,69 @@ impl AppView {
                 }
                 "run" | "now" => {
                     self.autonomy_run_now(cx);
+                }
+                "limits" => {
+                    let mut par = self.settings.autonomy_max_parallel;
+                    let mut daily = self.settings.autonomy_daily_cap;
+                    let mut bad = String::new();
+                    if let Some(raw) = cmd.get("max_parallel").or_else(|| cmd.get("parallel")) {
+                        match raw.as_u64() {
+                            Some(v) if (1..=4).contains(&v) => par = v as u32,
+                            _ => bad = "parallel limit must be 1 to 4".into(),
+                        }
+                    }
+                    if bad.is_empty()
+                        && let Some(raw) = cmd.get("daily_cap").or_else(|| cmd.get("daily"))
+                    {
+                        match raw.as_u64() {
+                            Some(v) if (1..=999).contains(&v) => daily = v as u32,
+                            _ => bad = "daily dispatch cap must be 1 to 999".into(),
+                        }
+                    }
+                    if !bad.is_empty() {
+                        let msg = format!("Autonomy limits not saved: {}", bad);
+                        self.autonomy_last_action = msg.clone();
+                        bd_log!(info, "autonomy", "{}", msg);
+                        self.toast(msg, pal().amber);
+                        self.publish_brain_status();
+                        cx.notify();
+                        continue;
+                    }
+                    let before_par = self.settings.autonomy_max_parallel;
+                    let before_daily = self.settings.autonomy_daily_cap;
+                    self.settings.autonomy_max_parallel = par;
+                    self.settings.autonomy_daily_cap = daily;
+                    self.save_settings();
+                    let now = now_ms();
+                    let tasks = crate::autopilot::list(None, None);
+                    let after = self.autonomy_limits_sync(now, &tasks);
+                    if !after.blocked {
+                        self.auto_dispatch_next_ms = 0;
+                    }
+                    let msg = format!(
+                        "Autonomy limits: max {} workers · {} dispatches/day",
+                        after.max_parallel, after.daily_cap
+                    );
+                    self.autonomy_last_action = msg.clone();
+                    bd_log!(
+                        info,
+                        "autonomy",
+                        "limits set: parallel {} daily {} (was {} / {})",
+                        after.max_parallel,
+                        after.daily_cap,
+                        before_par,
+                        before_daily
+                    );
+                    self.toast(
+                        msg,
+                        if after.blocked {
+                            pal().amber
+                        } else {
+                            pal().cyan
+                        },
+                    );
+                    self.publish_brain_status();
+                    cx.notify();
                 }
                 "schedule" => {
                     let start = cmd
@@ -1808,5 +2285,116 @@ mod tests {
         assert!(!closing.in_window);
         assert_eq!(closing.next, "stop");
         assert_eq!(closing.next_at, "now");
+    }
+
+    #[test]
+    fn limits_block_reason_covers_worker_and_daily_caps() {
+        assert_eq!(limits_block_reason(4, 100, 0, 0), None);
+        assert_eq!(limits_block_reason(4, 100, 3, 99), None);
+        let worker = limits_block_reason(2, 100, 2, 3).unwrap();
+        assert!(worker.contains("WORKER CAP 2/2"), "{}", worker);
+        let over = limits_block_reason(2, 100, 4, 3).unwrap();
+        assert!(over.contains("WORKER CAP 2/2"), "{}", over);
+        let daily = limits_block_reason(4, 2, 0, 2).unwrap();
+        assert!(daily.contains("DAILY CAP 2/2"), "{}", daily);
+        let daily_over = limits_block_reason(4, 2, 0, 5).unwrap();
+        assert!(daily_over.contains("DAILY CAP 2/2"), "{}", daily_over);
+        // Zero values normalize to the defaults instead of blocking.
+        assert_eq!(limits_block_reason(0, 0, 0, 0), None);
+        // Daily cap wins when both caps are reached.
+        assert!(
+            limits_block_reason(1, 1, 1, 1)
+                .unwrap()
+                .contains("DAILY CAP")
+        );
+        let info = AutonomyLimitsInfo {
+            max_parallel: 2,
+            daily_cap: 5,
+            busy_workers: 1,
+            dispatches_today: 3,
+            day: "2026-12-19".into(),
+            blocked: false,
+            reason: String::new(),
+        };
+        assert!(info.line().contains("1/2 workers · 3/5 dispatches today"));
+        assert!(!info.line().contains("BLOCKED"));
+        assert_eq!(info.json()["max_parallel"], 2);
+        assert_eq!(info.json()["dispatches_today"], 3);
+        assert_eq!(info.json()["blocked"], false);
+    }
+
+    #[test]
+    fn limits_ledger_records_resets_by_day_and_tolerates_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "bd_autonomy_limits_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("autonomy_limits.json");
+        let now = 1_800_000_000_000i64;
+        let first = limits_status_at(2, 2, 0, now, &path);
+        assert_eq!(first.dispatches_today, 0);
+        assert!(!first.blocked);
+        assert_eq!(record_dispatch_at(now, &path), 1);
+        assert_eq!(record_dispatch_at(now, &path), 2);
+        let capped = limits_status_at(2, 2, 0, now, &path);
+        assert_eq!(capped.dispatches_today, 2);
+        assert!(capped.blocked);
+        assert!(capped.reason.contains("DAILY CAP 2/2"), "{}", capped.reason);
+        // Raising the cap (or a new day) clears the block.
+        let raised = limits_status_at(2, 3, 0, now, &path);
+        assert!(!raised.blocked);
+        assert_eq!(raised.dispatches_today, 2);
+        let next = now + 2 * 24 * 60 * 60 * 1000;
+        let rolled = limits_status_at(2, 2, 0, next, &path);
+        assert_eq!(
+            rolled.dispatches_today, 0,
+            "a new local day resets the count"
+        );
+        assert!(!rolled.blocked);
+        assert_eq!(record_dispatch_at(next, &path), 1, "new day starts at 1");
+        // Worker cap uses the busy count; busy stays blocked for cap 1.
+        assert!(limits_status_at(1, 50, 1, next, &path).blocked);
+        assert!(!limits_status_at(2, 50, 1, next, &path).blocked);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "ledger must be owner-only");
+        }
+        // A corrupt file reads as zero and never blocks.
+        std::fs::write(&path, "{not json").unwrap();
+        let corrupt = limits_status_at(1, 1, 0, next, &path);
+        assert_eq!(corrupt.dispatches_today, 0);
+        assert!(!corrupt.blocked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_worker_count_dedups_slots_and_provider_owners() {
+        let mut tasks = vec![
+            task("t1", "claimed", 1, "normal", 1),
+            task("t2", "verifying", 1, "normal", 2),
+            task("t3", "claimed", 1, "normal", 3),
+            task("t4", "done", 1, "normal", 4),
+            task("t5", "pending", 0, "normal", 5),
+            task("t6", "claimed", 1, "normal", 6),
+        ];
+        tasks[0].account = "a1".into();
+        tasks[1].account = "a2".into();
+        tasks[2].account = "kilo".into();
+        tasks[3].account = "kilo".into();
+        tasks[5].account = "KILO".into();
+        // a1, a2 from claimed/verifying tasks plus one provider alias (KILO dedup).
+        assert_eq!(busy_worker_count(&tasks, &[false; 4]), 3);
+        // Working CLI flags dedup with task owners.
+        assert_eq!(busy_worker_count(&tasks, &[true, true, false, false]), 3);
+        assert_eq!(busy_worker_count(&tasks, &[false, false, false, true]), 4);
+        assert_eq!(busy_worker_count(&tasks, &[true; 4]), 5);
+        assert_eq!(busy_worker_count(&[], &[false; 4]), 0);
     }
 }

@@ -134,7 +134,10 @@ fn print_help() {
         "  buffdeck-msg brain idle | wake             pause or resume away ticks (the brain can call idle itself)"
     );
     println!(
-        "  buffdeck-msg autonomy [status|on|off|run]   one-switch hands-free mode: brain, away ticks, AUTO-DISPATCH, build loop, a2a import; status shows the task board counts and blockers"
+        "  buffdeck-msg autonomy [status|on|off|run|limits]   one-switch hands-free mode: brain, away ticks, AUTO-DISPATCH, build loop, a2a import; status shows the task board counts, limits and blockers"
+    );
+    println!(
+        "  buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]   show or set the worker and daily dispatch caps"
     );
     println!(
         "  buffdeck-msg queue [list] [--tab N] [--json]   show the opt-in prompt queues (1-based tabs: a1=1, a2=2 …)"
@@ -2036,17 +2039,121 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-/// `buffdeck-msg autonomy [status|on|off|run]`: one-switch hands-free mode.
+/// Parse `autonomy limits` options: `--parallel 1..4` and `--daily 1..999`.
+fn parse_autonomy_limits_args(args: &[String]) -> Result<(Option<u32>, Option<u32>), String> {
+    let mut par: Option<u32> = None;
+    let mut daily: Option<u32> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].trim();
+        let (key, val_opt) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v.trim().to_string())),
+            None => (arg, None),
+        };
+        let target = match key.to_ascii_lowercase().as_str() {
+            "--parallel" | "-p" | "--max-parallel" | "--workers" => "parallel",
+            "--daily" | "-d" | "--daily-cap" | "--cap" => "daily",
+            _ => {
+                return Err(format!(
+                    "unknown limits option '{}' (use --parallel 1..4 or --daily 1..999)",
+                    arg
+                ));
+            }
+        };
+        let val = match val_opt {
+            Some(v) => v,
+            None => {
+                i += 1;
+                args.get(i)
+                    .map(|s| s.trim().to_string())
+                    .ok_or_else(|| format!("{} needs a number", key))?
+            }
+        };
+        let n: u32 = val
+            .parse()
+            .map_err(|_| format!("{} must be a number", key))?;
+        if target == "parallel" {
+            if !(1..=4).contains(&n) {
+                return Err("parallel limit must be 1 to 4".into());
+            }
+            par = Some(n);
+        } else {
+            if !(1..=999).contains(&n) {
+                return Err("daily dispatch cap must be 1 to 999".into());
+            }
+            daily = Some(n);
+        }
+        i += 1;
+    }
+    if par.is_none() && daily.is_none() {
+        return Err(
+            "usage: buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]".into(),
+        );
+    }
+    Ok((par, daily))
+}
+
+/// `buffdeck-msg autonomy [status|on|off|run|limits]`: one-switch hands-free mode.
 fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
-    let sub = rest
+    let mut sub = rest
         .first()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let sub = if sub.is_empty() {
-        "status".to_string()
-    } else {
-        sub
-    };
+    if sub.is_empty() {
+        sub = "status".to_string();
+    }
+    if sub == "limits" {
+        let args = &rest[1..];
+        if !args.is_empty() {
+            let (par, daily) = match parse_autonomy_limits_args(args) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    return 1;
+                }
+            };
+            let mut req = json!({"action": "limits"});
+            if let Some(p) = par {
+                req["max_parallel"] = json!(p);
+            }
+            if let Some(d) = daily {
+                req["daily_cap"] = json!(d);
+            }
+            return match ctl_request(env, "POST", "/ctl/autonomy", Some(&req.to_string()), 5000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        let mut parts = Vec::new();
+                        if let Some(p) = par {
+                            parts.push(format!("parallel {}", p));
+                        }
+                        if let Some(d) = daily {
+                            parts.push(format!("daily {}", d));
+                        }
+                        println!(
+                            "autonomy limits: {} requested (applied on next tick)",
+                            parts.join(" · ")
+                        );
+                        0
+                    } else {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("limits failed")
+                        );
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            };
+        }
+        // No options: `autonomy limits` prints the full status (with limits).
+        sub = "status".to_string();
+    }
     let is_status = matches!(sub.as_str(), "status" | "show");
     let req = match sub.as_str() {
         "status" | "show" => json!({"action": "status"}),
@@ -2109,11 +2216,11 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         }
         other => {
             eprintln!(
-                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run|schedule)",
+                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run|schedule|limits)",
                 other
             );
             eprintln!(
-                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]]"
+                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]|limits [--parallel 1..4] [--daily 1..999]]"
             );
             return 1;
         }
@@ -2181,6 +2288,32 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                             "outside window"
                         },
                         next_txt
+                    );
+                }
+                if let Some(lim) = v.get("limits") {
+                    let num = |k: &str| lim.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    let blocked = lim
+                        .get("blocked")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false);
+                    let tail = if blocked {
+                        format!(
+                            " · BLOCKED: {}",
+                            lim.get("reason")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("cap reached")
+                        )
+                    } else {
+                        String::new()
+                    };
+                    println!(
+                        "  limits: {}/{} workers · {}/{} dispatches today ({}){}",
+                        num("busy_workers"),
+                        num("max_parallel"),
+                        num("dispatches_today"),
+                        num("daily_cap"),
+                        lim.get("day").and_then(|x| x.as_str()).unwrap_or("-"),
+                        tail
                     );
                 }
                 let labels = v
@@ -4586,5 +4719,34 @@ mod code_cli_tests {
         let err = code_command(&args(&["status", &dir.to_string_lossy()])).unwrap_err();
         assert!(!err.trim().is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autonomy_limits_args_parse_and_validate_ranges() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_autonomy_limits_args(&args(&["--parallel", "2"])).unwrap(),
+            (Some(2), None)
+        );
+        assert_eq!(
+            parse_autonomy_limits_args(&args(&["--daily=250"])).unwrap(),
+            (None, Some(250))
+        );
+        assert_eq!(
+            parse_autonomy_limits_args(&args(&["--parallel", "4", "--daily", "999"])).unwrap(),
+            (Some(4), Some(999))
+        );
+        assert_eq!(
+            parse_autonomy_limits_args(&args(&["-p", "1", "-d", "1"])).unwrap(),
+            (Some(1), Some(1))
+        );
+        assert!(parse_autonomy_limits_args(&args(&[])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--parallel", "0"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--parallel", "5"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--daily", "0"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--daily", "1000"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--daily", "abc"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--parallel"])).is_err());
+        assert!(parse_autonomy_limits_args(&args(&["--nope", "1"])).is_err());
     }
 }

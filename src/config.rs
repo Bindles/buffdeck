@@ -186,6 +186,13 @@ pub struct Settings {
     pub autonomy_schedule_start: String,
     #[serde(default)]
     pub autonomy_schedule_end: String,
+    /// Autonomy limits: maximum parallel workers (1-4, default 4).
+    #[serde(default = "default_autonomy_max_parallel")]
+    pub autonomy_max_parallel: u32,
+    /// Autonomy limits: maximum automatic dispatches per local day (1-999,
+    /// default 100). Resets at local midnight.
+    #[serde(default = "default_autonomy_daily_cap")]
+    pub autonomy_daily_cap: u32,
     /// Opt-in prompt queue (v10). Off by default: live tabs keep normal
     /// terminal typing. On: the PROMPT QUEUE panel holds prompts and sends one
     /// after each turn finishes.
@@ -220,6 +227,21 @@ fn default_brain_interval_secs() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+pub const MIN_AUTONOMY_PARALLEL: u32 = 1;
+pub const MAX_AUTONOMY_PARALLEL: u32 = 4;
+pub const DEFAULT_AUTONOMY_MAX_PARALLEL: u32 = 4;
+pub const MIN_AUTONOMY_DAILY_CAP: u32 = 1;
+pub const MAX_AUTONOMY_DAILY_CAP: u32 = 999;
+pub const DEFAULT_AUTONOMY_DAILY_CAP: u32 = 100;
+
+fn default_autonomy_max_parallel() -> u32 {
+    DEFAULT_AUTONOMY_MAX_PARALLEL
+}
+
+fn default_autonomy_daily_cap() -> u32 {
+    DEFAULT_AUTONOMY_DAILY_CAP
 }
 
 /// Only account 1 is on by default. Freebuff allows one CLI account per
@@ -266,6 +288,8 @@ impl Default for Settings {
             night_schedule_end: String::new(),
             autonomy_schedule_start: String::new(),
             autonomy_schedule_end: String::new(),
+            autonomy_max_parallel: DEFAULT_AUTONOMY_MAX_PARALLEL,
+            autonomy_daily_cap: DEFAULT_AUTONOMY_DAILY_CAP,
             queue_enabled: false,
             more_accounts: false,
             provider_slots: crate::providers::default_slots(),
@@ -336,6 +360,7 @@ pub fn load_settings() -> Settings {
             s.fleet_port = DEFAULT_FLEET_PORT;
         }
         sanitize_brain_settings(&mut s);
+        sanitize_autonomy_limits(&mut s);
         sanitize_account_settings(&mut s);
         migrate_layout(&mut s, had_layout_version);
         s
@@ -351,6 +376,23 @@ fn sanitize_brain_settings(s: &mut Settings) {
     s.brain_interval_secs = s
         .brain_interval_secs
         .clamp(MIN_BRAIN_INTERVAL_SECS, MAX_BRAIN_INTERVAL_SECS);
+}
+
+/// Keep the autonomy limits inside their valid ranges. Zero means "unset"
+/// (for example a hand-edited settings file) and falls back to the default.
+pub fn sanitize_autonomy_limits(s: &mut Settings) {
+    if s.autonomy_max_parallel == 0 {
+        s.autonomy_max_parallel = DEFAULT_AUTONOMY_MAX_PARALLEL;
+    }
+    s.autonomy_max_parallel = s
+        .autonomy_max_parallel
+        .clamp(MIN_AUTONOMY_PARALLEL, MAX_AUTONOMY_PARALLEL);
+    if s.autonomy_daily_cap == 0 {
+        s.autonomy_daily_cap = DEFAULT_AUTONOMY_DAILY_CAP;
+    }
+    s.autonomy_daily_cap = s
+        .autonomy_daily_cap
+        .clamp(MIN_AUTONOMY_DAILY_CAP, MAX_AUTONOMY_DAILY_CAP);
 }
 
 /// Keep at most `MAX_ENABLED_ACCOUNTS` accounts on; drop a lock on an off slot.
@@ -737,6 +779,35 @@ mod tests {
         let back = settings_from(&json);
         assert_eq!(back.autonomy_schedule_start, "22:00");
         assert_eq!(back.autonomy_schedule_end, "07:00");
+    }
+
+    #[test]
+    fn autonomy_limits_default_round_trip_and_clamp() {
+        let off = settings_from("{}");
+        assert_eq!(off.autonomy_max_parallel, DEFAULT_AUTONOMY_MAX_PARALLEL);
+        assert_eq!(off.autonomy_daily_cap, DEFAULT_AUTONOMY_DAILY_CAP);
+        let mut s = Settings::default();
+        s.autonomy_max_parallel = 2;
+        s.autonomy_daily_cap = 25;
+        let back = settings_from(&serde_json::to_string(&s).unwrap());
+        assert_eq!(back.autonomy_max_parallel, 2);
+        assert_eq!(back.autonomy_daily_cap, 25);
+        // Zero falls back to the defaults; out-of-range values clamp.
+        s.autonomy_max_parallel = 0;
+        s.autonomy_daily_cap = 0;
+        sanitize_autonomy_limits(&mut s);
+        assert_eq!(s.autonomy_max_parallel, 4);
+        assert_eq!(s.autonomy_daily_cap, 100);
+        s.autonomy_max_parallel = 9;
+        s.autonomy_daily_cap = 5000;
+        sanitize_autonomy_limits(&mut s);
+        assert_eq!(s.autonomy_max_parallel, 4);
+        assert_eq!(s.autonomy_daily_cap, 999);
+        s.autonomy_max_parallel = 1;
+        s.autonomy_daily_cap = 1;
+        sanitize_autonomy_limits(&mut s);
+        assert_eq!(s.autonomy_max_parallel, 1);
+        assert_eq!(s.autonomy_daily_cap, 1);
     }
 
     #[test]

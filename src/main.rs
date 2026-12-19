@@ -28,6 +28,7 @@ mod handoff;
 mod history;
 mod history_meta;
 mod instance;
+mod keymap;
 mod log;
 mod login;
 mod mail;

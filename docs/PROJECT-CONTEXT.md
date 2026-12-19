@@ -6,8 +6,31 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, and the PF wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, and the PD2 wave 2026-12-19)
 
+- **PD2 wave (2026-12-19, parallel delivery):** four cards landed together.
+  **AM6 autonomy limits:** `autonomy_max_parallel` (1–4, default 4) and
+  `autonomy_daily_cap` (1–999, default 100) guard automatic dispatch and RUN
+  NOW / DISPATCH NEXT (not explicit human `task dispatch`); a durable 0600
+  local-day ledger `<home>/autonomy_limits.json` records autonomous dispatches;
+  caps set a visible blocker, one toast, and one `limits stop:` log line, and
+  raise/new-day resumes work; CLI `buffdeck-msg autonomy limits`, status
+  `limits:` line, `/ctl/autonomy` `limits`, and VISUAL LIMITS inputs/SAVE
+  LIMITS. **DP-B2 safe CODE editing:** `code::load_edit`/`save_edit`/`create_file`
+  (200 KiB UTF-8 regular files, exact snapshot, external-change refusal,
+  atomic save, safe paths, case-insensitive `.git`/build-folder skip check),
+  FILES editor (`codeedit` multiline, SAVE/CANCEL/RELOAD DISK/NEW FILE,
+  `UNSAVED` pill, dirty-buffer guard before file/folder/worktree switches),
+  dev hook `BUFFDECK_DEV_CODE_EDIT*`. **DP-B3 shortcut remapping:**
+  `src/keymap.rs` (`keymap.json` 0600, canonical combos, all-at-once conflict
+  resolution that keeps key takeovers across reload and re-resolves on
+  `clear_key`, reset), `actions::effective_key*` and shortcut rows, CONFIG
+  REMAP/RESET/RESET ALL capture UI, dev hooks `BUFFDECK_DEV_KEYMAP_REMAP`,
+  `BUFFDECK_DEV_SETTINGS_ADV=1`. **DP-B4 launcher polish:**
+  `workbench::ProjectBadge`/`recent_projects` (`commondir` worktree check,
+  submodules get no WT pill), DECK RECENT PROJECTS with branch + WT pill + CODE
+  buttons, CODE buttons on chat rows and VISUAL cards, `BUFFDECK_DEV_LAUNCHER_LOG=1`
+  log evidence asserted by the `workbench` e2e.
 - **Freebuff is the center workflow (WB11, 2026-12-19, D20):** the user asked
   to keep Freebuff at the center until another AI with real computer use is
   found (hosted agents do not do the trick). The WORKBENCH default Chat pane is
@@ -337,6 +360,48 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   provider's `buffdeck-msg task done` flow (the e2e fake provider only receives
   the prompt).
 
+- **Verified in this pass (PD2 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo
+  fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 540 passed +
+  5 ignored (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 359.0s` (0 FAIL) in
+  headless sway. After the single audit pass, the keymap conflict resolver
+  (takeover across reload, RESET re-resolves), case-insensitive CODE
+  skip-folder checks, CODE dirty-buffer guard, stale cap-block display when
+  AUTO-DISPATCH is off, `commondir` worktree detection (no WT pill on
+  submodules), and launcher log evidence asserted by the `workbench` e2e were
+  fixed; checks were rerun on the fixed tree. Suite timings in that run:
+  `autonomy` 8.3s (worker cap 1/1 stopped task two with one `limits stop:` log
+  line and a visible blocker; a second RUN NOW was a no-op; raising the cap to
+  2 dispatched task two to OpenCode and both fake providers received their
+  prompt), `workbench` 12.5s (launcher log evidence `recent_projects=2
+  worktrees=1` with `main-repo:main` and `wt1:topic/wt1`), `code` 22.1s
+  (FILES editor saved README.md through the safe path), `ui` 43.0s (CONFIG
+  shortcut remap saved `keymap.json`, conflicting remap refused). Screenshots
+  viewed: `code/edit.png`
+  (EDITING FILE pane, saved note), `ui/shortcuts.png` (1280x8000 CONFIG with
+  SHORTCUTS rows, `Ctrl+Alt+P` remap, REMAP/RESET and RESET ALL),
+  `workbench/launcher/launcher.png` (RECENT PROJECTS for `main-repo` and
+  `wt1`, WT pill, CODE buttons, seed chat CODE/RESUME rows), and
+  `autonomy-mode/visual.png` (LIMITS line and caps inputs). New copies in
+  `docs/screenshots/`: `code-edit-1280x720.png`,
+  `config-shortcuts-1280x1200.png` (crop of the SHORTCUTS card), and
+  `deck-launcher-1280x720.png`.
+- **Not yet verified (PD2 wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); CI workflows never ran on GitHub; no real
+  Windows build or macOS app; live provider CLI spikes (WB8b); the CODE editor
+  is a plain multiline buffer (no syntax highlighting, inline diff, or undo;
+  200 KiB cap; binary/non-UTF-8/symlink refusal) and the e2e drives save through
+  the dev hook, so SAVE/CANCEL/RELOAD/NEW FILE pointer clicks and the
+  dirty-buffer guard are not exercised; shortcut capture keys and RESET/RESET
+  ALL buttons are not pointer-clicked in e2e (remap and conflict refusal run
+  through the startup hook); launcher CODE buttons are covered by log evidence
+  and the viewed screenshot but not pointer-clicked; VISUAL
+  LIMITS inputs and SAVE LIMITS are not pointer-clicked (CLI/status/e2e and unit
+  paths cover the caps); the AM6 ledger counts autonomous dispatches only and
+  explicit human `task dispatch` is uncapped and unrecorded; DP-B5 goal
+  templates, DP6 browser preview, DP7 per-turn snapshots/undo, AM9, AM10, and
+  optional LAN mesh/job sync remain open.
+
 ## Source map
 
 | Area | Files | Notes |
@@ -345,6 +410,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Computer-use handoffs (WB12) | `src/handoff.rs`, `src/views_workbench.rs`, `src/views_studio.rs`, `src/msg_cli.rs`, `docs/COMPUTER-USE.md` | Durable `handoffs.json` queue for Freebuff; ASK reply button, `buffdeck-msg handoff`, phone `handoff`; Freebuff center rows with Use in Freebuff → VISUAL → CHAT composer, human presses Enter |
 | Phone forced command + iPhone setup | `src/phone.rs`, `src/msg_cli.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md` | `buffdeck-msg phone` parses `SSH_ORIGINAL_COMMAND` as data; only `help`, `status`, `send`, `cancel`, `handoff`; setup script installs one restricted key line |
 | Hosted web workbench | `hosted/index.html`, `hosted/app.mjs`, `hosted/style.css`, `hosted/providers.mjs`, `hosted/providers.test.mjs`, `hosted/manifest.webmanifest`, icons | Browser helper chat over Kilo AI Gateway / AI Horde with zero-price check; Node tests; add to iPhone Home Screen |
+| Autonomy limits (AM6, PD2) | `src/autonomy.rs`, `src/config.rs`, `src/brain.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs`, `src/control.rs` | `autonomy_max_parallel` 1–4 / `autonomy_daily_cap` 1–999, 0600 `autonomy_limits.json` local-day ledger, cap checks in auto-dispatch + RUN NOW/DISPATCH NEXT, `limits stop:` log, status `limits:` + blockers, `autonomy limits` CLI, VISUAL LIMITS card |
+| Safe CODE editing (DP-B2, PD2) | `src/code.rs`, `src/views_code.rs`, `src/views_common.rs`, `src/app.rs` | `EditSnapshot`, `load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, snapshot refusal, atomic, safe paths), `multi_input_box` editor, FILES EDIT/SAVE/CANCEL/RELOAD/NEW FILE, dev hook |
+| Shortcut remapping (DP-B3, PD2) | `src/keymap.rs`, `src/actions.rs`, `src/app.rs`, `src/views_settings.rs` | 0600 `keymap.json`, canonical combos, sanitize/conflict checks, effective-key lookup and shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, dev hooks |
+| Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |
 | Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
 | Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |
 | Agent mesh | `src/agent_mesh.rs` | Alias/topic validation, send/inbox/wait/roster, cursors, formatting, `unread_count` (peek-only, no cursor move) |
@@ -491,10 +560,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    Antigravity, Junie Lite (Lite offer validity), and Hermes ACP
    (`docs/spikes/` not yet created). Re-verify hosted endpoint pricing and
    logging with the ignored `studio::tests::live_review` test in a temp home.
-3. **Away/night + worker queue:** away, night, auto-dispatch, prompt queues, and
-   brain still target Freebuff tabs (double-ack gated). Follow-up: let them
-   dispatch to non-Freebuff workers without Freebuff injection; keep Freebuff
-   double-ack gated or skipped.
+3. **Away/night + worker queue (DONE 2026-12-19):** away/night/autonomy
+   auto-dispatch and task dispatch now route ready work to enabled non-Freebuff
+   worker slots while Freebuff stays double-ack gated; AM6 caps guard these
+   autonomous paths. Explicit human `task dispatch` remains uncapped by design.
 4. **LAN mesh/worker sync:** mesh notes and worker jobs are local to this PC;
    optional bridge through the existing control/peer layer is future work.
 5. **Hover details (optional):** the selected-project details line (branch,
@@ -511,3 +580,5 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    `scripts/iphone-ssh-setup.sh` + `docs/IPHONE.md` finish the Shortcuts SSH
    path, and `hosted/` gains a web manifest, Home Screen icons and safe-area
    CSS. Evidence and screenshots: see TASKS.md and `studio` e2e.
+8. **PD2 follow-ups:** DP-B5 goal templates, AM9, AM10, DP6 browser preview,
+   DP7 per-turn snapshots/undo, and optional LAN mesh/job sync remain open.

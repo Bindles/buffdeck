@@ -337,6 +337,128 @@ pub fn project_details(
     }
 }
 
+/// Worktree and branch badge for a recent project row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectBadge {
+    /// True for a linked git worktree (`.git` is a file with `gitdir:`).
+    pub is_worktree: bool,
+    /// Branch read from `HEAD` (`no git` when the folder is not a repo).
+    pub branch: String,
+    /// Short label shown on the row (`WT` for a linked worktree).
+    pub label: String,
+}
+
+/// True when `<path>/.git` is a file pointing at a linked git worktree admin
+/// dir (which has a `commondir` file), not a normal `.git` directory and not a
+/// submodule (`gitdir: .../.git/modules/<name>` also has a `commondir`-less
+/// gitdir).
+pub fn is_linked_worktree(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let root = std::path::Path::new(trimmed);
+    let dotgit = root.join(".git");
+    match std::fs::metadata(&dotgit) {
+        Ok(m) if m.is_file() => {
+            let Ok(txt) = std::fs::read_to_string(&dotgit) else {
+                return false;
+            };
+            let Some(rest) = txt.trim_start().strip_prefix("gitdir:") else {
+                return false;
+            };
+            let dir = std::path::Path::new(rest.trim());
+            let admin = if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                root.join(dir)
+            };
+            admin.join("commondir").is_file()
+        }
+        _ => false,
+    }
+}
+
+/// Worktree flag, branch, and short label for one project folder.
+pub fn project_badge(path: &str) -> ProjectBadge {
+    let is_worktree = is_linked_worktree(path);
+    ProjectBadge {
+        is_worktree,
+        branch: git_branch(path),
+        label: if is_worktree {
+            "WT".into()
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// One recent project folder shown on the DECK launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProject {
+    /// Folder path (canonical when possible, otherwise the trimmed path).
+    pub path: String,
+    /// Last path component, used as the display name.
+    pub name: String,
+    /// Worktree and branch badge.
+    pub badge: ProjectBadge,
+}
+
+/// Pick the real project folder for a chat row. `project_root` wins; `project`
+/// is used when it is itself an existing absolute folder. Chat profile folders
+/// are never returned. Missing or relative paths are ignored.
+pub fn chat_project_folder(project_root: &str, project: &str) -> Option<String> {
+    for raw in [project_root, project] {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(t);
+        if p.is_absolute() && p.is_dir() {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+/// Recent project folders for the DECK launcher: existing absolute folders only,
+/// de-duplicated in first-seen order, capped at `max`.
+pub fn recent_projects(paths: &[String], max: usize) -> Vec<RecentProject> {
+    if max == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<RecentProject> = Vec::new();
+    for raw in paths {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(t);
+        if !p.is_absolute() || !p.is_dir() {
+            continue;
+        }
+        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon_str = canon.to_string_lossy().to_string();
+        if out.iter().any(|r| r.path == canon_str) {
+            continue;
+        }
+        let name = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| canon_str.clone());
+        out.push(RecentProject {
+            path: canon_str,
+            name,
+            badge: project_badge(&canon.to_string_lossy()),
+        });
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +626,111 @@ mod tests {
         let plain = base.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(git_branch(plain.to_str().unwrap()), "no git");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn project_badge_marks_linked_worktrees_only() {
+        let base = std::env::temp_dir().join(format!(
+            "bd_wb_badge_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let main = project_badge(repo.to_str().unwrap());
+        assert!(!main.is_worktree);
+        assert_eq!(main.branch, "main");
+        assert!(main.label.is_empty());
+
+        let wt = base.join("repo-wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(base.join("main-git/worktrees/repo-wt")).unwrap();
+        std::fs::write(
+            base.join("main-git/worktrees/repo-wt/HEAD"),
+            "ref: refs/heads/buffdeck/wt1\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("main-git/worktrees/repo-wt/commondir"), "../..\n").unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main-git/worktrees/repo-wt\n").unwrap();
+        assert!(is_linked_worktree(wt.to_str().unwrap()));
+        let linked = project_badge(wt.to_str().unwrap());
+        assert!(linked.is_worktree);
+        assert_eq!(linked.branch, "buffdeck/wt1");
+        assert_eq!(linked.label, "WT");
+
+        // A submodule uses a `.git` file with gitdir into .git/modules/ and
+        // must not get the WT pill.
+        let sub = base.join("repo/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(base.join("main-git/modules/sub")).unwrap();
+        std::fs::write(
+            base.join("main-git/modules/sub/HEAD"),
+            "ref: refs/heads/sub-branch\n",
+        )
+        .unwrap();
+        std::fs::write(sub.join(".git"), "gitdir: ../../main-git/modules/sub\n").unwrap();
+        assert!(!is_linked_worktree(sub.to_str().unwrap()));
+        let sub_badge = project_badge(sub.to_str().unwrap());
+        assert!(!sub_badge.is_worktree);
+        assert!(sub_badge.label.is_empty());
+
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(!is_linked_worktree(plain.to_str().unwrap()));
+        let none = project_badge(plain.to_str().unwrap());
+        assert!(!none.is_worktree);
+        assert_eq!(none.branch, "no git");
+        assert!(none.label.is_empty());
+        assert!(!is_linked_worktree(""));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recent_projects_skip_missing_dedup_and_cap() {
+        let base = std::env::temp_dir().join(format!(
+            "bd_wb_recent_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let a = base.join("alpha");
+        let b = base.join("beta");
+        std::fs::create_dir_all(a.join(".git")).unwrap();
+        std::fs::write(a.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let missing = base.join("missing").to_string_lossy().to_string();
+        let a_str = a.to_string_lossy().to_string();
+        let b_str = b.to_string_lossy().to_string();
+        assert_eq!(chat_project_folder("", ""), None);
+        assert_eq!(chat_project_folder("relative/path", "also/relative"), None);
+        assert_eq!(chat_project_folder(&a_str, ""), Some(a_str.clone()));
+        assert_eq!(chat_project_folder("", &b_str), Some(b_str.clone()));
+        let paths = vec![
+            String::new(),
+            "relative/folder".to_string(),
+            missing,
+            a_str.clone(),
+            b_str.clone(),
+            a_str.clone(),
+        ];
+        let list = recent_projects(&paths, 5);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "alpha");
+        assert_eq!(list[0].badge.branch, "main");
+        assert!(!list[0].badge.is_worktree);
+        assert_eq!(list[1].name, "beta");
+        assert_eq!(list[1].badge.branch, "no git");
+        let capped = recent_projects(&paths, 1);
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].name, "alpha");
+        assert!(recent_projects(&paths, 0).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

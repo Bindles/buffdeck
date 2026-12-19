@@ -1119,6 +1119,16 @@ impl AppView {
                     && (t.build_id.is_empty() || !blocked_builds.contains(&t.build_id))
             })
             .count();
+        // AM6 limits: stop before dispatch when the worker or daily cap is
+        // reached; the blocker and one-shot toast/log live in autonomy.rs.
+        if pending > 0 {
+            if self.autonomy_limits_check(now, &all_tasks, cx).is_some() {
+                self.auto_dispatch_next_ms = now + 2_000;
+                return false;
+            }
+        } else {
+            let _ = self.autonomy_limits_sync(now, &all_tasks);
+        }
         // Freebuff needs both acks, an enabled brain, and an idle signed-in
         // account. Non-Freebuff providers only need an enabled, idle slot.
         let idle_fb = if self.settings.brain_enabled && self.freebuff_auto_allowed() {
@@ -1168,6 +1178,7 @@ impl AppView {
                     ),
                     pal().lime,
                 );
+                self.autonomy_note_dispatch(now, cx);
                 self.publish_brain_status();
                 cx.notify();
                 return true;
@@ -1191,6 +1202,10 @@ impl AppView {
         self.settings.auto_dispatch = !self.settings.auto_dispatch;
         self.save_settings();
         let on = self.settings.auto_dispatch;
+        if !on {
+            self.autonomy_cap_block.clear();
+            self.autonomy_cap_notified.clear();
+        }
         let msg = if on {
             "Auto-dispatch ON: away and night mode send tasks to idle accounts"
         } else {
@@ -1285,6 +1300,33 @@ impl AppView {
     /// Brain dialog: claim the next pending task and send it to the best idle
     /// signed-in account.
     pub fn brain_dispatch_next(&mut self, cx: &mut Context<Self>) {
+        // AM6 limits: manual DISPATCH NEXT and RUN NOW follow the same
+        // parallel-worker and daily dispatch caps as automatic dispatch.
+        let now = now_ms();
+        let tasks = crate::autopilot::list(None, None);
+        let blocked_builds: Vec<String> = crate::build::list(None)
+            .into_iter()
+            .filter(|b| b.status != "active")
+            .map(|b| b.id)
+            .collect();
+        let pending_ready = tasks
+            .iter()
+            .filter(|t| {
+                t.status == "pending"
+                    && t.tries < crate::autopilot::MAX_TASK_TRIES
+                    && crate::autopilot::is_ready(t, &tasks)
+                    && (t.build_id.is_empty() || !blocked_builds.contains(&t.build_id))
+            })
+            .count();
+        if pending_ready > 0 {
+            if self.autonomy_limits_check(now, &tasks, cx).is_some() {
+                self.publish_brain_status();
+                cx.notify();
+                return;
+            }
+        } else {
+            let _ = self.autonomy_limits_sync(now, &tasks);
+        }
         let out = self.control.handle_task_dispatch(None);
         if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
             let task = &out["task"];
@@ -1303,6 +1345,7 @@ impl AppView {
                     ),
                     pal().lime,
                 );
+                self.autonomy_note_dispatch(now, cx);
             }
         } else {
             let err = out

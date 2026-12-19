@@ -6,7 +6,7 @@
 //! worktree removal).
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,13 @@ use std::time::{Duration, Instant};
 
 pub const CODE_MAX_FILES: usize = 400;
 pub const CODE_MAX_FILE_BYTES: usize = 200 * 1024;
+/// Largest text file the CODE editor will load or save (200 KiB).
+pub const CODE_MAX_EDIT_BYTES: usize = CODE_MAX_FILE_BYTES;
+/// Save error when the file changed on disk after it was opened for editing.
+pub const EDIT_CHANGED_MSG: &str =
+    "File changed on disk since it was opened. Reload it before saving.";
+/// Save error when the file was removed on disk after it was opened for editing.
+pub const EDIT_MISSING_MSG: &str = "File was removed on disk. Reload or cancel before saving.";
 pub const CODE_MAX_DIFF_BYTES: usize = 120 * 1024;
 pub const CODE_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const CODE_MAX_STATUS_FILES: usize = 400;
@@ -391,7 +398,7 @@ fn read_search_text(path: &Path) -> Option<String> {
     }
     let mut file = fs::File::open(path).ok()?;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.by_ref()
+    std::io::Read::by_ref(&mut file)
         .take((CODE_MAX_SEARCH_FILE_BYTES as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .ok()?;
@@ -483,8 +490,7 @@ pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
         }
     };
     let mut bytes = Vec::new();
-    if let Err(e) = file
-        .by_ref()
+    if let Err(e) = std::io::Read::by_ref(&mut file)
         .take((CODE_MAX_FILE_BYTES as u64).saturating_add(1))
         .read_to_end(&mut bytes)
     {
@@ -509,6 +515,262 @@ pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
     out.text = text;
     out.truncated = truncated;
     out
+}
+
+/// A text file loaded for safe editing in CODE. `bytes` is the exact on-disk
+/// content when it was loaded (or last saved), used to detect external changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditSnapshot {
+    /// Path relative to the project root, with `/` separators.
+    pub path: String,
+    /// UTF-8 text that was loaded (or last saved).
+    pub text: String,
+    /// Exact bytes that were loaded (or last saved).
+    pub bytes: Vec<u8>,
+}
+
+/// Validate a relative edit path and reject hidden/build folders. Folder
+/// names are compared ASCII case-insensitively (and without Windows trailing
+/// dots/spaces) so `.GIT`, `Target`, or `node_modules.` cannot alias a skipped
+/// folder on Windows or default macOS filesystems.
+fn edit_rel(rel: &str) -> Result<String, String> {
+    let clean = validate_rel(rel)?;
+    for part in clean.split('/') {
+        let norm = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        if norm == ".git" || CODE_SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(&norm)) {
+            return Err(format!(
+                "{} is a hidden or build folder and cannot be edited here",
+                part
+            ));
+        }
+    }
+    Ok(clean)
+}
+
+/// Canonical project root plus one validated relative edit path. Rejects
+/// symbolic links in every path component so edits can never leave the root.
+fn edit_target(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, String), String> {
+    let clean = edit_rel(rel)?;
+    let root_canon = fs::canonicalize(root).map_err(|e| format!("cannot open folder: {}", e))?;
+    if !root_canon.is_dir() {
+        return Err("not a folder".into());
+    }
+    let mut target = root_canon.clone();
+    for part in clean.split('/') {
+        target.push(part);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("path uses a symbolic link, so it cannot be edited".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {}", clean, e)),
+        }
+    }
+    Ok((root_canon, target, clean))
+}
+
+fn read_edit_bytes(target: &Path, clean: &str) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(target).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("file not found: {}", clean),
+        _ => format!("cannot read {}: {}", clean, e),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err("path uses a symbolic link, so it cannot be edited".into());
+    }
+    if meta.is_dir() {
+        return Err("is a directory".into());
+    }
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    if meta.len() > CODE_MAX_EDIT_BYTES as u64 {
+        return Err(format!(
+            "file is larger than the {} KB edit limit",
+            CODE_MAX_EDIT_BYTES / 1024
+        ));
+    }
+    let mut file = fs::File::open(target).map_err(|e| format!("cannot read {}: {}", clean, e))?;
+    let mut bytes = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take((CODE_MAX_EDIT_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {}: {}", clean, e))?;
+    if bytes.len() > CODE_MAX_EDIT_BYTES {
+        return Err(format!(
+            "file is larger than the {} KB edit limit",
+            CODE_MAX_EDIT_BYTES / 1024
+        ));
+    }
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err("binary file cannot be edited".into());
+    }
+    if std::str::from_utf8(&bytes).is_err() {
+        return Err("file is not valid UTF-8 text and cannot be edited".into());
+    }
+    Ok(bytes)
+}
+
+/// Load a text file under `root` for editing. Refuses paths outside the root,
+/// hidden/build folders, symbolic links, binary or non-UTF-8 files, and files
+/// over [`CODE_MAX_EDIT_BYTES`].
+pub fn load_edit(root: &Path, rel: &str) -> Result<EditSnapshot, String> {
+    let (_root_canon, target, clean) = edit_target(root, rel)?;
+    let bytes = read_edit_bytes(&target, &clean)?;
+    let text = String::from_utf8(bytes.clone())
+        .map_err(|_| "file is not valid UTF-8 text and cannot be edited".to_string())?;
+    Ok(EditSnapshot {
+        path: clean,
+        text,
+        bytes,
+    })
+}
+
+fn validate_new_text(new_text: &str) -> Result<(), String> {
+    if new_text.len() > CODE_MAX_EDIT_BYTES {
+        return Err(format!(
+            "file is larger than the {} KB edit limit",
+            CODE_MAX_EDIT_BYTES / 1024
+        ));
+    }
+    if new_text.as_bytes().contains(&0) {
+        return Err("text cannot contain NUL bytes".into());
+    }
+    Ok(())
+}
+
+fn atomic_write(target: &Path, bytes: &[u8], perms: Option<fs::Permissions>) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "file has no parent folder".to_string())?;
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".{}.bd-edit-{}-{}.tmp",
+        name,
+        std::process::id(),
+        stamp
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if let Some(p) = perms {
+            fs::set_permissions(&tmp, p)?;
+        }
+        fs::rename(&tmp, target)?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {}", name, e));
+    }
+    Ok(())
+}
+
+/// Save new text over the file that `snap` was loaded from.
+///
+/// Refuses when the file was removed or its current bytes differ from the
+/// loaded snapshot (external-change detection, including same-length rewrites).
+/// The write is atomic (temp file in the same folder, then rename). Returns a
+/// fresh snapshot for the next save.
+pub fn save_edit(root: &Path, snap: &EditSnapshot, new_text: &str) -> Result<EditSnapshot, String> {
+    validate_new_text(new_text)?;
+    let (_root_canon, target, clean) = edit_target(root, &snap.path)?;
+    let current = match read_edit_bytes(&target, &clean) {
+        Ok(bytes) => bytes,
+        Err(e) if e.starts_with("file not found:") => return Err(EDIT_MISSING_MSG.to_string()),
+        Err(e) => return Err(e),
+    };
+    if current != snap.bytes {
+        return Err(EDIT_CHANGED_MSG.to_string());
+    }
+    let perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    let bytes = new_text.as_bytes().to_vec();
+    atomic_write(&target, &bytes, perms)?;
+    Ok(EditSnapshot {
+        path: clean,
+        text: new_text.to_string(),
+        bytes,
+    })
+}
+
+/// Create a new text file under `root` (inside the project only). Refuses an
+/// existing path, traversal, hidden/build folders, symbolic-link parents, bad
+/// names, NUL bytes, and files over [`CODE_MAX_EDIT_BYTES`]. Missing parent
+/// folders inside the root are created one step at a time; nothing outside the
+/// root is ever created.
+pub fn create_file(root: &Path, rel: &str, text: &str) -> Result<EditSnapshot, String> {
+    validate_new_text(text)?;
+    let clean = edit_rel(rel)?;
+    let root_canon = fs::canonicalize(root).map_err(|e| format!("cannot open folder: {}", e))?;
+    if !root_canon.is_dir() {
+        return Err("not a folder".into());
+    }
+    let parts: Vec<&str> = clean.split('/').collect();
+    let (file_name, dir_parts) = parts
+        .split_last()
+        .ok_or_else(|| "no file name given".to_string())?;
+    if file_name.is_empty() || *file_name == "." || *file_name == ".." {
+        return Err("invalid file name".into());
+    }
+    let mut dir = root_canon.clone();
+    for part in dir_parts {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("path uses a symbolic link, so it cannot be created".into());
+                }
+                if !meta.is_dir() {
+                    return Err(format!("parent is not a folder: {}", part));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&dir)
+                    .map_err(|e| format!("cannot create folder {}: {}", part, e))?;
+            }
+            Err(e) => return Err(format!("cannot read folder {}: {}", part, e)),
+        }
+    }
+    let target = root_canon.join(&clean);
+    if !target.starts_with(&root_canon) {
+        return Err("path is outside the project".into());
+    }
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Err(format!("file already exists: {}", clean)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot check {}: {}", clean, e)),
+    }
+    let bytes = text.as_bytes().to_vec();
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&target);
+        return Err(format!("cannot create {}: {}", clean, e));
+    }
+    Ok(EditSnapshot {
+        path: clean,
+        text: text.to_string(),
+        bytes,
+    })
 }
 
 struct GitCtx {
@@ -1882,5 +2144,172 @@ mod tests {
         let res = search_tree(root, "ALPHA", 0, 0);
         assert_eq!(res.total_hits, 1);
         assert_eq!(res.files[0].hits[0].line, 1);
+    }
+
+    #[test]
+    fn edit_load_save_roundtrip_refreshes_snapshot() {
+        let tmp = TempDir::new("editrt");
+        let root = tmp.path();
+        fs::write(root.join("note.txt"), "hello\nworld\n").unwrap();
+        let snap = load_edit(root, "note.txt").unwrap();
+        assert_eq!(snap.path, "note.txt");
+        assert_eq!(snap.text, "hello\nworld\n");
+        assert_eq!(snap.bytes, b"hello\nworld\n");
+        let next = save_edit(root, &snap, "hello\nchanged\n").unwrap();
+        assert_eq!(next.text, "hello\nchanged\n");
+        assert_eq!(
+            fs::read_to_string(root.join("note.txt")).unwrap(),
+            "hello\nchanged\n"
+        );
+        // The returned snapshot is fresh, so a second save works without reload.
+        let third = save_edit(root, &next, "third\n").unwrap();
+        assert_eq!(third.text, "third\n");
+        assert_eq!(
+            fs::read_to_string(root.join("note.txt")).unwrap(),
+            "third\n"
+        );
+        // Loading an empty file is allowed for editing.
+        fs::write(root.join("empty.txt"), "").unwrap();
+        let empty = load_edit(root, "empty.txt").unwrap();
+        assert_eq!(empty.text, "");
+        let created = save_edit(root, &empty, "filled\n").unwrap();
+        assert_eq!(created.text, "filled\n");
+    }
+
+    #[test]
+    fn save_edit_refuses_external_change_and_keeps_disk() {
+        let tmp = TempDir::new("editstale");
+        let root = tmp.path();
+        fs::write(root.join("note.txt"), "hello\nworld\n").unwrap();
+        let snap = load_edit(root, "note.txt").unwrap();
+        // External rewrite with different bytes.
+        fs::write(root.join("note.txt"), "someone else\n").unwrap();
+        let err = save_edit(root, &snap, "mine\n").unwrap_err();
+        assert_eq!(err, EDIT_CHANGED_MSG);
+        assert_eq!(
+            fs::read_to_string(root.join("note.txt")).unwrap(),
+            "someone else\n"
+        );
+        // Same-length external rewrite must also be refused.
+        fs::write(root.join("same.txt"), "abcd\n").unwrap();
+        let snap = load_edit(root, "same.txt").unwrap();
+        fs::write(root.join("same.txt"), "wxyz\n").unwrap();
+        let err = save_edit(root, &snap, "mine\n").unwrap_err();
+        assert_eq!(err, EDIT_CHANGED_MSG);
+        assert_eq!(fs::read_to_string(root.join("same.txt")).unwrap(), "wxyz\n");
+        // Removed file: refused and not recreated.
+        fs::write(root.join("gone.txt"), "one\n").unwrap();
+        let snap = load_edit(root, "gone.txt").unwrap();
+        fs::remove_file(root.join("gone.txt")).unwrap();
+        let err = save_edit(root, &snap, "two\n").unwrap_err();
+        assert_eq!(err, EDIT_MISSING_MSG);
+        assert!(!root.join("gone.txt").exists());
+        // Oversized replacement text is refused before writing.
+        fs::write(root.join("small.txt"), "one\n").unwrap();
+        let snap = load_edit(root, "small.txt").unwrap();
+        let err = save_edit(root, &snap, &"a".repeat(CODE_MAX_EDIT_BYTES + 1)).unwrap_err();
+        assert!(err.contains("edit limit"), "err={}", err);
+        assert_eq!(fs::read_to_string(root.join("small.txt")).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn load_edit_rejects_bad_paths_and_unsafe_files() {
+        let tmp = TempDir::new("editbad");
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".git/config"), "x\n").unwrap();
+        fs::write(root.join("node_modules/x.js"), "x\n").unwrap();
+        fs::write(root.join("src/ok.txt"), "ok\n").unwrap();
+        fs::write(root.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        fs::write(root.join("latin.txt"), [0xffu8, 0xfe, 0xfd]).unwrap();
+        fs::write(root.join("big.txt"), "a".repeat(CODE_MAX_EDIT_BYTES + 1)).unwrap();
+        assert!(load_edit(root, "src/ok.txt").is_ok());
+        assert!(load_edit(root, "").is_err());
+        assert!(load_edit(root, "../outside.txt").is_err());
+        assert!(load_edit(root, &root.join("src/ok.txt").to_string_lossy()).is_err());
+        assert!(load_edit(root, ".git/config").is_err());
+        assert!(load_edit(root, ".GIT/config").is_err());
+        assert!(load_edit(root, "src/.Git/config").is_err());
+        assert!(load_edit(root, "node_modules/x.js").is_err());
+        assert!(load_edit(root, "Node_Modules/x.js").is_err());
+        assert!(load_edit(root, "src").is_err());
+        assert!(load_edit(root, "missing.txt").is_err());
+        assert!(load_edit(root, "bin.dat").unwrap_err().contains("binary"));
+        assert!(load_edit(root, "latin.txt").unwrap_err().contains("UTF-8"));
+        assert!(
+            load_edit(root, "big.txt")
+                .unwrap_err()
+                .contains("edit limit")
+        );
+        // Oversized replacement text is refused before writing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::write(root.join("real.txt"), "real\n").unwrap();
+            symlink(root.join("real.txt"), root.join("alias.txt")).unwrap();
+            let err = load_edit(root, "alias.txt").unwrap_err();
+            assert!(err.contains("symbolic link"), "err={}", err);
+            symlink(root.join("src"), root.join("linkdir")).unwrap();
+            let err = load_edit(root, "linkdir/ok.txt").unwrap_err();
+            assert!(err.contains("symbolic link"), "err={}", err);
+        }
+    }
+
+    #[test]
+    fn create_file_is_safe_and_refuses_existing_or_escape() {
+        let tmp = TempDir::new("editnew");
+        let root = tmp.path();
+        fs::write(root.join("existing.txt"), "keep\n").unwrap();
+        let made = create_file(root, "notes/todo.md", "first\n").unwrap();
+        assert_eq!(made.path, "notes/todo.md");
+        assert_eq!(made.text, "first\n");
+        assert_eq!(
+            fs::read_to_string(root.join("notes/todo.md")).unwrap(),
+            "first\n"
+        );
+        // Second create refuses and does not overwrite.
+        let err = create_file(root, "existing.txt", "overwrite\n").unwrap_err();
+        assert!(err.contains("already exists"), "err={}", err);
+        assert_eq!(
+            fs::read_to_string(root.join("existing.txt")).unwrap(),
+            "keep\n"
+        );
+        let err = create_file(root, "notes/todo.md", "again\n").unwrap_err();
+        assert!(err.contains("already exists"), "err={}", err);
+        // Bad paths stay inside the root.
+        assert!(create_file(root, "../escape.txt", "x").is_err());
+        assert!(!tmp.path().parent().unwrap().join("escape.txt").exists());
+        assert!(create_file(root, &root.join("abs.txt").to_string_lossy(), "x").is_err());
+        assert!(create_file(root, ".git/hooks/x", "x").is_err());
+        assert!(create_file(root, ".GIT/hooks/pre-commit", "x").is_err());
+        assert!(create_file(root, "node_modules/x.js", "x").is_err());
+        assert!(create_file(root, "target/new/x", "x").is_err());
+        assert!(create_file(root, "Target/new/x", "x").is_err());
+        assert!(create_file(root, "target./new/x", "x").is_err());
+        assert!(!root.join(".git").exists());
+        assert!(create_file(root, "", "x").is_err());
+        assert!(create_file(root, "   ", "x").is_err());
+        // Text limits.
+        let err = create_file(root, "big.txt", &"a".repeat(CODE_MAX_EDIT_BYTES + 1)).unwrap_err();
+        assert!(err.contains("edit limit"), "err={}", err);
+        assert!(!root.join("big.txt").exists());
+        let err = create_file(root, "nul.txt", "a\0b").unwrap_err();
+        assert!(err.contains("NUL"), "err={}", err);
+        assert!(!root.join("nul.txt").exists());
+        // Symlink parent escapes are refused and nothing lands outside the root.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = TempDir::new("editoutside");
+            symlink(outside.path(), root.join("linkdir")).unwrap();
+            let err = create_file(root, "linkdir/x.txt", "x").unwrap_err();
+            assert!(err.contains("symbolic link"), "err={}", err);
+            assert!(!outside.path().join("x.txt").exists());
+            fs::write(root.join("file.txt"), "x\n").unwrap();
+            let err = create_file(root, "file.txt/child.txt", "x").unwrap_err();
+            assert!(!err.is_empty());
+        }
     }
 }

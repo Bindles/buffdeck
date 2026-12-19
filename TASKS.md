@@ -46,10 +46,18 @@ DP-B1** CODE project-wide search.
 auto-dispatch and task dispatch now route to enabled non-Freebuff worker slots
 while Freebuff stays double-ack gated, with provider-only away/night and busy
 worker guards.
-Unit tests are green (521 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 344.3s`).
+**PD2 wave (2026-12-19, parallel delivery):** ran four file-disjoint cards in
+one wave: **PD2-W1 / AM6** autonomy limits (parallel-worker and daily dispatch
+caps with a visible blocker and CLI/status/card controls), **PD2-W2 / DP-B2**
+safe CODE file editing (snapshot save, new file, external-change refusal),
+**PD2-W3 / DP-B3** CONFIG shortcut remapping (capture, conflict checks, reset),
+and **PD2-W4 / DP-B4** DECK launcher polish (RECENT PROJECTS, WT badges, CODE
+buttons on chat rows and VISUAL cards).
+Unit tests are green (540 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 359.0s`).
 WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job sync, DP6
-browser preview, DP7 per-turn undo stay open.
+browser preview, DP7 per-turn undo, DP-B5 goal templates, AM9 and AM10 stay
+open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -77,7 +85,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (519 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (540 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -260,18 +268,42 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   pass, the Freebuff brain gate, busy provider accounting, explicit-target
   busy refusal, provider PTY lease, provider-only night, and e2e guards were
   fixed and the checks rerun.
+- **Checks (PD2 wave, 2026-12-19):** `cargo fmt --check` clean; `cargo check`
+  clean; `cargo test --quiet`: 540 passed, 5 ignored (main) + 10 passed
+  (helper); `bash -n scripts/e2e.sh` clean. The single audit pass then fixed
+  the keymap conflict resolver (takeover across reload, RESET re-resolves),
+  case-insensitive CODE skip-folder checks, the CODE dirty-buffer guard,
+  stale VISUAL cap-block display when AUTO-DISPATCH is off, `commondir`-based
+  worktree detection (no WT pill on submodules), and launcher log evidence
+  asserted by the `workbench` e2e; checks were rerun on the fixed tree.
+  Full `./scripts/e2e.sh all` = `all 30 suites passed in 359.0s` (0 FAIL);
+  suite timings in that run: `autonomy` 8.3s (worker cap 1/1 stopped task two
+  with one `limits stop:` log line and a visible blocker; a second RUN NOW was
+  a no-op; raising the cap to 2 dispatched it to OpenCode), `workbench` 12.5s
+  (launcher log evidence `recent_projects=2 worktrees=1` with both branches),
+  `code` 22.1s (FILES editor saved README.md through the safe path), `ui`
+  43.0s (CONFIG shortcut remap saved `keymap.json`, conflicting remap
+  refused). Screenshots viewed: `code/edit.png` (EDITING FILE
+  pane, saved note), `ui/shortcuts.png` (1280x8000 tall CONFIG with the
+  SHORTCUTS rows, `Ctrl+Alt+P` remap, RESET and RESET ALL),
+  `workbench/launcher/launcher.png` (RECENT PROJECTS for `main-repo` and `wt1`
+  with branch, `WT` pill and CODE buttons, plus seed chat CODE/RESUME rows),
+  and `autonomy-mode/visual.png` (LIMITS line and caps inputs); new copies in
+  `docs/screenshots/`: `code-edit-1280x720.png`,
+  `config-shortcuts-1280x1200.png` (crop of the SHORTCUTS card), and
+  `deck-launcher-1280x720.png`.
 
 ## Active boards
 
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PF wave) |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PD2 wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
-| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP9–DP12, DP-B1 done; DP6, DP7 next; DP-B2–DP-B5 backlog |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM5, AM7, AM8 done; AM6, AM9, AM10 next |
+| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP9–DP12, DP-B1–DP-B4 done; DP6, DP7 next; DP-B5 backlog |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM8 done; AM9, AM10 next |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -310,6 +342,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | PF-W1 | AM5 scheduled autonomy hours | DONE | `autonomy_schedule_start`/`end` settings, `ScheduledAutonomy`/`scheduled_autonomy_action`/`AutonomyScheduleInfo`, `autonomy_schedule_tick` from `night_tick` (60 s throttle, signed-in brain needed), status JSON schedule fields, `/ctl/autonomy` `schedule`, `buffdeck-msg autonomy schedule HH:MM HH:MM|off`, card `SCHEDULE` line + `SCHEDULED` pill, any manual off suppresses until window end, bare `schedule`/missing fields refused, status shows suppressed/overdue next; unit tests in `autonomy`/`night`/`config`; `autonomy-mode` e2e `autonomy-sched` |
 | PF-W2 | DP9 incognito chats | DONE | `pty_session::IncognitoTabs`, DECK **NEW INCOGNITO** + `INCOGNITO` pills, `history::HiddenChat`/`filter_hidden_chats`, `ScanRequest.hidden` filtering before stats + hidden live lookups, `live_for_exposed`/`exposed_live_tab` hiding from Fleet, `buffdeck-msg list`, Workbench, brain context and handoff targets, queue refusal/sanitize/status, restore filtering, close clears marks; unit tests; `lifecycle` e2e `incognito` check + `docs/screenshots/incognito-1280x720.png` |
 | PF-W3 | DP-B1 CODE project-wide search | DONE | `code::search_tree` (skip rules, binary/1 MiB limits, case-insensitive, per-file hit counts, 100 files / 500 hits cap, truncated flag), FILES search row (`codesearch`, `code-search-go`, `code-search-clear`), hit summary/rows, click opens preview, empty/no-match/error states; 5 unit tests; file cap counts matches only; long-line previews keep the match; `BUFFDECK_DEV_CODE_SEARCH*`; `code` e2e `search` check + `docs/screenshots/code-search-1280x720.png` |
+| PD2-W1 | AM6 autonomy limits | DONE | `autonomy_max_parallel` 1–4 / `autonomy_daily_cap` 1–999 settings, durable 0600 `autonomy_limits.json` local-day ledger, worker/daily cap checks in auto-dispatch + RUN NOW/DISPATCH NEXT, one toast/log `limits stop:`, `autonomy limits` CLI, status `limits:` + `BLOCKED:`, VISUAL LIMITS card; `autonomy` e2e cap stop/resume |
+| PD2-W2 | DP-B2 safe CODE file editing | DONE | `code::load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, exact snapshot, external-change refusal, atomic writes, safe paths), FILES EDIT/editor/RELOAD DISK/NEW FILE UI, 4 tests, `code` e2e edit check + screenshot |
+| PD2-W3 | DP-B3 CONFIG shortcut remapping | DONE | `src/keymap.rs` (0600 `keymap.json`, canonical keys, sanitize, conflict checks), `actions::effective_key*`/shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, 6 tests, `ui` e2e remap + conflict checks |
+| PD2-W4 | DP-B4 DECK launcher polish | DONE | `workbench::ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT badge + CODE, CODE buttons on pinned/recent chats and VISUAL cards, 8 workbench tests, `workbench` e2e launcher screenshot |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -626,6 +662,132 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     (`hits=1 files=1`, `README.md` opened) and takes `search.png`.
     **Limit:** the search runs synchronously on the UI thread, shows up to 6
     lines per result file, and does not highlight matched substrings.
+- **PD2 wave (DONE 2026-12-19, parallel delivery, "Ultra effort: ... /pd continue with tasklist"):**
+  four file-disjoint cards run together with one combined check pass (540 + 10
+  unit tests, `all 30 suites passed in 359.0s`, plus audit fixes):
+  - **PD2-W1 (AM6):** autonomy limits. Settings `autonomy_max_parallel` (default
+    4, valid 1–4) and `autonomy_daily_cap` (default 100, valid 1–999) in
+    `src/config.rs` (sanitize/clamp + tests). `src/autonomy.rs` keeps a durable
+    0600 local-day ledger `<home>/autonomy_limits.json` (corrupt file reads as
+    zero), `normalize_limits`, `limits_block_reason` (daily cap first, then
+    worker cap), `busy_worker_count` (unique busy CLI slots plus unique
+    `claimed`/`verifying` task owners: Freebuff slots and provider aliases),
+    `AutonomyLimitsInfo` / `limits_status`, `record_dispatch`, and
+    `autonomy_limits_check` / `autonomy_note_dispatch` / `autonomy_limits_save`.
+    The guards run in automatic dispatch (`tick_auto_dispatch`,
+    `brain_dispatch_next` for RUN NOW / DISPATCH NEXT), so reaching a cap sets
+    `autonomy_cap_block`, emits one toast and one `limits stop:` log line per
+    distinct reason, and leaves pending tasks untouched; raising the cap or the
+    next local day clears the blocker and resumes work. Explicit human
+    `task dispatch` is not capped. Status JSON adds a `limits` object and
+    blockers; `autonomy status` prints
+    `limits: 1/2 workers · 2/10 dispatches today (2026-12-19) · BLOCKED: ...`;
+    `POST /ctl/autonomy` accepts `limits` (aliases `parallel` / `daily`);
+    `buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]` sets or
+    prints caps. The VISUAL card shows a `LIMITS:` line, NEEDS YOU / BLOCKED
+    line, `autolimpar` / `autolimdaily` inputs, and SAVE LIMITS; the cached
+    blocker shows only while AUTONOMOUS MODE is active and AUTO-DISPATCH is on,
+    and turning AUTO-DISPATCH off clears the cached block and one-shot note
+    (RUN NOW / DISPATCH NEXT still check caps live). New unit tests
+    cover defaults/clamping, cap reasons, busy-worker dedup, day reset, and
+    corrupt/atomic ledger behavior. The `autonomy` e2e enables Kilo + OpenCode
+    with acks off, sets `--parallel 1`, runs once (task one claims Kilo, task
+    two stays pending, status shows `BLOCKED: WORKER CAP 1/1 workers busy`, log
+    has one `limits stop:` line), runs a second time (no-op, still one log
+    line), raises `--parallel 2` (blocker clears), runs again (task two claims
+    OpenCode, `limits: 2/2 workers · 2/10 dispatches today`), and checks both
+    fake providers received their prompt. **Limits:** the ledger counts
+    recorded autonomous dispatches only; explicit human `task dispatch` does
+    not increment the daily count; busy workers come from claimed/verifying
+    task owners and live CLI slots, not provider PTY status; the VISUAL inputs
+    and SAVE LIMITS button are checked by unit paths and the CLI e2e, not by
+    pointer clicks.
+  - **PD2-W2 (DP-B2):** safe CODE file editing. `src/code.rs` adds
+    `CODE_MAX_EDIT_BYTES` (200 KiB), `EditSnapshot`, `load_edit`, `save_edit`,
+    and     `create_file`: only regular UTF-8 files under the project root,
+    symlinks and skipped build folders refused (folder names compared ASCII
+    case-insensitively and without trailing dots/spaces, so `.GIT`/`Target` are
+    refused on case-insensitive filesystems), paths rejected when they leave
+    the folder, save writes atomically through a temp file + rename only when
+    the bytes on disk exactly match the opened snapshot (an external change
+    returns a refusal, and the UI asks for RELOAD DISK), and `create_file`
+    refuses an existing target (`create_new`). Four unit tests cover load,
+    save, external-change refusal, new-file guards, and path checks. FILES has
+    an EDIT button (`code-edit-start`), an `EDITING FILE` pane with `codeedit`
+    multiline editor (`views_common::multi_input_box`), SAVE / CANCEL / RELOAD
+    DISK, a NEW FILE row (`codefile` input, `code-new-file`), character count,
+    an `UNSAVED` pill when the buffer differs from the open snapshot, error/note
+    lines, and Enter adds a line break instead of submitting. Switching files,
+    creating a file, or changing/closing the folder or worktree is blocked with
+    a note and toast while edits are unsaved.
+    `BUFFDECK_DEV_CODE_EDIT=<rel>` (with `BUFFDECK_DEV_CODE_EDIT_TEXT` and
+    `BUFFDECK_DEV_CODE_EDIT_SAVE=1`) opens, replaces, and saves a file and logs
+    `dev edit evidence: file=... opened=... saved=... changed=... err=...`;
+    the `code` e2e saves README.md to `Edited safely by BuffDeck.`, checks the
+    disk content, and takes `edit.png`. **Limits:** the editor is a plain
+    multiline buffer with no syntax highlighting, no inline diff, and no undo;
+    files over 200 KiB, binary/non-UTF-8 files, and symlinks are refused;
+    create writes only one new plain-text file inside the folder; the e2e
+    drives the save path through the dev hook, so SAVE/CANCEL/RELOAD/NEW FILE
+    pointer clicks and the dirty-buffer guard are not exercised (covered by
+    unit paths and compile).
+  - **PD2-W3 (DP-B3):** CONFIG shortcut remapping. `src/keymap.rs` stores
+    overrides in `<home>/keymap.json` (version 1, atomic 0600 save),
+    canonicalizes combos (`ctrl`/`alt`/`shift`/`meta` order), sanitizes
+    unknown actions, invalid keys, defaults, and conflicts, and exposes
+    load/save/atomic, `set_key` (invalid/conflict refusal), `clear_key`,
+    `reset_all`, and runtime cache helpers. Resolution considers all raw
+    overrides together: a takeover of a freed default key (`go-code=Ctrl+K`
+    while `open-palette` moves to `Ctrl+Alt+P`) survives save and reload; on a
+    collision a default holder wins over an override and registry order breaks
+    ties among overrides; `clear_key` re-resolves remaining overrides so
+    restoring a default key drops a dependent takeover. `src/actions.rs`
+    resolves effective keys dynamically (`effective_key`, `by_key_with`,
+    `by_key`, `shortcut_rows_with/rows`); the palette, shortcut sheet, and all
+    keyboard handlers use effective keys. `AppView` capture intercepts the next
+    combo (`shortcut_capture`) before normal shortcuts, clears or resets keys,
+    and logs `BUFFDECK_DEV_KEYMAP_REMAP="action=key"` evidence
+    (`dev keymap evidence: action=... key=... ok=... err=...`);
+    `BUFFDECK_DEV_SETTINGS_ADV=1` opens the advanced CONFIG cards. CONFIG →
+    ABOUT & SHORTCUTS lists each action that has a shortcut with its effective
+    key, REMAP (`shortcut-remap-<id>`), RESET (`shortcut-clear-<id>`), a capture
+    hint, and RESET ALL (`shortcut-reset-all`). Seven `keymap` tests plus
+    updated `actions` tests cover canonical keys, sanitize, save/load,
+    conflicts, takeover round-trip, clear with dependency, and reset. The `ui`
+    e2e remaps `open-palette` to `Ctrl+Alt+P`
+    (checks the log and `keymap.json`), takes a tall 1280x8000 `shortcuts.png`
+    with advanced cards on (docs copy cropped to the SHORTCUTS card), then
+    launches with a conflicting `go-code=Ctrl+Alt+P` remap and checks refusal
+    plus an unchanged keymap file. **Limits:** remaps apply to keyboard
+    shortcuts and palette labels, not terminal/CLI input; the e2e drives
+    remapping through the startup hook rather than synthetic capture keys;
+    RESET/RESET ALL buttons are covered by unit tests, not pointer clicks;
+    only modifier combos accepted by `canonical_key` are allowed.
+  - **PD2-W4 (DP-B4):** DECK launcher polish. `src/workbench.rs` adds
+    `ProjectBadge`, `RecentProject`, `is_linked_worktree`, `project_badge`,
+    `chat_project_folder`, and `recent_projects` (existing absolute project
+    folders from recent chats, de-duplicated, max 5; branch from `.git/HEAD`;
+    `WT` badge for a `.git` file pointing at a worktree admin dir with a
+    `commondir` file, so submodules do not get the pill). The DECK launcher
+    shows a RECENT PROJECTS block with folder name, `branch · path`, a `WT`
+    pill for linked worktrees, and a CODE button (`launch-project-code-<idx>`);
+    pinned and recent chat rows get CODE buttons (`pinned-code-<id>`,
+    `launch-code-<id>`), and VISUAL OVERVIEW recent cards get a CODE button
+    (`visual-code-<key>`). `open_folder_in_code` sets the CODE folder and
+    switches to CODE. Eight workbench tests cover worktree detection (including
+    a submodule-shaped fixture), badges, chat folder filtering, and
+    recent-project ordering/limits. The `workbench` e2e seeds a main repo, a
+    linked worktree (with `commondir`), and two recent chats under
+    `<home>/.config/manicode/projects/<project>/chats/<chat>/`, launches DECK
+    with `BUFFDECK_DEV_LAUNCHER_LOG=1`, asserts `dev launcher evidence:` shows
+    `recent_projects=2 worktrees=1`, `main-repo:main`, and `wt1:topic/wt1`, and
+    takes `launcher.png` (usable 1280x720; the image was viewed by hand to
+    confirm RECENT PROJECTS, the `WT` pill, and CODE/RESUME buttons).
+    **Limits:** recent projects come from recent chat
+    rows only (max 5, existing folders), not arbitrary files; branch/worktree
+    data reads `.git` files directly (no git subprocess); CODE buttons share
+    `open_folder_in_code` with the existing CODE flow, but the launcher e2e
+    verifies the rendered screenshot and does not pointer-click those buttons.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

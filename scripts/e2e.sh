@@ -2273,6 +2273,81 @@ JSON
   kill -9 "$main_pid" 2>/dev/null || true
   wait "$main_pid" 2>/dev/null || true
 
+  # Shortcut remapping in CONFIG: remap via the startup hook, refuse a conflict
+  # on the same config, and take a tall screenshot of the shortcuts card.
+  sway_cmd -t command "output * resolution 1280x8000" || { fail "resize for shortcuts failed"; return 1; }
+  local kh="$D/keys-home" kc="$D/keys-cfg" kh2="$D/keys2-home" klog="$D/keys.log" klog2="$D/keys2.log"
+  local kwait="" kcount
+  mkdir -p "$kh" "$kc" "$kh2"
+  write_settings "$kc" '{"machine_name":"UI-KEYS","share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
+  launch_app "$kh" "$kc" "$klog" BUFFDECK_DEV_NAV=settings BUFFDECK_DEV_SETTINGS_ADV=1 "BUFFDECK_DEV_KEYMAP_REMAP=open-palette=Ctrl+Alt+P"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$kc" 12; then
+    fail "shortcut app did not start: $(head -c 300 "$klog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 24); do
+    if grep -Fq "dev keymap evidence: action=open-palette key=Ctrl+Alt+P ok=true err=" "$klog" 2>/dev/null; then
+      kwait=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$kwait" ] || ! grep -Fq '"open-palette": "ctrl-alt-p"' "$kc/keymap.json" 2>/dev/null; then
+    fail "shortcut remap did not save keymap.json: $(tail -c 300 "$klog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.8
+  if ! take_shot "$D/shortcuts.png"; then
+    fail "grim failed on the CONFIG shortcuts screen"
+    return 1
+  fi
+  if ! info="$(check_png "$D/shortcuts.png" 10000 1280 8000 2>&1)"; then
+    fail "shortcuts screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x8000*) ;;
+    *) fail "shortcuts screenshot is $info (want 1280x8000)"; return 1 ;;
+  esac
+  printf '  %-9s %s\n' "keys" "shortcut remap saved keymap.json; tall CONFIG shortcuts.png captured ($info)"
+  kill "$main_pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # Conflict refusal: Go to CODE already uses Ctrl+Alt+P via the saved override / registry.
+  launch_app "$kh2" "$kc" "$klog2" BUFFDECK_DEV_NAV=settings "BUFFDECK_DEV_KEYMAP_REMAP=go-code=Ctrl+Alt+P"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$kc" 12; then
+    fail "shortcut conflict app did not start: $(head -c 300 "$klog2" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  kwait=""
+  for i in $(seq 1 24); do
+    if grep -Fq "dev keymap evidence: action=go-code key=Ctrl+Alt+P ok=false" "$klog2" 2>/dev/null; then
+      kwait=1
+      break
+    fi
+    sleep 0.2
+  done
+  kcount="$(grep -Fc '"go-code"' "$kc/keymap.json" 2>/dev/null || true)"
+  if [ -z "$kwait" ] || [ "$kcount" != "0" ] || ! grep -Fq '"open-palette": "ctrl-alt-p"' "$kc/keymap.json" 2>/dev/null; then
+    fail "shortcut conflict was not refused cleanly: $(tail -c 300 "$klog2" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-9s %s\n' "keys-conflict" "conflicting remap was refused and keymap.json stayed unchanged"
+  kill "$main_pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
   return 0
 }
 
@@ -3140,6 +3215,151 @@ PY
     fail "night status was wrong (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
+
+  # 5) AM6 autonomy limits: worker cap stops dispatch with one log line and a
+  #    visible blocker; raising the cap lets the next task dispatch.
+  local ld="$D/limits"
+  local lh="$ld/home" lc="$ld/cfg" llog="$ld/app.log" lbin="$ld/bin"
+  local lpid lout lrc i lwait="" tstate lcheck
+  mkdir -p "$ld/work" "$lh" "$lc" "$lbin"
+  ln -sf "$ROOT/scripts/fake-provider" "$lbin/kilo"
+  ln -sf "$ROOT/scripts/fake-provider" "$lbin/opencode"
+  write_settings "$lc" "{\"machine_name\":\"LIMITS-PC\",\"last_cwd\":\"$ld/work\",\"share_fleet\":false,\"brain_enabled\":true,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true},{\"provider\":\"opencode\",\"enabled\":true}]}"
+  launch_app "$lh" "$lc" "$llog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 "PATH=$lbin:$PATH" FAKE_PROVIDER_LOG="$ld/provider.log" FAKE_PROVIDER_PIDFILE="$lc/fake-pids"
+  lpid="$LAST_PID"
+  if ! wait_ctl "$lc" 12; then
+    fail "limits app did not start: $(head -c 300 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  msg_cmd "$lh" "$lc" task add "limit task one" --project e2e >/dev/null 2>&1 || { fail "limits task one add failed"; return 1; }
+  msg_cmd "$lh" "$lc" task add "limit task two" --project e2e >/dev/null 2>&1 || { fail "limits task two add failed"; return 1; }
+  lout="$(msg_cmd "$lh" "$lc" autonomy limits --parallel 1 --daily 10 2>&1)"
+  lrc=$?
+  if [ "$lrc" -ne 0 ]; then
+    fail "autonomy limits set failed (exit $lrc): $(printf '%s' "$lout" | head -c 200)"
+    return 1
+  fi
+  for i in $(seq 1 24); do
+    lout="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
+    if printf '%s\n' "$lout" | grep -Fq "limits: 0/1 workers · 0/10 dispatches today"; then
+      lwait=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$lwait" ]; then
+    fail "autonomy limits were not saved: $(printf '%s' "$lout" | head -c 300)"
+    return 1
+  fi
+  msg_cmd "$lh" "$lc" autonomy run >/dev/null 2>&1 || { fail "autonomy run (first) failed"; return 1; }
+  tstate=""
+  for i in $(seq 1 40); do
+    tstate="$(python3 - "$lc/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+t1 = next((x for x in tasks if x.get("title") == "limit task one"), {})
+t2 = next((x for x in tasks if x.get("title") == "limit task two"), {})
+print(t1.get("status", ""), t1.get("account", ""), "|", t2.get("status", ""), t2.get("account", ""))
+PY
+)"
+    lout="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
+    if printf '%s' "$tstate" | grep -Fq "claimed kilo | pending" \
+      && printf '%s\n' "$lout" | grep -Fq "BLOCKED: WORKER CAP 1/1 workers busy"; then
+      break
+    fi
+    sleep 0.25
+  done
+  if ! printf '%s' "$tstate" | grep -Fq "claimed kilo | pending" \
+    || ! printf '%s\n' "$lout" | grep -Fq "BLOCKED: WORKER CAP 1/1 workers busy"; then
+    fail "worker cap did not stop the second task (tasks: $tstate, status: $(printf '%s' "$lout" | head -c 400))"
+    return 1
+  fi
+  # A second RUN NOW while capped is a no-op and must not repeat the log line.
+  msg_cmd "$lh" "$lc" autonomy run >/dev/null 2>&1 || true
+  sleep 0.6
+  lcheck="$(python3 - "$lc/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+t2 = next((x for x in tasks if x.get("title") == "limit task two"), {})
+print(t2.get("status", ""))
+PY
+)"
+  local lcount
+  lcount="$(grep -Fc "limits stop: WORKER CAP 1/1 workers busy" "$llog" 2>/dev/null || true)"
+  if [ "$lcheck" != "pending" ] || [ "$lcount" != "1" ]; then
+    fail "capped RUN NOW was not a single-line no-op (task two: $lcheck, log lines: $lcount)"
+    return 1
+  fi
+  # Raise the worker cap to 2: the blocker clears and the next task dispatches.
+  msg_cmd "$lh" "$lc" autonomy limits --parallel 2 >/dev/null 2>&1 || { fail "raising worker cap failed"; return 1; }
+  lwait=""
+  for i in $(seq 1 24); do
+    lout="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
+    if printf '%s\n' "$lout" | grep -Fq "limits: 1/2 workers" \
+      && ! printf '%s\n' "$lout" | grep -Fq "BLOCKED:"; then
+      lwait=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$lwait" ]; then
+    fail "raising the worker cap did not clear the blocker: $(printf '%s' "$lout" | head -c 400)"
+    return 1
+  fi
+  msg_cmd "$lh" "$lc" autonomy run >/dev/null 2>&1 || { fail "autonomy run (resume) failed"; return 1; }
+  tstate=""
+  for i in $(seq 1 40); do
+    tstate="$(python3 - "$lc/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+t1 = next((x for x in tasks if x.get("title") == "limit task one"), {})
+t2 = next((x for x in tasks if x.get("title") == "limit task two"), {})
+print(t1.get("status", ""), t1.get("account", ""), "|", t2.get("status", ""), t2.get("account", ""))
+PY
+)"
+    lout="$(msg_cmd "$lh" "$lc" autonomy status 2>&1)"
+    if printf '%s' "$tstate" | grep -Fq "claimed kilo | claimed opencode" \
+      && printf '%s\n' "$lout" | grep -Fq "limits: 2/2 workers · 2/10 dispatches today"; then
+      break
+    fi
+    sleep 0.25
+  done
+  if ! printf '%s' "$tstate" | grep -Fq "claimed kilo | claimed opencode" \
+    || ! printf '%s\n' "$lout" | grep -Fq "limits: 2/2 workers · 2/10 dispatches today"; then
+    fail "raised worker cap did not resume dispatch (tasks: $tstate, status: $(printf '%s' "$lout" | head -c 400))"
+    return 1
+  fi
+  lwait=""
+  for i in $(seq 1 120); do
+    if grep -Fq $'INPUT\tkilo\t' "$ld/provider.log" 2>/dev/null \
+      && grep -Fq $'INPUT\topencode\t' "$ld/provider.log" 2>/dev/null; then
+      lwait=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$lwait" ]; then
+    fail "limits tasks never reached the fake providers (provider log: $(tail -c 300 "$ld/provider.log" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '  %-12s %s\n' "limits-stop" "worker cap 1/1 stopped the second task with a blocker and one log line"
+  printf '  %-12s %s\n' "limits-resume" "raising the cap to 2 resumed dispatch to OpenCode (2/10 dispatches today)"
+  kill "$lpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$lpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$lpid" 2>/dev/null || true
+  wait "$lpid" 2>/dev/null || true
   return 0
 }
 
@@ -5665,6 +5885,51 @@ suite_code() {
   done
   kill -9 "$spid" 2>/dev/null || true
   wait "$spid" 2>/dev/null || true
+
+  # 7c) Safe file editing through the real edit/save path (dev hook):
+  #     open README.md, replace the buffer, save, and verify disk + preview.
+  local eh="$D/edit-home" ec="$D/edit-cfg" elog="$D/edit.log" epid edit_ok=""
+  mkdir -p "$eh" "$ec"
+  seed_login "$eh" "$ec" "alpha"
+  write_settings "$ec" "{\"machine_name\":\"CODE-EDIT\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$eh" "$ec" "$elog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 BUFFDECK_DEV_CODE_EDIT=README.md "BUFFDECK_DEV_CODE_EDIT_TEXT=Edited safely by BuffDeck." BUFFDECK_DEV_CODE_EDIT_SAVE=1
+  epid="$LAST_PID"
+  if ! wait_ctl "$ec" 12; then
+    fail "code edit app did not start: $(head -c 300 "$elog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 40); do
+    if grep -Fq "dev edit evidence: file=README.md opened=true saved=true changed=true err=" "$elog" 2>/dev/null; then
+      edit_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$edit_ok" ] || [ "$(cat "$REPO/README.md" 2>/dev/null)" != "Edited safely by BuffDeck." ]; then
+    fail "CODE safe edit did not save README.md: $(tail -c 400 "$elog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.6
+  if ! take_shot "$D/edit.png"; then
+    fail "grim failed on the CODE editor"
+    return 1
+  fi
+  if ! info="$(check_png "$D/edit.png" 5000 1280 720 2>&1)"; then
+    fail "CODE editor screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x720*) ;;
+    *) fail "CODE editor screenshot is $info (want 1280x720)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "edit" "FILES editor saved README.md through the safe path ($info)"
+  kill "$epid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$epid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$epid" 2>/dev/null || true
+  wait "$epid" 2>/dev/null || true
   kill "$SWAY_PID" 2>/dev/null || true
   wait "$SWAY_PID" 2>/dev/null || true
 
@@ -6331,6 +6596,83 @@ suite_workbench() {
     fi
     sleep 0.3
   done
+
+  # DP-B4 launcher polish: recent chats point at a linked git worktree and the
+  # main repo, so DECK shows RECENT PROJECTS with a WT badge and CODE buttons.
+  local ld="$D/launcher"
+  local lh="$ld/home" lc="$ld/cfg" llog="$ld/app.log" lpid linfo linfo_ok=""
+  mkdir -p "$ld/work" "$lh" "$lc" "$ld/projects/main-repo/.git/worktrees/wt1" "$ld/projects/wt1"
+  printf 'ref: refs/heads/main\n' > "$ld/projects/main-repo/.git/HEAD"
+  printf 'ref: refs/heads/topic/wt1\n' > "$ld/projects/main-repo/.git/worktrees/wt1/HEAD"
+  printf '../..\n' > "$ld/projects/main-repo/.git/worktrees/wt1/commondir"
+  printf 'gitdir: ../main-repo/.git/worktrees/wt1\n' > "$ld/projects/wt1/.git"
+  seed_login "$lh" "$lc" "alpha"
+  write_settings "$lc" "{\"machine_name\":\"LAUNCH-PC\",\"last_cwd\":\"$ld/work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  local lpair lrel lfolder lcdir
+  for lpair in "main-repo/chat-1797489000100:$ld/projects/main-repo" "wt1/chat-1797489000200:$ld/projects/wt1"; do
+    lrel="${lpair%%:*}"
+    lfolder="${lpair#*:}"
+    lcdir="$lh/.config/manicode/projects/${lrel%%/*}/chats/${lrel#*/}"
+    mkdir -p "$lcdir"
+    printf '[{"variant":"user","content":"seed prompt"},{"variant":"ai","content":"seed answer","isComplete":true}]' > "$lcdir/chat-messages.json"
+    printf '{"sessionState":{"fileContext":{"cwd":"%s"}}}\n' "$lfolder" > "$lcdir/run-state.json"
+    printf 'seed chat %s\n' "${lrel%%/*}" > "$lcdir/chat-title.txt"
+    printf '{"level":"INFO","pid":999999,"msg":"seed"}\n' > "$lcdir/log.jsonl"
+  done
+  start_sway "$ld" "1280x720" || return 1
+  launch_app "$lh" "$lc" "$llog" BUFFDECK_DEV_NAV=deck BUFFDECK_DEV_START=0 BUFFDECK_DEV_LAUNCHER_LOG=1
+  lpid="$LAST_PID"
+  if ! wait_ctl "$lc" 12; then
+    fail "launcher app did not start: $(head -c 300 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 3.5
+  if ! kill -0 "$lpid" 2>/dev/null; then
+    fail "launcher app exited: $(tail -c 300 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local lev=""
+  for _ in $(seq 1 60); do
+    if grep -Fq "dev launcher evidence: recent_projects=2 worktrees=1" "$llog" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  lev=$(grep "dev launcher evidence:" "$llog" 2>/dev/null | tail -1 || true)
+  case "$lev" in
+    *"recent_projects=2 worktrees=1"*) ;;
+    *) fail "launcher evidence missing 2 recent projects / 1 worktree: ${lev:-none}"; return 1 ;;
+  esac
+  case "$lev" in
+    *"main-repo:main"*) ;;
+    *) fail "launcher evidence missing main-repo branch: ${lev:-none}"; return 1 ;;
+  esac
+  case "$lev" in
+    *"wt1:topic/wt1"*) ;;
+    *) fail "launcher evidence missing wt1 worktree branch: ${lev:-none}"; return 1 ;;
+  esac
+  if ! take_shot "$ld/launcher.png"; then
+    fail "grim failed on the DECK launcher"
+    return 1
+  fi
+  if ! linfo="$(check_png "$ld/launcher.png" 10000 1280 720 2>&1)"; then
+    fail "launcher screenshot is not usable: $linfo"
+    return 1
+  fi
+  case "$linfo" in
+    1280x720*) ;;
+    *) fail "launcher screenshot is $linfo (want 1280x720)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "launcher" "2 recent projects + 1 WT confirmed in log; DECK launcher screenshot ($linfo)"
+  kill "$lpid" 2>/dev/null || true
+  for _ in $(seq 1 30); do kill -0 "$lpid" 2>/dev/null || break; sleep 0.05; done
+  kill -9 "$lpid" 2>/dev/null || true
+  wait "$lpid" 2>/dev/null || true
+  if [ -n "$SWAY_PID" ]; then
+    kill "$SWAY_PID" 2>/dev/null || true
+    wait "$SWAY_PID" 2>/dev/null || true
+    SWAY_PID=""
+  fi
   return 0
 }
 

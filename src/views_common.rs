@@ -205,4 +205,72 @@ impl AppView {
                     }),
             )
     }
+
+    /// Multi-line text input for the CODE editor. Uses the same InputState,
+    /// focus, and key handling as `input_box` (Enter inserts a newline for
+    /// `codeedit` in app.rs); newlines are shown and the box scrolls.
+    pub fn multi_input_box(
+        &self,
+        id: &'static str,
+        placeholder: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = pal();
+        let (text, focus) = match self.inputs.get(id) {
+            Some(s) => (s.text.clone(), s.focus.clone()),
+            None => (String::new(), self.focus_root.clone()),
+        };
+        let focused = focus.is_focused(window);
+        let text_for_value = text.clone();
+        let sc = crate::scale::current();
+        div()
+            .id(format!("multinput-{}", id))
+            .track_focus(&focus)
+            .flex()
+            .flex_col()
+            .w_full()
+            .h(px(crate::scale::scale(210., sc)))
+            .px(px(crate::scale::scale(10., sc)))
+            .py(px(crate::scale::scale(8., sc)))
+            .rounded(px(9.))
+            .overflow_y_scroll()
+            .bg(if focused {
+                hx(p.panel_hi)
+            } else {
+                hx(p.bg_deep)
+            })
+            .border_1()
+            .border_color(if focused {
+                hxa(p.cyan, 0.85)
+            } else {
+                hx(p.border)
+            })
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
+                    this.focus_input(id, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                this.input_key(id, ev, window, cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(crate::scale::font(11.5, sc)))
+                    .line_height(px(crate::scale::font(16., sc)))
+                    .when(text.is_empty(), |el| {
+                        el.text_color(hx(p.faint)).child(placeholder.to_string())
+                    })
+                    .when(!text.is_empty(), |el| {
+                        el.text_color(hx(p.text))
+                            .whitespace_normal()
+                            .child(text_for_value)
+                    }),
+            )
+    }
 }

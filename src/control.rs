@@ -7865,9 +7865,38 @@ pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, St
                 })
             }
         }
+        "limits" => {
+            let par_raw = v.get("max_parallel").or_else(|| v.get("parallel"));
+            let daily_raw = v.get("daily_cap").or_else(|| v.get("daily"));
+            if par_raw.is_none() && daily_raw.is_none() {
+                return Err(
+                    "autonomy limits needs --parallel 1..4 or --daily 1..999 (or both)".into(),
+                );
+            }
+            let mut cmd = json!({"action": "limits"});
+            if let Some(raw) = par_raw {
+                let Some(p) = raw.as_u64() else {
+                    return Err("autonomy parallel limit must be a number from 1 to 4".into());
+                };
+                if !(1..=4).contains(&p) {
+                    return Err("autonomy parallel limit must be 1 to 4".into());
+                }
+                cmd["max_parallel"] = json!(p);
+            }
+            if let Some(raw) = daily_raw {
+                let Some(d) = raw.as_u64() else {
+                    return Err("autonomy daily cap must be a number from 1 to 999".into());
+                };
+                if !(1..=999).contains(&d) {
+                    return Err("autonomy daily cap must be 1 to 999".into());
+                }
+                cmd["daily_cap"] = json!(d);
+            }
+            cmd
+        }
         _ => {
             return Err(format!(
-                "unknown autonomy action '{}' (use status|on|off|run|schedule)",
+                "unknown autonomy action '{}' (use status|on|off|run|schedule|limits)",
                 action
             ));
         }
@@ -12391,6 +12420,34 @@ mod tests {
         let err = autonomy_command_from_json(r#"{"action":"dance"}"#).unwrap_err();
         assert!(err.contains("unknown autonomy action"), "{}", err);
         assert!(err.contains("status|on|off|run"), "{}", err);
+        // AM6 limits: validate both ranges and accept the aliases.
+        let lim =
+            autonomy_command_from_json(r#"{"action":"limits","max_parallel":2,"daily_cap":25}"#)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            lim,
+            json!({"action": "limits", "max_parallel": 2, "daily_cap": 25})
+        );
+        let lim = autonomy_command_from_json(r#"{"action":"limits","parallel":1}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lim, json!({"action": "limits", "max_parallel": 1}));
+        let lim = autonomy_command_from_json(r#"{"action":"limits","daily":999}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lim, json!({"action": "limits", "daily_cap": 999}));
+        assert!(autonomy_command_from_json(r#"{"action":"limits"}"#).is_err());
+        for body in [
+            r#"{"action":"limits","parallel":0}"#,
+            r#"{"action":"limits","parallel":5}"#,
+            r#"{"action":"limits","max_parallel":"2"}"#,
+            r#"{"action":"limits","daily":0}"#,
+            r#"{"action":"limits","daily":1000}"#,
+            r#"{"action":"limits","daily_cap":true}"#,
+        ] {
+            assert!(autonomy_command_from_json(body).is_err(), "{body}");
+        }
     }
 
     #[test]

@@ -383,6 +383,30 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
 
 ## 7. Safety limits and hard stops
 
+- **Autonomy limits:** two caps guard hands-free dispatch. The maximum parallel
+  workers defaults to **4** (range 1–4) and the daily dispatch cap defaults to
+  **100** (range 1–999); settings are `autonomy_max_parallel` and
+  `autonomy_daily_cap`. Set or print them with
+  `buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]` (status
+  prints `limits: X/Y workers · A/B dispatches today (YYYY-MM-DD)` and adds
+  `· BLOCKED: ...` when capped). The daily count lives in the durable 0600
+  local-day ledger `<home>/autonomy_limits.json`; a corrupt file reads as zero
+  and a new local day resets the count. Busy workers are unique busy CLI slots
+  plus unique owners of `claimed` or `verifying` tasks (Freebuff slots and
+  provider aliases). When a cap is reached, automatic dispatch, RUN NOW, and
+  DISPATCH NEXT stop, pending tasks stay pending, and BuffDeck shows one
+  blocker line on the VISUAL card (`NEEDS YOU / BLOCKED ...`), one toast, and
+  one `limits stop:` log line (`WORKER CAP x/x workers busy` or
+  `DAILY CAP x/x dispatches today`). Raising the cap or the next local day
+  clears the blocker and resumes work; a second attempt while capped does not
+  repeat the log line. The VISUAL card shows the cached blocker line only while
+  AUTONOMOUS MODE is active and AUTO-DISPATCH is on; turning AUTO-DISPATCH off
+  clears it, while RUN NOW and DISPATCH NEXT still check the caps live. The
+  VISUAL card has a `LIMITS:` line, `autolimpar` /
+  `autolimdaily` inputs, and SAVE LIMITS; `POST /ctl/autonomy` accepts
+  `limits` (aliases `parallel` / `daily`). Explicit human `task dispatch` is
+  not capped, and manual dispatches do not increment the ledger.
+
 - No secrets in prompts, mail, bus events, memory notes, logs, messages, or
   commits. Never print or copy tokens, credentials, cookies, or pairing codes.
 - Never change account login, fleet sharing, pairing, trust, or remote-control

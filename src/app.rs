@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 67] = [
+pub const INPUT_IDS: [&str; 71] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -101,6 +101,10 @@ pub const INPUT_IDS: [&str; 67] = [
     "mcpname",
     "mcpcmd",
     "codesearch",
+    "codeedit",
+    "codefile",
+    "autolimpar",
+    "autolimdaily",
 ];
 
 /// Inputs that hold prompts or notes and are autosaved to drafts.json on every
@@ -539,6 +543,10 @@ pub struct AppView {
     /// True after a manual STOP inside a scheduled window, until the window
     /// ends or the schedule changes, so the tick does not turn the mode back on.
     pub autonomy_sched_suppressed: bool,
+    /// Visible blocker set by the autonomy limits guard (worker or daily cap).
+    pub autonomy_cap_block: String,
+    /// Last cap-stop reason already toasted and logged (avoids repeats).
+    pub autonomy_cap_notified: String,
     pub(crate) night_inhibit: Option<std::process::Child>,
     /// True while the extra rail screens (Stats, Messages, Prompts, Visual) show.
     pub nav_more_open: bool,
@@ -672,6 +680,8 @@ pub struct AppView {
     /// F1 shortcut sheet overlay.
     pub shortcuts_open: bool,
     shortcuts_prev_focus: Option<PrevFocus>,
+    /// Action id waiting for a new shortcut key in CONFIG (None = idle).
+    pub shortcut_capture: Option<String>,
     /// Feature UI state, owned by the view modules that define each struct.
     pub term_ui: crate::views_deck::TermUi,
     pub panel_ui: crate::views_deck::PanelUi,
@@ -1053,6 +1063,8 @@ impl AppView {
             autonomy_sched_owned: false,
             autonomy_sched_try_ms: 0,
             autonomy_sched_suppressed: false,
+            autonomy_cap_block: String::new(),
+            autonomy_cap_notified: String::new(),
             night_inhibit: None,
             nav_more_open: false,
             morning_dismissed: false,
@@ -1156,6 +1168,7 @@ impl AppView {
             palette_prev_focus: None,
             shortcuts_open: false,
             shortcuts_prev_focus: None,
+            shortcut_capture: None,
             term_ui: Default::default(),
             panel_ui: Default::default(),
             history_ui: Default::default(),
@@ -1253,6 +1266,29 @@ impl AppView {
                     "workbench" | "wb" => Nav::Workbench,
                     _ => Nav::Deck,
                 };
+            }
+            // BUFFDECK_DEV_SETTINGS_ADV=1 opens the advanced CONFIG cards.
+            if std::env::var("BUFFDECK_DEV_SETTINGS_ADV").ok().as_deref() == Some("1") {
+                app.settings_advanced = true;
+            }
+            // BUFFDECK_DEV_KEYMAP_REMAP="action=key" applies one shortcut
+            // remap at startup and logs the result (e2e). Debug builds only.
+            if let Ok(spec) = std::env::var("BUFFDECK_DEV_KEYMAP_REMAP") {
+                let (action, key) = spec.split_once('=').unwrap_or((spec.as_str(), ""));
+                let res = crate::keymap::set_key(action.trim(), key.trim());
+                let (ok, err) = match &res {
+                    Ok(()) => (true, String::new()),
+                    Err(e) => (false, e.clone()),
+                };
+                bd_log!(
+                    info,
+                    "keys",
+                    "dev keymap evidence: action={} key={} ok={} err={}",
+                    action.trim(),
+                    key.trim(),
+                    ok,
+                    one_line(&err, 100)
+                );
             }
             // BUFFDECK_DEV_WB_ASK=1 opens the hosted helper pane (render check).
             if std::env::var("BUFFDECK_DEV_WB_ASK").ok().as_deref() == Some("1") {
@@ -2449,7 +2485,7 @@ impl AppView {
         if let Some(text) = pasted {
             // Prompt inputs keep newlines (a 1000-word prompt can be many
             // paragraphs). Single-line config inputs stay flat.
-            let clean: String = if is_draft_input(id) {
+            let clean: String = if is_draft_input(id) || id == "codeedit" {
                 text.replace("\r\n", "\n").replace('\r', "\n")
             } else {
                 text.chars().filter(|c| *c != '\n' && *c != '\r').collect()
@@ -2563,6 +2599,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if self.shortcut_capture.is_some() {
+            self.shortcut_capture_key(ks, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_shortcut(ks, window, cx) {
             cx.stop_propagation();
             return;
@@ -2571,6 +2612,16 @@ impl AppView {
         let alt = ks.modifiers.alt;
         match ks.key.as_str() {
             "enter" => {
+                // CODE file editing keeps line breaks: Enter inserts a newline
+                // and the SAVE button writes the buffer.
+                if id == "codeedit" {
+                    if let Some(s) = self.inputs.get_mut(id) {
+                        s.text.push('\n');
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if id == "chat" && alt {
                     self.chat_bypass(window, cx);
                 } else {
@@ -4309,6 +4360,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if self.shortcut_capture.is_some() {
+            self.shortcut_capture_key(ks, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_shortcut(ks, window, cx) {
             cx.stop_propagation();
             return;
@@ -6421,6 +6477,11 @@ impl AppView {
 
     fn palette_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        if self.shortcut_capture.is_some() {
+            self.shortcut_capture_key(ks, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_shortcut(ks, window, cx) {
             cx.stop_propagation();
             return;
@@ -6498,6 +6559,126 @@ impl AppView {
         cx.stop_propagation();
     }
 
+    /// Start capturing a new key for one action (CONFIG → SHORTCUTS).
+    pub fn shortcut_remap_start(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        let Some(action) = actions::actions()
+            .iter()
+            .find(|a| a.id == action_id && a.key.is_some())
+        else {
+            return;
+        };
+        self.shortcut_capture = Some(action.id.to_string());
+        self.toast(
+            format!("Press a new key for {}… Esc cancels.", action.title),
+            pal().amber,
+        );
+        cx.notify();
+    }
+
+    /// Handle one keystroke while shortcut capture is active. Esc cancels;
+    /// invalid or conflicting keys keep capture open so the user can retry.
+    pub fn shortcut_capture_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(action_id) = self.shortcut_capture.clone() else {
+            return false;
+        };
+        let title = actions::actions()
+            .iter()
+            .find(|a| a.id == action_id)
+            .map(|a| a.title)
+            .unwrap_or("Shortcut");
+        if ks.key.eq_ignore_ascii_case("escape") {
+            self.shortcut_capture = None;
+            self.toast("Shortcut change cancelled.", pal().muted);
+            cx.notify();
+            return true;
+        }
+        let Some(raw) = shortcut_key(ks) else {
+            self.toast(
+                format!(
+                    "Use Ctrl or Alt plus a key for {} (F1–F12 also works). Esc cancels.",
+                    title
+                ),
+                pal().amber,
+            );
+            cx.notify();
+            return true;
+        };
+        match crate::keymap::set_key(&action_id, &raw) {
+            Ok(()) => {
+                self.shortcut_capture = None;
+                self.toast(
+                    format!("Shortcut set: {} → {}", title, actions::pretty_key(&raw)),
+                    pal().lime,
+                );
+                bd_log!(
+                    info,
+                    "keys",
+                    "shortcut remap: action={} key={} ok=true",
+                    action_id,
+                    raw
+                );
+            }
+            Err(e) => {
+                self.toast(one_line(&e, 100), pal().rose);
+                bd_log!(
+                    info,
+                    "keys",
+                    "shortcut remap: action={} key={} ok=false err={}",
+                    action_id,
+                    raw,
+                    one_line(&e, 120)
+                );
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Drop one action's override and return it to its default key.
+    pub fn shortcut_clear(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        let title = actions::actions()
+            .iter()
+            .find(|a| a.id == action_id)
+            .map(|a| a.title)
+            .unwrap_or("Shortcut");
+        match crate::keymap::clear_key(action_id) {
+            Ok(true) => {
+                self.toast(format!("Shortcut reset: {} → default.", title), pal().cyan);
+                bd_log!(info, "keys", "shortcut reset: action={}", action_id);
+            }
+            Ok(false) => {}
+            Err(e) => self.toast(
+                format!("Could not reset shortcut: {}", one_line(&e, 90)),
+                pal().rose,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// Drop every override and return all shortcuts to their defaults.
+    pub fn shortcut_reset_all(&mut self, cx: &mut Context<Self>) {
+        match crate::keymap::reset_all() {
+            Ok(n) if n > 0 => {
+                self.shortcut_capture = None;
+                self.toast(
+                    format!(
+                        "Reset {} shortcut{} to defaults.",
+                        n,
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    pal().cyan,
+                );
+                bd_log!(info, "keys", "shortcut reset all: count={}", n);
+            }
+            Ok(_) => {}
+            Err(e) => self.toast(
+                format!("Could not reset shortcuts: {}", one_line(&e, 90)),
+                pal().rose,
+            ),
+        }
+        cx.notify();
+    }
+
     pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts_open {
             return;
@@ -6528,7 +6709,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.newproj_open || self.brain_open {
+        if self.newproj_open || self.brain_open || self.shortcut_capture.is_some() {
             return false;
         }
         let Some(key) = shortcut_key(ks) else {
@@ -6574,6 +6755,11 @@ impl AppView {
 
     fn on_root_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        if self.shortcut_capture.is_some() {
+            self.shortcut_capture_key(ks, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.shortcuts_open
             && ks.key.eq_ignore_ascii_case("escape")
             && !ks.modifiers.control
@@ -8514,8 +8700,8 @@ impl AppView {
                         .truncate()
                         .child(a.group),
                 );
-            if let Some(k) = a.key {
-                row = row.child(pill(actions::pretty_key(k), p.cyan, 0.10, p.cyan));
+            if let Some(k) = actions::effective_key(a) {
+                row = row.child(pill(actions::pretty_key(&k), p.cyan, 0.10, p.cyan));
             }
             list = list.child(row);
         }
@@ -8617,7 +8803,9 @@ impl AppView {
             .overflow_y_scroll();
         let mut last_group = "";
         for a in actions::actions() {
-            let Some(k) = a.key else { continue };
+            let Some(k) = actions::effective_key(a) else {
+                continue;
+            };
             if a.group != last_group {
                 last_group = a.group;
                 body = body.child(
@@ -8640,7 +8828,7 @@ impl AppView {
                             .text_color(hx(p.text_soft))
                             .child(a.title),
                     )
-                    .child(pill(actions::pretty_key(k), p.cyan, 0.10, p.cyan)),
+                    .child(pill(actions::pretty_key(&k), p.cyan, 0.10, p.cyan)),
             );
         }
         // One-page agent message reference (item 13): commands, targets, states.

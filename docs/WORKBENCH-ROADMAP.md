@@ -1,8 +1,9 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 519 + 10 unit
-tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 540 + 10 unit
+tests green (PD2 wave adds AM6 autonomy limits, DP-B2 safe CODE editing, DP-B3
+shortcut remapping, and DP-B4 DECK launcher polish). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
 queue, `ask-free` CLI, `phone` forced command, and the `hosted/` browser

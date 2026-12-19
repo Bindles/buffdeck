@@ -1,6 +1,6 @@
 # Freebuff Desktop parity roadmap: kanban cards
 
-Status: active board (2026-12-19; DP8, DP9, DP10, DP11, DP12, and DP-B1 are DONE). This is the plan to make BuffDeck the
+Status: active board (2026-12-19; DP8, DP9, DP10, DP11, DP12, DP-B1, DP-B2, DP-B3, and DP-B4 are DONE; DP-B5 is backlog). This is the plan to make BuffDeck the
 stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
 Autonomy, and history strengths, and close the code-workspace gap against
 Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
@@ -14,7 +14,7 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 | Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs; PLAN / BUILD composer guard (`src/plan.rs`, rule-based, not a sandbox) |
 | Accounts | One desktop sign-in (paid cap allows two) | Four CLI slots, HOLD, LOG OUT, LOG OUT ALL, login limits, brain failover, today's usage |
 | Parallel work | Parallel agents in separate worktrees | Parallel chats and accounts, Build Loop, Autonomous Mode, and now git worktrees in CODE |
-| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, read-only preview, git status and diff viewer, command runner, worktrees |
+| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, safe text editor + preview, project-wide search, git status and diff viewer, MCP, terminal, command runner, worktrees |
 | Review and undo | Per-turn diffs with inverse-patch undo | Git status and per-file diff viewer now; per-turn snapshots and undo are DP7 |
 | Terminal | Built-in shell with up to 12 live terminals | CLI PTY tabs now; command runner in CODE; general shell tabs are DP11 |
 | Automation | Mission mode, local scheduling | Brain, away and night mode, Build Loop, a2a bridge, Autonomous Mode kanban, Fleet across LAN PCs |
@@ -380,15 +380,95 @@ only, and the sibling paths it must not touch.
   synchronously on the UI thread, shows up to 6 lines per file, and does not
   highlight matched substrings (long-line previews keep the match in view).
 
+### DP-B2 — File editing (M) — DONE (2026-12-19)
+
+- **Status (2026-12-19):** DONE. `src/code.rs` adds `CODE_MAX_EDIT_BYTES`
+  (200 KiB), `EditSnapshot`, `load_edit`, `save_edit`, and `create_file`.
+  Editing accepts only regular UTF-8 files inside the project folder and
+  refuses symlinks, skipped build folders (matched ASCII case-insensitively and
+  without Windows trailing dots/spaces, so `.GIT` and `Target` are refused),
+  binary files, and paths that leave the root. An `UNSAVED` pill marks a
+  changed buffer; switching files, creating a file, changing or closing the
+  folder or using another worktree is blocked until SAVE or CANCEL. SAVE is
+  atomic (temp file + rename) and refuses when the bytes on
+  disk no longer match the opened snapshot (the UI shows SAVE REFUSED and asks
+  for RELOAD DISK); `create_file` uses `create_new` so it never overwrites.
+  FILES has an EDIT button (`code-edit-start`), an `EDITING FILE` pane with the
+  `codeedit` multiline editor (`views_common::multi_input_box`), SAVE / CANCEL
+  / RELOAD DISK, a NEW FILE row (`codefile`, `code-new-file`), and clear
+  error/note lines; Enter adds a line break. `BUFFDECK_DEV_CODE_EDIT=<rel>`
+  (with `BUFFDECK_DEV_CODE_EDIT_TEXT` and `BUFFDECK_DEV_CODE_EDIT_SAVE=1`)
+  exercises open/fill/save and logs `dev edit evidence: ...`; the `code` e2e
+  saves README.md to `Edited safely by BuffDeck.`, checks the file on disk, and
+  saves `edit.png` (viewed; copy `docs/screenshots/code-edit-1280x720.png`).
+  Four unit tests cover load, save, external-change refusal, create guards, and
+  paths (including `.GIT`/`Target` casing). **Limit:** plain multiline editor
+  (no syntax highlighting, inline diff, or undo); files over 200 KiB, binary
+  files, and symlinks are refused; the e2e drives save through the dev hook, so
+  SAVE/CANCEL/RELOAD/NEW FILE pointer clicks and the dirty-buffer guard are not
+  exercised by e2e.
+
+### DP-B3 — Shortcut remapping (M) — DONE (2026-12-19)
+
+- **Status (2026-12-19):** DONE. `src/keymap.rs` stores overrides in
+  `<home>/keymap.json` (0600, atomic), canonicalizes combos
+  (`ctrl`/`alt`/`shift`/`meta` order), sanitizes unknown actions, invalid keys,
+  defaults, and conflicts, and exposes `set_key` (invalid/conflict refusal),
+  `clear_key`, `reset_all`, and runtime cache helpers. Conflict resolution
+  considers all raw overrides together: a key takeover of a freed default key
+  (for example `go-code=Ctrl+K` while `open-palette` moves to `Ctrl+Alt+P`)
+  survives save and reload; when keys still collide, an action keeping its
+  default beats an override and registry order breaks ties among overrides.
+  `clear_key` re-resolves the remaining overrides, so restoring a default key
+  drops a dependent takeover instead of leaving two actions bound to one key. `src/actions.rs` resolves effective keys dynamically
+  (`effective_key`, `by_key_with`, `by_key`, `shortcut_rows_with/rows`); the
+  command palette, shortcut sheet, and all keyboard handlers use effective
+  keys. `AppView` capture intercepts the next combo before shortcuts, clears
+  or resets keys, and has `BUFFDECK_DEV_SETTINGS_ADV=1` plus
+  `BUFFDECK_DEV_KEYMAP_REMAP="action=key"` (`dev keymap evidence:` log line).
+  CONFIG → ABOUT & SHORTCUTS lists each action that has a shortcut with its
+  effective key, REMAP (`shortcut-remap-<id>`), RESET (`shortcut-clear-<id>`),
+  a capture hint, and RESET ALL (`shortcut-reset-all`). Seven keymap tests plus
+  updated actions tests cover canonical keys, sanitize, save/load, conflicts,
+  takeover round-trip, clear with dependency, and reset. The `ui` e2e remaps `open-palette` to `Ctrl+Alt+P`, takes a tall
+  1280x8000 `shortcuts.png` with advanced cards on (viewed; copy
+  `docs/screenshots/config-shortcuts-1280x1200.png`, cropped to the SHORTCUTS
+  card), then checks that a conflicting `go-code=Ctrl+Alt+P` remap is refused and
+  `keymap.json` is unchanged. **Limit:** remaps apply to keyboard shortcuts
+  and palette labels, not terminal/CLI input; the e2e uses the startup hook
+  rather than synthetic capture keys; RESET/RESET ALL are unit-tested, not
+  pointer-clicked.
+
+### DP-B4 — Launcher polish (M) — DONE (2026-12-19)
+
+- **Status (2026-12-19):** DONE. `src/workbench.rs` adds `ProjectBadge`,
+  `RecentProject`, `is_linked_worktree`, `project_badge`,
+  `chat_project_folder`, and `recent_projects` (existing absolute project
+  folders from recent chats, de-duplicated, max 5; branch from `.git/HEAD`;
+  `WT` badge for a linked worktree whose admin dir has a `commondir` file;
+  submodules do not get the pill). The DECK launcher shows a RECENT PROJECTS
+  block with folder name, `branch · path`, a `WT` pill for linked worktrees,
+  and a CODE button (`launch-project-code-<idx>`); pinned and recent chat rows
+  get CODE buttons (`pinned-code-<id>`, `launch-code-<id>`), and VISUAL
+  OVERVIEW recent cards get a CODE button (`visual-code-<key>`).
+  `open_folder_in_code` sets the CODE folder and switches to CODE. Eight
+  workbench tests cover worktree detection (including a submodule-shaped
+  fixture), badges, chat folder filtering, and recent-project ordering/limits.
+  The `workbench` e2e seeds a main repo, a linked worktree (`commondir`), and
+  two recent chats under `projects/<project>/chats/<chat>/`, launches DECK with
+  `BUFFDECK_DEV_LAUNCHER_LOG=1`, asserts `dev launcher evidence:` shows
+  `recent_projects=2 worktrees=1` with `main-repo:main` and `wt1:topic/wt1`,
+  and takes `launcher.png` (viewed; RECENT PROJECTS, WT pill, CODE buttons;
+  copy `docs/screenshots/deck-launcher-1280x720.png`). **Limit:** recent
+  projects come from recent chat rows only (max 5, existing folders), not
+  arbitrary files; branch/worktree data reads `.git` files directly (no git
+  subprocess); the e2e asserts the logged launcher data and that the screenshot
+  is usable at 1280x720, and the image was viewed by hand to confirm RECENT
+  PROJECTS, the WT pill, and CODE buttons; it does not pointer-click the CODE
+  buttons (they share `open_folder_in_code` with the existing CODE flow).
+
 ## BACKLOG (later)
 
-- **DP-B2 — File editing.** Safe save and create in the CODE viewer with
-  external-change detection; diffs refresh after save. Editing waits for the
-  snapshot and trust work.
-- **DP-B3 — Shortcut remapping.** Edit action keys in CONFIG with conflict
-  checks and a reset-to-default action.
-- **DP-B4 — Launcher polish.** Recent projects with worktree badges, "open in
-  CODE" from chat rows, and a compact narrow-window CODE layout check.
 - **DP-B5 — Goal templates.** Saved short goals that prefill a build and task
   board from CODE.
 

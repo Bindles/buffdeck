@@ -83,6 +83,14 @@ pub struct CodeUi {
     /// Project-wide text search results for the FILES tab (`None` shows the
     /// file tree instead).
     pub search_result: Option<code::SearchResult>,
+    /// Snapshot of the text file open in the FILES editor (`None` = preview).
+    pub edit: Option<code::EditSnapshot>,
+    /// Last save/load error shown in the editor (external-change refusal etc.).
+    pub edit_error: String,
+    /// Short status line after save or reload.
+    pub edit_note: String,
+    /// Short status/error line for the new-file row.
+    pub new_file_note: String,
 }
 
 impl Default for CodeUi {
@@ -117,6 +125,10 @@ impl Default for CodeUi {
             shells: crate::views_terminal::ShellTabs::default(),
             term_view: crate::views_terminal::TermView::default(),
             search_result: None,
+            edit: None,
+            edit_error: String::new(),
+            edit_note: String::new(),
+            new_file_note: String::new(),
         }
     }
 }
@@ -352,6 +364,47 @@ impl AppView {
                     }
                 }
             }
+            // Debug/e2e hook: open one file in the editor, optionally replace
+            // its buffer and save through the real path. Compiled out of
+            // release builds.
+            #[cfg(debug_assertions)]
+            if let Ok(rel) = std::env::var("BUFFDECK_DEV_CODE_EDIT") {
+                let rel = rel.trim().to_string();
+                if !rel.is_empty() && !self.code_ui.loaded_folder.is_empty() {
+                    self.code_select_file(&rel, cx);
+                    let opened = self.code_edit_begin(&rel);
+                    if opened && let Ok(txt) = std::env::var("BUFFDECK_DEV_CODE_EDIT_TEXT") {
+                        self.set_input_text("codeedit", txt);
+                    }
+                    let original = self.code_ui.edit.as_ref().map(|s| s.bytes.clone());
+                    let save =
+                        std::env::var("BUFFDECK_DEV_CODE_EDIT_SAVE").ok().as_deref() == Some("1");
+                    let mut saved = false;
+                    if opened && save {
+                        self.code_edit_save(cx);
+                        saved = self.code_ui.edit_error.is_empty();
+                    }
+                    let changed = saved
+                        && self
+                            .code_ui
+                            .edit
+                            .as_ref()
+                            .zip(original.as_ref())
+                            .map(|(s, o)| &s.bytes != o)
+                            .unwrap_or(false);
+                    let err = one_line(&self.code_ui.edit_error, 90);
+                    bd_log!(
+                        info,
+                        "code",
+                        "dev edit evidence: file={} opened={} saved={} changed={} err={}",
+                        rel,
+                        opened,
+                        saved,
+                        changed,
+                        err
+                    );
+                }
+            }
             return;
         }
         if raw.is_empty()
@@ -359,6 +412,10 @@ impl AppView {
                 || !self.code_ui.folder.is_empty()
                 || !self.code_ui.files.is_empty())
         {
+            if self.code_edit_dirty() {
+                self.code_edit_leave_blocked("closing the folder", cx);
+                return;
+            }
             self.code_clear_workspace();
         }
     }
@@ -367,8 +424,18 @@ impl AppView {
         if !self.input_text("codesearch").is_empty() {
             self.set_input_text("codesearch", String::new());
         }
+        if !self.input_text("codeedit").is_empty() {
+            self.set_input_text("codeedit", String::new());
+        }
+        if !self.input_text("codefile").is_empty() {
+            self.set_input_text("codefile", String::new());
+        }
         self.code_ui.search_result = None;
         let ui = &mut self.code_ui;
+        ui.edit = None;
+        ui.edit_error.clear();
+        ui.edit_note.clear();
+        ui.new_file_note.clear();
         ui.folder.clear();
         ui.loaded_folder.clear();
         ui.files.clear();
@@ -401,6 +468,9 @@ impl AppView {
             if !self.input_text("codesearch").is_empty() {
                 self.set_input_text("codesearch", String::new());
             }
+            // A different project drops any open edit buffer and notes.
+            self.code_edit_reset();
+            self.code_ui.new_file_note.clear();
         }
         self.code_ui.folder = folder.clone();
         self.code_ui.loaded_folder = folder.clone();
@@ -412,6 +482,7 @@ impl AppView {
             self.code_ui.cmd_result = None;
         }
         if !root.is_dir() {
+            self.code_edit_reset();
             let ui = &mut self.code_ui;
             ui.files.clear();
             ui.files_error = format!("Folder not found: {}", folder);
@@ -482,6 +553,11 @@ impl AppView {
             cx.notify();
             return;
         }
+        if input != self.code_ui.loaded_folder
+            && self.code_edit_leave_blocked("opening another folder", cx)
+        {
+            return;
+        }
         if self.code_load_folder(&input, false) {
             self.code_ui.wt_note.clear();
             self.code_ui.wt_action_error.clear();
@@ -520,13 +596,183 @@ impl AppView {
         cx.notify();
     }
 
+    /// True while the editor buffer differs from the open snapshot.
+    fn code_edit_dirty(&self) -> bool {
+        self.code_ui
+            .edit
+            .as_ref()
+            .is_some_and(|snap| self.input_text("codeedit") != snap.text)
+    }
+
+    /// Block an action that would discard unsaved editor text. Shows a note and
+    /// toast and returns true when the action must stop.
+    fn code_edit_leave_blocked(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
+        if !self.code_edit_dirty() {
+            return false;
+        }
+        let msg = format!("Unsaved edits — SAVE or CANCEL before {}.", what);
+        self.code_ui.edit_note = msg.clone();
+        self.toast(msg, pal().amber);
+        cx.notify();
+        true
+    }
+
+    /// Drop the edit buffer, error, and status line (does not touch disk).
+    fn code_edit_reset(&mut self) {
+        self.code_ui.edit = None;
+        self.code_ui.edit_error.clear();
+        self.code_ui.edit_note.clear();
+        if !self.input_text("codeedit").is_empty() {
+            self.set_input_text("codeedit", String::new());
+        }
+    }
+
     pub fn code_select_file(&mut self, rel: &str, cx: &mut Context<Self>) {
         let root = PathBuf::from(&self.code_ui.folder);
         if !root.is_dir() {
             return;
         }
+        // Choosing a file cancels a clean open edit so two files are never
+        // mixed; unsaved edits block the switch until SAVE or CANCEL.
+        if self.code_edit_leave_blocked("opening another file", cx) {
+            return;
+        }
+        if self.code_ui.edit.is_some() {
+            self.code_edit_reset();
+        }
         self.code_ui.selected_file = Some(rel.to_string());
         self.code_ui.preview = Some(code::read_preview(&root, rel));
+        cx.notify();
+    }
+
+    /// Load `rel` into the editor buffer without a toast (EDIT and dev hook).
+    fn code_edit_begin(&mut self, rel: &str) -> bool {
+        let root = PathBuf::from(self.code_ui.folder.trim());
+        match code::load_edit(&root, rel) {
+            Ok(snap) => {
+                self.code_ui.selected_file = Some(snap.path.clone());
+                self.code_ui.preview = Some(code::read_preview(&root, &snap.path));
+                self.set_input_text("codeedit", snap.text.clone());
+                self.code_ui.edit = Some(snap);
+                self.code_ui.edit_error.clear();
+                self.code_ui.edit_note.clear();
+                true
+            }
+            Err(e) => {
+                self.code_ui.edit = None;
+                self.code_ui.edit_error = e;
+                false
+            }
+        }
+    }
+
+    /// Enter edit mode for the selected text file and focus the editor.
+    pub fn code_edit_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.code_ui.selected_file.clone() else {
+            self.toast("Select a text file to edit.", pal().amber);
+            cx.notify();
+            return;
+        };
+        if self.code_edit_begin(&rel) {
+            self.focus_input("codeedit", window, cx);
+        } else {
+            let msg = self.code_ui.edit_error.clone();
+            self.toast(format!("Cannot edit: {}", one_line(&msg, 90)), pal().rose);
+        }
+        cx.notify();
+    }
+
+    /// Leave edit mode and discard the unsaved buffer.
+    pub fn code_edit_cancel(&mut self, cx: &mut Context<Self>) {
+        self.code_edit_reset();
+        cx.notify();
+    }
+
+    /// Replace the edit buffer with the current file on disk after an external
+    /// change (or when the user wants a fresh copy).
+    pub fn code_edit_reload(&mut self, cx: &mut Context<Self>) {
+        let rel = self
+            .code_ui
+            .edit
+            .as_ref()
+            .map(|s| s.path.clone())
+            .or_else(|| self.code_ui.selected_file.clone());
+        let Some(rel) = rel else {
+            cx.notify();
+            return;
+        };
+        if self.code_edit_begin(&rel) {
+            self.code_ui.edit_note = "Reloaded from disk. The unsaved buffer was replaced.".into();
+            self.toast("Reloaded file from disk.", pal().cyan);
+        } else {
+            let msg = self.code_ui.edit_error.clone();
+            self.toast(format!("Reload failed: {}", one_line(&msg, 90)), pal().rose);
+        }
+        cx.notify();
+    }
+
+    /// Save the editor buffer only when the file on disk still matches the
+    /// loaded snapshot. Refresh preview, file tree, git status, and diff.
+    pub fn code_edit_save(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.code_ui.edit.clone() else {
+            return;
+        };
+        let folder = self.code_ui.folder.trim().to_string();
+        let root = PathBuf::from(&folder);
+        let text = self.input_text("codeedit").to_string();
+        match code::save_edit(&root, &snap, &text) {
+            Ok(next) => {
+                let changed = next.bytes != snap.bytes;
+                let rel = next.path.clone();
+                self.code_ui.edit = Some(next);
+                self.code_ui.edit_error.clear();
+                // Reload with keep_selection so preview, CHANGES, and DIFF refresh.
+                self.code_load_folder(&folder, true);
+                self.code_ui.edit_note = if changed {
+                    format!("Saved {}. Preview and diff refreshed.", rel)
+                } else {
+                    format!("Saved {} (no text change).", rel)
+                };
+                self.toast(format!("Saved {}.", one_line(&rel, 60)), pal().lime);
+            }
+            Err(e) => {
+                self.code_ui.edit_error = e.clone();
+                self.toast(format!("Save refused: {}", one_line(&e, 90)), pal().rose);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Create a new empty text file inside the loaded project, refresh, and
+    /// select it. Refuses bad paths and existing files (see `code::create_file`).
+    pub fn code_new_file_submit(&mut self, cx: &mut Context<Self>) {
+        if self.code_edit_leave_blocked("creating a new file", cx) {
+            return;
+        }
+        let folder = self.code_ui.folder.trim().to_string();
+        let root = PathBuf::from(&folder);
+        if folder.is_empty() || !root.is_dir() {
+            self.code_ui.new_file_note = "Open a project folder first.".into();
+            self.toast("Open a project folder first.", pal().rose);
+            cx.notify();
+            return;
+        }
+        let raw = self.input_text("codefile").trim().to_string();
+        self.code_ui.new_file_note.clear();
+        match code::create_file(&root, &raw, "") {
+            Ok(snap) => {
+                self.set_input_text("codefile", String::new());
+                self.code_load_folder(&folder, true);
+                self.code_select_file(&snap.path, cx);
+                self.code_ui.new_file_note =
+                    format!("Created {}. Use EDIT to add text.", snap.path);
+                self.toast(format!("Created {}.", one_line(&snap.path, 60)), pal().lime);
+            }
+            Err(e) => {
+                self.code_ui.new_file_note = e.clone();
+                self.toast(format!("New file: {}", one_line(&e, 90)), pal().rose);
+            }
+        }
         cx.notify();
     }
 
@@ -675,6 +921,11 @@ impl AppView {
     }
 
     pub fn code_wt_use(&mut self, path: &str, cx: &mut Context<Self>) {
+        if path != self.code_ui.loaded_folder
+            && self.code_edit_leave_blocked("switching worktree", cx)
+        {
+            return;
+        }
         self.set_input_text("codepath", path.to_string());
         self.code_ui.wt_remove_armed = None;
         if self.code_load_folder(path, false) {
@@ -1347,9 +1598,34 @@ impl AppView {
             }
             .into_any_element(),
         );
+        let mut new_file_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .flex_none()
+            .px(px(8.))
+            .py(px(4.))
+            .border_b_1()
+            .border_color(hx(p.border))
+            .child(div().flex_1().min_w(px(60.)).child(self.input_box(
+                "codefile",
+                "New file, e.g. notes/todo.md",
+                window,
+                cx,
+            )))
+            .child(
+                button_base("code-new-file", "NEW FILE", p.cyan, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.code_new_file_submit(cx))),
+            );
+        if !ui.new_file_note.is_empty() {
+            new_file_row =
+                new_file_row.child(pill(one_line(&ui.new_file_note, 28), p.rose, 0.10, p.rose));
+        }
         let list_pane = pane_shell(&p)
             .child(pane_title("PROJECT FILES", p.cyan, list_header_right))
             .child(search_row)
+            .child(new_file_row)
             .child(list)
             .when(narrow, |el| el.w_full().flex_none().h(px(185.)))
             .when(!narrow, |el| el.w(px(300.)).flex_none().h_full());
@@ -1375,6 +1651,20 @@ impl AppView {
                 )
                 .when_some(ui.preview.as_ref(), |el, pv| {
                     let mut el = el;
+                    if ui.edit.is_none()
+                        && !pv.binary
+                        && !pv.truncated
+                        && pv.error.is_empty()
+                        && pv.lines > 0
+                    {
+                        el = el.child(
+                            button_base("code-edit-start", "EDIT", p.cyan, true).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.code_edit_start(window, cx);
+                                }),
+                            ),
+                        );
+                    }
                     if !pv.binary
                         && !pv.truncated
                         && pv.error.is_empty()
@@ -1432,7 +1722,82 @@ impl AppView {
             .flex()
             .flex_col()
             .p(px(8.));
-        if let Some(pv) = &ui.preview {
+        if let Some(snap) = &ui.edit {
+            let dirty = self.input_text("codeedit") != snap.text;
+            let mut head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .pb(px(4.))
+                .child(section_label("EDITING FILE", p.cyan))
+                .child(mono(snap.path.clone(), 10., p.muted))
+                .child(pill(
+                    format!("{} CHARS", self.input_text("codeedit").chars().count()),
+                    p.muted,
+                    0.08,
+                    p.muted,
+                ));
+            if dirty {
+                head = head.child(pill("UNSAVED", p.amber, 0.14, p.amber));
+            }
+            preview_body = preview_body.child(head);
+            preview_body = preview_body.child(self.multi_input_box(
+                "codeedit",
+                "Type the file text here…",
+                window,
+                cx,
+            ));
+            preview_body = preview_body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .flex_wrap()
+                    .pt(px(6.))
+                    .child(
+                        button_base("code-edit-save", "SAVE", p.lime, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.code_edit_save(cx))),
+                    )
+                    .child(
+                        button_base("code-edit-cancel", "CANCEL", p.muted, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.code_edit_cancel(cx))),
+                    )
+                    .child(
+                        button_base("code-edit-reload", "RELOAD DISK", p.cyan, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.code_edit_reload(cx))),
+                    ),
+            );
+            if !ui.edit_error.is_empty() {
+                preview_body = preview_body.child(
+                    div()
+                        .w_full()
+                        .pt(px(4.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.rose))
+                        .whitespace_normal()
+                        .child(format!("SAVE REFUSED: {}", one_line(&ui.edit_error, 180))),
+                );
+            }
+            if !ui.edit_note.is_empty() {
+                preview_body = preview_body.child(
+                    div()
+                        .w_full()
+                        .pt(px(2.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.lime))
+                        .whitespace_normal()
+                        .child(ui.edit_note.clone()),
+                );
+            }
+            preview_body = preview_body.child(div().w_full().pt(px(4.)).child(hint_line(
+                "Enter adds a line break. SAVE writes only when the file on disk still matches what you opened; if it changed outside BuffDeck, use RELOAD DISK first. Binary and files over 200 KB stay read-only.",
+            )));
+        } else if let Some(pv) = &ui.preview {
             if !pv.error.is_empty() && pv.text.is_empty() {
                 preview_body =
                     preview_body.child(empty_state("CANNOT READ FILE", &pv.error, p.rose));
@@ -1500,7 +1865,7 @@ impl AppView {
         } else {
             preview_body = preview_body.child(empty_state(
                 "SELECT A FILE",
-                "Choose a file on the left to read it here. Previews are read-only.",
+                "Choose a file on the left to read or edit it here. Use EDIT for safe save, or NEW FILE to create a text file.",
                 p.cyan,
             ));
         }
@@ -1537,7 +1902,7 @@ impl AppView {
             .gap_2()
             .child(body)
             .child(hint_line(
-                "Project files are read-only here. Hidden build folders (.git, node_modules, target, dist) are skipped. Search skips binary files and files over 1 MB.",
+                "EDIT saves safely and refuses if the file changed on disk; NEW FILE creates inside this folder only. Hidden build folders (.git, node_modules, target, dist) are skipped. Binary files and files over 200 KB stay read-only.",
             ))
             .into_any_element()
     }

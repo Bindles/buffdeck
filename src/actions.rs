@@ -5,6 +5,7 @@
 //! cannot drift apart.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The screens in rail order. `Ctrl+1`..`Ctrl+N` follow this list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -411,12 +412,44 @@ pub fn search(query: &str) -> Vec<&'static Action> {
         .collect()
 }
 
-/// Find the action bound to a key (for example `Ctrl+K`, `ctrl+k`, `F1`).
-pub fn by_key(key: &str) -> Option<&'static Action> {
+/// Effective key for an action under one override map: the mapped key when
+/// present, else the action's default key.
+pub fn effective_key_with(overrides: &BTreeMap<String, String>, action: &Action) -> Option<String> {
+    overrides
+        .get(action.id)
+        .cloned()
+        .or_else(|| action.key.map(normalize_key))
+}
+
+/// Effective key for an action using the saved keymap (`keymap.json`).
+pub fn effective_key(action: &Action) -> Option<String> {
+    crate::keymap::override_key(action.id).or_else(|| action.key.map(normalize_key))
+}
+
+/// Find the action bound to a key under one override map. An override wins if
+/// two actions resolve to the same key.
+pub fn by_key_with(overrides: &BTreeMap<String, String>, key: &str) -> Option<&'static Action> {
     let want = normalize_key(key);
-    ACTIONS
-        .iter()
-        .find(|a| a.key.is_some_and(|k| normalize_key(k) == want))
+    let mut best: Option<&'static Action> = None;
+    for a in ACTIONS.iter() {
+        if effective_key_with(overrides, a).as_deref() == Some(want.as_str()) {
+            if overrides.contains_key(a.id) {
+                return Some(a);
+            }
+            if best.is_none() {
+                best = Some(a);
+            }
+        }
+    }
+    best
+}
+
+/// Find the action bound to a key (for example `Ctrl+K`, `ctrl+k`, `F1`).
+/// Remapped shortcuts from `keymap.json` are honored; remapped defaults stop
+/// matching their old key.
+pub fn by_key(key: &str) -> Option<&'static Action> {
+    let overrides = crate::keymap::overrides();
+    by_key_with(&overrides, key)
 }
 
 /// Display form of a key binding: `ctrl-shift-m` -> `Ctrl+Shift+M`, `f1` -> `F1`.
@@ -439,13 +472,21 @@ pub fn pretty_key(key: &str) -> String {
         .join("+")
 }
 
-/// Key and title rows for the F1 shortcut sheet and the ABOUT card, in
-/// registry order.
-pub fn shortcut_rows() -> Vec<(&'static str, &'static str)> {
+/// Key and title rows under one override map, in registry order.
+#[allow(dead_code)]
+pub fn shortcut_rows_with(overrides: &BTreeMap<String, String>) -> Vec<(String, &'static str)> {
     ACTIONS
         .iter()
-        .filter_map(|a| a.key.map(|k| (k, a.title)))
+        .filter_map(|a| effective_key_with(overrides, a).map(|k| (k, a.title)))
         .collect()
+}
+
+/// Key and title rows for the F1 shortcut sheet and the ABOUT card, in
+/// registry order, with saved remaps applied.
+#[allow(dead_code)]
+pub fn shortcut_rows() -> Vec<(String, &'static str)> {
+    let overrides = crate::keymap::overrides();
+    shortcut_rows_with(&overrides)
 }
 
 #[cfg(test)]
@@ -580,11 +621,39 @@ mod tests {
         }
         assert!(
             rows.iter()
-                .any(|(k, t)| *k == "ctrl-k" && *t == "Open command palette")
+                .any(|(k, t)| k == "ctrl-k" && *t == "Open command palette")
         );
         assert!(
             rows.iter()
-                .any(|(k, t)| *k == "f1" && *t == "Show shortcuts")
+                .any(|(k, t)| k == "f1" && *t == "Show shortcuts")
+        );
+    }
+
+    #[test]
+    fn override_map_remaps_action_keys_and_rows() {
+        let mut km = crate::keymap::KeyMap::default();
+        km.set_key("open-palette", "Ctrl+Alt+P").unwrap();
+        let o = &km.keys;
+        assert_eq!(
+            by_key_with(o, "ctrl-alt-p").map(|a| a.id),
+            Some("open-palette")
+        );
+        assert!(by_key_with(o, "ctrl-k").is_none());
+        assert_eq!(by_key_with(o, "Ctrl+0").map(|a| a.id), Some("go-code"));
+        let rows = shortcut_rows_with(o);
+        assert!(
+            rows.iter()
+                .any(|(k, t)| k == "ctrl-alt-p" && *t == "Open command palette")
+        );
+        assert!(!rows.iter().any(|(k, _)| k == "ctrl-k"));
+        let action = actions().iter().find(|a| a.id == "open-palette").unwrap();
+        assert_eq!(effective_key_with(o, action), Some("ctrl-alt-p".into()));
+        // Resetting drops the override and restores the default row.
+        let mut km2 = km.clone();
+        km2.reset_all();
+        assert_eq!(
+            by_key_with(&km2.keys, "ctrl-k").map(|a| a.id),
+            Some("open-palette")
         );
     }
 

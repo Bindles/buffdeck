@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-19; AM7 and AM8 are DONE). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM6, AM7, and AM8 are DONE; AM9 and AM10 are next). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -167,7 +167,7 @@ only, and the sibling paths it must not touch.
   rather than a clock override, and the suppression flag is runtime-only and
   not driven by e2e.
 
-### AM6 — Autonomy limits (M)
+### AM6 — Autonomy limits (M) — DONE (2026-12-19)
 
 - **Owns:** `src/config.rs`, `src/autonomy.rs`, `src/brain.rs`,
   `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
@@ -178,6 +178,37 @@ only, and the sibling paths it must not touch.
   one toast and one log line; raising the cap or the next day resumes work.
 - **Acceptance:** unit tests for the cap checks and day reset; status JSON and
   CLI print the limits and current counts; e2e shows the cap stop and resume.
+- **Status (2026-12-19):** DONE. Settings `autonomy_max_parallel` (default 4,
+  range 1–4) and `autonomy_daily_cap` (default 100, range 1–999) sanitize and
+  clamp in `src/config.rs`. `src/autonomy.rs` keeps a durable 0600 local-day
+  ledger `<home>/autonomy_limits.json` (a corrupt file reads as zero),
+  computes `limits_block_reason` (daily cap first, then `WORKER CAP x/y workers
+  busy`), counts busy workers with `busy_worker_count` (unique busy CLI slots
+  plus unique `claimed`/`verifying` task owners: Freebuff slots and provider
+  aliases), and provides `limits_status`, `AutonomyLimitsInfo`,
+  `record_dispatch`, `autonomy_limits_check`, `autonomy_note_dispatch`, and
+  `autonomy_limits_save`. Caps guard the autonomous paths
+  (`tick_auto_dispatch` and `brain_dispatch_next` used by RUN NOW / DISPATCH
+  NEXT); reaching a cap sets `autonomy_cap_block` and shows one toast and one
+  `limits stop:` log line per distinct reason; raising the cap or a new local
+  day clears the blocker and resumes work. Explicit human `task dispatch` is
+  not capped. Status JSON adds a `limits` object and blockers; the CLI prints
+  `limits: 1/2 workers · 2/10 dispatches today (YYYY-MM-DD)` with
+  ` · BLOCKED: ...` when capped; `POST /ctl/autonomy` accepts `limits`
+  (aliases `parallel` / `daily`); `buffdeck-msg autonomy limits [--parallel
+  1..4] [--daily 1..999]` sets or prints caps. The VISUAL card shows a `LIMITS:`
+  line, NEEDS YOU / BLOCKED line, `autolimpar` / `autolimdaily` inputs, and
+  SAVE LIMITS. Unit tests cover clamping, cap reasons, busy-worker dedup, day
+  reset, and the ledger. The `autonomy` e2e enables Kilo + OpenCode with acks
+  off: `--parallel 1` lets task one claim Kilo, blocks task two with
+  `BLOCKED: WORKER CAP 1/1 workers busy` and one log line, a second RUN NOW
+  stays a no-op, `--parallel 2` clears the blocker and dispatches task two to
+  OpenCode (`2/2 workers · 2/10 dispatches today`), and both fake providers
+  receive their prompt. **Limits:** the ledger counts autonomous dispatches
+  only (manual `task dispatch` is uncapped and unrecorded); busy workers come
+  from live CLI slots and claimed/verifying task owners, not provider PTY
+  status; the VISUAL inputs and SAVE LIMITS button are not pointer-clicked in
+  e2e.
 
 ### AM7 — Auto-recovery reviewer (M) — DONE (2026-12-19)
 

@@ -5,6 +5,7 @@
 //! START/STOP and RUN NOW controls.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppView;
@@ -152,6 +153,60 @@ fn board_card(
 }
 
 impl AppView {
+    /// Small single-line input for the autonomy card. Rendered without a
+    /// window arg because the card sits in a `&self` overview pass; focus and
+    /// typing still go through `focus_input` and `input_key` on the events.
+    fn limit_input(
+        &self,
+        id: &'static str,
+        placeholder: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = pal();
+        let (text, focus) = match self.inputs.get(id) {
+            Some(s) => (s.text.clone(), s.focus.clone()),
+            None => (String::new(), self.focus_root.clone()),
+        };
+        let text_for_value = text.clone();
+        let sc = crate::scale::current();
+        div()
+            .id(format!("input-{}", id))
+            .track_focus(&focus)
+            .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
+            .px(px(crate::scale::scale(10., sc)))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.35))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _ev: &MouseDownEvent, window, cx| {
+                    this.focus_input(id, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                this.input_key(id, ev, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(crate::scale::font(11.5, sc)))
+                    .when(text.is_empty(), |el| {
+                        el.text_color(hx(p.faint)).child(placeholder.to_string())
+                    })
+                    .when(!text.is_empty(), |el| {
+                        el.text_color(hx(p.text)).child(text_for_value)
+                    }),
+            )
+    }
+
     /// AUTONOMOUS MODE card in VISUAL OVERVIEW: one switch for brain, away
     /// ticks, auto-dispatch, build step and a2a import, plus the task board.
     pub fn render_autonomy_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -166,6 +221,19 @@ impl AppView {
         let idle_labels = self.idle_account_labels();
         let idle_n = idle_labels.len();
         let ready = self.autonomy_ready();
+        let limits = self.autonomy_limits_info(now, &tasks);
+        // Caps only block automatic dispatch; do not show a cached blocker when
+        // the mode is off or AUTO-DISPATCH is disabled.
+        let cap_display = active && self.settings.auto_dispatch;
+        let block_line = if !cap_display {
+            String::new()
+        } else if !self.autonomy_cap_block.trim().is_empty() {
+            self.autonomy_cap_block.trim().to_string()
+        } else if limits.blocked {
+            limits.reason.clone()
+        } else {
+            String::new()
+        };
         let a2a_hub = crate::a2a::resolve_hub().is_some();
         let a2a_open = crate::a2a::open_direct_count_cached(now);
         let lines = blockers(&tasks, &builds, idle_n, ready);
@@ -260,6 +328,33 @@ impl AppView {
         if self.brain_sleeping {
             status.push_str(" · SLEEPING");
         }
+        let limits_line = div()
+            .font_family(FONT_MONO)
+            .text_size(px(9.5))
+            .text_color(hx(if limits.blocked { p.amber } else { p.muted }))
+            .whitespace_normal()
+            .child(format!("LIMITS: {}", limits.line().to_uppercase()));
+        let limits_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .w_full()
+            .child(section_label("CAPS", p.muted))
+            .child(
+                div()
+                    .w(px(118.))
+                    .child(self.limit_input("autolimpar", "workers 1-4", cx)),
+            )
+            .child(
+                div()
+                    .w(px(138.))
+                    .child(self.limit_input("autolimdaily", "per day 1-999", cx)),
+            )
+            .child(
+                button_base("autonomy-limits-save", "SAVE LIMITS", p.cyan, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.autonomy_limits_save(cx))),
+            );
         let mut card = div()
             .flex()
             .flex_col()
@@ -290,7 +385,9 @@ impl AppView {
                     .text_color(hx(if sched.on { p.cyan } else { p.muted }))
                     .whitespace_normal()
                     .child(format!("SCHEDULE {}", sched.text())),
-            );
+            )
+            .child(limits_line)
+            .child(limits_row);
         if !self.autonomy_last_action.trim().is_empty() {
             card = card.child(
                 div()
@@ -313,6 +410,19 @@ impl AppView {
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child(format!("DIGEST: {}", digest.display())),
+            );
+        }
+        if !block_line.is_empty() {
+            card = card.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.rose))
+                    .whitespace_normal()
+                    .child(format!(
+                        "NEEDS YOU: BLOCKED — {} (raise the limit or wait for the next day).",
+                        block_line
+                    )),
             );
         }
         for line in lines.iter().take(3) {
@@ -441,7 +551,7 @@ impl AppView {
                 ),
         );
         card = card.child(hint_line(
-            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work.",
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume.",
         ));
         card.into_any_element()
     }

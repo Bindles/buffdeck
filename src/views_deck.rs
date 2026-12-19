@@ -11,6 +11,7 @@ use crate::config::{
     MAX_CHAT_TABS, MAX_PROFILES, account_tabs, extra_chat_number, is_primary_tab, tab_account,
 };
 use crate::history::AgentNode;
+use crate::log::bd_log;
 use crate::onboarding;
 use crate::panel::{Panel, PanelRow, RowState};
 use crate::pty_session::{CellRun, TERM_FG};
@@ -2722,6 +2723,21 @@ impl AppView {
         row.into_any_element()
     }
 
+    /// Open one project folder in the CODE workspace. Used by launcher and
+    /// visual-overview chat rows. Missing folders keep the user on this screen.
+    pub fn open_folder_in_code(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let folder = folder.trim();
+        if folder.is_empty() || !std::path::Path::new(folder).is_dir() {
+            self.toast("Project folder not found.", pal().rose);
+            cx.notify();
+            return;
+        }
+        self.set_input_text("codepath", folder.to_string());
+        self.code_open_clicked(cx);
+        self.nav = Nav::Code;
+        cx.notify();
+    }
+
     fn render_launcher(
         &mut self,
         slot: usize,
@@ -2763,6 +2779,53 @@ impl AppView {
             })
             .take(4)
             .collect();
+        let project_paths: Vec<String> = self
+            .chats
+            .iter()
+            .filter_map(|c| crate::workbench::chat_project_folder(&c.project_root, &c.project))
+            .collect();
+        let recent_projects = crate::workbench::recent_projects(&project_paths, 5);
+        #[cfg(debug_assertions)]
+        if std::env::var("BUFFDECK_DEV_LAUNCHER_LOG").ok().as_deref() == Some("1") {
+            use std::sync::{Mutex, OnceLock};
+            static LAST_EVIDENCE: OnceLock<Mutex<String>> = OnceLock::new();
+            let worktrees = recent_projects
+                .iter()
+                .filter(|p| p.badge.is_worktree)
+                .count();
+            let names: Vec<String> = recent_projects
+                .iter()
+                .map(|p| format!("{}:{}", p.name, p.badge.branch))
+                .collect();
+            let sig = format!(
+                "{}|{}|{}",
+                recent_projects.len(),
+                worktrees,
+                names.join(",")
+            );
+            let changed = {
+                let mut last = LAST_EVIDENCE
+                    .get_or_init(|| Mutex::new(String::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if *last == sig {
+                    false
+                } else {
+                    *last = sig;
+                    true
+                }
+            };
+            if changed {
+                bd_log!(
+                    info,
+                    "deck",
+                    "dev launcher evidence: recent_projects={} worktrees={} names={}",
+                    recent_projects.len(),
+                    worktrees,
+                    names.join(",")
+                );
+            }
+        }
 
         // Default names ("Account 1", ...) repeat the slot number; show the name only when it adds information.
         let slot_label = format!("ACCOUNT {}", account + 1);
@@ -3002,6 +3065,74 @@ impl AppView {
             );
         }
 
+        if !recent_projects.is_empty() {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .child(section_label("RECENT PROJECTS", p.muted));
+            for (idx, proj) in recent_projects.iter().enumerate() {
+                let folder = proj.path.clone();
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(hxa(p.panel, 0.6))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .child(icon(IconName::FolderOpen, p.amber, 13.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(hx(p.text))
+                                    .truncate()
+                                    .child(proj.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.5))
+                                    .text_color(hx(p.muted))
+                                    .truncate()
+                                    .child(format!(
+                                        "{} · {}",
+                                        proj.badge.branch,
+                                        shorten_path(&proj.path)
+                                    )),
+                            ),
+                    );
+                if proj.badge.is_worktree {
+                    row = row.child(pill(proj.badge.label.clone(), p.violet, 0.12, p.violet));
+                }
+                row = row.child(
+                    button_base(
+                        format!("launch-project-code-{}", idx),
+                        "CODE",
+                        p.cyan,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_folder_in_code(&folder, cx);
+                    })),
+                );
+                list = list.child(row);
+            }
+            col = col.child(list);
+        }
+
         if !pinned.is_empty() {
             let mut list = div()
                 .flex()
@@ -3012,6 +3143,8 @@ impl AppView {
             for c in pinned {
                 let chat_id = c.chat_id.clone();
                 let chat_slot = c.slot;
+                let code_folder =
+                    crate::workbench::chat_project_folder(&c.project_root, &c.project);
                 let title = if c.title.is_empty() {
                     one_line(&c.last_prompt, 48)
                 } else {
@@ -3067,6 +3200,21 @@ impl AppView {
                                         .child(sub),
                                 ),
                         )
+                        .when_some(code_folder, |el, folder| {
+                            el.child(
+                                button_base(
+                                    format!("pinned-code-{}", c.chat_id),
+                                    "CODE",
+                                    p.cyan,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_folder_in_code(&folder, cx);
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             button_base(
                                 format!("pinned-resume-{}", c.chat_id),
@@ -3098,6 +3246,8 @@ impl AppView {
                 ));
             for c in recent {
                 let chat_id = c.chat_id.clone();
+                let code_folder =
+                    crate::workbench::chat_project_folder(&c.project_root, &c.project);
                 let title = if c.title.is_empty() {
                     one_line(&c.last_prompt, 48)
                 } else {
@@ -3149,6 +3299,21 @@ impl AppView {
                                         .child(sub),
                                 ),
                         )
+                        .when_some(code_folder, |el, folder| {
+                            el.child(
+                                button_base(
+                                    format!("launch-code-{}", c.chat_id),
+                                    "CODE",
+                                    p.cyan,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_folder_in_code(&folder, cx);
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             button_base(
                                 format!("launch-resume-{}", c.chat_id),
