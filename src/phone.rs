@@ -2,13 +2,19 @@
 use crate::worker_queue as queue;
 
 enum Request<'a> {
+    Help,
     Status,
     Cancel(&'a str),
     Send(String, &'a str),
 }
 
+const HELP: &str = "BuffDeck phone: status | send <target> <prompt> | cancel <id> | help\ntargets: enabled non-Freebuff worker slots (opencode, kilo, antigravity, luna, local, heavy, support)\ndelivery needs BuffDeck running with the target slot enabled";
+
 fn parse(raw: &str) -> Result<Request<'_>, String> {
     let raw = raw.trim();
+    if raw == "help" {
+        return Ok(Request::Help);
+    }
     if raw == "status" {
         return Ok(Request::Status);
     }
@@ -26,12 +32,13 @@ fn parse(raw: &str) -> Result<Request<'_>, String> {
         }
         return Ok(Request::Send(queue::canonical_target(target)?, text));
     }
-    Err("Use status, send <provider> <prompt>, or cancel <job-id>".into())
+    Err("Use status, send <provider> <prompt>, cancel <job-id>, or help".into())
 }
 
 fn handle(raw: &str) -> Result<String, String> {
     let now = crate::util::now_ms();
     match parse(raw)? {
+        Request::Help => Ok(HELP.into()),
         Request::Status => {
             let jobs = queue::jobs();
             let pending = jobs.iter().filter(|j| j.is_pending()).count();
@@ -89,9 +96,13 @@ mod tests {
             "send desktop hi",
             "send reserved hi",
             "worker clear",
+            "help; ls",
+            "help now",
         ] {
             assert!(parse(req).is_err(), "{req}");
         }
+        assert!(matches!(parse("help"), Ok(Request::Help)));
+        assert!(matches!(parse("  status  "), Ok(Request::Status)));
         assert!(parse(&format!("send kilo {}", "x".repeat(8001))).is_err());
         assert!(matches!(
             parse("cancel w123-1"),

@@ -4,9 +4,14 @@ Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
 `e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 473 + 10 unit
 tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
-sway (WSL Ubuntu 24.04). **WB10 is DONE (this wave):** the WORKBENCH Chat pane
-is the hosted zero-price Studio, with a build queue, `ask-free` CLI, `phone`
-forced command, and the `hosted/` browser workbench. Still open: WB8b live
+sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
+queue, `ask-free` CLI, `phone` forced command, and the `hosted/` browser
+workbench. **WB11 is DONE (this wave, user direction 2026-12-19):** Freebuff is
+the center workflow again (default WORKBENCH Chat pane is the Freebuff center;
+hosted Studio opens only under ASK as a text-only helper with no computer
+use), the Free-only PTY guard is removed, and iPhone support is finished
+(`help` in `buffdeck-msg phone`, `scripts/iphone-ssh-setup.sh`,
+`docs/IPHONE.md`, Home Screen support for `hosted/`). Still open: WB8b live
 provider spikes, hover tooltip fields, LAN mesh/job sync, and non-Freebuff
 auto-dispatch. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
@@ -645,7 +650,7 @@ Rules for waves:
     workers; hover tooltip fields; LAN mesh/job sync. Legacy suite
     `write_settings` still sets ack flags for old fixtures.
 
-### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19, in tree)
+### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19; Studio is the ASK helper only and the Free-only guard is removed since WB11)
 
 - **Owns:** `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`,
   `src/phone.rs`, `src/views_workbench.rs`, `src/views_code.rs`, `src/theme.rs`,
@@ -673,6 +678,44 @@ Rules for waves:
 - **Risks:** third-party free endpoints rate-limit or change pricing (blocked by
   the zero-price check, but availability can break); prompts to hosted models
   may be logged by the provider (UI notice shown).
+
+### WB11 — Freebuff center workflow + iPhone support (M) — DONE (2026-12-19)
+
+- **Owns:** `src/views_workbench.rs`, `src/views_studio.rs`, `src/pty_session.rs`,
+  `src/phone.rs`, `src/app.rs` (dev hook), `scripts/iphone-ssh-setup.sh`,
+  `docs/IPHONE.md`, `hosted/*`, `scripts/e2e.sh`
+- **Why:** the user asked to get iPhone support working and to make Freebuff
+  the center workflow until another AI that can really use the computer is
+  found (the hosted agents do not do the trick). Recorded as D20/D21.
+- **Deliverable:** WORKBENCH Chat defaults to the Freebuff center panel
+  (`wb_freebuff_panel`: state card with Open Freebuff CLI / Open CONFIG, open
+  Freebuff tabs that jump to DECK, Ask hosted helper). Sidebar has a FREEBUFF
+  launcher block and PROVIDERS rows with the pending-worker count. Hosted
+  Studio opens only under ASK (`wb_ui.hosted_open`; roster click, `fb-ask`,
+  narrow ASK HOSTED chip, or `BUFFDECK_DEV_WB_ASK=1`), is labeled
+  "HELPER · NO COMPUTER USE", and has a Freebuff back button. The Free-only PTY
+  guard (`check_provider_binary`) is removed so real Freebuff CLI and provider
+  CLIs launch again. iPhone: `buffdeck-msg phone` accepts `help`;
+  `scripts/iphone-ssh-setup.sh --print|--key|--uninstall` installs one
+  restricted key line (`command="…buffdeck-msg phone",restrict`) and refuses
+  malformed or existing unrestricted keys; `docs/IPHONE.md` covers sshd, WSL2,
+  Shortcuts and limits; `hosted/` gets `manifest.webmanifest`, 180/192/512 PNG
+  icons, safe-area CSS, and helper wording.
+- **Acceptance / evidence:** `cargo fmt --check` clean; `cargo test --quiet` =
+  473 passed, 5 ignored (main) + 10 passed (helper); `node --test
+  hosted/providers.test.mjs` = 2 passed; `phone` and `studio` e2e suites pass.
+  `studio` renders the Freebuff center and ASK helper at 1366×800 and 420×800,
+  then clicks **Ask hosted helper** and **Freebuff** with a real pointer at
+  1280×720 and requires the screenshot to change each time. `phone` covers
+  `help`, the setup script (install, idempotent re-run, malformed-key refusal,
+  unrestricted-duplicate refusal, uninstall) and runs the installed forced
+  command. `./scripts/e2e.sh all` = `all 30 suites passed in 321.4s` (WSL
+  Ubuntu 24.04, headless sway, 2026-12-19).
+- **Not verified:** the iPhone Shortcuts connection and a real `sshd` login
+  (no iPhone and no sshd in the WSL loop; the script and forced-command line
+  are tested directly), live Freebuff/provider CLI launch on the user's real
+  account, and publishing `hosted/` to the remote `gh-pages` branch (no push
+  without user OK).
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

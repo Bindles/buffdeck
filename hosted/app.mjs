@@ -25,8 +25,8 @@ function draw(){
  const c=current();feed.replaceChildren();
  if(!c.messages.length){
   const intro=element('div','','intro');
-  intro.append(element('div','AGENT ROSTER','eyebrow'),element('h1','Who’s on this task?'),
-   element('div','Pick a hosted model. Peer review sends the request and draft to a second model for a final pass.','subtitle'));
+  intro.append(element('div','HOSTED HELPER','eyebrow'),element('h1','Ask a hosted helper'),
+   element('div','Text-only helper: it cannot use your computer. Freebuff on your PC is the center workflow. Pick a hosted model; Peer review sends the request and draft to a second model for a final pass.','subtitle'));
   const list=element('div','','grid');
   roster.forEach(([name,label,id,score],i)=>{
    const b=element('button','','card'+(i===c.agent?' active':''));

@@ -253,30 +253,6 @@ pub struct PtySession {
     killer: Mutex<Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
 }
 
-/// Hosted-only builds never delegate billing decisions to a signed-in CLI.
-/// The debug harness can still exercise the exact bundled fixture programs.
-fn check_provider_binary(program: &Path) -> Result<(), String> {
-    if cfg!(test) {
-        return Ok(());
-    }
-    if cfg!(debug_assertions)
-        && let Ok(path) = program.canonicalize()
-        && ["fake-freebuff", "fake-provider"].iter().any(|name| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("scripts")
-                .join(name)
-                .canonicalize()
-                .is_ok_and(|fixture| fixture == path)
-        })
-    {
-        return Ok(());
-    }
-    Err(
-        "Free-only mode blocks signed-in provider terminals. Pick a hosted agent in Workbench."
-            .into(),
-    )
-}
-
 impl PtySession {
     /// Start the official Freebuff CLI inside a pseudo-terminal.
     #[allow(clippy::too_many_arguments)]
@@ -337,7 +313,6 @@ impl PtySession {
         slot: usize,
         tab: usize,
     ) -> Result<Arc<PtySession>, String> {
-        check_provider_binary(cli_bin)?;
         let mut cmd = CommandBuilder::new(cli_bin);
         if login_command {
             cmd.arg("login");
@@ -396,7 +371,6 @@ impl PtySession {
         rows: u16,
         cols: u16,
     ) -> Result<Arc<PtySession>, String> {
-        check_provider_binary(program)?;
         let mut cmd = CommandBuilder::new(program);
         for a in args {
             cmd.arg(a);

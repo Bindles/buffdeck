@@ -49,7 +49,10 @@
 #   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
 #            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
 #   scale    UI scale 90% and 125% render checks on deck, visual and settings
-#   phone    forced-command worker status, send, cancel and refusal checks
+#   phone    forced-command worker help, status, send, cancel, refusal checks,
+#            and the iphone-ssh-setup.sh key install / refuse / uninstall checks
+#   studio   WORKBENCH renders the Freebuff center (default) and the hosted
+#            helper (ASK) at 1366x800 and 420x800; no provider starts by itself
 #   providers CONFIG screen render (Providers card is below the fold, covered by
 #            unit tests); provider worker
 #            queue delivers to enabled Kilo/OpenCode PTYs with Freebuff acks OFF;
@@ -5123,32 +5126,85 @@ suite_code() {
 }
 
 suite_studio() {
-  local res d w h
+  local res d w h pane
+  # Default Chat pane is the Freebuff center; BUFFDECK_DEV_WB_ASK=1 opens the
+  # hosted helper (ASK) pane. Both render at wide and narrow sizes.
   for res in 1366x800 420x800; do
-    d="$WORK/studio-$res"
-    mkdir -p "$d/home" "$d/projects/alpha" "$d/projects/beta"
-    start_sway "$d" "$res" || return 1
-    write_settings "$d/cfg" '{"machine_name":"Studio","share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
-    launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$d/projects"
-    wait_ctl "$d/cfg" 12 || { fail "workbench did not start"; return 1; }
-    sleep 1
-    w="${res%x*}"; h="${res#*x}"
-    take_shot "$d/studio.png" && check_png "$d/studio.png" 12000 "$w" "$h" || return 1
-    if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started"; return 1; fi
-    stop_all_procs
+    for pane in freebuff ask; do
+      d="$WORK/studio-$res-$pane"
+      mkdir -p "$d/home" "$d/projects/alpha" "$d/projects/beta"
+      start_sway "$d" "$res" || return 1
+      write_settings "$d/cfg" '{"machine_name":"Studio","share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
+      if [ "$pane" = ask ]; then
+        launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench BUFFDECK_DEV_WB_ASK=1 PROJMAP_ROOT="$d/projects"
+      else
+        launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$d/projects"
+      fi
+      wait_ctl "$d/cfg" 12 || { fail "workbench $pane did not start"; return 1; }
+      sleep 1
+      w="${res%x*}"; h="${res#*x}"
+      take_shot "$d/$pane.png" && check_png "$d/$pane.png" 12000 "$w" "$h" || return 1
+      if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started"; return 1; fi
+      stop_all_procs
+    done
   done
+  # Real clicks at 1280x720: "Ask hosted helper" opens the helper pane and the
+  # "Freebuff" bar button returns to the center; each click must change the
+  # screenshot and keep the app alive.
+  d="$WORK/studio-clicks"
+  mkdir -p "$d/home" "$d/projects/alpha" "$d/projects/beta"
+  start_sway "$d" "1280x720" || return 1
+  write_settings "$d/cfg" '{"machine_name":"Studio","share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false}'
+  VPTR="$d/vptr"
+  if ! build_vptr "$d"; then
+    fail "could not build the virtual pointer click helper for studio"
+    return 1
+  fi
+  launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$d/projects"
+  local click_pid="$LAST_PID"
+  if ! wait_ctl "$d/cfg" 12 || ! wait_window 10; then
+    fail "workbench clicks did not start"
+    return 1
+  fi
+  sleep 1.5
+  take_shot "$d/before.png" || return 1
+  click_at 1196 205
+  sleep 0.6
+  take_shot "$d/ask.png" || return 1
+  if cmp -s "$d/before.png" "$d/ask.png"; then
+    fail "Ask hosted helper click did not open the hosted helper pane"
+    return 1
+  fi
+  click_at 800 205
+  sleep 0.6
+  take_shot "$d/back.png" || return 1
+  if cmp -s "$d/ask.png" "$d/back.png"; then
+    fail "Freebuff click did not return to the Freebuff center"
+    return 1
+  fi
+  if ! kill -0 "$click_pid" 2>/dev/null; then
+    fail "studio click run exited: $(tail -c 300 "$d/app.log" | tr '\n' ' ')"
+    return 1
+  fi
+  if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started during clicks"; return 1; fi
+  stop_all_procs
 }
 
 suite_phone() {
-  local D="$WORK/phone" out id req
+  local D="$WORK/phone" out id req ah setup msgbin
   mkdir -p "$D/home"
   write_settings "$D/cfg" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false,"provider_slots":[{"provider":"kilo","enabled":true}]}'
-  for req in "send freebuff test" "send desktop test" "send local test" "worker clear" "status; exit 0"; do
+  for req in "send freebuff test" "send desktop test" "send local test" "worker clear" "status; exit 0" "help; ls" "help now"; do
     if SSH_ORIGINAL_COMMAND="$req" msg_cmd "$D/home" "$D/cfg" phone >/dev/null 2>&1; then
       fail "phone accepted forbidden request: $req"
       return 1
     fi
   done
+  out="$(SSH_ORIGINAL_COMMAND=help msg_cmd "$D/home" "$D/cfg" phone)" || { fail "phone help failed"; return 1; }
+  if [[ "$out" != *"send <target> <prompt>"* || "$out" != *"non-Freebuff"* ]]; then
+    fail "unexpected phone help: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
   out="$(SSH_ORIGINAL_COMMAND="send kilo private-message" msg_cmd "$D/home" "$D/cfg" phone)" || { fail "phone enqueue failed"; return 1; }
   id="$(printf '%s' "$out" | cut -d' ' -f2)"
   out="$(SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone)" || return 1
@@ -5157,7 +5213,57 @@ suite_phone() {
     return 1
   fi
   SSH_ORIGINAL_COMMAND="cancel $id" msg_cmd "$D/home" "$D/cfg" phone || return 1
-  SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone | grep -Fxq "0 pending"
+  SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone | grep -Fxq "0 pending" || {
+    fail "phone cancel did not clear the queue"
+    return 1
+  }
+
+  # iPhone setup script: fake installed wrapper, --print, --key install
+  # (idempotent), malformed key refusal, unrestricted duplicate refusal,
+  # --uninstall, and a run of the installed forced command itself.
+  msgbin="$D/buffdeck-msg"
+  printf '#!/bin/sh\nexec "%s" msg "$@"\n' "$BIN" > "$msgbin"
+  chmod +x "$msgbin"
+  setup="$ROOT/scripts/iphone-ssh-setup.sh"
+  out="$(BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --print)" || { fail "iphone setup --print failed"; return 1; }
+  if [[ "$out" != *"$msgbin phone"* || "$out" != *"Run script over SSH"* || "$out" != *"docs/IPHONE.md"* ]]; then
+    fail "unexpected iphone setup --print output"
+    return 1
+  fi
+  ah="$D/authorized_keys"
+  BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBuffDeckPhone00000000000000000000000 test@iphone" --authorized-keys "$ah" >/dev/null || { fail "iphone setup --key failed"; return 1; }
+  if ! grep -Fq "command=\"$msgbin phone\",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBuffDeckPhone00000000000000000000000 test@iphone # buffdeck-phone" "$ah"; then
+    fail "iphone setup did not write the forced-command line"
+    return 1
+  fi
+  BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBuffDeckPhone00000000000000000000000 test@iphone" --authorized-keys "$ah" >/dev/null || { fail "iphone setup second run failed"; return 1; }
+  if [ "$(grep -c "# buffdeck-phone" "$ah")" != "1" ]; then
+    fail "iphone setup duplicated the key line"
+    return 1
+  fi
+  if BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --key "ssh-ed25519 bad key with spaces" --authorized-keys "$ah" >/dev/null 2>&1; then
+    fail "iphone setup accepted a malformed key"
+    return 1
+  fi
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBuffDeckPhone00000000000000000000000 test@iphone\n' >> "$ah"
+  if BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyBuffDeckPhone00000000000000000000000 test@iphone" --authorized-keys "$ah" >/dev/null 2>&1; then
+    fail "iphone setup accepted an unrestricted duplicate key"
+    return 1
+  fi
+  if ! env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND=status sh -c "$msgbin phone" | grep -Fxq "0 pending"; then
+    fail "installed forced command did not answer status"
+    return 1
+  fi
+  BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --uninstall --authorized-keys "$ah" >/dev/null || { fail "iphone setup --uninstall failed"; return 1; }
+  if grep -Fq "command=" "$ah"; then
+    fail "iphone setup --uninstall left the forced-command line"
+    return 1
+  fi
+  if ! grep -Fq "test@iphone" "$ah"; then
+    fail "iphone setup --uninstall removed an unmanaged line"
+    return 1
+  fi
+  return 0
 }
 
 suite_providers() {

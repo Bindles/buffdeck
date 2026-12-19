@@ -46,27 +46,36 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 
 ## Working in WORKBENCH
 
-WORKBENCH is the default screen:
+WORKBENCH is the default screen and Freebuff is its center workflow:
 
+- **FREEBUFF block:** the top of the sidebar opens the Freebuff CLI tab (with
+  the fair-use acknowledgement and the 1 CLI + 1 Desktop hard cap). The default
+  Chat pane is the Freebuff center: state card with **Open Freebuff CLI** and
+  **Open CONFIG**, the open Freebuff tabs (click one to jump to DECK), and
+  **Ask hosted helper**. Hosted agents are a text-only helper behind **ASK**;
+  they have no computer use. A **Freebuff** button returns from the helper.
 - **Left sidebar:** project folders with item counts and click-to-open, split
   into Working/Settled session groups. Chevrons collapse or expand a project;
   the selected project shows its path and W/S counts. Use the search box
-  (`wbsearch`) to filter projects, NEW to create a project, CHAT for a new
-  chat, and MAP for ProjMap. Freebuff tabs and provider terminal sessions are
-  grouped under their project folder. Below 980 px the sidebar is replaced by
-  a compact PROJECTS strip with the same search box, a MAP button, and
-  clickable project chips above the wrapping provider strip. Hover tooltips
-  (branch/age/computer) are not rendered yet.
-- **Chat / Code switch:** Chat shows the active chat or provider terminal;
-  Code opens the existing CODE workspace.
-- **Provider strip:** launch or focus a configured non-Freebuff provider.
-  The provider runs in a built-in PTY with isolated config folders and
+  (`wbsearch`) to filter projects, NEW to create a project, ASK to open the
+  hosted helper, and MAP for ProjMap. Freebuff tabs and provider terminal
+  sessions are grouped under their project folder. Below 980 px the sidebar is
+  replaced by a compact PROJECTS strip with the same search box, a MAP button,
+  and clickable project chips, then a **FREEBUFF / ASK HOSTED** switch and one
+  chip per enabled or running provider. Hover tooltips (branch/age/computer)
+  are not rendered yet.
+- **Chat / Code switch:** Chat shows the Freebuff center, the hosted helper,
+  or a live provider terminal; Code opens the existing CODE workspace.
+- **PROVIDERS rows:** one row per enabled or running non-Freebuff slot (with
+  the pending worker count in the header). A row launches or focuses that
+  provider in a built-in PTY with isolated config folders and
   `BUFFDECK_AGENT=<alias>` set; STOP ends it and RELAUNCH starts it again.
   Non-Freebuff slots start off; turn them on in CONFIG → PROVIDERS & FAIR USE
-  first.
-- **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`). It
-  autosaves as a draft; a failed send keeps the text. Enter sends; newlines from
-  multiline paste are preserved.
+  first. Real CLI launches work again since WB11 (the Free-only guard was
+  removed).
+- **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`) while a
+  provider terminal is showing. It autosaves as a draft; a failed send keeps
+  the text. Enter sends; newlines from multiline paste are preserved.
 
 ## Provider workers (non-Freebuff, zero tokens)
 

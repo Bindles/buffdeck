@@ -8,12 +8,18 @@ and Map controls, provider sessions grouped under projects, and a 420 px
 compact workbench layout. **WB8a is DONE:** the legacy e2e suites are migrated
 to the 1 CLI + 1 Desktop hard cap and the brain/worker reality, and
 `./scripts/e2e.sh all` passes all 30 suites in headless sway (WSL Ubuntu 24.04,
-temp homes + fake CLIs). **WB10 (this wave)** turns the WORKBENCH Chat pane into
-the hosted, zero-price Studio (nine agents on Kilo AI Gateway / AI Horde), adds
-the bounded build queue, `buffdeck-msg ask-free`, the restricted `phone` SSH
-command, the hosted web workbench (`hosted/`), and a Free-only PTY guard. Unit
-tests are green (473 passed + 5 ignored main, 10 helper); `hosted` Node tests
-pass (2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain open.
+temp homes + fake CLIs). **WB10** added the hosted, zero-price Studio (nine
+agents on Kilo AI Gateway / AI Horde), the bounded build queue,
+`buffdeck-msg ask-free`, the restricted `phone` SSH command, and the hosted web
+workbench (`hosted/`). **WB11 (this wave, user direction 2026-12-19)** makes
+**Freebuff the center workflow** again: the default WORKBENCH Chat pane is the
+Freebuff center, hosted Studio opens only under ASK as a text-only helper (no
+computer use), and the Free-only PTY guard is removed so the real Freebuff CLI
+and provider CLIs can launch again. WB11 also finishes **iPhone support**:
+`docs/IPHONE.md`, `scripts/iphone-ssh-setup.sh`, `help` in `buffdeck-msg
+phone`, and Home Screen support for `hosted/` (manifest + icons). Unit tests
+are green (473 passed + 5 ignored main, 10 helper); `hosted` Node tests pass
+(2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -84,16 +90,22 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 - **Providers & Fair Use card** in CONFIG: fair-use text + acks, hard caps,
   CLI/Desktop counters, simultaneous warning, CAP EXCEEDED for 2 Desktop
   emails, 8 slot rows with ON/OFF, role targets, Hermes note.
-- **WORKBENCH:** project-folder sidebar with Working/Settled session groups,
-  collapse/expand chevrons, item counts, selected-project path + W/S counts,
-  case-insensitive search (`wbsearch`), NEW, CHAT (new chat), MAP (ProjMap),
-  click-to-open; provider sessions and Freebuff tabs are grouped under their
-  project folder. Narrow (<980 px) mode replaces the sidebar with a compact PROJECTS strip
-  (search, MAP, clickable project chips) above the wrapping provider strip;
-  terminal controls wrap and the composer hides the draft badge so 420×800
-  does not clip. Chat/Code switch reuses existing
-  chat/CODE rendering; 8-slot provider strip (non-Freebuff slots start off);
-  built-in PTY with STOP/RELAUNCH; autosaved `wbprompt` composer.
+- **WORKBENCH (Freebuff center, WB11):** project-folder sidebar with
+  Working/Settled session groups, collapse/expand chevrons, item counts,
+  selected-project path + W/S counts, case-insensitive search (`wbsearch`),
+  NEW, ASK (hosted helper), MAP (ProjMap), click-to-open. A **FREEBUFF** block
+  at the top of the sidebar (and the default Chat pane) is the center
+  workflow: it opens the Freebuff CLI tab (`wb_launch_provider(0)` → DECK),
+  lists open Freebuff tabs (click = jump to that tab), and links to CONFIG
+  when the CLI slot or fair-use acknowledgement is off. The hosted Studio
+  opens only under **ASK** / agent roster / `fb-ask` (`wb_ui.hosted_open`) and
+  is labeled "HELPER · NO COMPUTER USE"; a **Freebuff** button returns.
+  PROVIDERS rows show enabled/running non-Freebuff slots and focus their PTY.
+  Chat/Code switch reuses existing chat/CODE rendering; built-in PTY with
+  STOP/RELAUNCH; autosaved `wbprompt` composer. Narrow (<980 px) mode replaces
+  the sidebar with a compact PROJECTS strip, a FREEBUFF / ASK HOSTED switch
+  and (only under ASK) the wrapping roster; terminal controls wrap and the
+  composer hides the draft badge so 420×800 does not clip.
 - **Provider workers (WB9 core):** `buffdeck-msg worker send <alias|heavy|support> <text>`
   queues a durable job in `<buffdeck-home>/worker_jobs.json` (0600, stale-lock
   recovery, corrupt-file quarantine, max 32 pending, 8 KB one-line text with
@@ -128,25 +140,40 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   sessions stop in `shutdown()` and have STOP; provider saves flushed on
   shutdown; non-Freebuff slots default off; draft saves debounced + backup
   guard; stale paid-uplift messaging replaced; docs corrected to match UI.
-- **Hosted Studio (WB10, in the tree):** WORKBENCH Chat now renders the
-  hosted Studio panel by default (`src/studio.rs`, `src/views_studio.rs`): nine
-  zero-price agents (Ultra/Super/Lightning/Nano on Kilo AI Gateway `:free`
-  models, Qwen on AI Horde, Flint/Solar/Glyph/Liquid), a zero-price catalog
-  check before every prompt, peer review by a second model, prompts capped at
-  16,000 characters, history in `<home>/studio.sqlite3`, and a bounded build
-  queue (`src/studio/builds.rs`, max 24 queued) that saves generated files to
-  `<home>/builds/`. `buffdeck-msg ask-free <agent> <text>` calls the same
-  helper headlessly. A legacy provider PTY session still replaces the Studio
-  pane when a slot session is alive, and `check_provider_binary` blocks real
-  CLI spawns outside tests/debug fake fixtures (Free-only guard). The browser
-  workbench in `hosted/` offers the same roster with browser-local history and
-  has Node tests. `phone.rs` adds `buffdeck-msg phone`, an SSH forced command
-  that only accepts `status`, `send <provider> <prompt>` and `cancel <id>`.
+- **Hosted Studio helper (WB10, ASK only since WB11):** the hosted, zero-price
+  Studio (`src/studio.rs`, `src/views_studio.rs`) is a text-only helper behind
+  **ASK** in WORKBENCH Chat: nine zero-price agents (Ultra/Super/Lightning/Nano
+  on Kilo AI Gateway `:free` models, Qwen on AI Horde, Flint/Solar/Glyph/Liquid),
+  a zero-price catalog check before every prompt, peer review by a second
+  model, prompts capped at 16,000 characters, history in
+  `<home>/studio.sqlite3`, and a bounded build queue (`src/studio/builds.rs`,
+  max 24 queued) that saves generated files to `<home>/builds/`.
+  `buffdeck-msg ask-free <agent> <text>` calls the same helper headlessly.
+  Hosted agents get no shell and no computer use; they are not the default
+  pane, and the Free-only guard is gone (`check_provider_binary` was removed
+  in WB11), so real Freebuff CLI and provider CLIs launch again. The browser
+  workbench in `hosted/` offers the same roster with browser-local history,
+  Node tests, a web manifest and Home Screen icons for iPhone.
+- **iPhone support (WB11):** `buffdeck-msg phone` is an SSH forced command
+  that reads `SSH_ORIGINAL_COMMAND` as data and accepts only `help`, `status`,
+  `send <provider> <prompt>` (enabled non-Freebuff worker slots; max 8,000
+  chars), and `cancel <id>`. `scripts/iphone-ssh-setup.sh` prints the
+  Shortcuts fields (`--print`), installs one restricted `authorized_keys` line
+  (`command="…buffdeck-msg phone",restrict`, idempotent, refuses a malformed
+  key or an existing unrestricted copy), and removes it (`--uninstall`).
+  `docs/IPHONE.md` covers SSH server setup, WSL2 reachability, Shortcuts
+  recipes, limits, and the hosted Home Screen page.
 - **Checks:** `cargo fmt --check` clean; `cargo check` clean; `cargo test
   --quiet`: 473 passed, 5 ignored (main) + 10 passed (helper); `node --test
-  hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu,
-  headless sway): all 30 suites pass. `cargo clippy` was not run (component not
-  installed in the WSL toolchain).
+  hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu
+  24.04, headless sway, 2026-12-19): `all 30 suites passed in 321.4s` — the
+  `studio` suite renders the Freebuff center and ASK helper at 1366×800 and
+  420×800, then clicks **Ask hosted helper** and **Freebuff** with a real
+  pointer at 1280×720; the `phone` suite covers `help`, the iPhone setup script
+  and the installed forced command. `cargo clippy` was not run (component not
+  installed in the WSL toolchain). One earlier `all` run in this pass hit two
+  timing flakes (`autopilot`, `clicks`); both passed on rerun and the next full
+  `all` run was clean.
 
 ## Active boards
 
@@ -183,7 +210,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB6.7 | Hermes ACP trial helper | DONE (helper only) | `src/providers/hermes_acp.rs`; disabled by default; non-Freebuff only; live Hermes capability spike not run |
 | WB7 | Slots across app/CLI/control + mesh | DONE | `agent_mesh.rs`, `msg_cli.rs`, `control.rs` `from_agent`, draft wiring in `app.rs`, guard wiring; provider worker queue added in WB9 |
 | WB8 | e2e, docs, spikes, screenshots | DONE (a); WB8b live spikes still open | `./scripts/e2e.sh all` = 30 suites pass in headless sway (WSL Ubuntu 24.04) with `scripts/fake-provider`/`fake-freebuff`; legacy fixtures migrated to 1 signed-in CLI account, `DEV_START=none`, debounced `ui_state` waits and new rail/dialog/button coordinates; live provider CLI spikes not run |
-| WB10 | Hosted Studio workbench, builds, phone, hosted web app | DONE (this wave) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs`, `src/phone.rs`, `hosted/`; 473 + 10 unit tests, 2 Node tests; `studio` and `phone` e2e suites pass |
+| WB10 | Hosted Studio workbench, builds, phone, hosted web app | DONE (superseded in part by WB11) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs`, `src/phone.rs`, `hosted/`; 473 + 10 unit tests, 2 Node tests; `studio` and `phone` e2e suites pass |
+| WB11 | Freebuff center workflow + iPhone support | DONE (this wave) | `src/views_workbench.rs`, `src/views_studio.rs`, `src/pty_session.rs`, `src/phone.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md`, `hosted/`; unit + Node tests, `phone`/`studio`/`workbench`/`providers` e2e suites; see Backlog entry |
 | WB9 | Provider-worker automation + sidebar detail UI | DONE (core) | `src/worker_queue.rs`, `buffdeck-msg worker`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass. Open from original card: away/night/brain auto-dispatch still Freebuff-tab-only, LAN mesh sync, hover tooltip details (path + W/S counts shown for selected project instead) |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
@@ -209,7 +237,9 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | D16 | **Agent mesh:** zero-token passive local notes on shared bus (`agent.<alias>`, `agent.all`), per-agent cursors, CLI works without app; no Freebuff prompt injection; Desktop cannot send/receive | DONE (local-only) | `agent_mesh.rs`, `msg_cli.rs`, `control.rs`; unit tests; LAN sync backlog |
 | D17 | **Durable drafts:** autosave every prompt/notes input atomically with backup + flush journal; recover at startup; clear only after successful send | DONE | `drafts.rs`, `app.rs`, `views_chat.rs`, `views_workbench.rs`; tests |
 | D18 | **Astra 6.3 context:** keep roadmap, kanban, decisions, and architecture in-repo and update them every cycle | ONGOING | AGENTS.md, PROJECT-CONTEXT.md, TASKS.md, WORKBENCH-ROADMAP.md |
-| D19 | **Hosted Studio:** default WORKBENCH Chat pane is the hosted zero-price Studio (Kilo AI Gateway / AI Horde); fixed endpoints, zero-price check before each prompt, no user keys, no shell, no automatic tool calls; provider PTYs stay behind the Free-only guard | DONE (this wave) | `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`, `hosted/providers.mjs`, `check_provider_binary` in `pty_session.rs` |
+| D19 | **Hosted Studio:** hosted zero-price Studio (Kilo AI Gateway / AI Horde); fixed endpoints, zero-price check before each prompt, no user keys, no shell, no automatic tool calls, no computer use. Default-pane part and the Free-only guard are UPDATED by D20: Studio is the ASK helper only since WB11. | UPDATED by D20 | `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`, `hosted/providers.mjs` |
+| D20 | **Freebuff center workflow (user direction 2026-12-19):** Freebuff is the center of BuffDeck until the user finds another AI that can really use the computer (the hosted agents do not do the trick). WORKBENCH default Chat pane is the Freebuff center; hosted Studio opens only under ASK as a text-only helper (no computer use); the Free-only PTY guard is removed so the real Freebuff CLI and provider CLIs launch again. Do not put hosted chat back as the default pane, and do not treat a hosted agent as a computer-use agent, without a new user request. | DONE (this wave) | User message 2026-12-19; `wb_freebuff_panel`, `wb_ui.hosted_open`, sidebar `wb-freebuff`, `pty_session.rs` guard removed |
+| D21 | **iPhone support:** SSH forced command `buffdeck-msg phone` (`help`, `status`, `send`, `cancel`) plus `scripts/iphone-ssh-setup.sh` (one restricted key), `docs/IPHONE.md`, and Home Screen support for `hosted/`. Targets stay non-Freebuff worker slots; Freebuff stays manual on the PC. | DONE (this wave) | User message 2026-12-19; `phone` and `studio` e2e suites |
 
 ## User requirements recorded (2026-12-18, latest pass)
 
@@ -227,6 +257,12 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 - 1 Freebuff Desktop + 1 Freebuff CLI logged in simultaneously must warn and
   not be the default workflow; 2 Freebuff Desktop accounts: NEVER.
 - A 1000+ word prompt was lost: make sure it can never happen again.
+- (2026-12-19) "Get iPhone support working." Done in WB11: forced-command
+  SSH key, setup script, guide, Home Screen web workbench.
+- (2026-12-19) "Make my Freebuff the center workflow until we can find another
+  AI that can actually use computer-use skills — these don't seem to do the
+  trick. Keep that in mind." Recorded as D20: Freebuff is the center; hosted
+  agents are text-only helpers.
 
 ## Risk register (top items)
 
@@ -240,7 +276,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Hermes ACP trial fails or adds risk | WB6.7/WB8 | Disabled by default; non-Freebuff ACP only; live spike not run | OPEN |
 | Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | Migrated to 1 signed-in CLI account / 6 h night; `./scripts/e2e.sh all` passes 30/30 in headless sway (WSL Ubuntu 24.04, 2026-12-19) | CLOSED |
 | Hosted free endpoints change price, rate limit, or logging | WB10 | Fixed public endpoints, zero-price catalog check before each prompt, model identity check on the reply, 150 s timeout, no keys, data-use warning in UI | OPEN (re-verify live) |
-| Real CLI PTYs blocked by the Free-only guard | WB10 | `check_provider_binary` refuses real CLI spawns outside tests/fake debug fixtures; hosted agents are the default path | BY DESIGN |
+| Hosted helper has no computer use; hosted chat becomes the default again | WB11 | Freebuff is the center workflow (D20): default Chat pane is the Freebuff center, Studio opens only under ASK, Free-only guard removed so real CLIs launch; revisit only when the user names another computer-use-capable agent | BY USER DIRECTION (2026-12-19) |
+| iPhone SSH key too broad or leaked | WB11 | Setup script installs one key with `command="…buffdeck-msg phone",restrict`; the helper accepts only help/status/send/cancel as data; status never shows prompt text; LAN-only SSH advice in `docs/IPHONE.md` | MITIGATED |
 | UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
 | Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-Freebuff PTYs with acks off; away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
@@ -259,7 +296,26 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   forced command, `hosted/` browser workbench + Node tests, Free-only PTY
   guard, NEON palette refresh, CODE preview "Add to draft". Evidence: 473 + 10
   unit tests, 2 Node tests, `studio`/`phone` e2e suites, refreshed `workbench`/`studio`/`providers`
-  screenshots in `docs/screenshots/`.
+  screenshots in `docs/screenshots/`. Studio is now the ASK helper only and the
+  Free-only guard is removed (WB11).
+- **WB11 (DONE 2026-12-19):** Freebuff center workflow + iPhone support.
+  WORKBENCH default Chat pane is the Freebuff center (`wb_freebuff_panel`:
+  state card, Open Freebuff CLI, open Freebuff tabs, Ask hosted helper); a
+  `wb-freebuff` sidebar block launches Freebuff; PROVIDERS rows focus provider
+  PTYs; hosted Studio opens only under ASK (`wb_ui.hosted_open`) with a
+  "HELPER · NO COMPUTER USE" label and a Freebuff back button. Removed the
+  Free-only PTY guard (`check_provider_binary`) so real Freebuff CLI and
+  provider CLIs launch again. iPhone: `buffdeck-msg phone` adds `help`;
+  `scripts/iphone-ssh-setup.sh` (`--print`, `--key`, `--uninstall`);
+  `docs/IPHONE.md`; `hosted/` web manifest, apple-touch-icon, 192/512 icons,
+  safe-area CSS. `BUFFDECK_DEV_WB_ASK=1` dev hook renders the helper pane.
+  Evidence: 473 + 10 unit tests, 2 Node tests; `phone` and `studio` e2e suites
+  (`studio` includes real pointer clicks Ask hosted helper ↔ Freebuff at
+  1280×720); `./scripts/e2e.sh all` = "all 30 suites passed in 321.4s" (WSL
+  Ubuntu 24.04, headless sway, 2026-12-19); screenshots
+  `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`, refreshed
+  `studio-wide.png`, `studio-narrow.png`, `workbench-1280x720.png`,
+  `workbench-420x800.png`.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

@@ -6,31 +6,46 @@ updated after every wave.
 
 ## What BuffDeck is now (2026-12-19)
 
-BuffDeck is a native Linux workbench and control deck. The default WORKBENCH
-Chat pane is now the **hosted, zero-price Studio**; the legacy 8-slot provider
-machinery is still in the tree behind the Free-only guard:
+BuffDeck is a native Linux workbench and control deck. **Freebuff is the center
+workflow** (user direction 2026-12-19, D20 in TASKS.md): the hosted zero-price
+Studio is a text-only helper (no computer use) that opens only under ASK.
+Revisit this only when the user names another AI that can really use the
+computer.
 
 - **Default screen:** WORKBENCH (`Nav::Workbench`, `ui_state` default
-  `"workbench"`), grouped project sidebar, Chat/Code switch. **Chat is the
-  hosted Studio panel** (`src/studio.rs`, `src/views_studio.rs`): nine agents
-  (Ultra, Super, Lightning, Nano on Kilo AI Gateway free models; Qwen on AI
-  Horde; Flint, Solar, Glyph, Liquid), zero-price catalog check before every
+  `"workbench"`), grouped project sidebar, Chat/Code switch. **The Chat pane is
+  the Freebuff center** (`wb_freebuff_panel` in `views_workbench.rs`): Freebuff
+  state card, **Open Freebuff CLI** (`wb_launch_provider(0)` → DECK tab), open
+  Freebuff tabs (click = jump to that DECK tab), and **Ask hosted helper**. A
+  **FREEBUFF** block at the top of the sidebar launches Freebuff; PROVIDERS
+  rows list enabled/running non-Freebuff slots and focus their PTY. A live
+  provider PTY session replaces the center pane while active. DECK and all
+  previous screens remain.
+- **Hosted helper (ASK only):** `src/studio.rs`, `src/views_studio.rs`: nine
+  agents (Ultra, Super, Lightning, Nano on Kilo AI Gateway free models; Qwen on
+  AI Horde; Flint, Solar, Glyph, Liquid), zero-price catalog check before every
   Kilo prompt, model-identity check, **Peer review** by a second model, local
   `studio.sqlite3` history, and a bounded build queue (`src/studio/builds.rs`,
   max 24 queued, files saved under `<home>/builds/`). `buffdeck-msg ask-free
-  <agent> <text>` runs the same helper headlessly. A live provider PTY session
-  replaces the Studio pane when one is active. DECK and all previous screens
-  remain.
-- **Free-only PTY guard:** `check_provider_binary` in `src/pty_session.rs`
-  refuses real CLI spawns outside tests and debug fake fixtures (`fake-freebuff`,
-  `fake-provider`). The e2e suites still exercise the fake provider workers.
-- **Phone command:** `buffdeck-msg phone` reads `SSH_ORIGINAL_COMMAND` as data
-  and accepts only `status`, `send <provider> <prompt>` (max 8,000 chars, same
-  target rules as the worker queue) and `cancel <id>`.
+  <agent> <text>` runs the same helper headlessly. `wb_ui.hosted_open` (set by
+  ASK, the roster, `fb-ask`, or `BUFFDECK_DEV_WB_ASK=1`) shows it; a **Freebuff**
+  button returns. No shell, no computer use.
+- **Real CLIs launch again:** the WB10 Free-only guard (`check_provider_binary`)
+  was removed in WB11. Freebuff stays behind `freebuff_gate` (fair-use ack, 2
+  Desktop block) and the double-ack gate for automatic sends. The e2e suites
+  still exercise the fake Freebuff/worker CLIs.
+- **Phone command + iPhone support:** `buffdeck-msg phone` reads
+  `SSH_ORIGINAL_COMMAND` as data and accepts only `help`, `status`,
+  `send <provider> <prompt>` (max 8,000 chars, enabled non-Freebuff worker
+  slots, same target rules as the worker queue) and `cancel <id>`.
+  `scripts/iphone-ssh-setup.sh` installs one restricted `authorized_keys` line
+  (`command="…buffdeck-msg phone",restrict`); `docs/IPHONE.md` has the SSH,
+  WSL2 and Shortcuts steps. Freebuff stays manual on the PC.
 - **Hosted web workbench:** `hosted/` (`index.html`, `app.mjs`, `style.css`,
-  `providers.mjs`, `providers.test.mjs`) offers the same roster in a browser
-  with browser-local history; `node --test hosted/providers.test.mjs` covers
-  the zero-price check. No keys, no shell, no automatic tool calls.
+  `providers.mjs`, `providers.test.mjs`, `manifest.webmanifest`, icons) offers
+  the same helper roster in a browser with browser-local history and can be
+  added to the iPhone Home Screen; `node --test hosted/providers.test.mjs`
+  covers the zero-price check. No keys, no shell, no automatic tool calls.
 - **8 fixed slots:** 0 Freebuff CLI, 1 Freebuff Desktop (read-only monitor),
   2 OpenCode, 3 Kilo Code, 4 Antigravity CLI, 5 Junie Lite, 6 Local/BYOK,
   7 Reserved. Every non-Freebuff provider has max 1 slot per PC.
@@ -82,9 +97,10 @@ machinery is still in the tree behind the Free-only guard:
   case-insensitive search (`wbsearch`), NEW, CHAT, MAP (ProjMap), provider
   sessions and Freebuff tabs grouped under their project folder. Narrow
   (<980 px) mode replaces the sidebar with a compact PROJECTS strip (search,
-  MAP, clickable project chips) above the wrapping provider strip; the
-  provider terminal header wraps and hides the composer draft badge at 420 px. Hover
-  tooltip details (branch/age/computer) are not rendered.
+  MAP, clickable project chips) above a FREEBUFF / ASK HOSTED switch (and the
+  roster only under ASK); the provider terminal header wraps and hides the
+  composer draft badge at 420 px. Hover tooltip details (branch/age/computer)
+  are not rendered.
 
 ## Hard rules
 

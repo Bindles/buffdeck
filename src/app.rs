@@ -1223,6 +1223,10 @@ impl AppView {
                     _ => Nav::Deck,
                 };
             }
+            // BUFFDECK_DEV_WB_ASK=1 opens the hosted helper pane (render check).
+            if std::env::var("BUFFDECK_DEV_WB_ASK").ok().as_deref() == Some("1") {
+                app.wb_ui.hosted_open = true;
+            }
             // BUFFDECK_DEV_PICK=desktop is applied when the first scan result lands.
             // "target|text": send one message from the INSPECT message box at startup.
             if let Ok(v) = std::env::var("BUFFDECK_DEV_MSG")
@@ -1304,7 +1308,8 @@ impl AppView {
         #[cfg(debug_assertions)]
         {
             app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok()
-                || std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1");
+                || std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1")
+                || std::env::var("BUFFDECK_DEV_WB_ASK").is_ok();
         }
 
         // Background tick loop: event-driven redraws, faster only while a session is working.

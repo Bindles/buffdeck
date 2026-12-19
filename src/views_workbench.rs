@@ -1,6 +1,7 @@
 //! WORKBENCH: the default multi-provider desk. A compact grouped project
-//! sidebar, a Chat/Code switch, and the 8 provider slots. Chat view reuses the
-//! hosted agent panel, Code view reuses the CODE workspace; legacy providers
+//! sidebar, a Chat/Code switch, and the 8 provider slots. The Chat view is the
+//! Freebuff center (the lead agent on this PC); the hosted Studio opens only on
+//! request under ASK as a text-only helper (no computer use). Provider slots
 //! open in a fast built-in provider terminal. Provider notes travel over the
 //! zero-token agent mesh (`buffdeck-msg mesh`), never by waking Freebuff.
 
@@ -54,6 +55,8 @@ pub struct WorkbenchUi {
     pub worker_pending: usize,
     /// Last time the worker queue file was checked (throttles disk reads).
     pub workers_checked_ms: i64,
+    /// True while the hosted helper panel (ASK) replaces the Freebuff center.
+    pub hosted_open: bool,
 }
 
 impl WorkbenchUi {
@@ -73,6 +76,7 @@ impl WorkbenchUi {
             worker_last_sent: [0; providers::MAX_SLOTS],
             worker_pending: 0,
             workers_checked_ms: 0,
+            hosted_open: false,
         }
     }
 
@@ -755,6 +759,52 @@ impl AppView {
                         .child(label),
                 )
         };
+        let (fb_on, fb_ack, _) = self.wb_freebuff_status();
+        let fb_ready = fb_on && fb_ack;
+        let fb_state = if !fb_on {
+            "slot off"
+        } else if !fb_ack {
+            "ack needed"
+        } else {
+            "center · open"
+        };
+        let fb_color = if fb_ready { p.lime } else { p.amber };
+        col = col.child(
+            div()
+                .id("wb-freebuff")
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .h(px(30.))
+                .px(px(7.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(hxa(fb_color, 0.45))
+                .bg(hxa(fb_color, 0.07))
+                .hover(|s| s.bg(hxa(p.lime, 0.16)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.wb_launch_provider(0, window, cx);
+                }))
+                .child(dot(fb_color, fb_ready))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.))
+                        .text_color(hx(if fb_ready { p.lime } else { p.amber }))
+                        .child("FREEBUFF"),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.))
+                        .text_color(hx(if fb_ready { p.text_soft } else { p.amber }))
+                        .child(fb_state),
+                ),
+        );
         col = col.child(
             div()
                 .flex()
@@ -770,10 +820,8 @@ impl AppView {
                 )))
                 .child(mini_btn("wb-new-chat", "ASK").on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.wb_ui.active_slot = None;
                         this.wb_ui.studio.follow = false;
-                        this.wb_set_view(WbView::Chat, window, cx);
-                        this.focus_input("studio", window, cx);
+                        this.wb_open_hosted(window, cx);
                     },
                 ))),
         );
@@ -1048,9 +1096,121 @@ impl AppView {
             }
         }
 
+        let mut provs = div().flex().flex_col().gap_1().w_full();
+        let mut has_provs = false;
+        for idx in 0..providers::MAX_SLOTS {
+            let Some(slot) = self.settings.provider_slots.get(idx).cloned() else {
+                continue;
+            };
+            if matches!(
+                slot.provider,
+                ProviderId::Reserved | ProviderId::FreebuffCli
+            ) {
+                continue;
+            }
+            let running = self
+                .wb_ui
+                .sessions
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|r| r.session.alive());
+            if !slot.enabled && !running {
+                continue;
+            }
+            has_provs = true;
+            let active = self.wb_ui.active_slot == Some(idx) && running;
+            let color = if running {
+                p.lime
+            } else if slot.enabled {
+                p.cyan
+            } else {
+                p.faint
+            };
+            let label = if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            };
+            let state = if running {
+                if active { "showing" } else { "running" }
+            } else if slot.enabled {
+                "launch"
+            } else {
+                "off"
+            };
+            provs = provs.child(
+                div()
+                    .id(format!("wb-provider-{}", idx))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .h(px(25.))
+                    .px(px(7.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(active || running, |el| {
+                        el.bg(hxa(p.lime, 0.10))
+                            .border_1()
+                            .border_color(hxa(p.lime, 0.38))
+                    })
+                    .when(!(active || running), |el| {
+                        el.hover(|s| s.bg(hxa(p.text, 0.05)))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.wb_launch_provider(idx, window, cx);
+                    }))
+                    .child(dot(color, running))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(if active || running {
+                                p.text
+                            } else {
+                                p.text_soft
+                            }))
+                            .overflow_hidden()
+                            .child(one_line(&label, 14)),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(8.))
+                            .text_color(hx(if running { p.lime } else { p.faint }))
+                            .child(state),
+                    ),
+            );
+        }
+        if has_provs {
+            let mut head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(section_label("PROVIDERS   /   WORKER TARGETS", p.muted))
+                .child(div().flex_1());
+            if self.wb_ui.worker_pending > 0 {
+                head = head.child(pill(
+                    format!("{} pending", self.wb_ui.worker_pending),
+                    p.amber,
+                    0.10,
+                    p.amber,
+                ));
+            }
+            col = col
+                .child(div().w_full().h(px(1.)).bg(hx(p.border)).my_1())
+                .child(head)
+                .child(provs);
+        }
         col = col
             .child(div().w_full().h(px(1.)).bg(hx(p.border)).my_1())
-            .child(section_label("AGENTS   /   BENCHMARK", p.muted))
+            .child(section_label(
+                "HOSTED HELPERS   /   NO COMPUTER USE",
+                p.muted,
+            ))
             .child(self.studio_roster(false, cx));
         col.into_any_element()
     }
@@ -1192,6 +1352,367 @@ impl AppView {
             )
             .child(chips);
         col.into_any_element()
+    }
+
+    /// Freebuff CLI readiness for the WORKBENCH center: (slot on, ack on, text).
+    fn wb_freebuff_status(&self) -> (bool, bool, &'static str) {
+        let on = self
+            .settings
+            .provider_slots
+            .first()
+            .is_some_and(|s| s.enabled);
+        let ack = self.settings.freebuff_ack;
+        let state = if !on {
+            "Freebuff CLI slot is off. Turn it on in CONFIG → PROVIDERS & FAIR USE."
+        } else if !ack {
+            "The Freebuff fair-use acknowledgement is off. Open CONFIG → PROVIDERS & FAIR USE to turn it on."
+        } else {
+            "Freebuff CLI is the lead agent on this PC. One CLI account. You start each tab."
+        };
+        (on, ack, state)
+    }
+
+    /// Open the hosted helper pane (ASK). Text-only, no computer use.
+    pub fn wb_open_hosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wb_ui.hosted_open = true;
+        self.wb_ui.active_slot = None;
+        self.wb_set_view(WbView::Chat, window, cx);
+        self.focus_input("studio", window, cx);
+    }
+
+    /// Return from the hosted helper to the Freebuff center.
+    pub fn wb_close_hosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wb_ui.hosted_open = false;
+        self.wb_ui.active_slot = None;
+        self.wb_set_view(WbView::Chat, window, cx);
+    }
+
+    /// Narrow-window switch: Freebuff center, hosted helper, and live provider
+    /// terminals (so a running provider PTY stays reachable when the sidebar
+    /// is hidden).
+    fn wb_narrow_modes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let hosted = self.wb_ui.hosted_open;
+        let live_terminal = self.wb_ui.active_slot.is_some_and(|s| {
+            self.wb_ui
+                .sessions
+                .get(s)
+                .and_then(|x| x.as_ref())
+                .is_some_and(|r| r.session.alive())
+        });
+        let chip = |id: String, label: &str, on: bool, color: u32| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .when(on, |el| {
+                    el.bg(hxa(color, 0.14)).border_color(hxa(color, 0.5))
+                })
+                .when(!on, |el| {
+                    el.bg(hx(p.bg_deep))
+                        .border_color(hx(p.border))
+                        .hover(|s| s.bg(hx(p.panel_hi)))
+                })
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(8.5))
+                        .text_color(hx(if on { color } else { p.muted }))
+                        .child(label.to_owned()),
+                )
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .child(
+                chip(
+                    "wb-narrow-freebuff".into(),
+                    "FREEBUFF",
+                    !hosted && !live_terminal,
+                    p.lime,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.wb_close_hosted(window, cx);
+                })),
+            )
+            .child(
+                chip("wb-narrow-ask".into(), "ASK HOSTED", hosted, p.violet).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.wb_open_hosted(window, cx);
+                    },
+                )),
+            );
+        for idx in 0..providers::MAX_SLOTS {
+            let Some(slot) = self.settings.provider_slots.get(idx).cloned() else {
+                continue;
+            };
+            if matches!(
+                slot.provider,
+                ProviderId::Reserved | ProviderId::FreebuffCli
+            ) {
+                continue;
+            }
+            let running = self
+                .wb_ui
+                .sessions
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|r| r.session.alive());
+            if !running && !slot.enabled {
+                continue;
+            }
+            let label = if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            };
+            let showing = self.wb_ui.active_slot == Some(idx) && running;
+            row = row.child(
+                chip(
+                    format!("wb-narrow-prov-{idx}"),
+                    &label.to_uppercase(),
+                    showing,
+                    if running { p.lime } else { p.cyan },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.wb_launch_provider(idx, window, cx);
+                })),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Center workflow panel: Freebuff CLI is the lead agent on this PC. The
+    /// hosted Studio (ASK) is a text-only helper and opens only on request.
+    fn wb_freebuff_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let narrow = f32::from(window.viewport_size().width) < 700.;
+        let (fb_on, fb_ack, state) = self.wb_freebuff_status();
+        let ready = fb_on && fb_ack;
+        let mut col =
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .gap_3()
+                .px_2()
+                .py_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .w_full()
+                        .flex_none()
+                        .child(dot(if ready { p.lime } else { p.amber }, ready))
+                        .child(
+                            div()
+                                .text_size(px(if narrow { 14. } else { 17. }))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Freebuff"),
+                        )
+                        .child(pill("CENTER WORKFLOW", p.lime, 0.10, p.lime))
+                        .child(div().flex_1())
+                        .when(!narrow, |e| {
+                            e.child(
+                                button_base("fb-ask", "Ask hosted helper", p.violet, false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.wb_open_hosted(window, cx);
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .w_full()
+                        .flex_none()
+                        .p_3()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(hx(p.border))
+                        .bg(hx(p.panel))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(hx(p.text_soft))
+                                .whitespace_normal()
+                                .child(state),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    button_base("fb-open", "Open Freebuff CLI", p.lime, true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.wb_launch_provider(0, window, cx);
+                                        })),
+                                )
+                                .when(!ready, |e| {
+                                    e.child(
+                                        button_base("fb-config", "Open CONFIG", p.cyan, false)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.nav = Nav::Settings;
+                                                window.focus(&this.focus_root, cx);
+                                                this.focused_term = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        ),
+                );
+        let live_tabs: Vec<usize> = (0..crate::config::MAX_CHAT_TABS)
+            .filter(|t| self.live.get(*t).and_then(|l| l.as_ref()).is_some())
+            .collect();
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_none()
+                .child(section_label("OPEN FREEBUFF TABS", p.muted))
+                .child(pill(format!("{}", live_tabs.len()), p.muted, 0.10, p.muted)),
+        );
+        if live_tabs.is_empty() {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .whitespace_normal()
+                    .child("No Freebuff tab is open. Open Freebuff CLI here, or use DECK."),
+            );
+        } else {
+            let mut rows = div().flex().flex_col().gap_2().w_full().flex_none();
+            for t in live_tabs {
+                let (alive, working, folder) = {
+                    let live = self.live.get(t).and_then(|l| l.as_ref());
+                    let alive = live.is_some_and(|l| l.session.alive());
+                    let working = live.is_some_and(|l| l.working && l.session.alive());
+                    let folder = live
+                        .map(|l| {
+                            if l.cwd.trim().is_empty() {
+                                "Unfiled".to_string()
+                            } else {
+                                folder_name(&l.cwd)
+                            }
+                        })
+                        .unwrap_or_default();
+                    (alive, working, folder)
+                };
+                let tone = if !alive {
+                    p.rose
+                } else if working {
+                    p.lime
+                } else {
+                    p.cyan
+                };
+                rows = rows.child(
+                    div()
+                        .id(format!("fb-tab-{t}"))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(9.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(hxa(tone, if working { 0.4 } else { 0.25 }))
+                        .bg(hx(p.bg_deep))
+                        .hover(|s| s.bg(hx(p.panel_hi)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.nav = Nav::Deck;
+                            this.active_tab = Some(t);
+                            this.account_last_tab[crate::config::tab_account(t)] = t;
+                            this.focus_input("chat", window, cx);
+                            cx.notify();
+                        }))
+                        .child(dot(tone, working))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.))
+                                .text_color(hx(p.text))
+                                .child(self.tab_name(t)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.))
+                                .text_color(hx(p.muted))
+                                .overflow_hidden()
+                                .child(one_line(&folder, 32)),
+                        )
+                        .child(pill(
+                            if !alive {
+                                "ended"
+                            } else if working {
+                                "working"
+                            } else {
+                                "open"
+                            },
+                            tone,
+                            0.10,
+                            tone,
+                        )),
+                );
+            }
+            col = col.child(rows);
+        }
+        col = col.child(div().flex_1());
+        let mut note = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .w_full()
+            .flex_none()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .text_size(px(11.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(
+                        "Hosted agents cannot use this computer. They stay a text-only helper under ASK.",
+                    ),
+            );
+        if narrow {
+            note = note.child(
+                button_base("fb-ask-narrow", "Ask hosted helper", p.violet, false).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.wb_open_hosted(window, cx);
+                    }),
+                ),
+            );
+        }
+        col.child(note).into_any_element()
     }
 
     fn wb_terminal_view(
@@ -1528,27 +2049,29 @@ impl AppView {
         self.wb_ui.studio.select(summary.clone());
         let header = page_header(
             if vw < 480.0 { "WORK" } else { "WORKBENCH" },
-            &format!("{}  ·  Hosted agents", one_line(&folder_name(&summary), 48)),
+            &format!(
+                "{}  ·  Freebuff center",
+                one_line(&folder_name(&summary), 48)
+            ),
             p.cyan,
             Some(header_right),
         );
 
-        let main: AnyElement = if view == WbView::Code {
-            self.render_code(window, cx)
-        } else if let Some(slot) = self.wb_ui.active_slot {
-            if self
-                .wb_ui
+        let live_slot = self.wb_ui.active_slot.filter(|slot| {
+            self.wb_ui
                 .sessions
-                .get(slot)
+                .get(*slot)
                 .and_then(|s| s.as_ref())
                 .is_some()
-            {
-                self.wb_terminal_view(slot, window, cx)
-            } else {
-                self.studio_panel(window, cx)
-            }
-        } else {
+        });
+        let main: AnyElement = if view == WbView::Code {
+            self.render_code(window, cx)
+        } else if let Some(slot) = live_slot {
+            self.wb_terminal_view(slot, window, cx)
+        } else if self.wb_ui.hosted_open {
             self.studio_panel(window, cx)
+        } else {
+            self.wb_freebuff_panel(window, cx)
         };
 
         let mut body = div().flex().flex_1().min_h_0().w_full().gap_2();
@@ -1566,7 +2089,12 @@ impl AppView {
             .gap_2();
         if narrow {
             main_col = main_col.child(self.wb_narrow_projects(window, cx));
-            main_col = main_col.child(self.studio_roster(true, cx));
+            if view == WbView::Chat {
+                main_col = main_col.child(self.wb_narrow_modes(cx));
+                if self.wb_ui.hosted_open {
+                    main_col = main_col.child(self.studio_roster(true, cx));
+                }
+            }
         }
         if let Some(sel) = self.wb_ui.active_slot
             && let Some(Some(err)) = self.wb_ui.errors.get(sel)

@@ -48,8 +48,7 @@ impl AppView {
                     if !this.wb_ui.studio.busy {
                         this.wb_ui.studio.team = None;
                     }
-                    this.wb_ui.active_slot = None;
-                    this.wb_set_view(crate::workbench::WbView::Chat, window, cx);
+                    this.wb_open_hosted(window, cx);
                 }))
                 .when(!compact, |e| {
                     e.child(
@@ -111,7 +110,14 @@ impl AppView {
                 0.10,
                 color,
             ))
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(
+                button_base("studio-back", "Freebuff", p.lime, false).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.wb_close_hosted(window, cx);
+                    },
+                )),
+            );
         if f32::from(window.viewport_size().width) < 1190. {
             bar = bar.child(
                 button_base("studio-outputs", "Files", p.blue, false)
@@ -119,7 +125,7 @@ impl AppView {
             );
         }
         if !narrow {
-            bar = bar.child(pill("FREE ONLY", p.lime, 0.09, p.lime));
+            bar = bar.child(pill("HELPER · NO COMPUTER USE", p.violet, 0.09, p.violet));
         }
         let mut feed = div()
             .id("studio-history")
@@ -151,7 +157,7 @@ impl AppView {
                 )
                 .when(!narrow, |el| {
                     el.child(div().text_color(hx(p.muted)).text_size(px(14.)).child(
-                        "Send a question, build working files, or queue tasks for the night.",
+                        "Text-only helper. It cannot use this computer. Freebuff is the center workflow.",
                     ))
                 });
             let mut cards = div().flex().gap_2().w_full();
@@ -615,7 +621,7 @@ impl AppView {
                 );
             }
         }
-        center=center.child(feed).child(compose).child(div().text_size(px(11.)).text_color(hx(p.muted)).child("Hosted models may log prompts. Keep secrets out. Files are shared only when included in a prompt."));
+        center=center.child(feed).child(compose).child(div().text_size(px(11.)).text_color(hx(p.muted)).child("Hosted helper: text only, no computer use. Hosted models may log prompts. Keep secrets out. Files are shared only when included in a prompt."));
         div()
             .flex()
             .flex_1()
