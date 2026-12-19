@@ -5,24 +5,32 @@ only one command on the PC: `buffdeck-msg phone`. It cannot open a shell, read
 files, or forward ports. The Shortcuts app sends the script text as
 `SSH_ORIGINAL_COMMAND`, and BuffDeck treats it as data, never as shell.
 
-This is the **worker queue** path: the phone queues a prompt for a non-Freebuff
-provider slot. Freebuff stays manual on the PC (WORKBENCH → **FREEBUFF**, or
-DECK). The hosted web workbench at `hosted/` also works in iPhone Safari and
-can be added to the Home Screen; it is a text-only helper with no computer use.
+The key gives two paths. `send` queues a prompt for a non-Freebuff provider
+slot (**worker queue**). `handoff` asks Freebuff to do a computer-use task:
+the request waits in WORKBENCH → Freebuff center → **HANDOFFS · FOR
+FREEBUFF**, and the user on the PC presses **Use in Freebuff** and then Enter in
+the Freebuff chat. Freebuff stays manual on the PC. The hosted web workbench at
+`hosted/` also works in iPhone Safari and can be added to the Home Screen; it
+is a text-only helper with no computer use.
 
 ## Commands the phone key accepts
 
 | Script (Shortcuts) | Result |
 | --- | --- |
-| `status` | `N pending` plus the last 8 jobs as `<id> <target> <status>`. Prompt text is never shown. |
+| `status` | `N pending` plus the last 8 jobs as `<id> <target> <status>`, then `N handoffs for Freebuff`. Prompt text is never shown. |
 | `send <target> <prompt>` | Queues one job and prints `Queued <id> for <target>. Delivery requires BuffDeck running.` |
 | `cancel <id>` | Cancels a pending job. Finished jobs cannot be cancelled. |
+| `handoff <text>` | Saves a computer-use handoff for Freebuff and prints `Handoff <id> saved for Freebuff. ...`. The text is never echoed; it waits for **Use in Freebuff** on the PC. |
 | `help` | One-line usage and the target list. |
 
 - Targets: enabled non-Freebuff worker slots (`kilo`, `opencode`, `antigravity`,
   `luna`, `local`) or role targets (`heavy`, `support`). `freebuff`, `desktop`,
   `reserved`, and `all` are refused. A disabled slot is refused.
 - Limits: 8,000 characters per prompt, 32 pending jobs, one target per job.
+- Handoff limits: 8,000 characters, 32 open handoffs, line breaks kept,
+  control bytes stripped, common secrets redacted. A handoff never types into
+  a Freebuff tab by itself; it only waits for the PC user in the Freebuff
+  center ([docs/COMPUTER-USE.md](COMPUTER-USE.md)).
 - Delivery: the running BuffDeck app auto-launches the target's isolated
   provider terminal and types the prompt. With BuffDeck closed the job waits
   as pending. Prompts are collapsed to one line, control bytes are stripped,
@@ -104,8 +112,9 @@ that user.
    ```
 
    The e2e `phone` suite checks the setup script (install, idempotency, refused
-   malformed key, refused existing unrestricted key, uninstall) and runs the
-   installed forced-command line against `status`. A real `sshd` login from an
+   malformed key, refused existing unrestricted key, uninstall), runs the
+   installed forced-command line against `status` and `handoff`, and checks the
+   handoff queue (`send --from`, `list`, `done`, `cancel`, `clear`). A real `sshd` login from an
    iPhone was not run in this environment; if `ssh` prints a permission error,
    check `chmod 700 ~/.ssh` and `chmod 600 ~/.ssh/authorized_keys`, and that
    the forced command path has no spaces and is executable by the SSH user.
@@ -120,6 +129,10 @@ shell quotes or a shell pipeline; the script is the forced-command request.
 - **Ask a worker:** add **Ask for Input** (Text), then **Text** with
   `send kilo [Provided Input]`, then Run script over SSH with Script = the
   Text variable, then **Show Result** or **Show Notification**.
+- **Ask Freebuff (computer use):** add **Ask for Input** (Text), then **Text**
+  with `handoff [Provided Input]`, then Run script over SSH with Script = the
+  Text variable, then **Show Notification**. The task then waits in the
+  Freebuff center on the PC for **Use in Freebuff**.
 - **Cancel a job:** run `status`, pick the `w...` id, then Script = `cancel w...`.
 
 Tap the shortcut from the Home Screen, the Lock Screen, or Siri. The phone can
@@ -131,7 +144,9 @@ is running.
 - Shortcuts is a human-started remote control. Do not loop it or drive it from
   another automation; Freebuff terms and the worker queue rules still apply.
 - The phone key cannot type into Freebuff tabs. It only queues non-Freebuff
-  worker jobs, the same as `buffdeck-msg worker send`.
+  worker jobs (the same as `buffdeck-msg worker send`) and handoffs (the same
+  as `buffdeck-msg handoff send`), which load into the Freebuff chat composer
+  only when the PC user presses **Use in Freebuff** and then Enter.
 - `status` never returns prompt text, paths, or error details, so lock-screen
   notifications stay safe.
 - Jobs and keys are local to this PC. Extra keys can be removed with

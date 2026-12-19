@@ -57,6 +57,10 @@ pub struct WorkbenchUi {
     pub workers_checked_ms: i64,
     /// True while the hosted helper panel (ASK) replaces the Freebuff center.
     pub hosted_open: bool,
+    /// Open handoffs for Freebuff (computer-use requests from other agents).
+    pub handoffs: Vec<crate::handoff::Handoff>,
+    /// Last time the handoff queue file was checked (throttles disk reads).
+    pub handoffs_checked_ms: i64,
 }
 
 impl WorkbenchUi {
@@ -77,6 +81,8 @@ impl WorkbenchUi {
             worker_pending: 0,
             workers_checked_ms: 0,
             hosted_open: false,
+            handoffs: Vec::new(),
+            handoffs_checked_ms: 0,
         }
     }
 
@@ -686,6 +692,9 @@ impl AppView {
     /// changed so the app redraws.
     pub fn wb_poll(&mut self) -> bool {
         let mut changed = self.wb_ui.studio.poll();
+        if self.wb_refresh_handoffs(false) {
+            changed = true;
+        }
         for s in self.wb_ui.sessions.iter_mut().flatten() {
             let alive = s.session.alive();
             let bytes = s.session.bytes_since();
@@ -761,12 +770,19 @@ impl AppView {
         };
         let (fb_on, fb_ack, _) = self.wb_freebuff_status();
         let fb_ready = fb_on && fb_ack;
-        let fb_state = if !fb_on {
-            "slot off"
+        let fb_waiting = self.wb_ui.handoffs.len();
+        let fb_state = if fb_waiting > 0 {
+            format!(
+                "{} handoff{}",
+                fb_waiting,
+                if fb_waiting == 1 { "" } else { "s" }
+            )
+        } else if !fb_on {
+            "slot off".to_string()
         } else if !fb_ack {
-            "ack needed"
+            "ack needed".to_string()
         } else {
-            "center · open"
+            "center · open".to_string()
         };
         let fb_color = if fb_ready { p.lime } else { p.amber };
         col = col.child(
@@ -1387,6 +1403,162 @@ impl AppView {
         self.wb_set_view(WbView::Chat, window, cx);
     }
 
+    /// Reload open handoffs for Freebuff into the cached list. Returns true
+    /// when the list changed; `force` skips the 700 ms throttle.
+    pub fn wb_refresh_handoffs(&mut self, force: bool) -> bool {
+        let now = crate::util::now_ms();
+        if !force && now.saturating_sub(self.wb_ui.handoffs_checked_ms) < 700 {
+            return false;
+        }
+        self.wb_ui.handoffs_checked_ms = now;
+        let open = crate::handoff::open_items();
+        if open != self.wb_ui.handoffs {
+            self.wb_ui.handoffs = open;
+            return true;
+        }
+        false
+    }
+
+    /// Save a computer-use handoff for Freebuff (from ASK or another caller).
+    /// The text lands in the Freebuff chat composer when the human presses
+    /// **Use in Freebuff**; nothing is typed into a terminal here.
+    pub fn wb_handoff_new(&mut self, from: &str, text: &str, cx: &mut Context<Self>) {
+        match crate::handoff::enqueue(from, text, crate::util::now_ms()) {
+            Ok(h) => {
+                self.wb_refresh_handoffs(true);
+                self.toast(
+                    format!(
+                        "Handoff {} saved for Freebuff. Open the Freebuff center to use it.",
+                        h.id
+                    ),
+                    pal().lime,
+                );
+            }
+            Err(e) => self.toast(e, pal().amber),
+        }
+        cx.notify();
+    }
+
+    /// Load a handoff into the Freebuff chat composer (VISUAL → CHAT) for the
+    /// active Freebuff tab. When no Freebuff tab is alive, the normal Freebuff
+    /// gate (slot on, fair-use ack, Desktop limit) runs first; the human still
+    /// presses Enter to send.
+    pub fn wb_handoff_use(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = crate::handoff::open_items()
+            .into_iter()
+            .find(|h| h.id == id)
+        else {
+            self.wb_refresh_handoffs(true);
+            self.toast("That handoff is no longer waiting.", pal().muted);
+            cx.notify();
+            return;
+        };
+        let tab_alive = |this: &Self, t: usize| {
+            this.live
+                .get(t)
+                .and_then(|l| l.as_ref())
+                .is_some_and(|l| l.session.alive())
+        };
+        // A loaded handoff remembers its tab; prefer that tab while it is alive.
+        let preferred = item.tab.filter(|t| tab_alive(self, *t));
+        let mut tab = preferred
+            .or_else(|| self.visual_chat_tab().filter(|t| tab_alive(self, *t)))
+            .or_else(|| (0..crate::config::MAX_CHAT_TABS).find(|t| tab_alive(self, *t)));
+        if tab.is_none() {
+            let slot_on = self
+                .settings
+                .provider_slots
+                .first()
+                .is_some_and(|s| s.enabled);
+            if !slot_on {
+                self.toast(
+                    "Freebuff CLI slot is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                    pal().amber,
+                );
+                cx.notify();
+                return;
+            }
+            let desktop = crate::account_limits::desktop_signed_in();
+            if let Err(e) = crate::workbench::freebuff_gate(self.settings.freebuff_ack, desktop) {
+                self.toast(e, pal().rose);
+                cx.notify();
+                return;
+            }
+            if self.start_session(0, None, window, cx) {
+                tab = self
+                    .active_tab
+                    .filter(|t| tab_alive(self, *t))
+                    .or_else(|| (0..crate::config::MAX_CHAT_TABS).find(|t| tab_alive(self, *t)));
+            }
+            if tab.is_none() {
+                // spawn_session_in already showed the reason (gate, CLI not
+                // found, login limit); do not overwrite that toast.
+                cx.notify();
+                return;
+            }
+        }
+        let Some(tab) = tab else {
+            return;
+        };
+        // The chat composer (input "chat") lives in VISUAL → CHAT mode, not on
+        // the DECK terminal: open that view for the Freebuff tab so the loaded
+        // text is visible and focused.
+        self.open_chat_view(tab, window, cx);
+        let current = self.input_text("chat").trim().to_string();
+        let text = item.text.clone();
+        // Re-pressing Use in Freebuff only adds the text when the composer no
+        // longer holds it, so a loaded handoff can always be put back.
+        if current != text && !current.contains(&text) {
+            let next = if current.is_empty() {
+                text.clone()
+            } else {
+                format!("{current}\n\n{text}")
+            };
+            self.set_input_text("chat", next);
+        }
+        self.focus_input("chat", window, cx);
+        if let Err(e) = crate::handoff::mark_loaded(id, Some(tab), crate::util::now_ms()) {
+            self.toast(e, pal().amber);
+        }
+        self.wb_refresh_handoffs(true);
+        self.toast(
+            format!(
+                "Handoff {} is in the Freebuff composer. Check it, then press Enter to send.",
+                id
+            ),
+            pal().lime,
+        );
+        cx.notify();
+    }
+
+    fn wb_handoff_done(&mut self, id: &str, cx: &mut Context<Self>) {
+        let ok = crate::handoff::done(id, crate::util::now_ms());
+        self.wb_refresh_handoffs(true);
+        self.toast(
+            if ok {
+                format!("Handoff {} marked done.", id)
+            } else {
+                "That handoff is no longer waiting.".to_string()
+            },
+            pal().muted,
+        );
+        cx.notify();
+    }
+
+    fn wb_handoff_cancel(&mut self, id: &str, cx: &mut Context<Self>) {
+        let ok = crate::handoff::cancel(id, crate::util::now_ms());
+        self.wb_refresh_handoffs(true);
+        self.toast(
+            if ok {
+                format!("Handoff {} cancelled.", id)
+            } else {
+                "That handoff is no longer waiting.".to_string()
+            },
+            pal().amber,
+        );
+        cx.notify();
+    }
+
     /// Narrow-window switch: Freebuff center, hosted helper, and live provider
     /// terminals (so a running provider PTY stays reachable when the sidebar
     /// is hidden).
@@ -1501,6 +1673,7 @@ impl AppView {
         let ready = fb_on && fb_ack;
         let mut col =
             div()
+                .id("fb-center")
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1510,6 +1683,7 @@ impl AppView {
                 .gap_3()
                 .px_2()
                 .py_1()
+                .overflow_y_scroll()
                 .child(
                     div()
                         .flex()
@@ -1526,6 +1700,22 @@ impl AppView {
                                 .child("Freebuff"),
                         )
                         .child(pill("CENTER WORKFLOW", p.lime, 0.10, p.lime))
+                        .when(!narrow, |e| {
+                            let ho = self.wb_ui.handoffs.len();
+                            let hc = if ho > 0 { p.amber } else { p.muted };
+                            let wc = if self.wb_ui.worker_pending > 0 {
+                                p.cyan
+                            } else {
+                                p.muted
+                            };
+                            e.child(pill(format!("{} handoffs", ho), hc, 0.10, hc))
+                                .child(pill(
+                                    format!("{} provider jobs", self.wb_ui.worker_pending),
+                                    wc,
+                                    0.10,
+                                    wc,
+                                ))
+                        })
                         .child(div().flex_1())
                         .when(!narrow, |e| {
                             e.child(
@@ -1684,6 +1874,124 @@ impl AppView {
             }
             col = col.child(rows);
         }
+        // Computer-use handoffs: other agents cannot use this PC, so they ask
+        // Freebuff here. The human still presses Enter in the Freebuff chat.
+        let open_handoffs = self.wb_ui.handoffs.clone();
+        let waiting = open_handoffs.len();
+        let hcolor = if waiting > 0 { p.amber } else { p.muted };
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_none()
+                .child(section_label("HANDOFFS · FOR FREEBUFF", p.muted))
+                .child(pill(format!("{}", waiting), hcolor, 0.10, hcolor)),
+        );
+        if open_handoffs.is_empty() {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.faint))
+                    .whitespace_normal()
+                    .child(
+                        "No handoffs waiting. Other agents cannot use this PC: in ASK press Hand to Freebuff on a reply, run buffdeck-msg handoff send, or send handoff from the iPhone.",
+                    ),
+            );
+        } else {
+            let mut rows = div().flex().flex_col().gap_2().w_full().flex_none();
+            for h in open_handoffs {
+                let id_use = h.id.clone();
+                let id_done = h.id.clone();
+                let id_cancel = h.id.clone();
+                let loaded = h.status == "loaded";
+                let tone = if loaded { p.cyan } else { p.amber };
+                rows = rows.child(
+                    div()
+                        .id(format!("ho-{}", h.id))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .p_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(hxa(tone, 0.3))
+                        .bg(hx(p.bg_deep))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .w_full()
+                                .child(pill(
+                                    if loaded { "IN COMPOSER" } else { "WAITING" },
+                                    tone,
+                                    0.10,
+                                    tone,
+                                ))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.))
+                                        .text_color(hx(p.muted))
+                                        .child(format!("{} · from {}", h.id, h.from)),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    button_base(
+                                        format!("ho-use-{}", h.id),
+                                        "Use in Freebuff",
+                                        if loaded { p.cyan } else { p.lime },
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.wb_handoff_use(&id_use, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button_base(
+                                        format!("ho-done-{}", h.id),
+                                        "Done",
+                                        p.muted,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.wb_handoff_done(&id_done, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button_base(
+                                        format!("ho-cancel-{}", h.id),
+                                        "Cancel",
+                                        p.rose,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.wb_handoff_cancel(&id_cancel, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(hx(p.text_soft))
+                                .whitespace_normal()
+                                .child(one_line(&h.text, 220)),
+                        ),
+                );
+            }
+            col = col.child(rows);
+        }
         col = col.child(div().flex_1());
         let mut note = div()
             .flex()
@@ -1700,7 +2008,7 @@ impl AppView {
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child(
-                        "Hosted agents cannot use this computer. They stay a text-only helper under ASK.",
+                        "Hosted agents and providers cannot use this computer. Hand them to Freebuff: press Hand to Freebuff on an ASK reply, run buffdeck-msg handoff send, or send handoff from the iPhone. You check the text in the Freebuff chat and press Enter.",
                     ),
             );
         if narrow {

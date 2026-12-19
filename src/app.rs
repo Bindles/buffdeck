@@ -1227,6 +1227,15 @@ impl AppView {
             if std::env::var("BUFFDECK_DEV_WB_ASK").ok().as_deref() == Some("1") {
                 app.wb_ui.hosted_open = true;
             }
+            // BUFFDECK_DEV_HANDOFF=<id> presses Use in Freebuff on one handoff
+            // at startup (e2e: opens VISUAL → CHAT with the text in the
+            // Freebuff composer; the human still presses Enter to send).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_HANDOFF") {
+                let id = v.trim().to_string();
+                if !id.is_empty() {
+                    app.wb_handoff_use(&id, window, cx);
+                }
+            }
             // BUFFDECK_DEV_PICK=desktop is applied when the first scan result lands.
             // "target|text": send one message from the INSPECT message box at startup.
             if let Ok(v) = std::env::var("BUFFDECK_DEV_MSG")

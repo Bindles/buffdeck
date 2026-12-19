@@ -1,7 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 473 + 10 unit
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 479 + 10 unit
 tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
@@ -11,9 +11,14 @@ the center workflow again (default WORKBENCH Chat pane is the Freebuff center;
 hosted Studio opens only under ASK as a text-only helper with no computer
 use), the Free-only PTY guard is removed, and iPhone support is finished
 (`help` in `buffdeck-msg phone`, `scripts/iphone-ssh-setup.sh`,
-`docs/IPHONE.md`, Home Screen support for `hosted/`). Still open: WB8b live
-provider spikes, hover tooltip fields, LAN mesh/job sync, and non-Freebuff
-auto-dispatch. This board owns the
+`docs/IPHONE.md`, Home Screen support for `hosted/`). **WB12 is DONE (this
+wave, 2026-12-19):** the computer-use handoff queue lets hosted replies
+(**Hand to Freebuff**), provider terminals (`buffdeck-msg handoff send`), and
+the iPhone (`handoff <text>`) ask Freebuff to use the computer; the Freebuff
+center lists handoffs and **Use in Freebuff** loads the text into the Freebuff
+chat composer; `docs/COMPUTER-USE.md` records the workflow and the
+alternatives. Still open: WB8b live provider spikes, hover tooltip fields, LAN
+mesh/job sync, and non-Freebuff auto-dispatch. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -716,6 +721,46 @@ Rules for waves:
   are tested directly), live Freebuff/provider CLI launch on the user's real
   account, and publishing `hosted/` to the remote `gh-pages` branch (no push
   without user OK).
+
+### WB12 — Computer-use handoffs + alternatives record (M) — DONE (2026-12-19)
+
+- **Owns:** `src/handoff.rs`, `src/msg_cli.rs`, `src/phone.rs`, `src/app.rs`
+  (dev hook), `src/views_workbench.rs`, `src/views_studio.rs`,
+  `docs/COMPUTER-USE.md`, `docs/IPHONE.md`, `docs/USING-PROVIDERS.md`,
+  `scripts/e2e.sh`
+- **Why:** the user asked for one place to manage everything, and either one
+  good computer-use alternative or delegation back to Freebuff (D22). No
+  computer-use alternative is wired yet, so other agents delegate to Freebuff.
+- **Deliverable:** `src/handoff.rs` durable queue (`<home>/handoffs.json`,
+  0600, cross-process lock, max 32 open, 8,000 chars, line breaks kept,
+  control bytes stripped, common secrets redacted, corrupt file quarantined).
+  **Hand to Freebuff** button on every ASK reply (`handoff-{idx}`);
+  `buffdeck-msg handoff send [--from NAME] <text>|status|list|done <id>|cancel
+  <id>|clear`; phone `handoff <text>` (max 8,000 chars; never echoed; `status`
+  adds `N handoffs for Freebuff`). Freebuff center adds the **HANDOFFS · FOR
+  FREEBUFF** section (status pill, sender, one-line task preview, **Use in
+  Freebuff** / **Done** / **Cancel**), header pills for handoffs and provider
+  jobs, and a handoff count in the sidebar FREEBUFF block. **Use in Freebuff**
+  opens VISUAL → CHAT for a live Freebuff tab (running the normal Freebuff gate
+  when none is alive), adds the text to the chat composer, marks the handoff
+  `loaded` with its tab, and leaves Enter to the human; tabs stay
+  human-started. `BUFFDECK_DEV_HANDOFF=<id>` presses it at startup for e2e.
+  `docs/COMPUTER-USE.md` records the workflow and the researched alternatives
+  (Open Interpreter = best next candidate; UI-TARS Desktop, Agent S3, Browser
+  Use, Cua, Midscene, and the paid Gemini/OpenAI/Claude computer-use APIs).
+- **Acceptance / evidence:** `cargo fmt --check` clean; `cargo check` clean;
+  `cargo test --quiet` = 479 passed + 5 ignored (main, 6 new handoff tests) and
+  10 passed (helper); `phone` suite covers phone handoff, the privacy rule,
+  the handoff CLI (`send --from`, `list`, `done`, `cancel`, `clear`) and the
+  installed forced command; `studio` seeds a handoff for the center render,
+  keeps the real-click Ask ↔ Freebuff round trip, and checks the handoff →
+  `loaded tab 0` → chat draft → VISUAL CHAT screenshot flow at 1280×720;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 319.1s`. Screenshots:
+  `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png` (with a handoff
+  row) and `handoff-chat.png` (composer loaded in VISUAL → CHAT).
+- **Not verified:** Open Interpreter or any other alternative was not
+  installed or tested (it stays a documented candidate); a real iPhone
+  `handoff` run was not made (no iPhone/sshd here).
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

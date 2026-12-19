@@ -37,10 +37,23 @@ computer.
 - **Phone command + iPhone support:** `buffdeck-msg phone` reads
   `SSH_ORIGINAL_COMMAND` as data and accepts only `help`, `status`,
   `send <provider> <prompt>` (max 8,000 chars, enabled non-Freebuff worker
-  slots, same target rules as the worker queue) and `cancel <id>`.
-  `scripts/iphone-ssh-setup.sh` installs one restricted `authorized_keys` line
-  (`command="…buffdeck-msg phone",restrict`); `docs/IPHONE.md` has the SSH,
-  WSL2 and Shortcuts steps. Freebuff stays manual on the PC.
+  slots, same target rules as the worker queue), `cancel <id>`, and
+  `handoff <text>` (max 8,000 chars, saved as a computer-use handoff for
+  Freebuff). `scripts/iphone-ssh-setup.sh` installs one restricted
+  `authorized_keys` line (`command="…buffdeck-msg phone",restrict`);
+  `docs/IPHONE.md` has the SSH, WSL2 and Shortcuts steps. Freebuff stays manual
+  on the PC.
+- **Computer-use handoffs (WB12, D22):** hosted helpers, provider terminals,
+  and the iPhone cannot use this PC. `src/handoff.rs` + `<home>/handoffs.json`
+  (0600, locked, max 32 open, 8,000 chars, line breaks kept, control bytes
+  stripped, secrets redacted, corrupt file quarantined) store their requests
+  for Freebuff: **Hand to Freebuff** on an ASK reply, `buffdeck-msg handoff
+  send|status|done|cancel|clear [--from NAME]`, or phone `handoff <text>`. The
+  Freebuff center lists them (`HANDOFFS · FOR FREEBUFF`); **Use in Freebuff**
+  opens VISUAL → CHAT for a live Freebuff tab and loads the text into the chat
+  composer. It never types into a Freebuff terminal: the human presses Enter.
+  `docs/COMPUTER-USE.md` records the workflow and the alternatives (Open
+  Interpreter is the best next candidate; none is wired).
 - **Hosted web workbench:** `hosted/` (`index.html`, `app.mjs`, `style.css`,
   `providers.mjs`, `providers.test.mjs`, `manifest.webmanifest`, icons) offers
   the same helper roster in a browser with browser-local history and can be
@@ -126,7 +139,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 473 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 479 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -154,7 +167,7 @@ inference are not run.
   launch decisions), `src/workbench.rs` (grouping, rows, role targets),
   `src/views_workbench.rs` (Workbench rendering + PTY), `src/views_accounts.rs`
   (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`,
-  `src/worker_queue.rs`.
+  `src/worker_queue.rs`, `src/handoff.rs`.
 - Do not hard-code model IDs; slots carry `model_preference`, and roles choose
   eligible enabled slots via `target_for_role`.
 - Keep input ids stable (`wbsearch`, `wbprompt`, `slot0..slot7`, etc. in

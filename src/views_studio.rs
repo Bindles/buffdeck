@@ -271,7 +271,32 @@ impl AppView {
                             }),
                         ),
                     );
-                } else if text.chars().count() <= 500 {
+                } else {
+                    // Hosted helpers cannot use this PC; ask Freebuff instead.
+                    // Use the reply's own model label, not the currently
+                    // selected roster entry.
+                    let hand = text.clone();
+                    let hand_from = {
+                        let short = MODELS
+                            .iter()
+                            .find(|(_, long, _)| t.label.starts_with(long))
+                            .map(|(short, _, _)| *short);
+                        match short {
+                            Some(s) if t.label.contains("Review") => {
+                                format!("hosted {} review", s)
+                            }
+                            Some(s) => format!("hosted {}", s),
+                            None => format!("hosted {}", t.label),
+                        }
+                    };
+                    actions = actions.child(
+                        button_base(format!("handoff-{idx}"), "Hand to Freebuff", p.lime, false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.wb_handoff_new(&hand_from, &hand, cx);
+                            })),
+                    );
+                }
+                if !user && text.chars().count() <= 500 {
                     let note = text.clone();
                     actions = actions.child(
                         button_base(format!("note-{idx}"), "Send to PC", p.violet, false).on_click(

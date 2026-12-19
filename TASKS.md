@@ -17,9 +17,16 @@ Freebuff center, hosted Studio opens only under ASK as a text-only helper (no
 computer use), and the Free-only PTY guard is removed so the real Freebuff CLI
 and provider CLIs can launch again. WB11 also finishes **iPhone support**:
 `docs/IPHONE.md`, `scripts/iphone-ssh-setup.sh`, `help` in `buffdeck-msg
-phone`, and Home Screen support for `hosted/` (manifest + icons). Unit tests
-are green (473 passed + 5 ignored main, 10 helper); `hosted` Node tests pass
-(2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain open.
+phone`, and Home Screen support for `hosted/` (manifest + icons). **WB12 (this
+wave, 2026-12-19)** adds the computer-use **handoff queue** (D22): hosted
+replies (**Hand to Freebuff** in ASK), provider terminals, and the iPhone can
+ask Freebuff to use the computer; the Freebuff center lists every handoff and
+**Use in Freebuff** loads it into the Freebuff chat composer (the human presses
+Enter). `docs/COMPUTER-USE.md` records the workflow and the computer-use
+alternatives (Open Interpreter is the best next candidate; none is wired yet).
+Unit tests are green (479 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2). WB8b (live provider CLI spikes) and the WB9 follow-ups remain
+open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -101,6 +108,11 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   opens only under **ASK** / agent roster / `fb-ask` (`wb_ui.hosted_open`) and
   is labeled "HELPER · NO COMPUTER USE"; a **Freebuff** button returns.
   PROVIDERS rows show enabled/running non-Freebuff slots and focus their PTY.
+  **HANDOFFS · FOR FREEBUFF** lists computer-use requests from other agents
+  (`src/handoff.rs`; **Hand to Freebuff** on ASK replies, `buffdeck-msg handoff
+  send`, phone `handoff <text>`); **Use in Freebuff** opens VISUAL → CHAT with
+  the text in the Freebuff composer. Header pills show the handoff and
+  provider-job counts; the sidebar FREEBUFF block shows waiting handoffs.
   Chat/Code switch reuses existing chat/CODE rendering; built-in PTY with
   STOP/RELAUNCH; autosaved `wbprompt` composer. Narrow (<980 px) mode replaces
   the sidebar with a compact PROJECTS strip, a FREEBUFF / ASK HOSTED switch
@@ -164,16 +176,15 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   `docs/IPHONE.md` covers SSH server setup, WSL2 reachability, Shortcuts
   recipes, limits, and the hosted Home Screen page.
 - **Checks:** `cargo fmt --check` clean; `cargo check` clean; `cargo test
-  --quiet`: 473 passed, 5 ignored (main) + 10 passed (helper); `node --test
+  --quiet`: 479 passed, 5 ignored (main) + 10 passed (helper); `node --test
   hosted/providers.test.mjs`: 2 passed; `./scripts/e2e.sh all` (WSL Ubuntu
-  24.04, headless sway, 2026-12-19): `all 30 suites passed in 321.4s` — the
-  `studio` suite renders the Freebuff center and ASK helper at 1366×800 and
-  420×800, then clicks **Ask hosted helper** and **Freebuff** with a real
-  pointer at 1280×720; the `phone` suite covers `help`, the iPhone setup script
-  and the installed forced command. `cargo clippy` was not run (component not
-  installed in the WSL toolchain). One earlier `all` run in this pass hit two
-  timing flakes (`autopilot`, `clicks`); both passed on rerun and the next full
-  `all` run was clean.
+  24.04, headless sway, 2026-12-19): `all 30 suites passed in 319.1s` — the `studio` suite renders
+  the Freebuff center (with a seeded handoff row) and ASK helper at 1366×800
+  and 420×800, clicks **Ask hosted helper** and **Freebuff** with a real pointer
+  at 1280×720, and checks the handoff → `loaded tab 0` → chat draft → VISUAL
+  CHAT screenshot flow; the `phone` suite covers `help`, handoffs, the setup
+  script and the installed forced command. `cargo clippy` was not run
+  (component not installed in the WSL toolchain).
 
 ## Active boards
 
@@ -239,7 +250,8 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | D18 | **Astra 6.3 context:** keep roadmap, kanban, decisions, and architecture in-repo and update them every cycle | ONGOING | AGENTS.md, PROJECT-CONTEXT.md, TASKS.md, WORKBENCH-ROADMAP.md |
 | D19 | **Hosted Studio:** hosted zero-price Studio (Kilo AI Gateway / AI Horde); fixed endpoints, zero-price check before each prompt, no user keys, no shell, no automatic tool calls, no computer use. Default-pane part and the Free-only guard are UPDATED by D20: Studio is the ASK helper only since WB11. | UPDATED by D20 | `src/studio.rs`, `src/studio/builds.rs`, `src/views_studio.rs`, `hosted/providers.mjs` |
 | D20 | **Freebuff center workflow (user direction 2026-12-19):** Freebuff is the center of BuffDeck until the user finds another AI that can really use the computer (the hosted agents do not do the trick). WORKBENCH default Chat pane is the Freebuff center; hosted Studio opens only under ASK as a text-only helper (no computer use); the Free-only PTY guard is removed so the real Freebuff CLI and provider CLIs launch again. Do not put hosted chat back as the default pane, and do not treat a hosted agent as a computer-use agent, without a new user request. | DONE (this wave) | User message 2026-12-19; `wb_freebuff_panel`, `wb_ui.hosted_open`, sidebar `wb-freebuff`, `pty_session.rs` guard removed |
-| D21 | **iPhone support:** SSH forced command `buffdeck-msg phone` (`help`, `status`, `send`, `cancel`) plus `scripts/iphone-ssh-setup.sh` (one restricted key), `docs/IPHONE.md`, and Home Screen support for `hosted/`. Targets stay non-Freebuff worker slots; Freebuff stays manual on the PC. | DONE (this wave) | User message 2026-12-19; `phone` and `studio` e2e suites |
+| D21 | **iPhone support:** SSH forced command `buffdeck-msg phone` (`help`, `status`, `send`, `cancel`, `handoff`) plus `scripts/iphone-ssh-setup.sh` (one restricted key), `docs/IPHONE.md`, and Home Screen support for `hosted/`. `send` targets stay non-Freebuff worker slots; `handoff` saves a computer-use request for Freebuff; Freebuff tabs stay manual on the PC. | DONE (this wave) | User message 2026-12-19; `phone` and `studio` e2e suites |
+| D22 | **Computer-use handoffs (user direction 2026-12-19):** the user wants one place to manage everything and either one good computer-use alternative or delegation back to Freebuff. Hosted helpers (**Hand to Freebuff** on replies), provider terminals (`buffdeck-msg handoff send`), and the iPhone (`handoff <text>`) save computer-use requests in a durable local queue (`src/handoff.rs`, `handoffs.json`); the Freebuff center lists them and **Use in Freebuff** loads the text into the Freebuff chat composer (VISUAL → CHAT) for the human to press Enter; tabs stay human-started. `docs/COMPUTER-USE.md` records the alternatives (Open Interpreter = best next candidate; none wired yet). | DONE (this wave) | User message 2026-12-19; `handoff` unit tests; `phone`/`studio` e2e suites |
 
 ## User requirements recorded (2026-12-18, latest pass)
 
@@ -263,6 +275,11 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   AI that can actually use computer-use skills — these don't seem to do the
   trick. Keep that in mind." Recorded as D20: Freebuff is the center; hosted
   agents are text-only helpers.
+- (2026-12-19) "I need to have a good workflow that I can manage everything in
+  one place. I can currently get by with just Freebuff if we can get just one
+  good alternative that can use computer-use. Otherwise we'll just have to have
+  it delegate back to Freebuff to use computer use." Recorded as D22: the
+  handoff queue is the one place; `docs/COMPUTER-USE.md` lists alternatives.
 
 ## Risk register (top items)
 
@@ -277,6 +294,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | Migrated to 1 signed-in CLI account / 6 h night; `./scripts/e2e.sh all` passes 30/30 in headless sway (WSL Ubuntu 24.04, 2026-12-19) | CLOSED |
 | Hosted free endpoints change price, rate limit, or logging | WB10 | Fixed public endpoints, zero-price catalog check before each prompt, model identity check on the reply, 150 s timeout, no keys, data-use warning in UI | OPEN (re-verify live) |
 | Hosted helper has no computer use; hosted chat becomes the default again | WB11 | Freebuff is the center workflow (D20): default Chat pane is the Freebuff center, Studio opens only under ASK, Free-only guard removed so real CLIs launch; revisit only when the user names another computer-use-capable agent | BY USER DIRECTION (2026-12-19) |
+| No computer-use alternative is wired; other agents need the desktop | WB12 | Handoff queue to Freebuff in the Freebuff center (`Use in Freebuff` → chat composer, human presses Enter); `docs/COMPUTER-USE.md` lists alternatives and the live-test rule before Open Interpreter could take slot 7 | MITIGATED (2026-12-19) |
 | iPhone SSH key too broad or leaked | WB11 | Setup script installs one key with `command="…buffdeck-msg phone",restrict`; the helper accepts only help/status/send/cancel as data; status never shows prompt text; LAN-only SSH advice in `docs/IPHONE.md` | MITIGATED |
 | UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
@@ -316,6 +334,21 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`, refreshed
   `studio-wide.png`, `studio-narrow.png`, `workbench-1280x720.png`,
   `workbench-420x800.png`.
+- **WB12 (DONE 2026-12-19):** computer-use handoffs for Freebuff + alternatives
+  record. `src/handoff.rs` durable queue (`handoffs.json`, 0600, lock, 8,000
+  chars, line breaks kept, secrets redacted, 32 open, corrupt quarantine);
+  `buffdeck-msg handoff send [--from NAME]|status|done <id>|cancel <id>|clear`;
+  phone `handoff <text>` (+ `N handoffs for Freebuff` in `status`, help text);
+  **Hand to Freebuff** button on ASK replies; Freebuff center **HANDOFFS ·
+  FOR FREEBUFF** rows with **Use in Freebuff** (opens VISUAL → CHAT, loads
+  the chat composer, marks `loaded`), **Done**, **Cancel**; header pills
+  (handoffs, provider jobs); sidebar count; `BUFFDECK_DEV_HANDOFF=<id>` dev
+  hook; `docs/COMPUTER-USE.md`. Evidence: 479 + 10 unit tests (6 handoff),
+  `phone` and `studio` e2e suites (studio also checks the seeded handoff
+  render and the handoff → loaded tab 0 → chat draft → VISUAL CHAT screenshot
+  flow), `./scripts/e2e.sh all` = `all 30 suites passed in 319.1s`; screenshots
+  `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
+  `handoff-chat.png`.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

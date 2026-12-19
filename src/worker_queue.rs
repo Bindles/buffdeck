@@ -223,11 +223,16 @@ fn lock_is_stale(path: &Path) -> bool {
     if age > LOCK_STALE_MS {
         return true;
     }
-    let pid = fs::read_to_string(path)
+    match fs::read_to_string(path)
         .ok()
         .and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<u32>().ok()))
-        .unwrap_or(0);
-    !pid_alive(pid)
+    {
+        Some(pid) => !pid_alive(pid),
+        // The owner creates the file and writes its pid a moment later. An
+        // empty or unreadable pid is busy, not stale, until the age limit
+        // above is reached; otherwise a live lock could be removed mid-write.
+        None => false,
+    }
 }
 
 /// Short cross-process lock so two CLI calls cannot lose a job. The lock file
@@ -308,7 +313,7 @@ pub fn enqueue(target: &str, text: &str, now: i64) -> Result<WorkerJob, String> 
         let seq = jobs
             .iter()
             .filter_map(|j| j.id.strip_prefix('w'))
-            .filter_map(|s| s.split('-').next())
+            .filter_map(|s| s.rsplit('-').next())
             .filter_map(|s| s.parse::<u64>().ok())
             .max()
             .unwrap_or(0)
@@ -515,10 +520,10 @@ mod tests {
             let job = enqueue("kilo", "line one\nline two\tmore", 1000).unwrap();
             assert_eq!(job.target, "kilo");
             assert_eq!(job.text, "line one line two more");
-            assert!(job.id.starts_with("w1000-"));
+            assert_eq!(job.id, "w1000-1");
             assert_eq!(pending_count(), 1);
             let second = enqueue("heavy", "next", 1001).unwrap();
-            assert_ne!(second.id, job.id);
+            assert_eq!(second.id, "w1001-2");
             assert_eq!(pending().len(), 2);
             assert!(begin_send(&job.id, 3, 1002).unwrap());
             assert!(!begin_send(&job.id, 3, 1002).unwrap(), "not pending twice");

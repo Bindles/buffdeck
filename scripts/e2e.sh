@@ -5126,9 +5126,11 @@ suite_code() {
 }
 
 suite_studio() {
-  local res d w h pane
+  local res d w h pane out hid
   # Default Chat pane is the Freebuff center; BUFFDECK_DEV_WB_ASK=1 opens the
-  # hosted helper (ASK) pane. Both render at wide and narrow sizes.
+  # hosted helper (ASK) pane. Both render at wide and narrow sizes. The
+  # Freebuff center pass seeds one waiting handoff so the HANDOFFS section and
+  # its Use in Freebuff / Done / Cancel buttons render.
   for res in 1366x800 420x800; do
     for pane in freebuff ask; do
       d="$WORK/studio-$res-$pane"
@@ -5141,7 +5143,12 @@ suite_studio() {
         launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$d/projects"
       fi
       wait_ctl "$d/cfg" 12 || { fail "workbench $pane did not start"; return 1; }
-      sleep 1
+      if [ "$pane" = freebuff ]; then
+        msg_cmd "$d/home" "$d/cfg" handoff send --from "hosted Ultra" "Open the browser and download this month's invoice PDF into Downloads." >/dev/null || { fail "could not seed a handoff"; return 1; }
+        sleep 1.5
+      else
+        sleep 1
+      fi
       w="${res%x*}"; h="${res#*x}"
       take_shot "$d/$pane.png" && check_png "$d/$pane.png" 12000 "$w" "$h" || return 1
       if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started"; return 1; fi
@@ -5188,20 +5195,64 @@ suite_studio() {
   fi
   if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started during clicks"; return 1; fi
   stop_all_procs
+  # Handoff → Freebuff chat composer: seed a handoff, launch with
+  # BUFFDECK_DEV_HANDOFF=<id> (presses Use in Freebuff) and a live fake Freebuff
+  # tab. The handoff must be marked loaded on tab 0, the text must reach the
+  # saved chat draft, and the app must open VISUAL → CHAT with the composer.
+  d="$WORK/studio-handoff"
+  mkdir -p "$d/home" "$d/work"
+  start_sway "$d" "1280x720" || return 1
+  seed_login "$d/home" "$d/cfg" "alpha"
+  write_settings "$d/cfg" "{\"machine_name\":\"HANDOFF-PC\",\"share_fleet\":false,\"freebuff_ack\":true,\"freebuff_automation_ack\":false,\"last_cwd\":\"$d/work\"}"
+  out="$(msg_cmd "$d/home" "$d/cfg" handoff send --from "hosted Ultra" "open the browser and download the invoice PDF")" || { fail "could not seed a handoff"; return 1; }
+  hid="$(printf '%s' "$out" | cut -d' ' -f2)"
+  launch_app "$d/home" "$d/cfg" "$d/app.log" BUFFDECK_DEV_START=0 BUFFDECK_DEV_HANDOFF="$hid" FAKE_FREEBUFF_READY_MS=300
+  if ! wait_ctl "$d/cfg" 12; then
+    fail "handoff run did not start: $(head -c 300 "$d/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local tries=0 loaded=0
+  while [ "$tries" -lt 50 ]; do
+    if msg_cmd "$d/home" "$d/cfg" handoff list | grep -Fq "$hid · from hosted Ultra · loaded tab 0 · open the browser and download the invoice PDF"; then
+      loaded=1
+      break
+    fi
+    sleep 0.15
+    tries=$((tries + 1))
+  done
+  if [ "$loaded" != 1 ]; then
+    fail "Use in Freebuff did not load the handoff: $(msg_cmd "$d/home" "$d/cfg" handoff list | head -c 300 | tr '\n' ' ')"
+    return 1
+  fi
+  tries=0
+  while [ "$tries" -lt 20 ] && ! grep -Fq "download the invoice PDF" "$d/cfg/drafts.json" 2>/dev/null; do
+    sleep 0.15
+    tries=$((tries + 1))
+  done
+  if ! grep -Fq "open the browser and download the invoice PDF" "$d/cfg/drafts.json" 2>/dev/null; then
+    fail "handoff text did not reach the chat composer draft"
+    return 1
+  fi
+  take_shot "$d/chat.png" && check_png "$d/chat.png" 12000 1280 720 || return 1
+  if ! kill -0 "$LAST_PID" 2>/dev/null; then
+    fail "handoff run exited: $(tail -c 300 "$d/app.log" | tr '\n' ' ')"
+    return 1
+  fi
+  stop_all_procs
 }
 
 suite_phone() {
-  local D="$WORK/phone" out id req ah setup msgbin
+  local D="$WORK/phone" out id hid cid req ah setup msgbin
   mkdir -p "$D/home"
   write_settings "$D/cfg" '{"share_fleet":false,"freebuff_ack":false,"freebuff_automation_ack":false,"provider_slots":[{"provider":"kilo","enabled":true}]}'
-  for req in "send freebuff test" "send desktop test" "send local test" "worker clear" "status; exit 0" "help; ls" "help now"; do
+  for req in "send freebuff test" "send desktop test" "send local test" "worker clear" "handoff" "handoff   " "handoff; ls" "status; exit 0" "help; ls" "help now"; do
     if SSH_ORIGINAL_COMMAND="$req" msg_cmd "$D/home" "$D/cfg" phone >/dev/null 2>&1; then
       fail "phone accepted forbidden request: $req"
       return 1
     fi
   done
   out="$(SSH_ORIGINAL_COMMAND=help msg_cmd "$D/home" "$D/cfg" phone)" || { fail "phone help failed"; return 1; }
-  if [[ "$out" != *"send <target> <prompt>"* || "$out" != *"non-Freebuff"* ]]; then
+  if [[ "$out" != *"send <target> <prompt>"* || "$out" != *"non-Freebuff"* || "$out" != *"handoff <text>"* ]]; then
     fail "unexpected phone help: $(printf '%s' "$out" | head -c 160)"
     return 1
   fi
@@ -5217,6 +5268,66 @@ suite_phone() {
     fail "phone cancel did not clear the queue"
     return 1
   }
+
+  # Handoffs for Freebuff: the phone can ask, the reply and status never echo
+  # the text, and the CLI queue (send --from, list, done, cancel, clear) works.
+  out="$(SSH_ORIGINAL_COMMAND="handoff open the browser and download the invoice" msg_cmd "$D/home" "$D/cfg" phone)" || { fail "phone handoff failed"; return 1; }
+  hid="$(printf '%s' "$out" | cut -d' ' -f2)"
+  if [[ "$hid" != h* || "$out" != *"saved for Freebuff"* || "$out" == *browser* || "$out" == *invoice* ]]; then
+    fail "unexpected phone handoff reply: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
+  out="$(SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone)" || return 1
+  if [[ "$out" != "0 pending"* || "$out" != *"1 handoffs for Freebuff"* || "$out" == *invoice* ]]; then
+    fail "unexpected phone status with a handoff: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
+  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "from phone · pending"; then
+    fail "handoff list did not show the phone handoff"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff send --from kilo "check the release page in the browser")" || { fail "handoff send failed"; return 1; }
+  cid="$(printf '%s' "$out" | cut -d' ' -f2)"
+  if [[ "$cid" != h* || "$out" != *"saved for Freebuff from kilo (2 open)"* ]]; then
+    fail "unexpected handoff send reply: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
+  if ! msg_cmd "$D/home" "$D/cfg" handoff status | grep -Fq "2 open · 2 kept"; then
+    fail "handoff status did not count two open handoffs"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" handoff cancel "$hid" | grep -Fxq "handoff $hid cancelled" || { fail "handoff cancel failed"; return 1; }
+  msg_cmd "$D/home" "$D/cfg" handoff done "$cid" | grep -Fxq "handoff $cid marked done" || { fail "handoff done failed"; return 1; }
+  if msg_cmd "$D/home" "$D/cfg" handoff done "$cid" >/dev/null 2>&1; then
+    fail "handoff done accepted a finished handoff"
+    return 1
+  fi
+  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "0 open · 2 kept"; then
+    fail "handoff list did not clear both handoffs"
+    return 1
+  fi
+  # --from must name a sender before the text; a --from inside the task stays
+  # part of the task text.
+  if msg_cmd "$D/home" "$D/cfg" handoff send --from >/dev/null 2>&1; then
+    fail "handoff send accepted --from without a name"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff send --from kilo "copy files --from Downloads to Documents")" || { fail "handoff send with --from in text failed"; return 1; }
+  cid="$(printf '%s' "$out" | cut -d' ' -f2)"
+  if [[ "$cid" != h* || "$out" != *"saved for Freebuff from kilo (1 open)"* ]]; then
+    fail "unexpected handoff send --from reply: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
+  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "from kilo · pending · copy files --from Downloads to Documents"; then
+    fail "handoff send dropped --from from the task text"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" handoff cancel "$cid" | grep -Fxq "handoff $cid cancelled" || { fail "handoff cancel for --from check failed"; return 1; }
+  msg_cmd "$D/home" "$D/cfg" handoff clear | grep -Fxq "cleared 3 finished handoff(s)" || { fail "handoff clear after --from check failed"; return 1; }
+  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "no handoffs yet"; then
+    fail "handoff clear left finished handoffs behind"
+    return 1
+  fi
 
   # iPhone setup script: fake installed wrapper, --print, --key install
   # (idempotent), malformed key refusal, unrestricted duplicate refusal,
@@ -5252,6 +5363,10 @@ suite_phone() {
   fi
   if ! env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND=status sh -c "$msgbin phone" | grep -Fxq "0 pending"; then
     fail "installed forced command did not answer status"
+    return 1
+  fi
+  if ! env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND="handoff run the installer from the desktop" sh -c "$msgbin phone" | grep -Fq "saved for Freebuff"; then
+    fail "installed forced command did not accept a handoff"
     return 1
   fi
   BUFFDECK_MSG_BIN="$msgbin" bash "$setup" --uninstall --authorized-keys "$ah" >/dev/null || { fail "iphone setup --uninstall failed"; return 1; }

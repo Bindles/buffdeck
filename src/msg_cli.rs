@@ -186,6 +186,12 @@ fn print_help() {
         "  buffdeck-msg worker status | cancel <id> | clear       show, cancel, or clear worker jobs"
     );
     println!(
+        "  buffdeck-msg handoff send [--from NAME] <text>         ask Freebuff to do a computer-use task (loads in the Freebuff chat composer)"
+    );
+    println!(
+        "  buffdeck-msg handoff status | done <id> | cancel <id> | clear   show or close handoffs for Freebuff"
+    );
+    println!(
         "  buffdeck-msg bus pull [<peer>]             catch up on bus events from paired PCs (no peer = all)"
     );
     println!(
@@ -1078,6 +1084,11 @@ pub fn cli(args: &[String]) -> i32 {
     // when BuffDeck is closed; the running app drains them into non-Freebuff PTYs.
     if matches!(cmd, "worker" | "workers") {
         return worker_cli(rest);
+    }
+    // Handoffs for Freebuff (computer-use requests from other agents) also
+    // live in a local file, so they queue while BuffDeck is closed.
+    if matches!(cmd, "handoff" | "handoffs") {
+        return handoff_cli(rest);
     }
     let env = match read_ctl_env() {
         Ok(e) => e,
@@ -2434,6 +2445,133 @@ fn worker_cli(rest: &[String]) -> i32 {
         }
         other => {
             eprintln!("buffdeck-msg: unknown worker command '{}'", other);
+            usage();
+            1
+        }
+    }
+}
+
+/// `buffdeck-msg handoff ...`: computer-use tasks from other agents for
+/// Freebuff. A handoff is only stored and listed; it never launches Freebuff,
+/// types into a terminal, or spends tokens. The human presses **Use in
+/// Freebuff** in WORKBENCH (which opens VISUAL → CHAT and loads the text into
+/// the Freebuff composer) and then presses Enter.
+fn handoff_cli(rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let now = crate::util::now_ms();
+    let usage = || {
+        println!(
+            "Handoffs for Freebuff: computer-use tasks from other agents (Freebuff tabs stay human-started)"
+        );
+        println!(
+            "  buffdeck-msg handoff send [--from NAME] <text>   save a handoff (Use in Freebuff loads the Freebuff chat composer)"
+        );
+        println!("  buffdeck-msg handoff status | list");
+        println!("  buffdeck-msg handoff done <id> | cancel <id> | clear");
+    };
+    match sub.as_str() {
+        "" | "help" | "-h" | "--help" | "status" | "list" | "ls" => {
+            if matches!(sub.as_str(), "help" | "-h" | "--help") {
+                usage();
+                return 0;
+            }
+            let items = crate::handoff::items();
+            let open = items.iter().filter(|h| h.is_open()).count();
+            println!(
+                "handoffs for Freebuff: {} open · {} kept (hosted helpers, providers, and the phone can ask; Freebuff tabs stay human-started)",
+                open,
+                items.len()
+            );
+            if items.is_empty() {
+                println!(
+                    "no handoffs yet. Use: buffdeck-msg handoff send \"open the browser and download the invoice\""
+                );
+                return 0;
+            }
+            for h in items.iter().rev() {
+                let tab = h.tab.map(|t| format!(" tab {}", t)).unwrap_or_default();
+                println!(
+                    "  {} · from {} · {}{} · {}",
+                    h.id,
+                    h.from,
+                    h.status,
+                    tab,
+                    crate::util::one_line(&h.text, 72)
+                );
+            }
+            0
+        }
+        "send" | "add" | "new" | "push" => {
+            // `--from NAME` is only read before the task text; anything after
+            // the first task word (including "--from") stays part of the task.
+            let mut from = "cli".to_string();
+            let mut i = 1;
+            while i < rest.len() && rest[i].trim() == "--from" {
+                let Some(name) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    eprintln!(
+                        "buffdeck-msg: --from needs a name (usage: buffdeck-msg handoff send [--from NAME] <text>)"
+                    );
+                    return 1;
+                };
+                from = name.to_string();
+                i += 2;
+            }
+            let text = rest[i.min(rest.len())..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg handoff send [--from NAME] <text>");
+                return 1;
+            }
+            match crate::handoff::enqueue(&from, &text, now) {
+                Ok(item) => {
+                    let open = crate::handoff::open_count();
+                    println!(
+                        "Handoff {} saved for Freebuff from {} ({} open). Use it in WORKBENCH → Freebuff center: press Use in Freebuff, check the text, then press Enter.",
+                        item.id, item.from, open
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "done" | "finish" | "rm" | "remove" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg handoff done <id>");
+                return 1;
+            };
+            if crate::handoff::done(id, now) {
+                println!("handoff {} marked done", id);
+                0
+            } else {
+                eprintln!("buffdeck-msg: no open handoff {}", id);
+                1
+            }
+        }
+        "cancel" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg handoff cancel <id>");
+                return 1;
+            };
+            if crate::handoff::cancel(id, now) {
+                println!("handoff {} cancelled", id);
+                0
+            } else {
+                eprintln!("buffdeck-msg: no open handoff {}", id);
+                1
+            }
+        }
+        "clear" | "clean" => {
+            let n = crate::handoff::clear_finished();
+            println!("cleared {} finished handoff(s)", n);
+            0
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown handoff command '{}'", other);
             usage();
             1
         }

@@ -54,6 +54,8 @@ WORKBENCH is the default screen and Freebuff is its center workflow:
   **Open CONFIG**, the open Freebuff tabs (click one to jump to DECK), and
   **Ask hosted helper**. Hosted agents are a text-only helper behind **ASK**;
   they have no computer use. A **Freebuff** button returns from the helper.
+  Below the tabs, **HANDOFFS · FOR FREEBUFF** lists computer-use requests from
+  other agents (see below); the sidebar FREEBUFF block shows how many wait.
 - **Left sidebar:** project folders with item counts and click-to-open, split
   into Working/Settled session groups. Chevrons collapse or expand a project;
   the selected project shows its path and W/S counts. Use the search box
@@ -76,6 +78,37 @@ WORKBENCH is the default screen and Freebuff is its center workflow:
 - **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`) while a
   provider terminal is showing. It autosaves as a draft; a failed send keeps
   the text. Enter sends; newlines from multiline paste are preserved.
+
+## Computer-use handoffs (for Freebuff)
+
+Hosted helpers and provider terminals cannot use the mouse or screen. They
+ask Freebuff instead:
+
+```sh
+buffdeck-msg handoff send "open the browser and download the invoice PDF"
+buffdeck-msg handoff send --from kilo "check the release page in the browser"
+buffdeck-msg handoff status
+buffdeck-msg handoff done <id>
+buffdeck-msg handoff cancel <id>
+buffdeck-msg handoff clear
+```
+
+- In **ASK**, press **Hand to Freebuff** on a hosted reply to make a handoff
+  from that reply. Provider terminals use `buffdeck-msg handoff send`; the
+  iPhone shortcut uses `handoff <task>` ([docs/IPHONE.md](IPHONE.md)).
+- The **HANDOFFS · FOR FREEBUFF** section in the Freebuff center lists open
+  handoffs with **Use in Freebuff**, **Done**, and **Cancel**. **Use in
+  Freebuff** opens VISUAL → CHAT for a live Freebuff tab and puts the text in
+  the Freebuff chat composer; if no Freebuff tab is open it runs the normal
+  Freebuff gate first (slot on, fair-use acknowledgement, 1 CLI / 2 Desktop
+  limit). You check the text, press **Enter** to send it, then press **Done**.
+- A handoff never types into Freebuff by itself, so Freebuff tabs stay
+  human-started. Limits: 8,000 characters, line breaks kept, control bytes
+  stripped, common secrets redacted, 32 open handoffs, 40 finished kept.
+  Files: `<buffdeck-home>/handoffs.json` (0600).
+- [docs/COMPUTER-USE.md](COMPUTER-USE.md) compares the computer-use
+  alternatives (Open Interpreter is the best next candidate; none is wired
+  yet) and explains why Freebuff stays the center.
 
 ## Provider workers (non-Freebuff, zero tokens)
 

@@ -1,4 +1,5 @@
 //! OpenSSH forced command. Treat SSH_ORIGINAL_COMMAND as data, never a shell script.
+use crate::handoff;
 use crate::worker_queue as queue;
 
 enum Request<'a> {
@@ -6,9 +7,10 @@ enum Request<'a> {
     Status,
     Cancel(&'a str),
     Send(String, &'a str),
+    Handoff(&'a str),
 }
 
-const HELP: &str = "BuffDeck phone: status | send <target> <prompt> | cancel <id> | help\ntargets: enabled non-Freebuff worker slots (opencode, kilo, antigravity, luna, local, heavy, support)\ndelivery needs BuffDeck running with the target slot enabled";
+const HELP: &str = "BuffDeck phone: status | send <target> <prompt> | cancel <id> | handoff <text> | help\ntargets: enabled non-Freebuff worker slots (opencode, kilo, antigravity, luna, local, heavy, support)\nhandoff queues a computer-use task for Freebuff; the PC user loads it in WORKBENCH and presses Enter\ndelivery needs BuffDeck running with the target slot enabled";
 
 fn parse(raw: &str) -> Result<Request<'_>, String> {
     let raw = raw.trim();
@@ -32,7 +34,15 @@ fn parse(raw: &str) -> Result<Request<'_>, String> {
         }
         return Ok(Request::Send(queue::canonical_target(target)?, text));
     }
-    Err("Use status, send <provider> <prompt>, cancel <job-id>, or help".into())
+    if let Some(text) = raw.strip_prefix("handoff ")
+        && !text.trim().is_empty()
+    {
+        if text.chars().count() > handoff::MAX_HANDOFF_TEXT {
+            return Err("Handoff exceeds 8000 characters. Shorten it before sending.".into());
+        }
+        return Ok(Request::Handoff(text));
+    }
+    Err("Use status, send <provider> <prompt>, cancel <job-id>, handoff <text>, or help".into())
 }
 
 fn handle(raw: &str) -> Result<String, String> {
@@ -47,6 +57,7 @@ fn handle(raw: &str) -> Result<String, String> {
             for j in jobs.iter().rev().take(8) {
                 lines.push(format!("{} {} {}", j.id, j.target, j.status));
             }
+            lines.push(format!("{} handoffs for Freebuff", handoff::open_count()));
             Ok(lines.join("\n"))
         }
         Request::Cancel(id) => {
@@ -62,6 +73,13 @@ fn handle(raw: &str) -> Result<String, String> {
             Ok(format!(
                 "Queued {} for {}. Delivery requires BuffDeck running.",
                 job.id, job.target
+            ))
+        }
+        Request::Handoff(text) => {
+            let item = handoff::enqueue("phone", text, now)?;
+            Ok(format!(
+                "Handoff {} saved for Freebuff. It waits in the Freebuff center on the PC.",
+                item.id
             ))
         }
     }
@@ -96,6 +114,9 @@ mod tests {
             "send desktop hi",
             "send reserved hi",
             "worker clear",
+            "handoff",
+            "handoff   ",
+            "handoff; ls",
             "help; ls",
             "help now",
         ] {
@@ -104,6 +125,18 @@ mod tests {
         assert!(matches!(parse("help"), Ok(Request::Help)));
         assert!(matches!(parse("  status  "), Ok(Request::Status)));
         assert!(parse(&format!("send kilo {}", "x".repeat(8001))).is_err());
+        assert!(parse(&format!("handoff {}", "x".repeat(8001))).is_err());
+        assert!(matches!(
+            parse("handoff open the browser and download the invoice"),
+            Ok(Request::Handoff(
+                "open the browser and download the invoice"
+            ))
+        ));
+        // Handoff text is data: shell symbols are kept as plain words.
+        assert!(matches!(
+            parse("handoff now; ls"),
+            Ok(Request::Handoff("now; ls"))
+        ));
         assert!(matches!(
             parse("cancel w123-1"),
             Ok(Request::Cancel("w123-1"))

@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, and WB11)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, and WB12)
 
 - **Freebuff is the center workflow (WB11, 2026-12-19, D20):** the user asked
   to keep Freebuff at the center until another AI with real computer use is
@@ -33,9 +33,25 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   it is active. The browser workbench lives in `hosted/` (same roster,
   browser-local history, web manifest + Home Screen icons, safe-area CSS;
   `node --test hosted/providers.test.mjs` = 2 passed).
+- **Computer-use handoffs (WB12, 2026-12-19, D22):** `src/handoff.rs` keeps a
+  durable queue (`<home>/handoffs.json`, 0600, cross-process lock, max 32 open,
+  8,000 chars, line breaks kept, control bytes stripped, secrets redacted,
+  corrupt file quarantined as `handoffs.json.corrupt-<ms>`) of computer-use
+  requests for Freebuff. Sources: **Hand to Freebuff** on hosted replies
+  (`views_studio.rs` → `wb_handoff_new`), `buffdeck-msg handoff
+  send|status|done <id>|cancel <id>|clear` (`msg_cli.rs`), and phone `handoff
+  <text>` (`phone.rs`). The Freebuff center lists open handoffs (`wb_ui.
+  handoffs`, refreshed in `wb_poll` every 700 ms) with **Use in Freebuff** /
+  **Done** / **Cancel**; `wb_handoff_use` opens VISUAL → CHAT
+  (`open_chat_view`) for a live Freebuff tab (after the Freebuff gate when none
+  is alive), adds the text to the chat composer input `chat`, marks the
+  handoff `loaded`, and leaves Enter to the human. `BUFFDECK_DEV_HANDOFF=<id>`
+  presses it at startup for e2e. Workflow and alternatives:
+  [COMPUTER-USE.md](COMPUTER-USE.md).
 - **iPhone support (WB11):** `src/phone.rs` provides `buffdeck-msg phone`, an
   SSH forced command that accepts only `help`, `status`, `send <provider>
-  <prompt>` and `cancel <id>` (data, never shell). `scripts/iphone-ssh-setup.sh`
+  <prompt>`, `cancel <id>` and `handoff <text>` (data, never shell). `status`
+  adds `N handoffs for Freebuff`. `scripts/iphone-ssh-setup.sh`
   prints the Shortcuts fields (`--print`), installs one restricted
   `authorized_keys` line (`command="…buffdeck-msg phone",restrict`) with
   duplicate/malformed-key refusal, and removes it (`--uninstall`).
@@ -96,22 +112,27 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   CONFIG account wording now states the hard cap on every plan; WORKBENCH
   420×800 clipping fixed.
 - **Verified in this pass (2026-12-19, WSL Ubuntu 24.04):** `cargo fmt
-  --check` clean; `cargo check` clean; `cargo test --quiet` = 473 passed + 5
+  --check` clean; `cargo check` clean; `cargo test --quiet` = 479 passed + 5
   ignored (main) and 10 passed (helper); `node --test hosted/providers.test.mjs`
   = 2 passed (plus `node --check hosted/app.mjs`, manifest JSON and icon size
-  checks); `./scripts/e2e.sh all` = `all 30 suites passed in 321.4s` in
-  headless sway (2026-12-19; `studio` renders the Freebuff center and ASK
-  helper at 1366×800 and 420×800, then clicks **Ask hosted helper** and
-  **Freebuff** with a real pointer at 1280×720; `phone` covers `help`, the setup
-  script and the installed forced command). `docs/screenshots/freebuff-wide.png`,
-  `freebuff-narrow.png`, `studio-wide.png`, `studio-narrow.png`,
+  checks); `./scripts/e2e.sh all` = `all 30 suites passed in 319.1s` in headless sway (2026-12-19;
+  `studio` renders the Freebuff center with a seeded handoff row and the ASK
+  helper at 1366×800 and 420×800, clicks **Ask hosted helper** and **Freebuff**
+  with a real pointer at 1280×720, and checks the handoff → `loaded tab 0` →
+  chat draft → VISUAL CHAT screenshot flow; `phone` covers `help`, `handoff`,
+  the handoff CLI, the setup script and the installed forced command).
+  `docs/screenshots/freebuff-wide.png`, `freebuff-narrow.png`,
+  `handoff-chat.png`, `studio-wide.png`, `studio-narrow.png`,
   `workbench-1280x720.png` and `workbench-420x800.png` were refreshed from this
-  run; the Freebuff center and ASK helper images were viewed.
-- **Not yet verified:** a real iPhone Shortcuts run or `sshd` login (no iPhone
-  and no sshd in the WSL loop), publishing `hosted/` to the remote `gh-pages`
-  branch (no push), live third-party CLIs (OpenCode, Kilo, Antigravity, Junie,
-  Hermes), live hosted inference (the ignored `studio::tests::live_review` test
-  needs a temp `BUFFDECK_HOME` and network) and a real Freebuff account launch;
+  run; the Freebuff center (with a handoff row) and the loaded chat composer
+  were viewed.
+- **Not yet verified:** any computer-use alternative (Open Interpreter is a
+  documented candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or
+  tested), a real iPhone Shortcuts run or `sshd` login (no iPhone and no sshd
+  in the WSL loop), publishing `hosted/` to the remote `gh-pages` branch (no
+  push), live third-party CLIs (OpenCode, Kilo, Antigravity, Junie, Hermes),
+  live hosted inference (the ignored `studio::tests::live_review` test needs a
+  temp `BUFFDECK_HOME` and network) and a real Freebuff account launch;
   `cargo clippy` (component not installed in the WSL toolchain); hover tooltip
   fields and LAN sync are not implemented; other refreshed screenshots were
   not re-inspected by hand in this pass.
@@ -121,7 +142,8 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Area | Files | Notes |
 | --- | --- | --- |
 | Hosted Studio (WB10, ASK helper since WB11) | `src/studio.rs`, `src/views_studio.rs`, `src/studio/builds.rs` | Hosted agent roster, zero-price helper runner (Node 22+), `studio.sqlite3` history, build queue, helper panel/roster UI, `buffdeck-msg ask-free`; opens only under ASK |
-| Phone forced command + iPhone setup | `src/phone.rs`, `src/msg_cli.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md` | `buffdeck-msg phone` parses `SSH_ORIGINAL_COMMAND` as data; only `help`, `status`, `send`, `cancel`; setup script installs one restricted key line |
+| Computer-use handoffs (WB12) | `src/handoff.rs`, `src/views_workbench.rs`, `src/views_studio.rs`, `src/msg_cli.rs`, `docs/COMPUTER-USE.md` | Durable `handoffs.json` queue for Freebuff; ASK reply button, `buffdeck-msg handoff`, phone `handoff`; Freebuff center rows with Use in Freebuff → VISUAL → CHAT composer, human presses Enter |
+| Phone forced command + iPhone setup | `src/phone.rs`, `src/msg_cli.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md` | `buffdeck-msg phone` parses `SSH_ORIGINAL_COMMAND` as data; only `help`, `status`, `send`, `cancel`, `handoff`; setup script installs one restricted key line |
 | Hosted web workbench | `hosted/index.html`, `hosted/app.mjs`, `hosted/style.css`, `hosted/providers.mjs`, `hosted/providers.test.mjs`, `hosted/manifest.webmanifest`, icons | Browser helper chat over Kilo AI Gateway / AI Horde with zero-price check; Node tests; add to iPhone Home Screen |
 | Provider contract, caps, launch decisions | `src/providers/mod.rs` | `ProviderId`, `ProviderSlot`, limits, aliases, role targets, warnings, `LaunchContext`, `find_on_path`, isolated XDG env |
 | Provider adapters | `src/providers/{freebuff,opencode,kilo,antigravity,junie,byok,hermes_acp}.rs` | Pure detection + `LaunchDecision`; never reads credentials; no network |

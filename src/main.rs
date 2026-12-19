@@ -24,6 +24,7 @@ mod desktop_pane;
 mod digest;
 mod drafts;
 mod fleet;
+mod handoff;
 mod history;
 mod history_meta;
 mod instance;
