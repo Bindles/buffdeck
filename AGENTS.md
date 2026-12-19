@@ -4,7 +4,7 @@ Read this first, then [TASKS.md](TASKS.md), [docs/PROJECT-CONTEXT.md](docs/PROJE
 and [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
 updated after every wave.
 
-## What BuffDeck is now (2026-12-18)
+## What BuffDeck is now (2026-12-19)
 
 BuffDeck is an 8-slot, multi-provider agent workbench and control deck for
 Linux. It is not Freebuff-only anymore:
@@ -27,10 +27,19 @@ Linux. It is not Freebuff-only anymore:
   unless the user explicitly opts in. `sanitize_account_settings` forces
   `auto_dispatch = false` without both.
 - **Night mode:** maximum 6 hours (`NIGHT_MAX_MS` in `src/night.rs`), only for
-  overnight use. Night/away automation for Freebuff follows the same opt-in
-  gate. Provider PTYs + mesh notes are interactive/passive today; full role-based
-  unattended dispatch for non-Freebuff providers is the next card (WB9), so do
-  not claim it works yet.
+  overnight use. Night/away automation still targets Freebuff tabs and follows
+  the double-ack gate; do not claim away/night auto-dispatch for non-Freebuff
+  providers yet.
+- **Provider workers (WB9 core):** `buffdeck-msg worker send <alias|heavy|support> <text>`
+  queues durable jobs (`src/worker_queue.rs`, `<home>/worker_jobs.json`, 0600,
+  max 32 pending, 8 KB one-line text) that work with the app closed.
+  `worker status|cancel <id>|clear` reads/edits them. The running app
+  auto-launches an enabled non-Freebuff provider PTY and delivers after a
+  1.5 s startup grace with 1.8 s per-slot pacing. Freebuff/Desktop/Reserved/all
+  are refused; Freebuff acks are NOT needed for non-Freebuff jobs. Role
+  targets (`heavy`/`support`) skip Freebuff via `target_for_role(..., false)`.
+  Disabled slots become clear job errors. Jobs/mesh are local-only (no LAN
+  remote dispatch).
 - **Agent mesh:** zero-token notes on the existing local bus (`agent.<alias>`
   and `agent.all`), per-agent cursors, works without the app running:
   `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status`.
@@ -46,9 +55,13 @@ Linux. It is not Freebuff-only anymore:
 - **Non-Freebuff slots start off** until enabled in CONFIG → PROVIDERS & FAIR
   USE. Freebuff CLI OFF blocks Deck, WORKBENCH, and plain-login launches;
   provider PTY sessions stop on app shutdown and have a STOP control.
-- **Workbench sidebar (actual):** project folders with item counts; provider
-  rows for all 8 slots. Working/Settled groups, collapse, hover details, and
-  Map/Search are modeled/next for Astra (WB9), not rendered yet.
+- **Workbench sidebar:** project folders with Working/Settled session groups,
+  collapse/expand chevrons, item counts, selected-project path + W/S counts,
+  case-insensitive search (`wbsearch`), NEW, CHAT, MAP (ProjMap), provider
+  sessions and Freebuff tabs grouped under their project folder. Narrow
+  (<980 px) mode hides the sidebar and wraps the provider strip; the provider
+  terminal header wraps and hides the composer draft badge at 420 px. Hover
+  tooltip details (branch/age/computer) are not rendered.
 
 ## Hard rules
 
@@ -74,25 +87,33 @@ Linux. It is not Freebuff-only anymore:
 ```sh
 cargo fmt
 cargo check
-cargo test --quiet          # 460 passed, 3 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 465 passed, 3 ignored (bin) + 10 passed (helper)
 cargo build
 ```
 
-E2E (`scripts/e2e.sh`) needs a graphical sway/grim environment. The legacy
-suites still assume 2+ Freebuff CLI accounts and 10 h night expiry; they are
-not yet migrated to the hard 1 CLI + 1 Desktop caps and have not been run
-since the 8-slot work. `write_settings` sets the Freebuff ack flags for the
-legacy automation fixtures, but do not claim e2e pass until WB8 is done.
+E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
+`python3`, `cargo`). New suites **`providers`** and **`workbench`** pass with
+`scripts/fake-provider` (aliases `kilo`/`opencode` on a temp PATH) and temp
+`HOME`/`BUFFDECK_HOME`; they cover worker delivery with Freebuff acks OFF,
+role targets skipping Freebuff, Freebuff/Desktop/Reserved/all refusal, disabled
+slot errors, 8-slot CONFIG render, and WORKBENCH screenshots at 1280×720 and
+420×800. The legacy suites (`tabs`, `narrow`, `tiny`, …) still assume 4
+Freebuff CLI accounts and 10 h night expiry; they are not migrated, and
+`./scripts/e2e.sh all` is not claimed to pass yet. Live provider CLI spikes
+are also not run. `write_settings` sets the Freebuff ack flags for legacy
+automation fixtures only.
 
 ## Handoff for Astra 6.3 UI
 
 - UI state and pure models are separated: `src/providers/` (slots, caps,
   launch decisions), `src/workbench.rs` (grouping, rows, role targets),
   `src/views_workbench.rs` (Workbench rendering + PTY), `src/views_accounts.rs`
-  (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`.
+  (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`,
+  `src/worker_queue.rs`.
 - Do not hard-code model IDs; slots carry `model_preference`, and roles choose
   eligible enabled slots via `target_for_role`.
-- Keep input ids stable (`wbprompt`, `slot0..slot7`, etc. in `INPUT_IDS`) and
+- Keep input ids stable (`wbsearch`, `wbprompt`, `slot0..slot7`, etc. in
+  `INPUT_IDS`) and
   the `Nav`/action names so e2e and keybindings survive a UI rewrite.
 - See [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) for architecture,
   file map, data files, and known gaps.

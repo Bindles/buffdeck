@@ -18,8 +18,10 @@ use std::path::{Path, PathBuf};
 pub const FREE_CLI_LIMIT: usize = 1;
 pub const FREE_DESKTOP_LIMIT: usize = 1;
 /// Kept equal to the free cap: there is no higher account tier.
+#[allow(dead_code)] // legacy constants kept for settings/tests compatibility
 pub const PAID_CLI_LIMIT: usize = 1;
 /// Hard ceiling. 2 Freebuff Desktop accounts are NEVER allowed.
+#[allow(dead_code)] // legacy constants kept for tests/logic documentation
 pub const PAID_DESKTOP_LIMIT: usize = 1;
 
 /// Signed-in account caps for the current plan.

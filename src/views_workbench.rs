@@ -33,6 +33,8 @@ pub struct WbSession {
     pub snapshot: Arc<ScreenSnapshot>,
     pub last_bytes: u64,
     pub was_alive: bool,
+    pub cwd: String,
+    pub started_at_ms: i64,
 }
 
 pub struct WorkbenchUi {
@@ -45,6 +47,12 @@ pub struct WorkbenchUi {
     pub selected_path: String,
     pub projects_loaded_ms: i64,
     pub project_cache: Vec<WbGroup>,
+    /// Project paths whose session lists are collapsed in the sidebar.
+    pub collapsed: Vec<String>,
+    /// Last time a worker job was typed into each provider slot.
+    pub worker_last_sent: [i64; providers::MAX_SLOTS],
+    /// Pending worker queue count shown in the PROVIDERS header.
+    pub worker_pending: usize,
 }
 
 impl WorkbenchUi {
@@ -59,6 +67,9 @@ impl WorkbenchUi {
             selected_path: String::new(),
             projects_loaded_ms: 0,
             project_cache: Vec::new(),
+            collapsed: Vec::new(),
+            worker_last_sent: [0; providers::MAX_SLOTS],
+            worker_pending: 0,
         }
     }
 
@@ -102,7 +113,8 @@ impl AppView {
     }
 
     /// Grouped projects: active project first, then recent folders under
-    /// `~/Projects` (or PROJMAP_ROOT), plus folders of live tabs.
+    /// `~/Projects` (or PROJMAP_ROOT), folders of live tabs, and provider
+    /// session folders. Each project splits its sessions into Working/Settled.
     fn wb_projects(&mut self) -> Vec<WbGroup> {
         let now = now_ms();
         if now.saturating_sub(self.wb_ui.projects_loaded_ms) > 4_000
@@ -123,6 +135,9 @@ impl AppView {
                 paths.push((folder_name(p), p.to_string()));
             };
             add(&active);
+            if Path::new(&self.wb_ui.selected_path).is_dir() {
+                add(&self.wb_ui.selected_path);
+            }
             if let Ok(rd) = std::fs::read_dir(&root) {
                 let mut dirs: Vec<PathBuf> = rd
                     .flatten()
@@ -145,18 +160,39 @@ impl AppView {
                     add(&live.cwd);
                 }
             }
-            let entries: Vec<(String, String, Vec<String>)> = paths
+            for run in self.wb_ui.sessions.iter().flatten() {
+                add(&run.cwd);
+            }
+            let entries: Vec<(String, String, Vec<(String, bool)>)> = paths
                 .into_iter()
                 .map(|(name, path)| {
-                    let items: Vec<String> = (0..crate::config::MAX_CHAT_TABS)
-                        .filter(|t| {
-                            self.live
-                                .get(*t)
-                                .and_then(|l| l.as_ref())
-                                .is_some_and(|l| l.cwd == path)
-                        })
-                        .map(|t| self.tab_name(t))
-                        .collect();
+                    let mut items: Vec<(String, bool)> = Vec::new();
+                    for t in 0..crate::config::MAX_CHAT_TABS {
+                        if let Some(live) = self.live.get(t).and_then(|l| l.as_ref())
+                            && live.cwd == path
+                        {
+                            let working = live.working && live.session.alive();
+                            items.push((self.tab_name(t), working));
+                        }
+                    }
+                    for (idx, run) in self.wb_ui.sessions.iter().enumerate() {
+                        if run.as_ref().is_some_and(|r| r.cwd == path) {
+                            let label = self
+                                .settings
+                                .provider_slots
+                                .get(idx)
+                                .map(|s| {
+                                    if s.label.trim().is_empty() {
+                                        s.provider.alias().to_string()
+                                    } else {
+                                        s.label.clone()
+                                    }
+                                })
+                                .unwrap_or_else(|| format!("Provider {}", idx + 1));
+                            let working = run.as_ref().is_some_and(|r| r.session.alive());
+                            items.push((format!("{} · worker", label), working));
+                        }
+                    }
                     (name, path, items)
                 })
                 .collect();
@@ -207,6 +243,239 @@ impl AppView {
     }
 
     /// Launch (or focus) one provider slot from WORKBENCH. Freebuff slots are
+    fn wb_provider_cwd(&self) -> String {
+        let active = self.wb_current_path();
+        if Path::new(&active).is_dir() {
+            active
+        } else if Path::new(&self.wb_ui.selected_path).is_dir() {
+            self.wb_ui.selected_path.clone()
+        } else {
+            crate::config::default_cwd()
+        }
+    }
+
+    /// Start one non-Freebuff provider PTY and store its session. Shared by
+    /// the sidebar launch button and the automatic worker queue launcher.
+    fn wb_spawn_provider_pty(
+        &mut self,
+        slot_idx: usize,
+        slot: &ProviderSlot,
+        cwd: &str,
+        ctx: &LaunchContext,
+    ) -> Result<(String, Option<String>), (String, bool)> {
+        match providers::launch_decision(slot, cwd, ctx) {
+            LaunchDecision::Launch(spec) if spec.kind == LaunchKind::Pty => {
+                // Create the isolated config folders before the provider starts.
+                for (k, v) in &spec.env {
+                    if k.starts_with("XDG_") {
+                        let _ = std::fs::create_dir_all(v);
+                    }
+                }
+                match PtySession::spawn_program(
+                    &spec.program,
+                    &spec.args,
+                    &spec.env,
+                    &spec.cwd,
+                    WB_ROWS,
+                    WB_COLS,
+                ) {
+                    Ok(session) => {
+                        let label = if slot.label.trim().is_empty() {
+                            slot.provider.alias().to_string()
+                        } else {
+                            slot.label.clone()
+                        };
+                        self.wb_ui.sessions[slot_idx] = Some(WbSession {
+                            session,
+                            snapshot: Arc::new(ScreenSnapshot::default()),
+                            last_bytes: u64::MAX,
+                            was_alive: true,
+                            cwd: spec.cwd.clone(),
+                            started_at_ms: now_ms(),
+                        });
+                        self.wb_ui.errors[slot_idx] = None;
+                        self.wb_ui.warnings[slot_idx] = spec.warnings.first().cloned();
+                        // Refresh the sidebar cache so the new provider session
+                        // shows under its project as Working.
+                        self.wb_ui.projects_loaded_ms = 0;
+                        Ok((label, spec.warnings.first().cloned()))
+                    }
+                    Err(e) => {
+                        self.wb_ui.errors[slot_idx] = Some(e.clone());
+                        Err((e, false))
+                    }
+                }
+            }
+            LaunchDecision::Launch(_) => {
+                let msg = "This slot is monitor-only; no process was started.".to_string();
+                self.wb_ui.errors[slot_idx] = Some(msg.clone());
+                Err((msg, true))
+            }
+            LaunchDecision::Parked(e) => {
+                self.wb_ui.errors[slot_idx] = Some(e.clone());
+                Err((e, true))
+            }
+            LaunchDecision::Refused(e) => {
+                self.wb_ui.errors[slot_idx] = Some(e.clone());
+                Err((e, false))
+            }
+        }
+    }
+
+    /// Auto-launch an enabled non-Freebuff provider for a queued worker job.
+    /// Never touches Freebuff, Desktop, or the reserved slot.
+    fn wb_auto_start_provider(&mut self, slot_idx: usize) -> Result<String, String> {
+        let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+            return Err(format!("provider slot {} does not exist", slot_idx + 1));
+        };
+        match slot.provider {
+            ProviderId::FreebuffCli => {
+                return Err("Freebuff is human-started only; worker auto-launch refuses it".into());
+            }
+            ProviderId::FreebuffDesktop => {
+                return Err("Freebuff Desktop is a read-only monitor".into());
+            }
+            ProviderId::Reserved => return Err("the reserved slot cannot run workers".into()),
+            _ => {}
+        }
+        if !slot.enabled {
+            return Err(format!(
+                "{} is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                slot.label
+            ));
+        }
+        if let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) {
+            if run.session.alive() {
+                return Ok(if slot.label.trim().is_empty() {
+                    slot.provider.alias().to_string()
+                } else {
+                    slot.label.clone()
+                });
+            }
+        }
+        let cwd = self.wb_provider_cwd();
+        let ctx = self.wb_launch_context();
+        self.wb_spawn_provider_pty(slot_idx, &slot, &cwd, &ctx)
+            .map(|(label, _)| label)
+            .map_err(|(e, _)| e)
+    }
+
+    /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs stay
+    /// pending while a provider starts (1.5 s grace) or while that slot is in
+    /// its 1.8 s pacing window, so quick bursts do not collide in one TUI.
+    /// Freebuff is refused before anything is launched or typed.
+    pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        let jobs = crate::worker_queue::pending();
+        if jobs.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut launched_this_tick = false;
+        for job in jobs {
+            let slot_idx = match crate::worker_queue::resolve_target(
+                &job.target,
+                &self.settings.provider_slots,
+            ) {
+                Ok(i) => i,
+                Err(e) => {
+                    if crate::worker_queue::finish(&job.id, "error", None, &e, now) {
+                        self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
+                        changed = true;
+                    }
+                    continue;
+                }
+            };
+            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+                let e = format!("provider slot {} does not exist", slot_idx + 1);
+                if crate::worker_queue::finish(&job.id, "error", None, &e, now) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+                continue;
+            };
+            if matches!(
+                slot.provider,
+                ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
+            ) || !slot.enabled
+            {
+                let e = format!("{} cannot take worker jobs", slot.label);
+                if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+                continue;
+            }
+            let label = if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            };
+            let alive = self
+                .wb_ui
+                .sessions
+                .get(slot_idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|r| r.session.alive());
+            if !alive {
+                if launched_this_tick {
+                    continue;
+                }
+                match self.wb_auto_start_provider(slot_idx) {
+                    Ok(label) => {
+                        launched_this_tick = true;
+                        self.wb_ui.active_slot = Some(slot_idx);
+                        self.toast(
+                            format!("Worker auto-launched {} for job {}.", label, job.id),
+                            pal().lime,
+                        );
+                        changed = true;
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                            self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            let age = now.saturating_sub(run.started_at_ms);
+            let bytes = run.session.bytes_since();
+            if age < 1_500 || (bytes == 0 && age < 6_000) {
+                // Wait for the TUI to draw its prompt before typing.
+                continue;
+            }
+            if now.saturating_sub(self.wb_ui.worker_last_sent[slot_idx]) < 1_800 {
+                // Pace bursts into the same terminal.
+                continue;
+            }
+            run.session.send_text(&job.text);
+            run.session.write_bytes(b"\r");
+            if run.session.alive() {
+                self.wb_ui.worker_last_sent[slot_idx] = now;
+                let note = format!("sent to {}", label);
+                if crate::worker_queue::finish(&job.id, "sent", Some(slot_idx), &note, now) {
+                    self.toast(
+                        format!("Worker job {} sent to {}.", job.id, label),
+                        pal().lime,
+                    );
+                    changed = true;
+                }
+            } else {
+                let e = format!("{} terminal closed before the job could be sent", label);
+                if crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// human-started and gated; Desktop is a read-only monitor and never spawns.
     pub fn wb_launch_provider(
         &mut self,
@@ -268,80 +537,28 @@ impl AppView {
             cx.notify();
             return;
         }
-        let cwd = {
-            let active = self.wb_current_path();
-            if Path::new(&active).is_dir() {
-                active
-            } else if Path::new(&self.wb_ui.selected_path).is_dir() {
-                self.wb_ui.selected_path.clone()
-            } else {
-                crate::config::default_cwd()
-            }
-        };
+        let cwd = self.wb_provider_cwd();
         let ctx = self.wb_launch_context();
-        match providers::launch_decision(&slot, &cwd, &ctx) {
-            LaunchDecision::Launch(spec) if spec.kind == LaunchKind::Pty => {
-                // Create the isolated config folders before the provider starts.
-                for (k, v) in &spec.env {
-                    if k.starts_with("XDG_") {
-                        let _ = std::fs::create_dir_all(v);
-                    }
+        match self.wb_spawn_provider_pty(slot_idx, &slot, &cwd, &ctx) {
+            Ok((label, warning)) => {
+                let _ = warning;
+                self.wb_ui.active_slot = Some(slot_idx);
+                if self.wb_ui.view == WbView::Code {
+                    self.wb_ui.view = WbView::Chat;
                 }
-                match PtySession::spawn_program(
-                    &spec.program,
-                    &spec.args,
-                    &spec.env,
-                    &spec.cwd,
-                    WB_ROWS,
-                    WB_COLS,
-                ) {
-                    Ok(session) => {
-                        let label = if slot.label.trim().is_empty() {
-                            slot.provider.alias().to_string()
-                        } else {
-                            slot.label.clone()
-                        };
-                        self.wb_ui.sessions[slot_idx] = Some(WbSession {
-                            session,
-                            snapshot: Arc::new(ScreenSnapshot::default()),
-                            last_bytes: u64::MAX,
-                            was_alive: true,
-                        });
-                        self.wb_ui.errors[slot_idx] = None;
-                        self.wb_ui.warnings[slot_idx] = spec.warnings.first().cloned();
-                        self.wb_ui.active_slot = Some(slot_idx);
-                        if self.wb_ui.view == WbView::Code {
-                            self.wb_ui.view = WbView::Chat;
-                        }
-                        window.focus(&self.wb_ui.focus, cx);
-                        self.focused_term = None;
-                        self.toast(
-                            format!(
-                                "{} launched in {}. Notes: buffdeck-msg mesh.",
-                                label,
-                                one_line(&spec.cwd, 44)
-                            ),
-                            pal().lime,
-                        );
-                    }
-                    Err(e) => {
-                        self.wb_ui.errors[slot_idx] = Some(e.clone());
-                        self.toast(e, pal().rose);
-                    }
-                }
+                window.focus(&self.wb_ui.focus, cx);
+                self.focused_term = None;
+                self.toast(
+                    format!(
+                        "{} launched in {}. Notes: buffdeck-msg mesh.",
+                        label,
+                        one_line(&cwd, 44)
+                    ),
+                    pal().lime,
+                );
             }
-            LaunchDecision::Launch(_) => {
-                let msg = "This slot is monitor-only; no process was started.".to_string();
-                self.wb_ui.errors[slot_idx] = Some(msg.clone());
-                self.toast(msg, pal().amber);
-            }
-            LaunchDecision::Parked(e) => {
-                self.wb_ui.errors[slot_idx] = Some(e.clone());
-                self.toast(e, pal().amber);
-            }
-            LaunchDecision::Refused(e) => {
-                self.wb_ui.errors[slot_idx] = Some(e.clone());
-                self.toast(e, pal().rose);
+            Err((e, amber)) => {
+                self.toast(e, if amber { pal().amber } else { pal().rose });
             }
         }
         cx.notify();
@@ -403,6 +620,11 @@ impl AppView {
                 changed = true;
             }
         }
+        if changed {
+            // Session state moved between Working/Settled; refresh the sidebar.
+            self.wb_ui.projects_loaded_ms = 0;
+        }
+        self.wb_ui.worker_pending = crate::worker_queue::pending_count();
         changed
     }
 
@@ -410,9 +632,16 @@ impl AppView {
         self.wb_launch_provider(idx, window, cx);
     }
 
-    fn wb_project_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn wb_project_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let groups = self.wb_projects();
+        let query = self.input_text("wbsearch").trim().to_string();
+        let searching = !query.is_empty();
+        let visible: Vec<WbGroup> = groups
+            .iter()
+            .filter(|g| g.matches(&query))
+            .cloned()
+            .collect();
         let active_path = {
             let sel = self.wb_ui.selected_path.clone();
             if !sel.is_empty() {
@@ -436,64 +665,128 @@ impl AppView {
             .border_color(hx(p.border))
             .overflow_y_scroll();
 
+        let mini_btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .px(px(6.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .border_color(hxa(p.cyan, 0.4))
+                .hover(|s| s.bg(hxa(p.cyan, 0.12)))
+                .child(icon(IconName::Plus, p.cyan, 10.))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(8.))
+                        .text_color(hx(p.cyan))
+                        .child(label),
+                )
+        };
         col = col.child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .w_full()
                 .child(section_label("PROJECTS", p.muted))
                 .child(div().flex_1())
+                .child(mini_btn("wb-new-project", "NEW").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.run_action("new-project", window, cx);
+                    },
+                )))
+                .child(mini_btn("wb-new-chat", "CHAT").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.run_action("new-chat", window, cx);
+                    },
+                ))),
+        );
+        // Collapse/expand + search + map: quick navigation on top of projects.
+        col = col.child(
+            div().w_full().child(
+                self.input_box("wbsearch", "Search projects…", window, cx)
+                    .w_full(),
+            ),
+        );
+        col = col.child(
+            div()
+                .id("wb-map")
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .h(px(24.))
+                .px(px(7.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(hxa(p.cyan, 0.25))
+                .bg(hxa(p.cyan, 0.05))
+                .hover(|s| s.bg(hxa(p.cyan, 0.12)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_action("open-projmap", window, cx);
+                }))
+                .child(icon(IconName::FolderOpen, p.cyan, 11.))
                 .child(
                     div()
-                        .id("wb-new-project")
-                        .h(px(22.))
-                        .px(px(7.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(hxa(p.cyan, 0.4))
-                        .hover(|s| s.bg(hxa(p.cyan, 0.12)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.run_action("new-project", window, cx);
-                        }))
-                        .child(icon(IconName::Plus, p.cyan, 11.))
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(8.5))
-                                .text_color(hx(p.cyan))
-                                .child("NEW"),
-                        ),
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(8.5))
+                        .text_color(hx(p.cyan))
+                        .child("MAP"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.))
+                        .text_color(hx(p.muted))
+                        .overflow_hidden()
+                        .child("central map of all projects"),
                 ),
         );
-        if groups.is_empty() {
+        if visible.is_empty() {
             col = col.child(
                 div()
                     .font_family(FONT_MONO)
                     .text_size(px(9.))
                     .text_color(hx(p.faint))
                     .whitespace_normal()
-                    .child("No project folders yet. NEW creates one, or open a folder in DECK."),
+                    .child(if searching {
+                        "No projects match this search."
+                    } else {
+                        "No project folders yet. NEW creates one, or open a folder in DECK."
+                    }),
             );
         }
-        for (gi, g) in groups.iter().enumerate() {
+        for (gi, g) in visible.iter().enumerate() {
             let selected = !g.path.is_empty() && g.path == active_path;
+            let key = if g.path.is_empty() {
+                g.name.clone()
+            } else {
+                g.path.clone()
+            };
             let path = g.path.clone();
-            let name = one_line(&g.name, 22);
-            let items = g.items.len();
+            let toggle_key = key.clone();
+            let is_collapsed = self.wb_ui.collapsed.contains(&key);
+            let show_open = searching || !is_collapsed;
+            let name = one_line(&g.name, 20);
+            let total = g.total();
             let mut row = div()
                 .id(format!("wb-proj-{}", gi))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .w_full()
                 .h(px(28.))
-                .px(px(7.))
+                .px(px(4.))
                 .rounded(px(7.))
                 .cursor_pointer()
                 .border_1()
@@ -508,6 +801,37 @@ impl AppView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.wb_select_project(path.clone(), cx);
                 }))
+                .child(
+                    div()
+                        .id(format!("wb-proj-toggle-{}", gi))
+                        .w(px(18.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(hxa(p.text, 0.10)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(i) =
+                                this.wb_ui.collapsed.iter().position(|x| x == &toggle_key)
+                            {
+                                this.wb_ui.collapsed.remove(i);
+                            } else {
+                                this.wb_ui.collapsed.push(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            if show_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                            p.muted,
+                            11.,
+                        )),
+                )
                 .child(icon(
                     IconName::FolderOpen,
                     if selected { p.cyan } else { p.muted },
@@ -528,10 +852,130 @@ impl AppView {
                         .overflow_hidden()
                         .child(name),
                 );
-            if items > 0 {
-                row = row.child(pill(format!("{}", items), p.muted, 0.10, p.muted));
+            if total > 0 {
+                row = row.child(pill(format!("{}", total), p.muted, 0.10, p.muted));
             }
             col = col.child(row);
+            if selected && !g.path.is_empty() {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .pl(px(24.))
+                        .pr(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_family(FONT_MONO)
+                        .text_size(px(8.))
+                        .text_color(hx(p.faint))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(one_line(&g.path, 28)),
+                        )
+                        .when(!g.working.is_empty(), |el| {
+                            el.child(format!("W {}", g.working.len()))
+                        })
+                        .when(!g.settled.is_empty(), |el| {
+                            el.child(format!("S {}", g.settled.len()))
+                        }),
+                );
+            }
+            if show_open && total > 0 {
+                let mut sub = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .pl(px(14.))
+                    .pr(px(3.))
+                    .pb(px(2.));
+                if !g.working.is_empty() {
+                    sub = sub.child(div().pl(px(4.)).pt(px(2.)).child(section_label(
+                        format!("WORKING · {}", g.working.len()),
+                        p.lime,
+                    )));
+                    for (ii, it) in g.working.iter().take(5).enumerate() {
+                        sub = sub.child(
+                            div()
+                                .id(format!("wb-work-{}-{}", gi, ii))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .h(px(19.))
+                                .pl(px(4.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(hxa(p.text, 0.05)))
+                                .child(dot(p.lime, true))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(8.5))
+                                        .text_color(hx(p.text_soft))
+                                        .overflow_hidden()
+                                        .child(one_line(it, 25)),
+                                ),
+                        );
+                    }
+                    if g.working.len() > 5 {
+                        sub = sub.child(
+                            div()
+                                .pl(px(14.))
+                                .font_family(FONT_MONO)
+                                .text_size(px(8.))
+                                .text_color(hx(p.muted))
+                                .child(format!("+{} more working", g.working.len() - 5)),
+                        );
+                    }
+                }
+                if !g.settled.is_empty() {
+                    sub = sub.child(div().pl(px(4.)).pt(px(2.)).child(section_label(
+                        format!("SETTLED · {}", g.settled.len()),
+                        p.muted,
+                    )));
+                    for (ii, it) in g.settled.iter().take(5).enumerate() {
+                        sub = sub.child(
+                            div()
+                                .id(format!("wb-settled-{}-{}", gi, ii))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .h(px(19.))
+                                .pl(px(4.))
+                                .rounded(px(5.))
+                                .hover(|s| s.bg(hxa(p.text, 0.05)))
+                                .child(dot(p.faint, false))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(8.5))
+                                        .text_color(hx(p.faint))
+                                        .overflow_hidden()
+                                        .child(one_line(it, 25)),
+                                ),
+                        );
+                    }
+                    if g.settled.len() > 5 {
+                        sub = sub.child(
+                            div()
+                                .pl(px(14.))
+                                .font_family(FONT_MONO)
+                                .text_size(px(8.))
+                                .text_color(hx(p.muted))
+                                .child(format!("+{} more settled", g.settled.len() - 5)),
+                        );
+                    }
+                }
+                col = col.child(sub);
+            }
         }
 
         col = col
@@ -557,7 +1001,15 @@ impl AppView {
                         } else {
                             p.muted
                         },
-                    )),
+                    ))
+                    .when(self.wb_ui.worker_pending > 0, |el| {
+                        el.child(pill(
+                            format!("{} jobs", self.wb_ui.worker_pending),
+                            p.cyan,
+                            0.12,
+                            p.cyan,
+                        ))
+                    }),
             );
         let rows = provider_rows(&self.settings.provider_slots, self.wb_ui.active_slot);
         for row in rows {
@@ -791,9 +1243,11 @@ impl AppView {
             .and_then(|e| e.clone())
             .unwrap_or_default();
         let focused = self.wb_ui.focus.is_focused(window);
+        let narrow = f32::from(window.viewport_size().width) < 980.0;
 
         let mut head = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .w_full()
@@ -946,42 +1400,49 @@ impl AppView {
         col = col.child(term);
         // Composer: Enter sends to the provider PTY; every keystroke autosaves.
         let text_len = self.input_text("wbprompt").chars().count();
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .flex_none()
-                .child(div().flex_1().min_w_0().child(self.input_box(
-                    "wbprompt",
-                    "Prompt this provider… (autosaved · Enter sends)",
-                    window,
-                    cx,
-                )))
-                .child(
-                    button_base(
-                        "wb-send",
-                        "SEND",
-                        if alive { p.cyan } else { p.muted },
-                        alive,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.wb_prompt_submit(window, cx);
-                    })),
+        let mut composer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_none()
+            .child(div().flex_1().min_w_0().child(self.input_box(
+                "wbprompt",
+                if narrow {
+                    "Prompt this provider…"
+                } else {
+                    "Prompt this provider… (autosaved · Enter sends)"
+                },
+                window,
+                cx,
+            )))
+            .child(
+                button_base(
+                    "wb-send",
+                    "SEND",
+                    if alive { p.cyan } else { p.muted },
+                    alive,
                 )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(8.5))
-                        .text_color(hx(if text_len > 0 { p.cyan } else { p.faint }))
-                        .child(if text_len > 0 {
-                            format!("draft · {}", text_len)
-                        } else {
-                            "draft saved".to_string()
-                        }),
-                ),
-        );
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.wb_prompt_submit(window, cx);
+                })),
+            );
+        // Keep the composer on one line at 420 px: the draft badge only shows
+        // when there is room (or when a draft is pending, without clipping).
+        if !narrow {
+            composer = composer.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(8.5))
+                    .text_color(hx(if text_len > 0 { p.cyan } else { p.faint }))
+                    .child(if text_len > 0 {
+                        format!("draft · {}", text_len)
+                    } else {
+                        "draft saved".to_string()
+                    }),
+            );
+        }
+        col = col.child(composer);
         col.into_any_element()
     }
 

@@ -75,6 +75,7 @@ mod views_stats;
 mod views_workbench;
 mod widgets;
 mod workbench;
+mod worker_queue;
 mod xpc;
 
 use gpui_kit::*;

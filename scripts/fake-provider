@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Fake official provider CLI (OpenCode / Kilo / Antigravity / Junie) for e2e.
+
+Used only by `scripts/e2e.sh` with a temp HOME, temp BUFFDECK_HOME and a fake
+provider folder on PATH. It never reads credentials or touches the network.
+
+Behavior:
+- prints a short TUI-like banner and a `> ` prompt;
+- appends one `START<TAB>prog<TAB>{json}` line when it starts (argv, agent,
+  BUFFDECK_SLOT, cwd, XDG_CONFIG_HOME, TERM_PROGRAM);
+- reads stdin lines; for each non-empty line appends `INPUT<TAB>prog<TAB>text`
+  and prints `got: text`;
+- exits on EOF or SIGTERM;
+- `--version` prints a version and exits (safe for detection probes);
+- when FAKE_PROVIDER_PIDFILE is set, appends its pid so the e2e cleanup kills it.
+"""
+import json
+import os
+import signal
+import sys
+
+PROG = os.path.basename(sys.argv[0]) or "provider"
+LOG = os.environ.get("FAKE_PROVIDER_LOG", "")
+PIDFILE = os.environ.get("FAKE_PROVIDER_PIDFILE", "")
+
+
+def append(path: str, text: str) -> None:
+    if not path:
+        return
+    try:
+        with open(path, "a") as f:
+            f.write(text)
+            f.flush()
+    except OSError:
+        pass
+
+
+def log(kind: str, text: str) -> None:
+    append(LOG, f"{kind}\t{PROG}\t{text}\n")
+
+
+def main() -> int:
+    if "--version" in sys.argv[1:]:
+        print(f"{PROG} 0.0.0-fake")
+        return 0
+    if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+        print(f"{PROG} fake provider (BuffDeck e2e)")
+        return 0
+    append(PIDFILE, f"{os.getpid()}\n")
+    log(
+        "START",
+        json.dumps(
+            {
+                "argv": sys.argv[1:],
+                "agent": os.environ.get("BUFFDECK_AGENT", ""),
+                "slot": os.environ.get("BUFFDECK_SLOT", ""),
+                "cwd": os.getcwd(),
+                "xdg": os.environ.get("XDG_CONFIG_HOME", ""),
+                "term": os.environ.get("TERM_PROGRAM", ""),
+            },
+            sort_keys=True,
+        ),
+    )
+    print(f"{PROG} fake provider ready. Agent {os.environ.get('BUFFDECK_AGENT', '?')}.", flush=True)
+    print("> ", end="", flush=True)
+    for raw in sys.stdin:
+        line = raw.rstrip("\r\n")
+        if not line.strip():
+            continue
+        log("INPUT", line)
+        print(f"got: {line}", flush=True)
+        print("> ", end="", flush=True)
+    log("EOF", "")
+    return 0
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    sys.exit(main())

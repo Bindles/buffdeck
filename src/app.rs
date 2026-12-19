@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 60] = [
+pub const INPUT_IDS: [&str; 61] = [
     "cwd",
     "codepath",
     "codecmd",
@@ -85,6 +85,7 @@ pub const INPUT_IDS: [&str; 60] = [
     "a2asubject",
     "a2atext",
     "a2areply",
+    "wbsearch",
     "wbprompt",
     "slot0",
     "slot1",
@@ -1322,7 +1323,9 @@ impl AppView {
     pub fn tick_interval_ms(&self) -> u64 {
         if self.live.iter().flatten().any(|l| l.working) {
             80
-        } else if self.live.iter().flatten().any(|l| l.session.alive()) {
+        } else if self.live.iter().flatten().any(|l| l.session.alive())
+            || self.wb_ui.running_count() > 0
+        {
             200
         } else {
             450
@@ -6842,6 +6845,10 @@ impl AppView {
             dirty = true;
         }
         if self.wb_poll() {
+            dirty = true;
+        }
+        // Deliver queued non-Freebuff provider worker jobs (never Freebuff).
+        if self.deliver_worker_jobs(now, cx) {
             dirty = true;
         }
 

@@ -179,6 +179,12 @@ fn print_help() {
         "  buffdeck-msg mesh wait [--timeout N]       wait for the next note (exit 2 on timeout)"
     );
     println!(
+        "  buffdeck-msg worker send <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider (auto-launches it)"
+    );
+    println!(
+        "  buffdeck-msg worker status | cancel <id> | clear       show, cancel, or clear worker jobs"
+    );
+    println!(
         "  buffdeck-msg bus pull [<peer>]             catch up on bus events from paired PCs (no peer = all)"
     );
     println!(
@@ -1060,6 +1066,11 @@ pub fn cli(args: &[String]) -> i32 {
     // work for every provider tab even when BuffDeck is closed.
     if cmd == "mesh" {
         return mesh_cli(rest);
+    }
+    // Provider worker jobs are stored in a local file, so queueing works even
+    // when BuffDeck is closed; the running app drains them into non-Freebuff PTYs.
+    if matches!(cmd, "worker" | "workers") {
+        return worker_cli(rest);
     }
     let env = match read_ctl_env() {
         Ok(e) => e,
@@ -2318,6 +2329,108 @@ fn night_status_lines(v: &Value, is_status: bool, requested_on: bool) -> Vec<Str
         }
     }
     lines
+}
+
+/// `buffdeck-msg worker ...`: queue prompts for non-Freebuff provider workers.
+/// Freebuff targets are refused by the queue itself.
+fn worker_cli(rest: &[String]) -> i32 {
+    let sub = rest
+        .first()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let now = crate::util::now_ms();
+    let usage = || {
+        println!("Provider worker queue (non-Freebuff only; never injects Freebuff)");
+        println!("  buffdeck-msg worker send <alias|heavy|support> <text>");
+        println!("  buffdeck-msg worker status | list");
+        println!("  buffdeck-msg worker cancel <id>");
+        println!("  buffdeck-msg worker clear");
+    };
+    match sub.as_str() {
+        "" | "help" | "-h" | "--help" | "status" | "list" | "ls" => {
+            if matches!(sub.as_str(), "help" | "-h" | "--help") {
+                usage();
+                return 0;
+            }
+            let jobs = crate::worker_queue::jobs();
+            let pending = jobs.iter().filter(|j| j.is_pending()).count();
+            println!(
+                "worker queue: {} pending · {} kept jobs (Freebuff is never a worker target)",
+                pending,
+                jobs.len()
+            );
+            if jobs.is_empty() {
+                println!(
+                    "no worker jobs yet. Use: buffdeck-msg worker send kilo \"run the tests\""
+                );
+                return 0;
+            }
+            for j in jobs.iter().rev() {
+                let slot = j.slot.map(|s| format!(" slot {}", s)).unwrap_or_default();
+                let note = if j.note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", j.note)
+                };
+                println!(
+                    "  {} -> {} · {}{}{} · {}",
+                    j.id,
+                    j.target,
+                    j.status,
+                    slot,
+                    note,
+                    crate::util::one_line(&j.text, 72)
+                );
+            }
+            0
+        }
+        "send" | "add" | "push" | "run" => {
+            let Some(target) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg worker send <alias|heavy|support> <text>"
+                );
+                return 1;
+            };
+            let text = rest[2..].join(" ");
+            match crate::worker_queue::enqueue(target, &text, now) {
+                Ok(job) => {
+                    let pending = crate::worker_queue::pending_count();
+                    println!(
+                        "worker job {} queued for {} ({} pending). BuffDeck delivers it to the provider terminal when running.",
+                        job.id, job.target, pending
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            }
+        }
+        "cancel" | "rm" | "remove" => {
+            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                eprintln!("buffdeck-msg: usage: buffdeck-msg worker cancel <id>");
+                return 1;
+            };
+            if crate::worker_queue::cancel(id, now) {
+                println!("worker job {} cancelled", id);
+                0
+            } else {
+                eprintln!("buffdeck-msg: no pending worker job {}", id);
+                1
+            }
+        }
+        "clear" | "clean" => {
+            let n = crate::worker_queue::clear_finished();
+            println!("cleared {} finished worker job(s)", n);
+            0
+        }
+        other => {
+            eprintln!("buffdeck-msg: unknown worker command '{}'", other);
+            usage();
+            1
+        }
+    }
 }
 
 /// `buffdeck-msg mesh ...`: provider-neutral, zero-token agent notes on top of

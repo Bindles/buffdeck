@@ -982,6 +982,53 @@ mod tests {
     }
 
     #[test]
+    fn legacy_four_account_fixture_migrates_to_one_cli_and_eight_provider_slots() {
+        // Old settings had four Freebuff accounts, a 10-hour night and a paid
+        // "more accounts" flag. Loading must keep at most one CLI account,
+        // pad the 8 provider slots, keep Desktop off, and honour a partial
+        // provider entry (provider + enabled) with safe defaults for the rest.
+        let mut s = settings_from(
+            r#"{"enabled_accounts":[true,true,true,true],"locked_account":2,"more_accounts":true,"night_duration_minutes":600,"auto_dispatch":true,"provider_slots":[{"provider":"kilo","enabled":true},{"provider":"opencode","enabled":true}]}"#,
+        );
+        sanitize_account_settings(&mut s);
+        assert_eq!(s.enabled_accounts, [true, false, false, false]);
+        assert_eq!(s.locked_account, None);
+        assert!(!s.more_accounts || s.enabled_accounts.iter().filter(|x| **x).count() == 1);
+        assert_eq!(s.provider_slots.len(), 8);
+        assert!(
+            s.provider_slots[0].enabled,
+            "the single Freebuff CLI stays the default slot"
+        );
+        assert_eq!(
+            s.provider_slots[1].provider,
+            crate::providers::ProviderId::FreebuffDesktop
+        );
+        assert!(!s.provider_slots[1].enabled, "Desktop stays off by default");
+        assert_eq!(
+            s.provider_slots[2].provider,
+            crate::providers::ProviderId::OpenCode
+        );
+        assert!(s.provider_slots[2].enabled);
+        assert_eq!(s.provider_slots[2].label, "OpenCode");
+        assert_eq!(
+            s.provider_slots[2].role,
+            crate::providers::SlotRole::Support
+        );
+        assert_eq!(
+            s.provider_slots[3].provider,
+            crate::providers::ProviderId::Kilo
+        );
+        assert!(s.provider_slots[3].enabled);
+        assert_eq!(s.provider_slots[3].label, "Kilo Code");
+        assert_eq!(s.provider_slots[3].role, crate::providers::SlotRole::Heavy);
+        assert!(!s.provider_slots[7].enabled, "reserved slot stays off");
+        assert!(
+            !s.auto_dispatch,
+            "Freebuff acks are off in the legacy fixture"
+        );
+    }
+
+    #[test]
     fn layout_v2_keeps_hidden_message_hidden() {
         let mut s = settings_from(
             r#"{"layout":{"right_panels":["message","now","agents","pulse"],"hidden_panels":["message"],"collapsed":[],"right_width":360.0,"right_open":true,"version":2}}"#,

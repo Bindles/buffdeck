@@ -1,9 +1,11 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
-Status date: **2026-12-18**. **WB1–WB7 core is implemented (commits `e07a3a2`,
-`5cb9204`, plus audit fixes)** with 460 + 10 unit tests green; **WB8 is IN
-PROGRESS** and **WB9 (provider workers + sidebar detail UI)** is NEXT. Legacy
-e2e migration, live spikes, and visual screenshots are still open. This board owns the
+Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 465 + 10 unit
+tests green. **WB8 is IN PROGRESS:** the new `providers` and `workbench` e2e
+suites pass and 1280×720 / 420×800 screenshots were checked; legacy e2e
+migration, `./scripts/e2e.sh all`, live provider spikes, and hover tooltip
+fields are still open. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -89,8 +91,9 @@ All decisions D1–D12 are **ACCEPTED** (D11 DONE). Summary:
 - **Hermes:** limited trial only for non-Freebuff ACP providers
   (OpenCode/Kilo); disabled by default; Freebuff stays direct PTY.
 - **Workbench:** new default WORKBENCH; left sidebar grouped by project folder
-  (Working/Settled groups, collapse, hover, Map/Search are next in WB9);
-  Chat/Code switch; keep DECK.
+  with Working/Settled groups, collapse/expand, search, New chat, Map, and
+  provider sessions grouped under their folder (hover tooltips are not
+  rendered); Chat/Code switch; keep DECK.
 
 ## Proposed 8-slot map (canonical)
 
@@ -148,7 +151,7 @@ Rules:
 | M1 Parallel core | WB2, WB3, WB4, WB6.1, WB6.2 | Caps, Accounts UI, workbench model, OpenCode/Kilo adapters compile and pass unit tests; no real credential paths touched |
 | M2 Workbench, launch, rest of adapters | WB5, WB6.0, WB6.3, WB6.4, WB6.6, WB6.7 | WORKBENCH renders grouped sidebar + Chat/Code; launch gate works; spikes recorded; Freebuff guard tests pass |
 | M3 Integration across app | WB7 | Full `cargo test` green; CLI help shows 8 slots; Freebuff auto-send guards wired at all call sites |
-| M4 Proof and docs | WB8 | e2e providers/workbench suites pass; fmt/clippy/test/release built; README/docs/screenshots updated |
+| M4 Proof and docs | WB8 | e2e `providers`/`workbench` suites pass; fmt/check/test/build green; README/docs updated. Still open: legacy suite migration + full `all` run, live provider spikes, hover tooltip details |
 
 Rules for waves:
 - Flat waves only (subagents cannot spawn subagents); width ≤ 6.
@@ -306,7 +309,7 @@ Rules for waves:
 - **Do not touch:** `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`,
   `src/views_*.rs`, `src/config.rs`, `src/providers/*`.
 
-### WB5 — WORKBENCH screen with grouped sidebar (L) — DONE (core; sidebar detail UI in WB9)
+### WB5 — WORKBENCH screen with grouped sidebar (L) — DONE (sidebar detail UI completed in WB9)
 
 - **Owns:** `src/views_workbench.rs` (new), `src/actions.rs`,
   `src/ui_state.rs`, `src/app.rs`, `src/main.rs`
@@ -476,7 +479,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `pty_session.rs`, `login.rs`,
   `config.rs`, `app.rs`, views, `Cargo.toml`/lockfile.
 
-### WB7 — Slots across app, CLI, control, brain, fleet (L) — DONE (core; provider-worker automation in WB9)
+### WB7 — Slots across app, CLI, control, brain, fleet (L) — DONE (provider worker queue added in WB9)
 
 - **Owns:** `src/app.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/brain.rs`,
   `src/mail.rs`, `src/stats.rs`, `src/checks.rs`, `src/views_history.rs`,
@@ -510,7 +513,7 @@ Rules for waves:
   `src/account_limits.rs`, `src/pty_session.rs`, `src/login.rs` (report
   contract gaps to integrator).
 
-### WB8 — e2e, docs, and migration proof (M) — IN PROGRESS
+### WB8 — e2e, docs, and migration proof (M) — IN PROGRESS (`providers` + `workbench` suites and visuals done; legacy migration + live spikes open)
 
 - **Owns:** `scripts/e2e.sh`, `README.md`, `CHANGELOG.md`,
   `docs/ACCOUNT-GUARDRAILS.md`, `docs/USING-PROVIDERS.md` (new)
@@ -566,7 +569,7 @@ Rules for waves:
 
 ## Backlog
 
-### WB9 — Provider workers + sidebar detail UI (L) — NEXT
+### WB9 — Provider workers + sidebar detail UI (L) — DONE (core; follow-ups noted below)
 
 - **Deliverable:** make provider slots first-class workers: central session
   lifecycle for provider PTYs; route role-based dispatch, prompt queue, away,
@@ -578,6 +581,36 @@ Rules for waves:
   work with acks off while Freebuff targets stay blocked; sidebar tests cover
   Working/Settled counts, collapse, hover fields; no credential reads; full
   tests + visual check.
+
+- **WB9 core + WB8 proof (2026-12-19):**
+  - **Provider workers:** `src/worker_queue.rs` durable `worker_jobs.json`
+    (0600, lock, max 32 pending, 8 KB one-line text, 40 finished kept);
+    `buffdeck-msg worker send <alias|heavy|support> <text>|status|cancel <id>|clear`
+    works with the app closed. App tick `deliver_worker_jobs` resolves the
+    target, auto-launches an enabled non-Freebuff PTY via shared
+    `wb_spawn_provider_pty`, waits 1.5 s, delivers, and paces each slot 1.8 s.
+    Freebuff/Desktop/Reserved/all are refused; role targets use
+    `target_for_role(..., false)`; Freebuff acks are not needed and no Freebuff
+    process is ever launched or typed into. Disabled/missing providers become
+    job errors. WORKBENCH PROVIDERS header shows pending count.
+  - **Sidebar:** `WbGroup` has Working/Settled lists, `total`, `matches`;
+    provider sessions grouped by cwd; sidebar renders collapse chevrons,
+    Working/Settled sections with counts and 5-row caps, selected-project path
+    + W/S counts, `wbsearch` input (INPUT_IDS is 61), NEW/CHAT/MAP buttons.
+    Narrow (<980 px) hides sidebar, wraps provider strip; terminal header wraps
+    and composer hides the draft badge at 420 px.
+  - **Fixes:** ProviderId serde aliases; partial `provider_slots` JSON entries
+    normalize to the provider's own label/role/model; CONFIG account wording
+    states the hard cap on every plan; legacy 4-account/10-hour migration test.
+  - **Evidence:** `cargo fmt --check`, `cargo check` (0 warnings),
+    `cargo test --quiet` = 465 passed + 3 ignored (main) + 10 passed (helper),
+    `cargo build`; `./scripts/e2e.sh providers` PASS (1280×720 workbench +
+    config screenshots); `./scripts/e2e.sh workbench` PASS (1280×720 and
+    420×800 non-blank screenshots); screenshots inspected (fixed narrow
+    clipping). **Not done:** legacy e2e migration and `./scripts/e2e.sh all`;
+    live provider CLI spikes; away/night/brain auto-dispatch on non-Freebuff
+    workers; hover tooltip fields; LAN mesh/job sync. Legacy suite
+    `write_settings` still sets ack flags for old fixtures.
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

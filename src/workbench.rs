@@ -27,22 +27,67 @@ impl WbView {
 }
 
 /// One project group in the left sidebar. Sessions (chat tabs, code folders,
-/// provider runs) are grouped under the project they belong to.
+/// provider runs) are grouped under the project they belong to and split into
+/// Working (live/working now) and Settled (idle or ended) lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WbGroup {
     pub name: String,
     pub path: String,
-    /// Labels of sessions in this group (chat tab names, code folder, provider
-    /// labels). Empty groups are still shown so a project is never hidden.
-    pub items: Vec<String>,
+    /// Sessions that are alive and working in this project.
+    pub working: Vec<String>,
+    /// Sessions that are idle, waiting, or ended in this project.
+    pub settled: Vec<String>,
     pub active: usize,
 }
 
+impl WbGroup {
+    /// Total sessions in this project (working + settled).
+    pub fn total(&self) -> usize {
+        self.working.len() + self.settled.len()
+    }
+
+    /// Case-insensitive sidebar search across project name, path, and both
+    /// session lists.
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        self.name.to_ascii_lowercase().contains(&q)
+            || self.path.to_ascii_lowercase().contains(&q)
+            || self
+                .working
+                .iter()
+                .chain(self.settled.iter())
+                .any(|i| i.to_ascii_lowercase().contains(&q))
+    }
+}
+
+fn push_session(
+    working: &mut Vec<String>,
+    settled: &mut Vec<String>,
+    label: String,
+    is_working: bool,
+) {
+    let label = label.trim().to_string();
+    if label.is_empty() {
+        return;
+    }
+    if is_working {
+        settled.retain(|x| x != &label);
+        if !working.contains(&label) {
+            working.push(label);
+        }
+    } else if !working.contains(&label) && !settled.contains(&label) {
+        settled.push(label);
+    }
+}
+
 /// Build project groups from named inputs. Duplicate names merge and keep the
-/// first non-empty path. Order is preserved: the caller puts the active project
-/// first, then the most recent ones.
+/// first non-empty path. Each item is `(label, working)`. Order is preserved:
+/// the caller puts the active project first, then the most recent ones.
 pub fn group_projects(
-    entries: &[(String, String, Vec<String>)],
+    entries: &[(String, String, Vec<(String, bool)>)],
     max_groups: usize,
 ) -> Vec<WbGroup> {
     let cap = max_groups.max(1);
@@ -68,16 +113,20 @@ pub fn group_projects(
             if g.path.trim().is_empty() && !path.trim().is_empty() {
                 g.path = path.trim().to_string();
             }
-            for it in items {
-                if !g.items.contains(it) {
-                    g.items.push(it.clone());
-                }
+            for (it, working) in items {
+                push_session(&mut g.working, &mut g.settled, it.clone(), *working);
             }
         } else if out.len() < cap {
+            let mut working = Vec::new();
+            let mut settled = Vec::new();
+            for (it, is_working) in items {
+                push_session(&mut working, &mut settled, it.clone(), *is_working);
+            }
             out.push(WbGroup {
                 name: display,
                 path: path.trim().to_string(),
-                items: items.clone(),
+                working,
+                settled,
                 active: 0,
             });
         }
@@ -174,22 +223,43 @@ mod tests {
     use crate::providers::default_slots;
 
     #[test]
-    fn groups_merge_duplicates_and_use_folder_when_unnamed() {
+    fn groups_merge_duplicates_split_working_and_settled_and_use_folder_when_unnamed() {
         let entries = vec![
-            ("".into(), "/home/me/app".into(), vec!["a1".into()]),
-            ("BuffDeck".into(), "/src/buffdeck".into(), vec!["a2".into()]),
+            ("".into(), "/home/me/app".into(), vec![("a1".into(), false)]),
+            (
+                "BuffDeck".into(),
+                "/src/buffdeck".into(),
+                vec![("a2".into(), false)],
+            ),
             (
                 "BuffDeck".into(),
                 "".into(),
-                vec!["Kilo".into(), "a2".into()],
+                vec![
+                    ("Kilo".into(), true),
+                    ("a2".into(), false),
+                    ("Kilo".into(), false),
+                    ("Antigravity".into(), true),
+                ],
             ),
         ];
         let g = group_projects(&entries, 12);
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].name, "app");
+        assert_eq!(g[0].settled, vec!["a1".to_string()]);
+        assert!(g[0].working.is_empty());
         assert_eq!(g[1].name, "BuffDeck");
-        assert_eq!(g[1].items, vec!["a2".to_string(), "Kilo".to_string()]);
+        assert_eq!(
+            g[1].working,
+            vec!["Kilo".to_string(), "Antigravity".to_string()]
+        );
+        assert_eq!(g[1].settled, vec!["a2".to_string()]);
+        assert_eq!(g[1].total(), 3);
         assert_eq!(g[1].path, "/src/buffdeck");
+        assert!(g[1].matches("kilo"));
+        assert!(g[1].matches("BUFFDECK"));
+        assert!(g[1].matches("src/buff"));
+        assert!(!g[1].matches("unrelated"));
+        assert!(g[1].matches("  "));
         // Cap keeps the first groups.
         assert_eq!(group_projects(&entries, 1).len(), 1);
     }

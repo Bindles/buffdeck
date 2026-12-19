@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -49,6 +49,12 @@
 #   clicks   real mouse clicks through sway: MORE rail -> STATS, NIGHT MODE chip,
 #            brain dialog CLOSE, HOLD in Config, FIND CURRENT CHAT in History
 #   scale    UI scale 90% and 125% render checks on deck, visual and settings
+#   providers 8-slot config + Providers & Fair Use card render; provider worker
+#            queue delivers to enabled Kilo/OpenCode PTYs with Freebuff acks OFF;
+#            role target heavy skips Freebuff; Freebuff/Desktop/Reserved/all are
+#            refused; disabled slot becomes a clear error; no Freebuff CLI starts
+#   workbench WORKBENCH renders at 1280x720 and 420x800 with project groups,
+#            provider session and Worker job; screenshots checked with grim
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -309,6 +315,19 @@ wait_in_list() { # wait_in_list <secs> <home> <cfg> <grep flags> <pattern>
     out="$(list_out "$home" "$cfg")"
     # shellcheck disable=SC2086
     if printf '%s\n' "$out" | grep -q $flags -- "$pat"; then
+      return 0
+    fi
+    sleep 0.12
+  done
+  return 1
+}
+
+wait_worker_status() { # wait_worker_status <secs> <home> <cfg> <fixed pattern>
+  local secs="$1" home="$2" cfg="$3" pat="$4" out
+  local deadline=$(( $(now_ms) + secs * 1000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    out="$(msg_cmd "$home" "$cfg" worker status 2>/dev/null || true)"
+    if printf '%s\n' "$out" | grep -Fq -- "$pat"; then
       return 0
     fi
     sleep 0.12
@@ -5143,17 +5162,255 @@ suite_code() {
   return 0
 }
 
+suite_providers() {
+  local D="$WORK/providers"
+  local work="$D/work" root="$D/projects"
+  mkdir -p "$work" "$root/alpha" "$root/beta" "$D/bin" "$D/home" "$D/cfg"
+  ln -sf "$ROOT/scripts/fake-provider" "$D/bin/kilo"
+  ln -sf "$ROOT/scripts/fake-provider" "$D/bin/opencode"
+  start_sway "$D" "1280x720" || return 1
+  # Freebuff acks are OFF on purpose: non-Freebuff worker jobs must still run,
+  # while every Freebuff target stays blocked.
+  write_settings "$D/cfg" "{\"machine_name\":\"PROV-PC\",\"last_cwd\":\"$work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true},{\"provider\":\"opencode\",\"enabled\":true}]}"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$D/bin:$PATH" FAKE_PROVIDER_LOG="$D/provider.log" FAKE_PROVIDER_PIDFILE="$D/cfg/fake-pids"
+  local main_pid="$LAST_PID"
+  if ! wait_ctl "$D/cfg" 12; then
+    fail "providers app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.0
+  if [ -s "$D/provider.log" ]; then
+    fail "a provider started before any worker job: $(head -c 200 "$D/provider.log" | tr '\n' ' ')"
+    return 1
+  fi
+
+  # Freebuff, Desktop, Reserved and broadcast targets are refused by the queue.
+  local out rc target
+  for target in freebuff desktop reserved all; do
+    out="$(msg_cmd "$D/home" "$D/cfg" worker send "$target" "must not run" 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      fail "worker send $target should be refused, got: $(printf '%s' "$out" | head -c 200)"
+      return 1
+    fi
+  done
+  out="$(msg_cmd "$D/home" "$D/cfg" worker send freebuff "must not run" 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "human-started"; then
+    fail "Freebuff worker refusal should explain human-started: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" worker status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "0 pending"; then
+    fail "refused worker targets must not queue jobs: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # Kilo worker job is queued while the provider is not running; the app
+  # auto-launches Kilo in its isolated profile and types the prompt.
+  msg_cmd "$D/home" "$D/cfg" worker send kilo "fix failing tests" >/dev/null 2>&1 || {
+    fail "worker send kilo failed"
+    return 1
+  }
+  local deadline=$(( $(now_ms) + 15000 )) pat
+  pat=$'INPUT\tkilo\tfix failing tests'
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null && break
+    sleep 0.15
+  done
+  if ! grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null; then
+    fail "kilo worker job never reached the provider terminal: $(tail -c 300 "$D/provider.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  grep -Fq $'START\tkilo\t' "$D/provider.log" || { fail "missing kilo START log"; return 1; }
+  grep -Fq '"agent": "kilo"' "$D/provider.log" || { fail "kilo agent env was not set"; return 1; }
+  grep -Fq "\"xdg\": \"$D/cfg/providers/kilo/config\"" "$D/provider.log" || {
+    fail "kilo did not use the isolated profile folder"
+    return 1
+  }
+  grep -Fq '"term": "BuffDeck"' "$D/provider.log" || { fail "provider PTY did not set TERM_PROGRAM"; return 1; }
+  wait_worker_status 8 "$D/home" "$D/cfg" "worker queue: 0 pending" || {
+    fail "worker queue did not drain after kilo job: $(msg_cmd "$D/home" "$D/cfg" worker status 2>&1 | tr '\n' ' ')"
+    return 1
+  }
+  wait_worker_status 8 "$D/home" "$D/cfg" "-> kilo · sent" || {
+    fail "worker status does not show kilo job sent"
+    return 1
+  }
+
+  # Role target heavy skips Freebuff (which is enabled by default) because
+  # acks are off, and picks enabled Kilo instead.
+  msg_cmd "$D/home" "$D/cfg" worker send heavy "role job" >/dev/null 2>&1 || {
+    fail "worker send heavy failed"
+    return 1
+  }
+  pat=$'INPUT\tkilo\trole job'
+  deadline=$(( $(now_ms) + 15000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null && break
+    sleep 0.15
+  done
+  if ! grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null; then
+    fail "heavy role job did not go to enabled Kilo with Freebuff acks off"
+    return 1
+  fi
+
+  # A second provider slot launches on its own isolated profile.
+  msg_cmd "$D/home" "$D/cfg" worker send opencode "second provider" >/dev/null 2>&1 || {
+    fail "worker send opencode failed"
+    return 1
+  }
+  pat=$'INPUT\topencode\tsecond provider'
+  deadline=$(( $(now_ms) + 15000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null && break
+    sleep 0.15
+  done
+  if ! grep -Fq -- "$pat" "$D/provider.log" 2>/dev/null; then
+    fail "opencode worker job never reached the provider terminal: $(tail -c 300 "$D/provider.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  grep -Fq "\"xdg\": \"$D/cfg/providers/opencode/config\"" "$D/provider.log" || {
+    fail "opencode did not use the isolated profile folder"
+    return 1
+  }
+
+  # A disabled provider slot becomes a clear error and never launches.
+  msg_cmd "$D/home" "$D/cfg" worker send antigravity "disabled slot" >/dev/null 2>&1 || {
+    fail "worker send antigravity should queue and let the app report the error"
+    return 1
+  }
+  wait_worker_status 8 "$D/home" "$D/cfg" "-> antigravity · error" || {
+    fail "disabled antigravity job did not become an error: $(msg_cmd "$D/home" "$D/cfg" worker status 2>&1 | tr '\n' ' ')"
+    return 1
+  }
+  out="$(msg_cmd "$D/home" "$D/cfg" worker status 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "is off"; then
+    fail "disabled provider error should say the slot is off: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  sleep 0.5
+  local pids=0
+  [ -f "$D/cfg/fake-pids" ] && pids="$(wc -l < "$D/cfg/fake-pids" | tr -d ' ')"
+  if [ "$pids" != "2" ]; then
+    fail "expected exactly 2 provider processes (kilo + opencode), got $pids; Freebuff must never start"
+    return 1
+  fi
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "providers app exited early: $(tail -c 300 "$D/app.log" | tr '\n' ' ')"
+    return 1
+  fi
+  local png="$D/workbench-with-providers.png" info
+  if ! take_shot "$png" || ! info="$(check_png "$png" 10000 1280 720 2>&1)"; then
+    fail "workbench provider screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  case "$info" in 1280x720*) ;; *) fail "workbench provider screenshot is $info (want 1280x720)"; return 1 ;; esac
+  printf '  %-12s %s\n' "providers" "$info"
+
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do kill -0 "$main_pid" 2>/dev/null || break; sleep 0.05; done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+
+  # Providers & Fair Use card (8 slots) in CONFIG renders on the same sway.
+  local sh="$D/settings-home" sc="$D/settings-cfg"
+  mkdir -p "$sh" "$sc"
+  write_settings "$sc" "{\"machine_name\":\"PROV-PC\",\"last_cwd\":\"$work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  launch_app "$sh" "$sc" "$D/settings.log" BUFFDECK_DEV_NAV=settings PROJMAP_ROOT="$root"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$sc" 12; then
+    fail "settings app did not start: $(head -c 300 "$D/settings.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.5
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "settings app exited early: $(tail -c 300 "$D/settings.log" | tr '\n' ' ')"
+    return 1
+  fi
+  png="$D/settings-config.png" info=""
+  if ! take_shot "$png" || ! info="$(check_png "$png" 10000 1280 720 2>&1)"; then
+    fail "settings screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  case "$info" in 1280x720*) ;; *) fail "settings screenshot is $info (want 1280x720)"; return 1 ;; esac
+  printf '  %-12s %s\n' "accounts" "$info"
+  return 0
+}
+
+suite_workbench() {
+  local D="$WORK/workbench"
+  mkdir -p "$D"
+  local side png info main_pid deadline pat
+  for side in wide narrow; do
+    local sd="$D/$side" res="1280x720" minbytes=10000 root="$D/$side/projects"
+    if [ "$side" = "narrow" ]; then res="420x800"; minbytes=5000; fi
+    mkdir -p "$root/alpha-app" "$root/beta-app" "$sd/work" "$sd/home" "$sd/cfg" "$sd/bin"
+    ln -sf "$ROOT/scripts/fake-provider" "$sd/bin/kilo"
+    start_sway "$sd" "$res" || return 1
+    write_settings "$sd/cfg" "{\"machine_name\":\"WB-PC\",\"last_cwd\":\"$sd/work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true}]}"
+    launch_app "$sd/home" "$sd/cfg" "$sd/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$sd/bin:$PATH" FAKE_PROVIDER_LOG="$sd/provider.log" FAKE_PROVIDER_PIDFILE="$sd/cfg/fake-pids"
+    main_pid="$LAST_PID"
+    if ! wait_ctl "$sd/cfg" 12; then
+      fail "workbench $side app did not start: $(head -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+      return 1
+    fi
+    sleep 1.0
+    msg_cmd "$sd/home" "$sd/cfg" worker send kilo "sidebar working $side" >/dev/null 2>&1 || {
+      fail "workbench $side worker send failed"
+      return 1
+    }
+    pat=$'INPUT\tkilo\tsidebar working '"$side"
+    deadline=$(( $(now_ms) + 15000 ))
+    while [ "$(now_ms)" -lt "$deadline" ]; do
+      grep -Fq -- "$pat" "$sd/provider.log" 2>/dev/null && break
+      sleep 0.15
+    done
+    if ! grep -Fq -- "$pat" "$sd/provider.log" 2>/dev/null; then
+      fail "workbench $side provider session did not receive its worker job"
+      return 1
+    fi
+    sleep 0.8
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "workbench $side app exited: $(tail -c 300 "$sd/app.log" | tr '\n' ' ')"
+      return 1
+    fi
+    png="$sd/workbench-$res.png"
+    local minw=1280 minh=720
+    if [ "$side" = "narrow" ]; then minw=420; minh=800; fi
+    if ! take_shot "$png" || ! info="$(check_png "$png" "$minbytes" "$minw" "$minh" 2>&1)"; then
+      fail "workbench $side screenshot is not usable: ${info:-grim failed}"
+      return 1
+    fi
+    case "$side:$info" in
+      wide:1280x720*|narrow:420x800*) ;;
+      *) fail "workbench $side screenshot is $info (want $res)"; return 1 ;;
+    esac
+    printf '  %-12s %s\n' "wb-$side" "$info"
+    kill "$main_pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$main_pid" 2>/dev/null || break; sleep 0.05; done
+    kill -9 "$main_pid" 2>/dev/null || true
+    wait "$main_pid" 2>/dev/null || true
+    if [ -n "$SWAY_PID" ]; then
+      kill "$SWAY_PID" 2>/dev/null || true
+      wait "$SWAY_PID" 2>/dev/null || true
+      SWAY_PID=""
+    fi
+    sleep 0.3
+  done
+  return 0
+}
+
 # ------------------------------------------------------------------ main
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all) ;;
   -h|--help|help)
     sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|providers|workbench|all)" >&2
     exit 2
     ;;
 esac
@@ -5182,7 +5439,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale providers workbench; do
     run_suite "$s"
   done
 else

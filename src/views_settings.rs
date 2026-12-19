@@ -364,21 +364,22 @@ impl AppView {
         let limit_note = if paid {
             if more_on {
                 format!(
-                    "Paid plan on: up to {} CLI and {} desktop accounts signed in at once ({} total). Held CLI logins are restored.",
+                    "Hard cap on every plan: at most {} Freebuff CLI and {} Freebuff Desktop accounts signed in at once ({} total). Held CLI logins are restored, never auto-enabled.",
                     limits.cli,
                     limits.desktop,
                     limits.cli + limits.desktop
                 )
             } else {
                 format!(
-                    "Paid plan detected. Turn on ALLOW MORE ACCOUNTS to allow {} CLI and {} desktop accounts signed in at once.",
-                    crate::account_limits::PAID_CLI_LIMIT,
-                    crate::account_limits::PAID_DESKTOP_LIMIT
+                    "Paid plan detected, but the Freebuff hard cap is the same on every plan: at most {} Freebuff CLI and {} Freebuff Desktop accounts signed in at once ({} total). Extra CLI logins are held, never auto-enabled.",
+                    limits.cli,
+                    limits.desktop,
+                    limits.cli + limits.desktop
                 )
             }
         } else {
             format!(
-                "Free plan: up to {} CLI and {} desktop accounts signed in at once. Extra CLI logins are signed out and held safe in ~/.config/buffdeck/held-accounts. More accounts need a paid plan.",
+                "Hard cap on every plan: at most {} Freebuff CLI and {} Freebuff Desktop accounts signed in at once. Extra CLI logins are signed out and held safe in ~/.config/buffdeck/held-accounts.",
                 limits.cli, limits.desktop
             )
         };
@@ -481,7 +482,7 @@ impl AppView {
                 .text_color(hx(p.muted))
                 .whitespace_normal()
                 .child(format!(
-                    "Any slot 1–{} can be on. At most {} accounts on at once. USE or SIGN IN swaps a slot in and holds the lowest idle slot. LOCK keeps an account from starting or getting messages until you UNLOCK it. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR.",
+                    "Any account slot 1–{} can hold a login, but at most {} Freebuff account is on at once; extra CLI logins stay held and off. USE or SIGN IN swaps a slot in and holds the lowest idle slot. LOCK keeps an account from starting or getting messages until you UNLOCK it. Each slot runs its own CLI process with its own FREEBUFF_CONFIG_DIR.",
                     MAX_PROFILES, config::MAX_ENABLED_ACCOUNTS
                 )),
         );
@@ -758,9 +759,9 @@ impl AppView {
                 .child(auto_btn),
         );
         scroll = scroll.child(card(
-            "CLI ENGINE & ACCOUNTS",
+            "CLI ENGINE & FREEBUFF ACCOUNT",
             &format!(
-                "official Freebuff CLI · {} account slots per PC",
+                "official Freebuff CLI · 1 CLI account on at a time · {} local slots",
                 MAX_PROFILES
             ),
             p.cyan,

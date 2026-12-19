@@ -1,11 +1,15 @@
 # BuffDeck master task board
 
-Status date: **2026-12-18**. **WB1–WB7 core implemented and committed
-(e07a3a2, 5cb9204)**; an audit ran and its safety/lifecycle/draft fixes are in
-the tree. **WB8** (e2e migration, live spikes, screenshots, Astra sidebar
-details) is IN PROGRESS, and **WB9** (provider-worker unattended dispatch) is
-the next high-value card. Unit tests are green. The old task list is archived
-at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
+Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented and
+committed.** WB9 added the durable non-Freebuff provider worker queue
+(`buffdeck-msg worker send|status|cancel|clear`), automatic provider PTY launch
+and paced delivery, Working/Settled sidebar groups, collapse, search, New chat
+and Map controls, provider sessions grouped under projects, and a 420 px
+compact workbench layout. **WB8** now has `providers` and `workbench` e2e
+suites (headless sway + fake provider CLIs) plus 1280×720 and 420×800 visual
+checks; legacy e2e migration and live provider CLI spikes remain open. Unit
+tests are green (465 passed + 3 ignored main, 10 helper). The old task list is
+archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
 
@@ -27,13 +31,14 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 
 | ID | Goal | Measure | Status |
 | --- | --- | --- | --- |
-| G1 | Workbench with grouped sidebar | Default WORKBENCH: grouped project folders + Chat/Code switch + main pane; DECK kept; 1280×720 and 420×800 screenshots | Core implemented; Working/Settled + collapse/detail UI and visual/e2e checks pending (WB8/WB9) |
+| G1 | Workbench with grouped sidebar | Default WORKBENCH: grouped project folders + Chat/Code switch + main pane; DECK kept; 1280×720 and 420×800 screenshots | DONE: Working/Settled groups, collapse/expand, search, New chat/Map, selected-project path + W/S counts, provider sessions grouped; 1280×720 and 420×800 screenshots checked with grim (WORKBENCH narrow layout wraps controls) |
 | G2 | Capped provider slots, not a Freebuff farm | Max 8 slots; Freebuff hard max 1 CLI + 1 Desktop; every other provider max 1 slot per PC; tests prove caps | DONE |
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (460 + 10 tests) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (465 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
+| G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
 | G9 | No ban risk / 6 h night | Night max 6 h; Freebuff automation requires explicit acks; 1 CLI + 1 Desktop warned and non-default; 2 Desktop never | DONE |
 
@@ -73,12 +78,28 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 - **Providers & Fair Use card** in CONFIG: fair-use text + acks, hard caps,
   CLI/Desktop counters, simultaneous warning, CAP EXCEEDED for 2 Desktop
   emails, 8 slot rows with ON/OFF, role targets, Hermes note.
-- **WORKBENCH:** project-folder sidebar with item counts and click-to-open,
-  Chat/Code switch reusing existing chat/CODE rendering, 8-slot provider strip
-  (non-Freebuff slots start off), built-in PTY with STOP/RELAUNCH, autosaved
-  `wbprompt` composer. Working/Settled groups, collapse, hover details, and
-  Map/Search are modeled/next for the Astra UI pass (WB9); the current sidebar
-  does not render them yet.
+- **WORKBENCH:** project-folder sidebar with Working/Settled session groups,
+  collapse/expand chevrons, item counts, selected-project path + W/S counts,
+  case-insensitive search (`wbsearch`), NEW, CHAT (new chat), MAP (ProjMap),
+  click-to-open; provider sessions and Freebuff tabs are grouped under their
+  project folder. Narrow (<980 px) mode hides the sidebar and shows the
+  wrapping provider strip; terminal controls wrap and the composer hides the
+  draft badge so 420×800 does not clip. Chat/Code switch reuses existing
+  chat/CODE rendering; 8-slot provider strip (non-Freebuff slots start off);
+  built-in PTY with STOP/RELAUNCH; autosaved `wbprompt` composer.
+- **Provider workers (WB9 core):** `buffdeck-msg worker send <alias|heavy|support> <text>`
+  queues a durable job in `<buffdeck-home>/worker_jobs.json` (0600, locked,
+  max 32 pending, 8 KB one-line text); `worker status|cancel <id>|clear` reads
+  it even when the app is closed. The running app resolves aliases or role
+  targets (`target_for_role`, Freebuff skipped), auto-launches an enabled
+  non-Freebuff provider PTY without window focus, then delivers after a 1.5 s
+  startup grace with 1.8 s per-slot pacing. Freebuff/Desktop/Reserved/all are
+  refused before anything launches or types; Freebuff acks are not needed for
+  non-Freebuff jobs. Disabled or missing providers become a clear job error.
+  The WORKBENCH PROVIDERS header shows the pending job count.
+  Away/night/auto-dispatch/brain still operate on Freebuff tabs and stay
+  Freebuff-ack-gated; worker dispatch is on-demand via the CLI today (no LAN
+  remote worker dispatch yet).
 - **Agent mesh:** `buffdeck-msg mesh send|inbox|wait|list|whoami|status` on the
   shared bus topics `agent.<alias>` / `agent.all`; per-agent cursors; excludes
   own notes and own broadcasts; zero tokens, works with app closed. Notes are
@@ -128,7 +149,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB2 | Caps, fair-use gate, account limits | DONE | `src/account_limits.rs`, `src/config.rs`; 1 CLI + 1 Desktop hard cap on every plan; `more_accounts` ignored; held never auto-restore |
 | WB3 | Simple Accounts manager UI | DONE | `src/views_accounts.rs`, `views_settings.rs`; Providers & Fair Use card + slot toggles/tests |
 | WB4 | Workbench grouping + role model | DONE | `src/workbench.rs`; pure grouping/rows/targets tests |
-| WB5 | WORKBENCH screen + grouped sidebar | DONE (core; unit-tested) | `src/views_workbench.rs`, `app.rs`, `actions.rs`, `ui_state.rs`, `main.rs`; default screen `workbench`; Working/Settled/collapse/detail sidebar UI in WB9; visual check pending in WB8 |
+| WB5 | WORKBENCH screen + grouped sidebar | DONE | `src/views_workbench.rs`, `app.rs`, `actions.rs`, `ui_state.rs`, `main.rs`; default screen `workbench`; sidebar detail UI completed in WB9; 1280×720 + 420×800 screenshots checked in `workbench` e2e |
 | WB6.0 | Provider launch + slot gate | DONE | `src/pty_session.rs` `spawn_program`; `LaunchContext`/`LaunchDecision` wired in WORKBENCH for non-Freebuff slots; Freebuff gate in app spawn |
 | WB6.1 | OpenCode adapter | DONE (unit-tested) | `src/providers/opencode.rs`; isolated XDG; live CLI spike pending |
 | WB6.2 | Kilo Code adapter | DONE (unit-tested) | `src/providers/kilo.rs`; live CLI spike pending |
@@ -136,9 +157,9 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | WB6.4 | Junie Lite adapter | DONE (unit-tested) | `src/providers/junie.rs`; Lite offer/date spike pending |
 | WB6.6 | Freebuff adapter + human-in-loop guard | DONE | `src/providers/freebuff.rs`, `autonomy.rs`, `brain.rs`, `night.rs`, `app.rs`; automation guards tested |
 | WB6.7 | Hermes ACP trial helper | DONE (helper only) | `src/providers/hermes_acp.rs`; disabled by default; non-Freebuff only; live Hermes capability spike not run |
-| WB7 | Slots across app/CLI/control + mesh | DONE (core) | `agent_mesh.rs`, `msg_cli.rs`, `control.rs` `from_agent`, draft wiring in `app.rs`, guard wiring; 460 tests pass; provider-worker automation remains WB9 |
-| WB8 | e2e, docs, spikes, screenshots | IN PROGRESS | Docs/context created + audit corrections; e2e migration, live provider spikes, and visual/screenshot verification not done; legacy e2e not run |
-| WB9 | Provider-worker automation + sidebar detail UI | NEXT | Non-Freebuff role-based dispatch/queue/away for provider PTYs; Working/Settled + collapse/hover/Map/Search sidebar; optional mesh LAN sync; see Backlog |
+| WB7 | Slots across app/CLI/control + mesh | DONE | `agent_mesh.rs`, `msg_cli.rs`, `control.rs` `from_agent`, draft wiring in `app.rs`, guard wiring; provider worker queue added in WB9 |
+| WB8 | e2e, docs, spikes, screenshots | IN PROGRESS (new suites + visuals done) | New `providers` and `workbench` suites pass in headless sway with `scripts/fake-provider`; 1280×720 + 420×800 screenshots checked with grim; legacy `scripts/e2e.sh` suites (`tabs`, `narrow`, `tiny`, …) still assume 4 CLI accounts/10 h and are not migrated; `all` not claimed; live provider CLI spikes not run |
+| WB9 | Provider-worker automation + sidebar detail UI | DONE (core) | `src/worker_queue.rs`, `buffdeck-msg worker`, app tick delivery/auto-launch, Working/Settled + collapse/search/New chat/Map sidebar, provider sessions grouped; e2e `providers` + `workbench` pass. Open from original card: away/night/brain auto-dispatch still Freebuff-tab-only, LAN mesh sync, hover tooltip details (path + W/S counts shown for selected project instead) |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -153,7 +174,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | D6 | **ChatGPT:** plan only; no slot, login, network, credential read, or plan usage | DONE | docs/CONNECT-CHATGPT.md |
 | D7 | **Hermes:** trial helper only for non-Freebuff ACP providers (OpenCode/Kilo), disabled by default; never Freebuff | DONE (helper) | Research caveat; spike pending |
 | D8 | **Workbench:** default WORKBENCH screen with grouped left sidebar + Chat/Code switch + main pane; keep DECK | DONE | User layout |
-| D9 | **Sidebar groups:** project folders with counts now; Working/Settled groups, collapse/expand, hover details, Map/Search next | PARTIAL | `workbench.rs` grouping + folder list in `views_workbench.rs`; detail UI in WB9 |
+| D9 | **Sidebar groups:** project folders with counts; Working/Settled groups, collapse/expand, selected-project details, Map/Search, New chat | DONE | `workbench.rs` grouping + `views_workbench.rs` sidebar; tests + `workbench` e2e screenshots |
 | D10 | **Heavy roles:** provider + model preference per role; live model shown; no single hard-coded volatile model | DONE | `model_preference` + role targets |
 | D11 | **Tracking:** TASKS.md + board files + project context + decision log + update ritual | DONE | This pass adds AGENTS.md and PROJECT-CONTEXT.md |
 | D12 | **Freebuff automation:** all automatic sends blocked by default; manual human-started prompts only | UPDATED by D15 | Latest user request allows explicit opt-in risk acceptance |
@@ -191,28 +212,26 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Agent comms spam/overwhelm or accidental Freebuff injection | mesh | Bus notes only; own notes excluded; cursors prevent replay; no Freebuff injection; CLI passive | DONE |
 | Free tiers/terms change (Antigravity, Junie Lite, Kilo, OpenCode roster) | WB6.1–6.4/WB8 | Adapters have warnings; live spikes still needed; model roles not hard-coded | OPEN |
 | Hermes ACP trial fails or adds risk | WB6.7/WB8 | Disabled by default; non-Freebuff ACP only; live spike not run | OPEN |
-| Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | Migrate `scripts/e2e.sh` to hard caps + 6 h; add provider/workbench/mesh/drafts cases; run graphically | OPEN |
-| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | Pure model tests pass; visual review + 1280×720 and 420×800 screenshots still pending | OPEN |
+| Legacy e2e suites assume 2+ CLI accounts and 10 h night | WB8 | New `providers` and `workbench` suites exist and pass; legacy suites still need migration to hard caps + 6 h and a full `./scripts/e2e.sh all` run | OPEN |
+| UI overwhelm / unviewed Workbench rendering | WB5/WB8 | 1280×720 and 420×800 WORKBENCH screenshots were taken and inspected via headless sway + grim; narrow clipping fixed; hover tooltip fields not rendered | CLOSED for WORKBENCH basics; hover details optional |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
-| Non-Freebuff providers have no unattended dispatch/queue yet; away/brain remains Freebuff-tab based and gated | WB9 | Honest docs; next card routes role-based work/queue/away to provider workers while gating only Freebuff targets | OPEN |
-| Mesh notes are local-only; LAN sync not implemented | WB9/backlog | Docs say local-only; optional future card can push mesh notes through control/peers | OPEN |
+| Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-Freebuff PTYs with acks off; away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
+| Mesh notes and worker jobs are local-only; LAN sync/remote worker dispatch not implemented | WB9 follow-up | Docs say local-only; optional future card can push mesh notes/jobs through control/peers | OPEN |
 
 ## Backlog / next cards
 
-- **WB9 (next, high value):** make provider slots first-class workers. Move
-  provider PTY sessions into the central session lifecycle; route role-based
-  dispatch, queue, away, and remote work to enabled non-Freebuff provider
-  workers while `freebuff_auto_allowed()` gates only Freebuff targets (never
-  auto-inject Freebuff; never 2 Desktop). Also add Working/Settled grouping,
-  collapse, hover details, and Map/Search to the WORKBENCH sidebar; optional
-  LAN mesh sync via control/peer bridge.
-- **WB8a:** migrate legacy e2e suites to 1 CLI + 1 Desktop hard cap, 6 h
-  night, double-ack gates; add providers/workbench/mesh/drafts e2e; run in
-  graphical env; capture screenshots.
+- **WB8a (next):** migrate legacy e2e suites to the 1 CLI + 1 Desktop hard
+  cap, 6 h night, and double-ack gates, then run `./scripts/e2e.sh all` in
+  headless sway. The new `providers` and `workbench` suites already pass, and
+  `scripts/fake-provider` is available for non-Freebuff tests.
 - **WB8b:** live provider spikes in temp homes (OpenCode, Kilo, Antigravity,
   Junie Lite offer, Hermes ACP) with dated notes in `docs/spikes/`.
-- **WB9 (optional):** per-slot model preference editor and subtle mesh unread
-  indicator; never auto-inject Freebuff. Keep small and optional.
+- **WB9 follow-ups (optional):** wire away/night/brain auto-dispatch to the
+  non-Freebuff worker queue (Freebuff targets stay double-ack gated or
+  skipped); add per-project hover tooltip details (branch/age/computer);
+  optional LAN mesh/job sync through control/peers; per-slot model preference
+  editor; subtle mesh unread indicator. Never auto-inject Freebuff; never 2
+  Desktop.
 - **WB-B1:** future ChatGPT/Codex slot; blocked until user asks.
 
 ## Card template

@@ -4,6 +4,17 @@ BuffDeck keeps Freebuff use strictly inside safe limits and never deletes
 credentials to make room. Full provider guide:
 [USING-PROVIDERS.md](USING-PROVIDERS.md).
 
+## Provider workers (non-Freebuff)
+
+`buffdeck-msg worker send <alias|heavy|support> <text>` is the safe unattended
+path for providers other than Freebuff. Freebuff, Desktop, Reserved and
+broadcast targets are refused before any process starts or any text is typed;
+role targets use `target_for_role(..., false)` so Freebuff is never selected.
+Non-Freebuff worker jobs do not require `freebuff_ack` or
+`freebuff_automation_ack`, and Freebuff's own automatic paths stay behind both
+acks. Jobs are local to this PC, owner-only (`worker_jobs.json`, 0600), and
+paced per slot. Away/night auto-dispatch still runs on Freebuff tabs only.
+
 ## Hard caps (all plans)
 
 | Provider | Maximum per PC | Notes |

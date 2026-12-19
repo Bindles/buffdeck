@@ -36,10 +36,10 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 - **Automatic sends are blocked by default** (away, night, auto-dispatch,
   prompt queues, Fleet/agent injections). Enabling the separate Freebuff
   automation opt-in accepts the ban risk; leave it off unless you understand
-  the risk. Prefer OpenCode/Kilo/Antigravity/Junie/Local for work you
-  supervise; full automatic role-based dispatch for non-Freebuff providers is
-  the next card (WB9). Today away/queue automation is tied to Freebuff slots
-  and stays blocked unless both acknowledgements are on.
+  the risk. Prefer OpenCode/Kilo/Antigravity/Junie/Local for unattended work:
+  the provider worker queue below sends prompts to enabled non-Freebuff
+  providers with Freebuff acks OFF. Away/night/queue/brain automation still
+  targets Freebuff tabs and stays blocked unless both acknowledgements are on.
 - A third-party terminal host may itself be viewed as a wrapper by Freebuff.
   BuffDeck stays passive for Freebuff: human-started prompts in a real PTY,
   no API calls, no automatic prompt injection.
@@ -48,9 +48,14 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 
 WORKBENCH is the default screen:
 
-- **Left sidebar:** project folders grouped with item counts and click-to-open;
-  Working/Settled groups, collapse, hover details, and Map/Search are next for
-  the Astra UI pass (WB9).
+- **Left sidebar:** project folders with item counts and click-to-open, split
+  into Working/Settled session groups. Chevrons collapse or expand a project;
+  the selected project shows its path and W/S counts. Use the search box
+  (`wbsearch`) to filter projects, NEW to create a project, CHAT for a new
+  chat, and MAP for ProjMap. Freebuff tabs and provider terminal sessions are
+  grouped under their project folder. Below 980 px the sidebar hides and the
+  provider strip stays visible. Hover tooltips (branch/age/computer) are not
+  rendered yet.
 - **Chat / Code switch:** Chat shows the active chat or provider terminal;
   Code opens the existing CODE workspace.
 - **Provider strip:** launch or focus a configured non-Freebuff provider.
@@ -61,6 +66,44 @@ WORKBENCH is the default screen:
 - **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`). It
   autosaves as a draft; a failed send keeps the text. Enter sends; newlines from
   multiline paste are preserved.
+
+## Provider workers (non-Freebuff, zero tokens)
+
+Queue prompts for a provider without switching tabs or touching Freebuff:
+
+```sh
+buffdeck-msg worker send kilo "fix the failing tests and report back"
+buffdeck-msg worker send heavy "review src/app.rs for lifecycle bugs"   # role target
+buffdeck-msg worker send opencode "second provider in parallel"
+buffdeck-msg worker status
+buffdeck-msg worker cancel <id>
+buffdeck-msg worker clear
+```
+
+- **Targets:** provider aliases `opencode`, `kilo`, `antigravity`, `luna`
+  (Junie Lite), `local` (Local/BYOK), or roles `heavy` / `support`.
+  `heavy` is for hard work and `support` for lighter tasks.
+- **Freebuff is never a worker target:** `freebuff`, `desktop`, `reserved`, and
+  `all` are refused when you queue. Role targets skip Freebuff and choose the
+  next enabled non-Freebuff provider (`target_for_role(..., false)`). Freebuff
+  acknowledgements are not needed for non-Freebuff jobs, and no Freebuff
+  process is launched or typed into.
+- **How it runs:** jobs are saved in `<buffdeck-home>/worker_jobs.json` (0600)
+  so queueing works even when BuffDeck is closed. The running app resolves the
+  target, auto-launches that provider's PTY in its isolated profile folder if
+  needed, waits 1.5 s for startup, types the prompt, and paces bursts to the
+  same slot 1.8 s apart. A job waits as pending while the provider starts or
+  during pacing; a disabled slot or missing binary becomes a job `error` with
+  a clear note (fix it in CONFIG → PROVIDERS & FAIR USE and re-send).
+- **Limits:** one prompt per job, 8,000 characters max, collapsed to one line
+  (so a job cannot submit multiple prompts by accident); 32 pending jobs max;
+  last 40 finished jobs kept. The WORKBENCH PROVIDERS header shows the pending
+  count. Jobs and mesh notes are local to this PC; LAN remote dispatch is not
+  wired.
+- **Not included:** away/night mode, prompt queues, and brain auto-dispatch
+  still target Freebuff tabs and require both Freebuff acknowledgements. The
+  worker queue is on-demand dispatch, and its prompts go into a real provider
+  TUI, so the provider's own terms and free-tier rules still apply.
 
 ## Talking between agents (agent mesh)
 
@@ -96,9 +139,10 @@ buffdeck-msg mesh status
 
 - Night mode turns itself off after at most **6 hours**.
 - Freebuff automation requires both acknowledgements and is off by default.
-- Non-Freebuff provider sessions and mesh notes are interactive/passive today;
-  role-based unattended dispatch for them is the next card (WB9). 1 CLI + 1
-  Desktop signed in together is warned and non-default.
+- For unattended prompts on non-Freebuff providers, use `buffdeck-msg worker`
+  (above); away/night auto-dispatch still uses Freebuff tabs only and stays
+  double-ack gated. 1 CLI + 1 Desktop signed in together is warned and
+  non-default.
 
 ## Drafts: no lost prompts
 

@@ -49,12 +49,17 @@ pub const BYOK_MODEL_HINT: &str = "Local model (ollama / llama.cpp / endpoint)";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderId {
+    #[serde(alias = "freebuff", alias = "cli")]
     FreebuffCli,
+    #[serde(alias = "desktop")]
     FreebuffDesktop,
+    #[serde(alias = "opencode", alias = "oc")]
     OpenCode,
     Kilo,
     Antigravity,
+    #[serde(alias = "junie", alias = "luna")]
     JunieLite,
+    #[serde(alias = "local", alias = "byok", alias = "ollama")]
     LocalByok,
     Reserved,
 }
@@ -244,26 +249,42 @@ pub fn normalize_slots(saved: Vec<ProviderSlot>) -> Vec<ProviderSlot> {
     for (i, slot) in out.iter_mut().enumerate() {
         let want = ProviderId::ALL[i];
         if let Some(found) = saved.iter().find(|s| s.provider == want) {
-            slot.label = if found.label.trim().is_empty() {
-                default_slot(want).label
+            let base = default_slot(want);
+            let fb_default = default_slot(ProviderId::FreebuffCli);
+            // A partial JSON entry such as {"provider":"kilo","enabled":true}
+            // fills missing fields from ProviderSlot::default() (a Freebuff
+            // CLI slot). Treat that exact placeholder as "use this provider's
+            // own defaults" so labels, roles and model hints stay correct.
+            let partial = want != ProviderId::FreebuffCli
+                && found.label == fb_default.label
+                && found.role == fb_default.role
+                && found.model_preference == fb_default.model_preference;
+            if partial {
+                slot.label = base.label;
+                slot.role = base.role;
+                slot.model_preference = base.model_preference;
             } else {
-                found.label.trim().chars().take(48).collect()
-            };
-            slot.role = found.role;
+                slot.label = if found.label.trim().is_empty() {
+                    base.label
+                } else {
+                    found.label.trim().chars().take(48).collect()
+                };
+                slot.role = found.role;
+                slot.model_preference = found
+                    .model_preference
+                    .trim()
+                    .chars()
+                    .take(96)
+                    .collect::<String>();
+                if slot.model_preference.is_empty() {
+                    slot.model_preference = base.model_preference;
+                }
+            }
             if want == ProviderId::Reserved {
                 slot.role = SlotRole::Support;
             }
             if want == ProviderId::FreebuffCli || want == ProviderId::FreebuffDesktop {
-                slot.role = default_slot(want).role;
-            }
-            slot.model_preference = found
-                .model_preference
-                .trim()
-                .chars()
-                .take(96)
-                .collect::<String>();
-            if slot.model_preference.is_empty() {
-                slot.model_preference = default_slot(want).model_preference;
+                slot.role = base.role;
             }
             slot.enabled = if want == ProviderId::Reserved {
                 false
