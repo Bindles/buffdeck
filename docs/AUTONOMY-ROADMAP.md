@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-19; AM6, AM7, and AM8 are DONE; AM9 and AM10 are next). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM6, AM7, AM8, and AM10 are DONE; AM9 is next). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -271,7 +271,7 @@ only, and the sibling paths it must not touch.
   columns; unit tests cover conflict and duplicate events; no new remote
   settings path.
 
-### AM10 — Auto-create a project from a goal (M)
+### AM10 — Auto-create a project from a goal (M) — DONE (2026-12-19)
 
 - **Owns:** `src/project.rs`, `src/autonomy.rs`, `src/control.rs`,
   `src/msg_cli.rs`, `src/views_autonomy.rs`, `scripts/e2e.sh`
@@ -283,6 +283,32 @@ only, and the sibling paths it must not touch.
   root.
 - **Acceptance:** unit tests for the preflight and folder path; e2e starts a
   build from a goal and finds the plan task and project folder; docs updated.
+- **Status (2026-12-19):** DONE. `src/project.rs` adds `GOAL_MAX_CHARS`
+  (1,000), `GoalProject`, `prepare_goal_project` (validates the name and short
+  goal with the existing `validate_name`/`preflight`, refuses traversal,
+  existing folders, symlinks, empty/too-long goals, and creates one direct
+  child folder under the projects root through the `new-project` simple path
+  with a `.projmap.json` entry), and `rollback_created_project`. A missing
+  projects root is created only when its own parent exists; a root that is a
+  symlink or non-folder, or whose parent is missing, is refused, so nothing
+  above the chosen root is created. `Control::handle_goal_project` /
+  `handle_goal_project_in` check the PLAN gate, hold a process-wide goal lock
+  (so two concurrent requests for one name cannot both pass), make the
+  folder, call the existing `handle_build_create` (active build with its
+  pending `plan` task), and roll back the folder and map entry if the build
+  cannot start. `POST /ctl/autonomy` accepts
+  `{"action":"goal","name":"...","idea":"..."}` (alias `project`,
+  `goal` field) synchronously; `buffdeck-msg autonomy goal <name> --idea
+  "<short goal>"` prints the folder, build, and plan task ids; the VISUAL
+  AUTONOMY card has a wrapping `GOAL → PROJECT` row (`autonomy-goal-name`,
+  `autonomy-goal-text`, `autonomy-goal-start`). Unit tests cover validation,
+  creation, root-parent rule, concurrent duplicate requests, build-failure
+  rollback, control JSON, and CLI parsing; the `autonomy` e2e creates
+  `goal-demo` under a temp projects root and checks the folder,
+  `.projmap.json`, active build, pending plan task, plus traversal and
+  duplicate refusals. **Limits:** goal is plain short text (no goals store or
+  templates); the UI row is not pointer-clicked in e2e; the duplicate/refusal
+  and build paths run through the CLI/control route.
 
 ## BACKLOG (later)
 

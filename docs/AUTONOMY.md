@@ -407,6 +407,19 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
   `limits` (aliases `parallel` / `daily`). Explicit human `task dispatch` is
   not capped, and manual dispatches do not increment the ledger.
 
+- **Goal → project:** `buffdeck-msg autonomy goal <name> --idea "<short goal>"`
+  (aliases `--goal`, `--name`; `POST /ctl/autonomy` with
+  `{"action":"goal","name":"...","idea":"..."}`) creates a simple project
+  folder under the chosen projects root (the existing `new-project` simple
+  path, with `.projmap.json`), then starts a build in that folder with a
+  pending `plan` task. The VISUAL AUTONOMY card has a `GOAL → PROJECT` row
+  (`autonomy-goal-name`, `autonomy-goal-text`, `autonomy-goal-start`) for the
+  same action. Names use the existing project rules; bad names, traversal,
+  existing folders, empty or too-long goals (max 1,000 chars), and PLAN mode
+  are refused. If the build cannot start, the new folder and map entry are
+  removed. Nothing is written outside the projects root, and the action never
+  changes login, pairing, or trust.
+
 - No secrets in prompts, mail, bus events, memory notes, logs, messages, or
   commits. Never print or copy tokens, credentials, cookies, or pairing codes.
 - Never change account login, fleet sharing, pairing, trust, or remote-control

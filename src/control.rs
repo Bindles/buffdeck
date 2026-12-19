@@ -7894,9 +7894,31 @@ pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, St
             }
             cmd
         }
+        "goal" | "project" => {
+            let raw_name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let name = crate::project::validate_name(raw_name)
+                .map_err(|e| format!("autonomy goal: {}", e))?;
+            let raw_goal = v
+                .get("idea")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("goal").and_then(|x| x.as_str()))
+                .unwrap_or("")
+                .trim();
+            if raw_goal.is_empty() {
+                return Err("autonomy goal needs a short goal (--idea \"<text>\")".into());
+            }
+            if raw_goal.chars().count() > crate::project::GOAL_MAX_CHARS {
+                return Err(format!(
+                    "autonomy goal text is too long (max {} characters)",
+                    crate::project::GOAL_MAX_CHARS
+                ));
+            }
+            let goal = raw_goal.split_whitespace().collect::<Vec<_>>().join(" ");
+            json!({"action": "goal", "name": name, "goal": goal})
+        }
         _ => {
             return Err(format!(
-                "unknown autonomy action '{}' (use status|on|off|run|schedule|limits)",
+                "unknown autonomy action '{}' (use status|on|off|run|schedule|limits|goal)",
                 action
             ));
         }
@@ -7932,6 +7954,71 @@ fn build_task_gate(build_id: &str) -> Result<(), String> {
 }
 
 impl Control {
+    /// AM10 goal-to-project: validate the name and short goal, make one simple
+    /// project folder (the existing new-project simple path) under the chosen
+    /// projects root, then create a build in that folder with its plan task.
+    /// If the build cannot start, the just-created folder and map entry are
+    /// removed. Never writes outside the chosen projects root.
+    pub fn handle_goal_project(&self, raw_name: &str, raw_goal: &str) -> Value {
+        let root = crate::project::projects_root();
+        self.handle_goal_project_in(&root, raw_name, raw_goal)
+    }
+
+    /// Same as [`Self::handle_goal_project`] with an explicit projects root.
+    pub fn handle_goal_project_in(&self, root: &Path, raw_name: &str, raw_goal: &str) -> Value {
+        if let Err(e) = self.plan_gate() {
+            bd_log!(info, "autonomy", "goal project failed: {}", e);
+            return err_json(&e);
+        }
+        // One goal-to-project request at a time: the folder check, map entry,
+        // and build create must not interleave for two calls with one name.
+        static GOAL_PROJECT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _goal_guard = GOAL_PROJECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let made = match crate::project::prepare_goal_project(root, raw_name, raw_goal) {
+            Ok(made) => made,
+            Err(e) => {
+                bd_log!(info, "autonomy", "goal project failed: {}", e);
+                return err_json(&e);
+            }
+        };
+        let folder = made.path.to_string_lossy().to_string();
+        let title = crate::util::one_line(&made.goal, 80);
+        let out =
+            self.handle_build_create(&title, &made.goal, &folder, &made.name, "", 0, true, None);
+        if out.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+            let err = out
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("could not start the build")
+                .to_string();
+            crate::project::rollback_created_project(root, &made.path);
+            let msg = format!("{} (the new project folder was removed)", err);
+            bd_log!(info, "autonomy", "goal project failed: {}", msg);
+            return err_json(&msg);
+        }
+        let build = out.get("build").cloned().unwrap_or(Value::Null);
+        let task = out.get("task").cloned().unwrap_or(Value::Null);
+        let build_id = build.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+        let task_id = task.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+        bd_log!(
+            info,
+            "autonomy",
+            "goal project: created {} folder={} build={} plan_task={}",
+            made.name,
+            folder,
+            build_id,
+            task_id
+        );
+        json!({
+            "ok": true,
+            "name": made.name,
+            "path": folder,
+            "project": made.name,
+            "build": build,
+            "task": task,
+        })
+    }
+
     /// `POST /ctl/build-create`: create a build plus its first plan task.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_build_create(
@@ -8569,6 +8656,20 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             }
         },
         ("POST", "/ctl/autonomy") => match autonomy_command_from_json(&req.body) {
+            Ok(Some(cmd)) if cmd.get("action").and_then(|x| x.as_str()) == Some("goal") => {
+                // Goal-to-project is synchronous so the CLI gets the new folder,
+                // build, and plan-task ids (or a clear refusal) at once.
+                let out = ctl.handle_goal_project(
+                    cmd.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                    cmd.get("goal").and_then(|x| x.as_str()).unwrap_or(""),
+                );
+                let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    200
+                } else {
+                    400
+                };
+                write_http(&mut stream, status, "application/json", &out.to_string());
+            }
             Ok(Some(cmd)) => {
                 let out = ctl.request_autonomy_command(cmd);
                 let status = if out.get("ok").and_then(|b| b.as_bool()) == Some(true) {
@@ -12448,6 +12549,157 @@ mod tests {
         ] {
             assert!(autonomy_command_from_json(body).is_err(), "{body}");
         }
+        // AM10 goal-to-project: validates name and short goal, accepts goal/idea.
+        let goal = autonomy_command_from_json(
+            r#"{"action":"goal","name":" goal-demo ","idea":"  build   a notes app "}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            goal,
+            json!({"action": "goal", "name": "goal-demo", "goal": "build a notes app"})
+        );
+        let goal_alias = autonomy_command_from_json(
+            r#"{"action":"project","name":"demo","goal":"make a page"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(goal_alias["action"], "goal");
+        assert_eq!(goal_alias["goal"], "make a page");
+        for body in [
+            r#"{"action":"goal","name":"demo"}"#,
+            r#"{"action":"goal","name":"demo","idea":"   "}"#,
+            r#"{"action":"goal","name":".hidden","idea":"x"}"#,
+            r#"{"action":"goal","name":"../escape","idea":"x"}"#,
+            r#"{"action":"goal","name":"demo","idea":true}"#,
+        ] {
+            assert!(autonomy_command_from_json(body).is_err(), "{body}");
+        }
+        let long_goal = "x".repeat(crate::project::GOAL_MAX_CHARS + 1);
+        let body = json!({"action": "goal", "name": "demo", "idea": long_goal}).to_string();
+        assert!(autonomy_command_from_json(&body).is_err());
+    }
+
+    #[test]
+    fn goal_project_creates_folder_map_build_and_plan_task() {
+        let _guard = lock_env();
+        let home = std::env::temp_dir().join(format!("bd_ctl_goal_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let root = home.join("projects");
+        fs::create_dir_all(&root).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
+        let ctl = Control::start();
+
+        let out = ctl.handle_goal_project_in(&root, " goal-demo ", "  make a small notes app  ");
+        assert_eq!(out["ok"], true, "{out}");
+        let path = root.join("goal-demo");
+        let folder = path.to_string_lossy().to_string();
+        assert_eq!(out["name"], "goal-demo");
+        assert_eq!(out["path"], folder.as_str());
+        assert!(path.is_dir());
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        let map = fs::read_to_string(root.join(".projmap.json")).unwrap();
+        assert!(map.contains("\"name\": \"goal-demo\""), "{map}");
+        assert!(map.contains(&folder), "{map}");
+        let bid = out["build"]["id"].as_str().unwrap().to_string();
+        let tid = out["task"]["id"].as_str().unwrap().to_string();
+        assert_eq!(out["build"]["phase"], "plan");
+        assert_eq!(out["build"]["folder"], folder.as_str());
+        assert_eq!(out["build"]["project"], "goal-demo");
+        assert_eq!(out["task"]["stage"], "plan");
+        assert_eq!(out["task"]["status"], "pending");
+        assert_eq!(out["task"]["build_id"], bid.as_str());
+        assert_eq!(out["task"]["folder"], folder.as_str());
+        let builds = crate::build::list(None);
+        assert!(
+            builds
+                .iter()
+                .any(|b| b.id == bid && b.folder == folder && b.phase == "plan"),
+            "{builds:?}"
+        );
+        let tasks = crate::autopilot::list(None, None);
+        assert!(
+            tasks.iter().any(|t| t.id == tid
+                && t.stage == "plan"
+                && t.status == "pending"
+                && t.build_id == bid
+                && t.folder == folder),
+            "{tasks:?}"
+        );
+
+        // Bad name refused, nothing created; existing folder refused with no
+        // duplicate build; PLAN gate refuses before creating any folder.
+        let bad = ctl.handle_goal_project_in(&root, ".hidden", "build x");
+        assert_eq!(bad["ok"], false, "{bad}");
+        assert!(!root.join(".hidden").exists());
+        let dup = ctl.handle_goal_project_in(&root, "goal-demo", "another goal");
+        assert_eq!(dup["ok"], false, "{dup}");
+        assert_eq!(
+            crate::build::list(None)
+                .iter()
+                .filter(|b| b.project == "goal-demo")
+                .count(),
+            1
+        );
+        ctl.set_plan_block(true);
+        let blocked = ctl.handle_goal_project_in(&root, "blocked-goal", "another goal");
+        assert_eq!(blocked["ok"], false, "{blocked}");
+        assert!(
+            blocked["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PLAN mode"),
+            "{blocked}"
+        );
+        assert!(!root.join("blocked-goal").exists());
+        ctl.set_plan_block(false);
+
+        // Two simultaneous requests for the same name: exactly one succeeds
+        // and only one build is created for it.
+        let race = std::thread::scope(|s| {
+            let a = s.spawn(|| ctl.handle_goal_project_in(&root, "race-goal", "first goal"));
+            let b = s.spawn(|| ctl.handle_goal_project_in(&root, "race-goal", "second goal"));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let oks = [race.0["ok"].as_bool(), race.1["ok"].as_bool()]
+            .iter()
+            .filter(|x| **x == Some(true))
+            .count();
+        assert_eq!(oks, 1, "race results: {race:?}");
+        assert_eq!(
+            crate::build::list(None)
+                .iter()
+                .filter(|b| b.project == "race-goal")
+                .count(),
+            1
+        );
+        assert!(root.join("race-goal").is_dir());
+        assert!(root.join("race-goal").read_dir().unwrap().next().is_none());
+
+        // Build-failure rollback: make builds.json a directory so the build
+        // save fails after the folder exists; the folder and map entry are
+        // removed and no build is left behind.
+        let builds_file = home.join("cfg").join("builds.json");
+        let _ = fs::remove_file(&builds_file);
+        fs::create_dir_all(&builds_file).unwrap();
+        let failed = ctl.handle_goal_project_in(&root, "rollback-goal", "a goal that fails");
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert!(
+            failed["error"].as_str().unwrap_or("").contains("removed"),
+            "{failed}"
+        );
+        assert!(!root.join("rollback-goal").exists(), "{failed}");
+        let map = fs::read_to_string(root.join(".projmap.json")).unwrap();
+        assert!(!map.contains("rollback-goal"), "{map}");
+        assert_eq!(
+            crate::build::list(None)
+                .iter()
+                .filter(|b| b.project == "rollback-goal")
+                .count(),
+            0
+        );
+        let _ = fs::remove_dir_all(&builds_file);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

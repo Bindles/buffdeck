@@ -22,6 +22,9 @@ Environment:
   FAKE_FREEBUFF_PREFIX    reply prefix (default "fake-reply")
   FAKE_FREEBUFF_PIDFILE   append this process id to a file (for test cleanup)
   FAKE_FREEBUFF_TURN_LOG  append one JSON line per finished turn (for tests)
+  FAKE_FREEBUFF_TURN_EDITS  modify files in the project folder during a turn
+                          (for snapshot/undo tests): "rel/path=text;other=__DELETE__"
+                          (literal \\n in text becomes a newline)
   FAKE_FREEBUFF_LOGIN=1   simulate a first-run login when credentials.json is
                           missing: show "Press ENTER to login", drop the first
                           FAKE_FREEBUFF_LOGIN_DROP (default 1) Enter presses,
@@ -228,6 +231,35 @@ def wait_think(millis: int) -> bool:
     return early
 
 
+def apply_turn_edits(ctx: dict) -> None:
+    raw = os.environ.get("FAKE_FREEBUFF_TURN_EDITS", "")
+    if not raw:
+        return
+    root = os.path.realpath(ctx["cwd"])
+    for entry in raw.split(";"):
+        if "=" not in entry:
+            continue
+        rel, value = entry.split("=", 1)
+        rel = rel.strip()
+        if not rel:
+            continue
+        target = os.path.realpath(os.path.join(root, rel))
+        if not (target == root or target.startswith(root + os.sep)):
+            continue
+        try:
+            if value == "__DELETE__":
+                if os.path.isfile(target):
+                    os.remove(target)
+                continue
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(value.replace("\\n", "\n"))
+        except OSError:
+            pass
+
+
 def handle_turn(prompt: str, ctx: dict) -> None:
     ts_ms = int(time.time() * 1000)
     start_ms = ts_ms
@@ -276,6 +308,7 @@ def handle_turn(prompt: str, ctx: dict) -> None:
 
     think_ms = SLOW_MS if prompt_text(prompt).startswith("slow:") else THINK_MS
     early_input = wait_think(max(0, think_ms))
+    apply_turn_edits(ctx)
 
     reply = make_reply(prompt)
     messages = load_messages(messages_path)

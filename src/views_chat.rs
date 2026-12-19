@@ -9,7 +9,9 @@ use gpui_kit::*;
 use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, tab_account};
 use crate::history::{TranscriptEntry, TranscriptRole};
+use crate::log::bd_log;
 use crate::plan::{PLAN_NOTICE, PlanMode, wrap_prompt};
+use crate::snapshots::SnapshotState;
 use crate::stats::shorten_path;
 use crate::theme::{accent_for_slot, hsa, hx, hxa, pal};
 use crate::util::*;
@@ -245,6 +247,8 @@ impl AppView {
                 } else {
                     text.clone()
                 };
+                // DP7: snapshot project files before the prompt reaches the CLI.
+                self.snapshot_before_send(slot);
                 sess.send_text(&out);
                 if plan == ChatSendPlan::CliBypass {
                     // Alt+Enter in a terminal sends ESC then CR: the CLI bypasses
@@ -275,6 +279,419 @@ impl AppView {
             self.focus_input("chat", window, cx);
         }
         cx.notify();
+    }
+
+    /// Capture a capped project snapshot for the chat tab before a prompt is
+    /// typed into its CLI. Never blocks or fails the send.
+    pub fn snapshot_before_send(&mut self, tab: usize) {
+        if tab >= MAX_CHAT_TABS || self.is_incognito(tab) {
+            return;
+        }
+        let has_active = self
+            .snapshot_ui
+            .get(tab)
+            .and_then(|u| u.active_id.as_ref())
+            .is_some();
+        let working = self
+            .live
+            .get(tab)
+            .and_then(|l| l.as_ref())
+            .is_some_and(|l| l.working && l.session.alive());
+        match crate::snapshots::send_snapshot_action(has_active, working) {
+            // A follow-up prompt typed while the turn is still running joins
+            // the active turn; keep its baseline so UNDO TURN covers it all.
+            crate::snapshots::SendSnapshotAction::KeepActive => return,
+            // If a previous turn ended without an observed working→idle edge,
+            // finalize its snapshot before starting a new one.
+            crate::snapshots::SendSnapshotAction::FinalizeThenCapture => {
+                let prev = self
+                    .snapshot_ui
+                    .get_mut(tab)
+                    .and_then(|u| u.active_id.take());
+                if let Some(prev) = prev {
+                    self.finish_turn_snapshot(tab, &prev);
+                }
+            }
+            crate::snapshots::SendSnapshotAction::Capture => {}
+        }
+        let cwd = self
+            .live
+            .get(tab)
+            .and_then(|l| l.as_ref())
+            .map(|l| l.cwd.trim().to_string())
+            .unwrap_or_default();
+        if cwd.is_empty() {
+            return;
+        }
+        match crate::snapshots::capture(&cwd) {
+            Ok(Some(rep)) => {
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot active: id={} baseline={} bytes={} tab={}",
+                    rep.id,
+                    rep.baseline_count,
+                    rep.baseline_bytes,
+                    tab
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.active_id = Some(rep.id);
+                    ui.last = None;
+                    ui.note.clear();
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot skipped: tab={} err={}",
+                    tab,
+                    one_line(&e, 100)
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.note = format!("Snapshot skipped: {}", one_line(&e, 90));
+                }
+            }
+        }
+    }
+
+    /// Finalize the active turn snapshot for a tab once its turn ends.
+    pub fn finalize_turn_snapshot(&mut self, tab: usize) {
+        let id = self
+            .snapshot_ui
+            .get_mut(tab)
+            .and_then(|u| u.active_id.take());
+        if let Some(id) = id {
+            self.finish_turn_snapshot(tab, &id);
+        }
+    }
+
+    fn finish_turn_snapshot(&mut self, tab: usize, id: &str) {
+        match crate::snapshots::finalize_snapshot(id) {
+            Ok(rep) => {
+                let files = rep
+                    .changed
+                    .iter()
+                    .take(12)
+                    .map(|c| format!("{}:{}", c.kind, c.path))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot finalized: id={} changed={} skipped={} files={} tab={}",
+                    rep.id,
+                    rep.changed.len(),
+                    rep.skipped.len(),
+                    files,
+                    tab
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.last = Some(rep);
+                    ui.note.clear();
+                }
+            }
+            Err(e) => {
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot finalize failed: id={} err={} tab={}",
+                    id,
+                    one_line(&e, 100),
+                    tab
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.note = format!("Snapshot finalize failed: {}", one_line(&e, 90));
+                }
+            }
+        }
+    }
+
+    /// UNDO TURN for one tab: restore files only when they still match the
+    /// turn's result; skipped/failed files are reported, never forced.
+    pub fn chat_undo_turn_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        let Some(last) = self.snapshot_ui.get(tab).and_then(|u| u.last.clone()) else {
+            self.toast("No turn snapshot to undo.", pal().muted);
+            cx.notify();
+            return;
+        };
+        if last.state == SnapshotState::Undone {
+            self.toast("This turn was already undone.", pal().muted);
+            cx.notify();
+            return;
+        }
+        if last.state != SnapshotState::Completed {
+            self.toast(
+                "The turn snapshot is still active. Wait for the turn to end.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        if last.changed.is_empty() {
+            self.toast("The last turn changed no project files.", pal().muted);
+            cx.notify();
+            return;
+        }
+        match crate::snapshots::undo_snapshot(&last.id) {
+            Ok(rep) => {
+                let restored = rep.restored.len();
+                let skipped = rep.skipped.len();
+                let failed = rep.failed.len();
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot undone: id={} restored={} skipped={} failed={} restored_files={} skipped_files={} failed_files={} tab={}",
+                    rep.id,
+                    restored,
+                    skipped,
+                    failed,
+                    rep.restored
+                        .iter()
+                        .take(12)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    rep.skipped
+                        .iter()
+                        .take(8)
+                        .map(|s| format!("{}:{}", s.path, s.reason))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    rep.failed
+                        .iter()
+                        .take(8)
+                        .map(|s| format!("{}:{}", s.path, s.reason))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    tab
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.last = Some(rep.report.clone());
+                    ui.note = if failed > 0 {
+                        format!(
+                            "Undo incomplete: {} restored, {} skipped, {} failed.",
+                            restored, skipped, failed
+                        )
+                    } else if skipped > 0 {
+                        format!(
+                            "Restored {} file(s). {} file(s) changed since the turn and stayed as they are.",
+                            restored, skipped
+                        )
+                    } else {
+                        format!("Restored {} file(s) from the turn snapshot.", restored)
+                    };
+                }
+                let msg = if failed > 0 {
+                    format!(
+                        "Undo incomplete: {} restored, {} skipped, {} failed.",
+                        restored, skipped, failed
+                    )
+                } else if skipped > 0 {
+                    format!(
+                        "Undid {} file(s); {} skipped because they changed since the turn.",
+                        restored, skipped
+                    )
+                } else {
+                    format!("Undid the turn: restored {} file(s).", restored)
+                };
+                self.toast(msg, if failed > 0 { pal().rose } else { pal().lime });
+            }
+            Err(e) => {
+                bd_log!(
+                    info,
+                    "snapshots",
+                    "turn snapshot undo failed: id={} err={} tab={}",
+                    last.id,
+                    one_line(&e, 100),
+                    tab
+                );
+                if let Some(ui) = self.snapshot_ui.get_mut(tab) {
+                    ui.note = format!("Undo failed: {}", one_line(&e, 90));
+                }
+                self.toast(format!("Undo failed: {}", one_line(&e, 90)), pal().rose);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_turn_snapshot_panel(&self, tab: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let Some(ui) = self.snapshot_ui.get(tab) else {
+            return div().into_any_element();
+        };
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .p(px(10.))
+            .rounded(px(12.))
+            .bg(hxa(p.panel, 0.72))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.28))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .flex_wrap()
+                    .child(section_label("TURN SNAPSHOT", p.cyan)),
+            );
+        if ui.active_id.is_some() {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child("Project files saved before the prompt. Changed files appear when the turn ends."),
+            );
+        }
+        if let Some(last) = &ui.last {
+            let head = div().flex().items_center().gap_2().w_full().flex_wrap();
+            let head = if last.state == SnapshotState::Undone {
+                head.child(pill("UNDONE", p.lime, 0.14, p.lime))
+            } else if last.changed.is_empty() {
+                head.child(pill("NO FILE CHANGES", p.muted, 0.08, p.muted))
+            } else {
+                head.child(pill(
+                    format!("{} CHANGED", last.changed.len()),
+                    p.amber,
+                    0.14,
+                    p.amber,
+                ))
+            };
+            col = col.child(head);
+            for c in last.changed.iter().take(10) {
+                let (tag, color) = match c.kind.as_str() {
+                    "modified" => ("M", p.amber),
+                    "created" => ("A", p.lime),
+                    "deleted" => ("D", p.rose),
+                    _ => ("?", p.muted),
+                };
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.))
+                                .text_color(hx(p.text_soft))
+                                .truncate()
+                                .child(c.path.clone()),
+                        )
+                        .child(pill(tag, color, 0.12, color)),
+                );
+            }
+            if last.changed.len() > 10 {
+                col = col.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .child(format!("… +{} more", last.changed.len() - 10)),
+                );
+            }
+            if !last.skipped.is_empty() {
+                let names = last
+                    .skipped
+                    .iter()
+                    .take(4)
+                    .map(|s| format!("{} ({})", s.path, s.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                col = col.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.amber))
+                        .whitespace_normal()
+                        .child(format!("SKIPPED: {}", names)),
+                );
+            }
+            if !last.undo_skipped.is_empty() {
+                let names = last
+                    .undo_skipped
+                    .iter()
+                    .take(6)
+                    .map(|s| s.path.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                col = col.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.amber))
+                        .whitespace_normal()
+                        .child(format!("LEFT ALONE (changed since the turn): {}", names)),
+                );
+            }
+            if !last.undo_failed.is_empty() {
+                let names = last
+                    .undo_failed
+                    .iter()
+                    .take(6)
+                    .map(|s| format!("{} ({})", s.path, s.reason))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                col = col.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.rose))
+                        .whitespace_normal()
+                        .child(format!("UNDO FAILED: {}", names)),
+                );
+            }
+            if last.state == SnapshotState::Completed && !last.changed.is_empty() {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .pt(px(2.))
+                        .child(
+                            button_base("chat-undo-turn", "UNDO TURN", p.amber, true).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.chat_undo_turn_tab(tab, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(160.))
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.muted))
+                                .whitespace_normal()
+                                .child("Restores files only when they still match the turn's result. Skipped files stay as they are."),
+                        ),
+                );
+            }
+        }
+        if !ui.note.is_empty() {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.amber))
+                    .whitespace_normal()
+                    .child(ui.note.clone()),
+            );
+        }
+        col.into_any_element()
     }
 
     pub fn render_chat_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1118,6 +1535,13 @@ impl AppView {
             .child(top_bar);
         if let Some(strip) = queue_strip {
             body = body.child(strip);
+        }
+        let show_snapshot = self
+            .snapshot_ui
+            .get(tab)
+            .is_some_and(|u| u.active_id.is_some() || u.last.is_some() || !u.note.is_empty());
+        if show_snapshot {
+            body = body.child(self.render_turn_snapshot_panel(tab, cx));
         }
         body.child(timeline).child(composer).into_any_element()
     }

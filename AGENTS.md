@@ -207,7 +207,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 540 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 559 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -215,7 +215,7 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 359.0s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 363.9s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and
@@ -228,7 +228,13 @@ and saves a CODE file (`dev edit evidence:` log line),
 `BUFFDECK_DEV_SETTINGS_ADV=1` opens the advanced CONFIG cards,
 `BUFFDECK_DEV_KEYMAP_REMAP="action=key"` applies a shortcut remap
 (`dev keymap evidence:` log line), and `BUFFDECK_DEV_LAUNCHER_LOG=1` logs DECK
-launcher recent projects (`dev launcher evidence:` log line). Fixtures use one signed-in Freebuff CLI
+launcher recent projects (`dev launcher evidence:` log line). PD3 hooks:
+`BUFFDECK_DEV_CODE_PREVIEW=<target-or-url>` loads the CODE PREVIEW tab
+(`dev preview evidence:` log line), `BUFFDECK_DEV_CHAT_UNDO=1` (with optional
+`BUFFDECK_DEV_CHAT_UNDO_DELAY_MS`) runs UNDO TURN on the next finalized turn
+snapshot (`turn snapshot active/finalized/undone:` log lines), and
+`FAKE_FREEBUFF_TURN_EDITS="a.txt=after-a;b.txt=after-b"` makes the fake CLI
+edit project files during a turn (also supports `__DELETE__`). Fixtures use one signed-in Freebuff CLI
 account, `BUFFDECK_DEV_START=none` when no tab must start, temp
 `HOME`/`BUFFDECK_HOME`, and fake CLIs (`fake-freebuff`, `fake-provider`). The
 `clicks`/`desktop` suites use real pointer clicks at 1280×720: rail items are

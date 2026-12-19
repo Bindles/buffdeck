@@ -313,12 +313,126 @@ pub fn create_project(root: &Path, raw_name: &str) -> Result<PathBuf, String> {
 pub fn create_project_simple(root: &Path, raw_name: &str) -> Result<PathBuf, String> {
     let name = validate_name(raw_name)?;
     let dir = root.join(&name);
-    if dir.exists() {
+    if fs::symlink_metadata(&dir).is_ok() {
         return Err(format!("Folder already exists: {}", dir.display()));
     }
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot create folder: {e}"))?;
     let _ = register_project(root, &name, &dir, unix_now());
     Ok(dir)
+}
+
+/// Longest goal text accepted by the AM10 goal-to-project action (same short
+/// goal limit as the autonomy card input).
+pub const GOAL_MAX_CHARS: usize = 1000;
+
+/// Validated goal and the new simple project folder made for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoalProject {
+    pub name: String,
+    pub goal: String,
+    pub path: PathBuf,
+}
+
+/// Validate a project name and short goal, then make the simple project folder
+/// under `root` (the existing `new-project --idea` simple path). Refuses bad
+/// names, traversal, empty/too-long goals, and existing paths; no folder is
+/// made until all checks pass, and the result is always one direct child of
+/// the supplied projects root.
+pub fn prepare_goal_project(
+    root: &Path,
+    raw_name: &str,
+    raw_goal: &str,
+) -> Result<GoalProject, String> {
+    let name = validate_name(raw_name)?;
+    let goal_raw = raw_goal.trim();
+    if goal_raw.is_empty() {
+        return Err("Type a short goal for the build.".into());
+    }
+    if goal_raw.chars().count() > GOAL_MAX_CHARS {
+        return Err(format!(
+            "Goal is too long (max {} characters).",
+            GOAL_MAX_CHARS
+        ));
+    }
+    let goal = goal_raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if goal.is_empty() {
+        return Err("Type a short goal for the build.".into());
+    }
+    let pf = preflight(root, &name, &goal);
+    if !pf.valid {
+        return Err(pf
+            .error
+            .unwrap_or_else(|| "That project name is not valid.".into()));
+    }
+    // The projects root may be created when its own parent already exists,
+    // but nothing above the chosen root may be created or traversed through a
+    // symlink: the new folder is always one direct child of `root`.
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(format!("Projects root is not a folder: {}", root.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent_ok = root
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .and_then(|p| fs::symlink_metadata(p).ok())
+                .is_some_and(|m| m.is_dir() && !m.file_type().is_symlink());
+            if !parent_ok {
+                return Err(format!(
+                    "Projects root parent folder is missing: {}",
+                    root.display()
+                ));
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "Cannot check projects root {}: {}",
+                root.display(),
+                e
+            ));
+        }
+    }
+    let path = root.join(&name);
+    let direct_child = path
+        .strip_prefix(root)
+        .map(|rel| rel.components().count() == 1)
+        .unwrap_or(false);
+    if !direct_child {
+        return Err("Project path leaves the projects root.".into());
+    }
+    if pf.folder_exists || fs::symlink_metadata(&path).is_ok() {
+        return Err(format!("Folder already exists: {}", path.display()));
+    }
+    let path = create_project_simple(root, &name)?;
+    Ok(GoalProject { name, goal, path })
+}
+
+/// Remove a project folder and its map entry when a later step (the build
+/// create) fails. Best effort: never deletes anything except the folder and
+/// map entry named by the caller (which must be the just-created project).
+pub fn rollback_created_project(root: &Path, dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+    let map_file = root.join(MAP_FILE_NAME);
+    if !map_file.is_file() {
+        return;
+    }
+    let mut map = read_map(root, &map_file);
+    let path_str = dir.to_string_lossy().to_string();
+    let before = map.projects.len() + map.archived.len();
+    map.projects.retain(|p| p.path != path_str);
+    map.archived.retain(|p| p.path != path_str);
+    if map.projects.len() + map.archived.len() == before {
+        return;
+    }
+    map.version = 1;
+    map.root = root.to_string_lossy().to_string();
+    if let Ok(text) = serde_json::to_string_pretty(&map) {
+        let text = text + "\n";
+        if write_atomic(&map_file, &text) {
+            let _ = fs::copy(&map_file, backup_path(&map_file));
+        }
+    }
 }
 
 // ------------------------------------------------------------------ preflight checks
@@ -1598,5 +1712,67 @@ mod tests {
         let err = send_to_pc_with(&file, &off, &wl).unwrap_err();
         assert!(err.contains("No connected Lan Mouse peer"), "{err}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn goal_project_validates_creates_and_rolls_back() {
+        let base = temp_root("goal");
+        let root = base.join("projects");
+        fs::create_dir_all(&root).unwrap();
+
+        let made = prepare_goal_project(&root, " goal-demo ", "  Build   a small notes app  ")
+            .expect("valid goal project");
+        assert_eq!(made.name, "goal-demo");
+        assert_eq!(made.goal, "Build a small notes app");
+        assert_eq!(made.path, root.join("goal-demo"));
+        assert!(made.path.is_dir());
+        assert!(fs::read_dir(&made.path).unwrap().next().is_none());
+        let map: Value =
+            serde_json::from_str(&fs::read_to_string(root.join(MAP_FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(map["projects"][0]["name"], "goal-demo");
+        assert_eq!(
+            map["projects"][0]["path"],
+            made.path.to_string_lossy().as_ref()
+        );
+
+        // Existing folder, bad names, traversal, empty/oversized goals: all
+        // refused before any new folder is made.
+        let dup = prepare_goal_project(&root, "goal-demo", "another goal").unwrap_err();
+        assert!(dup.contains("already exists"), "{dup}");
+        for bad in [".hidden", "../escape", "a/b", "", "bad name"] {
+            let err = prepare_goal_project(&root, bad, "a goal").unwrap_err();
+            assert!(!err.is_empty(), "{bad}");
+        }
+        assert!(prepare_goal_project(&root, "fresh", "   ").is_err());
+        let long = "x".repeat(GOAL_MAX_CHARS + 1);
+        let err = prepare_goal_project(&root, "fresh", &long).unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+        assert!(!root.join("fresh").exists());
+        assert!(!base.join("escape").exists());
+
+        // A missing projects root whose parent exists is created; a root with
+        // a missing parent is refused and nothing above the root is made.
+        let fresh_root = base.join("fresh-root");
+        let made2 = prepare_goal_project(&fresh_root, "inside", "a short goal")
+            .expect("root with an existing parent");
+        assert!(made2.path.is_dir());
+        assert!(fresh_root.is_dir());
+        let deep_root = base.join("no-parent").join("projects");
+        let err = prepare_goal_project(&deep_root, "escape-root", "a goal").unwrap_err();
+        assert!(err.contains("parent"), "{err}");
+        assert!(!base.join("no-parent").exists());
+
+        // Rollback removes the folder and its map entry (build failure path).
+        rollback_created_project(&root, &made.path);
+        assert!(!made.path.exists());
+        let map: Value =
+            serde_json::from_str(&fs::read_to_string(root.join(MAP_FILE_NAME)).unwrap()).unwrap();
+        assert!(
+            map["projects"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(|p| p["name"] != "goal-demo")),
+            "{map}"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

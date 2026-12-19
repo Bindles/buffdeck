@@ -134,10 +134,13 @@ fn print_help() {
         "  buffdeck-msg brain idle | wake             pause or resume away ticks (the brain can call idle itself)"
     );
     println!(
-        "  buffdeck-msg autonomy [status|on|off|run|limits]   one-switch hands-free mode: brain, away ticks, AUTO-DISPATCH, build loop, a2a import; status shows the task board counts, limits and blockers"
+        "  buffdeck-msg autonomy [status|on|off|run|limits|goal]   one-switch hands-free mode: brain, away ticks, AUTO-DISPATCH, build loop, a2a import; status shows the task board counts, limits and blockers"
     );
     println!(
         "  buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]   show or set the worker and daily dispatch caps"
+    );
+    println!(
+        "  buffdeck-msg autonomy goal <name> --idea \"<short goal>\"   create a simple project folder from a goal and start a build with its plan task"
     );
     println!(
         "  buffdeck-msg queue [list] [--tab N] [--json]   show the opt-in prompt queues (1-based tabs: a1=1, a2=2 …)"
@@ -2093,7 +2096,100 @@ fn parse_autonomy_limits_args(args: &[String]) -> Result<(Option<u32>, Option<u3
     Ok((par, daily))
 }
 
-/// `buffdeck-msg autonomy [status|on|off|run|limits]`: one-switch hands-free mode.
+/// Parse `autonomy goal <name> --idea "<short goal>"` (aliases: `--goal`,
+/// `--name`, `-n`, `-g`; trailing words without `--idea` become the goal).
+fn parse_autonomy_goal_args(args: &[String]) -> Result<(String, String), String> {
+    let usage = || "usage: buffdeck-msg autonomy goal <name> --idea \"<short goal>\"".to_string();
+    let mut name = String::new();
+    let mut idea: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].trim();
+        if arg.is_empty() {
+            i += 1;
+            continue;
+        }
+        let (key, val_opt) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v.trim().to_string())),
+            None => (arg, None),
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "--idea" | "--goal" | "-g" => {
+                if idea.is_some() {
+                    return Err("give one goal with --idea".into());
+                }
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--idea needs a short goal. {}", usage()));
+                }
+                idea = Some(val);
+            }
+            "--name" | "-n" => {
+                if !name.is_empty() {
+                    return Err("give one project name".into());
+                }
+                let val = match val_opt {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        args.get(i)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    }
+                };
+                if val.is_empty() {
+                    return Err(format!("--name needs a project name. {}", usage()));
+                }
+                name = val;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown goal option '{}'. {}", args[i], usage()));
+            }
+            _ => positional.push(arg.to_string()),
+        }
+        i += 1;
+    }
+    if name.is_empty() && !positional.is_empty() {
+        name = positional.remove(0);
+    }
+    let goal = match idea {
+        Some(g) if positional.is_empty() => g,
+        Some(_) => {
+            return Err(format!(
+                "put the goal in --idea \"<text>\" (or leave --idea off and pass it as words). {}",
+                usage()
+            ));
+        }
+        None if !positional.is_empty() => positional.join(" "),
+        None => String::new(),
+    };
+    if name.is_empty() {
+        return Err(format!("missing project name. {}", usage()));
+    }
+    let name = crate::project::validate_name(&name).map_err(|e| format!("autonomy goal: {}", e))?;
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return Err(format!("missing short goal. {}", usage()));
+    }
+    if goal.chars().count() > crate::project::GOAL_MAX_CHARS {
+        return Err(format!(
+            "goal is too long (max {} characters)",
+            crate::project::GOAL_MAX_CHARS
+        ));
+    }
+    Ok((name, goal.to_string()))
+}
+
+/// `buffdeck-msg autonomy [status|on|off|run|limits|goal]`: one-switch hands-free mode.
 fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
     let mut sub = rest
         .first()
@@ -2153,6 +2249,53 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         }
         // No options: `autonomy limits` prints the full status (with limits).
         sub = "status".to_string();
+    }
+    if sub == "goal" || sub == "project" {
+        let (name, goal) = match parse_autonomy_goal_args(&rest[1..]) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                return 1;
+            }
+        };
+        let req = json!({"action": "goal", "name": name.clone(), "goal": goal});
+        return match ctl_request(env, "POST", "/ctl/autonomy", Some(&req.to_string()), 10_000) {
+            Ok(resp) => {
+                let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                    let pname = v
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(name.as_str());
+                    let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+                    let build = v
+                        .get("build")
+                        .and_then(|b| b.get("id"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("?");
+                    let task = v
+                        .get("task")
+                        .and_then(|t| t.get("id"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("?");
+                    println!("goal project: created {} at {}", pname, path);
+                    println!("  build: {} · plan task: {}", build, task);
+                    0
+                } else {
+                    eprintln!(
+                        "buffdeck-msg: {}",
+                        v.get("error")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("goal project failed")
+                    );
+                    1
+                }
+            }
+            Err(e) => {
+                eprintln!("buffdeck-msg: {}", e);
+                1
+            }
+        };
     }
     let is_status = matches!(sub.as_str(), "status" | "show");
     let req = match sub.as_str() {
@@ -2216,11 +2359,11 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         }
         other => {
             eprintln!(
-                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run|schedule|limits)",
+                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run|schedule|limits|goal)",
                 other
             );
             eprintln!(
-                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]|limits [--parallel 1..4] [--daily 1..999]]"
+                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]|limits [--parallel 1..4] [--daily 1..999]|goal <name> --idea \"<short goal>\" ]"
             );
             return 1;
         }
@@ -4748,5 +4891,39 @@ mod code_cli_tests {
         assert!(parse_autonomy_limits_args(&args(&["--daily", "abc"])).is_err());
         assert!(parse_autonomy_limits_args(&args(&["--parallel"])).is_err());
         assert!(parse_autonomy_limits_args(&args(&["--nope", "1"])).is_err());
+    }
+
+    #[test]
+    fn autonomy_goal_args_parse_name_and_idea() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&["goal-demo", "--idea", "build a notes app"])).unwrap(),
+            ("goal-demo".to_string(), "build a notes app".to_string())
+        );
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&["--name", " demo ", "--goal=make a page"])).unwrap(),
+            ("demo".to_string(), "make a page".to_string())
+        );
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&["-n", "demo", "-g", "idea text"])).unwrap(),
+            ("demo".to_string(), "idea text".to_string())
+        );
+        assert_eq!(
+            parse_autonomy_goal_args(&args(&["demo", "build", "a", "page"])).unwrap(),
+            ("demo".to_string(), "build a page".to_string())
+        );
+        for bad in [
+            vec![],
+            vec!["demo"],
+            vec!["demo", "--idea"],
+            vec!["demo", "--idea", "x", "extra"],
+            vec![".hidden", "--idea", "x"],
+            vec!["../escape", "--idea", "x"],
+            vec!["demo", "--nope", "x"],
+        ] {
+            assert!(parse_autonomy_goal_args(&args(&bad)).is_err(), "{bad:?}");
+        }
+        let long = "x".repeat(crate::project::GOAL_MAX_CHARS + 1);
+        assert!(parse_autonomy_goal_args(&args(&["demo", "--idea", &long])).is_err());
     }
 }

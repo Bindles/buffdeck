@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 71] = [
+pub const INPUT_IDS: [&str; 74] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -103,8 +103,11 @@ pub const INPUT_IDS: [&str; 71] = [
     "codesearch",
     "codeedit",
     "codefile",
+    "codepreview",
     "autolimpar",
     "autolimdaily",
+    "autonomy-goal-name",
+    "autonomy-goal-text",
 ];
 
 /// Inputs that hold prompts or notes and are autosaved to drafts.json on every
@@ -495,6 +498,8 @@ pub struct AppView {
     pub prompts_ui: crate::views_prompts::PromptsUi,
     /// VISUAL OVERVIEW state (overview or graphical chat, selected tab).
     pub visual_ui: crate::views_overview::VisualUi,
+    /// Per-turn project snapshot state shown in the VISUAL CHAT view (DP7).
+    pub snapshot_ui: [crate::snapshots::SnapshotUi; MAX_CHAT_TABS],
     /// CODE workspace state (files, git, command runner, worktrees).
     pub code_ui: crate::views_code::CodeUi,
     /// WORKBENCH state: Chat/Code view, provider PTY sessions, grouped projects.
@@ -722,6 +727,15 @@ pub struct AppView {
     /// Debug render hook: time to send the CHAT composer text (0 = off).
     #[cfg(debug_assertions)]
     pub dev_chat_send_at: i64,
+    /// Debug hook: undo the next finalized turn snapshot (e2e).
+    #[cfg(debug_assertions)]
+    pub dev_chat_undo: bool,
+    #[cfg(debug_assertions)]
+    pub dev_chat_undo_delay_ms: u64,
+    #[cfg(debug_assertions)]
+    pub dev_chat_undo_slot: Option<usize>,
+    #[cfg(debug_assertions)]
+    pub dev_chat_undo_at: i64,
 }
 
 /// Turn the router's `/ctl/send` JSON into the result shown in the message box.
@@ -1040,6 +1054,7 @@ impl AppView {
             queue_ui: Default::default(),
             prompts_ui: Default::default(),
             visual_ui: Default::default(),
+            snapshot_ui: std::array::from_fn(|_| Default::default()),
             code_ui: Default::default(),
             wb_ui: crate::views_workbench::WorkbenchUi::new(cx.focus_handle()),
             plan_ui: crate::plan::PlanUi::default(),
@@ -1120,6 +1135,14 @@ impl AppView {
             project_inflight: false,
             #[cfg(debug_assertions)]
             dev_chat_send_at: 0,
+            #[cfg(debug_assertions)]
+            dev_chat_undo: false,
+            #[cfg(debug_assertions)]
+            dev_chat_undo_delay_ms: 0,
+            #[cfg(debug_assertions)]
+            dev_chat_undo_slot: None,
+            #[cfg(debug_assertions)]
+            dev_chat_undo_at: 0,
             last_peers_copy_ms: 0,
             last_discovery_ms: 0,
             last_auto_pair_ms: 0,
@@ -1359,6 +1382,15 @@ impl AppView {
                     let ms = ms.parse::<u64>().unwrap_or(900);
                     app.dev_chat_send_at = now_ms() + ms as i64;
                 }
+            }
+            // BUFFDECK_DEV_CHAT_UNDO=1 runs UNDO TURN on the next finalized
+            // turn snapshot after BUFFDECK_DEV_CHAT_UNDO_DELAY_MS (e2e).
+            if std::env::var("BUFFDECK_DEV_CHAT_UNDO").ok().as_deref() == Some("1") {
+                app.dev_chat_undo = true;
+                app.dev_chat_undo_delay_ms = std::env::var("BUFFDECK_DEV_CHAT_UNDO_DELAY_MS")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
             }
         }
         // A crash in the last run left a marker: tell the user where the log is.
@@ -4022,6 +4054,9 @@ impl AppView {
         // A closed chat forgets its PLAN mode; the next session in this slot
         // starts in BUILD, so a stale gate cannot outlive its composer.
         self.plan_ui.set_mode(slot, crate::plan::PlanMode::Build);
+        if let Some(ui) = self.snapshot_ui.get_mut(slot) {
+            *ui = Default::default();
+        }
         self.prompt_queues[slot].inflight = None;
         if was_incognito {
             // Closing an incognito tab drops every BuffDeck-only trace: its mark,
@@ -5661,6 +5696,8 @@ impl AppView {
             // Persist the popped queue BEFORE typing, so a crash right after
             // typing cannot send the same prompt again on restart.
             self.save_queues();
+            // DP7: snapshot the project before the queued prompt is typed.
+            self.snapshot_before_send(tab);
             // Wrap at send time with the chat's current mode, so a prompt
             // queued in BUILD still gets the read-only prefix when the chat
             // is in PLAN now (wrap_prompt leaves an existing prefix alone).
@@ -7972,6 +8009,25 @@ impl AppView {
                     );
                 }
             }
+            if working_changed && !now_working {
+                // DP7: finalize the turn snapshot once the live turn ends.
+                self.finalize_turn_snapshot(slot);
+                #[cfg(debug_assertions)]
+                if self.dev_chat_undo
+                    && self.dev_chat_undo_slot.is_none()
+                    && self
+                        .snapshot_ui
+                        .get(slot)
+                        .and_then(|u| u.last.as_ref())
+                        .is_some_and(|r| {
+                            r.state == crate::snapshots::SnapshotState::Completed
+                                && !r.changed.is_empty()
+                        })
+                {
+                    self.dev_chat_undo_slot = Some(slot);
+                    self.dev_chat_undo_at = now + self.dev_chat_undo_delay_ms as i64;
+                }
+            }
             if working_changed {
                 // Keep the router's working flag fresh: a message sent right after a turn
                 // ends must still see the tab as idle and get the auto-reply.
@@ -8367,6 +8423,14 @@ impl AppView {
             self.dev_chat_send_at = 0;
             if !self.input_text("chat").trim().is_empty() {
                 self.chat_send_deferred(false, cx);
+                dirty = true;
+            }
+        }
+        #[cfg(debug_assertions)]
+        if self.dev_chat_undo_at > 0 && now >= self.dev_chat_undo_at {
+            self.dev_chat_undo_at = 0;
+            if let Some(slot) = self.dev_chat_undo_slot.take() {
+                self.chat_undo_turn_tab(slot, cx);
                 dirty = true;
             }
         }

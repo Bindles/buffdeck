@@ -156,9 +156,10 @@ impl AppView {
     /// Small single-line input for the autonomy card. Rendered without a
     /// window arg because the card sits in a `&self` overview pass; focus and
     /// typing still go through `focus_input` and `input_key` on the events.
-    fn limit_input(
+    fn card_input(
         &self,
         id: &'static str,
+        dom_id: &str,
         placeholder: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -170,7 +171,7 @@ impl AppView {
         let text_for_value = text.clone();
         let sc = crate::scale::current();
         div()
-            .id(format!("input-{}", id))
+            .id(dom_id.to_string())
             .track_focus(&focus)
             .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
             .px(px(crate::scale::scale(10., sc)))
@@ -205,6 +206,15 @@ impl AppView {
                         el.text_color(hx(p.text)).child(text_for_value)
                     }),
             )
+    }
+
+    fn limit_input(
+        &self,
+        id: &'static str,
+        placeholder: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.card_input(id, &format!("input-{}", id), placeholder, cx)
     }
 
     /// AUTONOMOUS MODE card in VISUAL OVERVIEW: one switch for brain, away
@@ -355,6 +365,29 @@ impl AppView {
                 button_base("autonomy-limits-save", "SAVE LIMITS", p.cyan, false)
                     .on_click(cx.listener(|this, _, _, cx| this.autonomy_limits_save(cx))),
             );
+        let goal_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .w_full()
+            .child(section_label("GOAL → PROJECT", p.muted))
+            .child(div().w(px(150.)).child(self.card_input(
+                "autonomy-goal-name",
+                "autonomy-goal-name",
+                "project name",
+                cx,
+            )))
+            .child(div().flex_1().min_w(px(180.)).child(self.card_input(
+                "autonomy-goal-text",
+                "autonomy-goal-text",
+                "short goal for a build",
+                cx,
+            )))
+            .child(
+                button_base("autonomy-goal-start", "START FROM GOAL", p.cyan, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.autonomy_goal_start(cx))),
+            );
         let mut card = div()
             .flex()
             .flex_col()
@@ -387,7 +420,8 @@ impl AppView {
                     .child(format!("SCHEDULE {}", sched.text())),
             )
             .child(limits_line)
-            .child(limits_row);
+            .child(limits_row)
+            .child(goal_row);
         if !self.autonomy_last_action.trim().is_empty() {
             card = card.child(
                 div()
@@ -551,7 +585,7 @@ impl AppView {
                 ),
         );
         card = card.child(hint_line(
-            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume.",
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused.",
         ));
         card.into_any_element()
     }

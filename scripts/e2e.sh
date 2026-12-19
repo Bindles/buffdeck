@@ -2205,6 +2205,70 @@ JSON
   kill -9 "$main_pid" 2>/dev/null || true
   wait "$main_pid" 2>/dev/null || true
 
+  # DP7 turn snapshot + UNDO TURN: a fake turn edits two files; a manual edit
+  # made after the turn stays put while the untouched file is restored.
+  local uh="$D/undo-home" uc="$D/undo-cfg" uw="$D/undo-work" ulog="$D/undo.log" upid undo_ok=""
+  mkdir -p "$uh" "$uc" "$uw"
+  git -C "$uw" init -q 2>/dev/null || { fail "git init failed for the snapshot check"; return 1; }
+  printf 'before-a\n' > "$uw/a.txt"
+  printf 'before-b\n' > "$uw/b.txt"
+  seed_login "$uh" "$uc" "alpha"
+  write_settings "$uc" "{\"machine_name\":\"UI-PC\",\"last_cwd\":\"$uw\",\"share_fleet\":false}"
+  launch_app "$uh" "$uc" "$ulog" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=visual FAKE_FREEBUFF_READY_MS=400 BUFFDECK_DEV_VISUAL_CHAT=1 BUFFDECK_DEV_CHAT_TEXT="edit two files" BUFFDECK_DEV_CHAT_SEND_MS=1800 "FAKE_FREEBUFF_TURN_EDITS=a.txt=after-a;b.txt=after-b" BUFFDECK_DEV_CHAT_UNDO=1 BUFFDECK_DEV_CHAT_UNDO_DELAY_MS=5000
+  upid="$LAST_PID"
+  if ! wait_ctl "$uc" 12; then
+    fail "snapshot app did not start in CHAT view: $(head -c 300 "$ulog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 80); do
+    if grep -Fq "turn snapshot active:" "$ulog" 2>/dev/null \
+      && grep -Fq "changed=2" "$ulog" 2>/dev/null \
+      && grep -Fq "turn snapshot finalized:" "$ulog" 2>/dev/null; then
+      undo_ok=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$undo_ok" ]; then
+    fail "turn snapshot did not capture and finalize two changed files: $(tail -c 500 "$ulog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if [ "$(cat "$uw/a.txt" 2>/dev/null)" != "after-a" ] || [ "$(cat "$uw/b.txt" 2>/dev/null)" != "after-b" ]; then
+    fail "fake turn edits were not in place before undo (a=$(cat "$uw/a.txt" 2>/dev/null), b=$(cat "$uw/b.txt" 2>/dev/null))"
+    return 1
+  fi
+  printf 'manual-b\n' > "$uw/b.txt"
+  undo_ok=""
+  for i in $(seq 1 110); do
+    if grep -Fq "turn snapshot undone:" "$ulog" 2>/dev/null \
+      && grep -Fq "restored=1 skipped=1 failed=0" "$ulog" 2>/dev/null; then
+      undo_ok=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$undo_ok" ] || ! grep -Fq "skipped_files=b.txt:changed since the turn" "$ulog" 2>/dev/null; then
+    fail "UNDO TURN did not restore one file and skip the manually edited one: $(tail -c 600 "$ulog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if [ "$(cat "$uw/a.txt" 2>/dev/null)" != "before-a" ] || [ "$(cat "$uw/b.txt" 2>/dev/null)" != "manual-b" ]; then
+    fail "UNDO TURN left the wrong files (a=$(cat "$uw/a.txt" 2>/dev/null), b=$(cat "$uw/b.txt" 2>/dev/null))"
+    return 1
+  fi
+  sleep 0.5
+  if ! take_shot "$D/undo.png" || ! info="$(check_png "$D/undo.png" 5000 1280 720 2>&1)"; then
+    fail "UNDO TURN screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-9s %s\n' "snapshot" "fake turn changed 2 files; UNDO TURN restored a.txt and left manually edited b.txt alone ($info)"
+  kill "$upid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$upid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$upid" 2>/dev/null || true
+  wait "$upid" 2>/dev/null || true
+
   # Multi-chat deck render check: primary chat + 2 extra chats in the strip.
   local ch="$D/chats-home" cc="$D/chats-cfg" cw="$D/chats-work"
   mkdir -p "$ch" "$cc" "$cw"
@@ -3225,7 +3289,7 @@ PY
   ln -sf "$ROOT/scripts/fake-provider" "$lbin/kilo"
   ln -sf "$ROOT/scripts/fake-provider" "$lbin/opencode"
   write_settings "$lc" "{\"machine_name\":\"LIMITS-PC\",\"last_cwd\":\"$ld/work\",\"share_fleet\":false,\"brain_enabled\":true,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true},{\"provider\":\"opencode\",\"enabled\":true}]}"
-  launch_app "$lh" "$lc" "$llog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 "PATH=$lbin:$PATH" FAKE_PROVIDER_LOG="$ld/provider.log" FAKE_PROVIDER_PIDFILE="$lc/fake-pids"
+  launch_app "$lh" "$lc" "$llog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 "PATH=$lbin:$PATH" FAKE_PROVIDER_LOG="$ld/provider.log" FAKE_PROVIDER_PIDFILE="$lc/fake-pids" "PROJMAP_ROOT=$ld/projects"
   lpid="$LAST_PID"
   if ! wait_ctl "$lc" 12; then
     fail "limits app did not start: $(head -c 300 "$llog" 2>/dev/null | tr '\n' ' ')"
@@ -3353,6 +3417,74 @@ PY
   fi
   printf '  %-12s %s\n' "limits-stop" "worker cap 1/1 stopped the second task with a blocker and one log line"
   printf '  %-12s %s\n' "limits-resume" "raising the cap to 2 resumed dispatch to OpenCode (2/10 dispatches today)"
+  # 6) AM10 goal-to-project: create a simple project folder from a goal and
+  #    start a build with its plan task; refuse bad names and duplicate folders.
+  local gproj="$ld/projects/goal-demo" gout grc gcount
+  gout="$(msg_cmd "$lh" "$lc" autonomy goal goal-demo --idea "make a small notes app" 2>&1)"
+  grc=$?
+  if [ "$grc" -ne 0 ] || ! printf '%s\n' "$gout" | grep -Fq "goal project: created goal-demo"; then
+    fail "autonomy goal did not create the project (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  if [ ! -d "$gproj" ] || [ ! -f "$ld/projects/.projmap.json" ]; then
+    fail "goal project folder or .projmap.json is missing under $ld/projects"
+    return 1
+  fi
+  if ! python3 - "$ld/projects/.projmap.json" "$gproj" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert any(p.get("name") == "goal-demo" and p.get("path") == sys.argv[2] for p in m.get("projects", [])), m
+PY
+  then
+    fail "goal-demo was not registered in .projmap.json: $(head -c 400 "$ld/projects/.projmap.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! python3 - "$lc/tasks.json" "$lc/builds.json" "$gproj" <<'PY'
+import json, sys
+tasks = json.load(open(sys.argv[1])).get("tasks", [])
+builds = json.load(open(sys.argv[2])).get("builds", [])
+t = next((x for x in tasks if x.get("stage") == "plan" and x.get("project") == "goal-demo"), None)
+assert t is not None, tasks
+assert t.get("status") == "pending", t
+assert t.get("folder") == sys.argv[3], t
+assert t.get("build_id"), t
+b = next((x for x in builds if x.get("id") == t.get("build_id")), None)
+assert b is not None, builds
+assert b.get("status") == "active" and b.get("phase") == "plan", b
+assert b.get("folder") == sys.argv[3], b
+assert b.get("plan_task_id") == t.get("id"), b
+assert "notes app" in (b.get("goal") or ""), b
+PY
+  then
+    fail "goal build/plan task was not created: tasks=$(head -c 300 "$lc/tasks.json" 2>/dev/null | tr '\n' ' ') builds=$(head -c 300 "$lc/builds.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$llog" 5 "goal project: created goal-demo folder=$gproj build="; then
+    fail "goal project creation was not logged: $(tail -c 400 "$llog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" autonomy goal ../escape --idea "bad name" 2>&1)"
+  grc=$?
+  if [ "$grc" -eq 0 ] || [ -e "$ld/escape" ] || [ -e "$ld/projects/escape" ]; then
+    fail "autonomy goal did not refuse a traversal name (exit $grc): $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gout="$(msg_cmd "$lh" "$lc" autonomy goal goal-demo --idea "another goal" 2>&1)"
+  grc=$?
+  if [ "$grc" -eq 0 ]; then
+    fail "autonomy goal did not refuse an existing folder: $(printf '%s' "$gout" | head -c 300)"
+    return 1
+  fi
+  gcount="$(python3 - "$lc/builds.json" <<'PY'
+import json, sys
+print(sum(1 for b in json.load(open(sys.argv[1])).get("builds", []) if b.get("project") == "goal-demo"))
+PY
+)"
+  if [ "$gcount" != "1" ]; then
+    fail "duplicate goal project changed the build count (got $gcount, want 1)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "goal-project" "autonomy goal created goal-demo under the projects root with a build and pending plan task; bad and duplicate names were refused"
   kill "$lpid" 2>/dev/null || true
   for i in $(seq 1 30); do
     kill -0 "$lpid" 2>/dev/null || break
@@ -5930,6 +6062,115 @@ suite_code() {
   done
   kill -9 "$epid" 2>/dev/null || true
   wait "$epid" 2>/dev/null || true
+
+  # 7d) Embedded PREVIEW tab (DP6): serve a temp page on loopback, load it
+  #     through the real preview path, check the status evidence + screenshot,
+  #     then check the clear error when the server is stopped.
+  local pvsite="$D/preview-site" pvport pvclosed pvhttp_pid=""
+  read -r pvport pvclosed <<< "$(free_ports)"
+  if [ -z "${pvport:-}" ] || [ -z "${pvclosed:-}" ]; then
+    fail "could not pick loopback ports for the preview check"
+    return 1
+  fi
+  mkdir -p "$pvsite"
+  cat > "$pvsite/index.html" <<'HTML'
+<!doctype html>
+<html><head><title>LocalPreview</title><style>body{color:red}</style></head>
+<body><script>document.write("script should not run")</script>
+<h1>Local preview works</h1>
+<p>Served on loopback by the e2e check.</p>
+</body></html>
+HTML
+  python3 -m http.server "$pvport" --bind 127.0.0.1 --directory "$pvsite" > "$D/preview-http.log" 2>&1 &
+  pvhttp_pid=$!
+  TRACKED_PIDS+=("$pvhttp_pid")
+  local pv_ready=""
+  for i in $(seq 1 40); do
+    if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.2); s.connect(("127.0.0.1", int(sys.argv[1]))); s.close()' "$pvport" 2>/dev/null; then
+      pv_ready=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$pv_ready" ]; then
+    fail "temp preview HTTP server did not start: $(head -c 300 "$D/preview-http.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local pvh="$D/preview-home" pvc="$D/preview-cfg" pvlog="$D/preview.log" pvpid pv_ok=""
+  mkdir -p "$pvh" "$pvc"
+  seed_login "$pvh" "$pvc" "alpha"
+  write_settings "$pvc" "{\"machine_name\":\"CODE-PREVIEW\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$pvh" "$pvc" "$pvlog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_PREVIEW=http://127.0.0.1:$pvport/"
+  pvpid="$LAST_PID"
+  if ! wait_ctl "$pvc" 12; then
+    fail "code preview app did not start: $(head -c 300 "$pvlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 50); do
+    if grep -Fq "dev preview evidence: target=http://127.0.0.1:$pvport/ kind=loopback-http ok=true status=200 title=LocalPreview" "$pvlog" 2>/dev/null; then
+      pv_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$pv_ok" ]; then
+    fail "CODE PREVIEW did not load the loopback page: $(tail -c 500 "$pvlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.6
+  if ! take_shot "$D/preview.png"; then
+    fail "grim failed on the CODE preview tab"
+    return 1
+  fi
+  if ! info="$(check_png "$D/preview.png" 5000 1280 720 2>&1)"; then
+    fail "CODE preview screenshot is not usable: $info"
+    return 1
+  fi
+  case "$info" in
+    1280x720*) ;;
+    *) fail "CODE preview screenshot is $info (want 1280x720)"; return 1 ;;
+  esac
+  printf '  %-12s %s\n' "preview" "PREVIEW loaded http://127.0.0.1:$pvport/ (HTTP 200, title LocalPreview) ($info)"
+  kill "$pvpid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$pvpid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$pvpid" 2>/dev/null || true
+  wait "$pvpid" 2>/dev/null || true
+  kill "$pvhttp_pid" 2>/dev/null || true
+  wait "$pvhttp_pid" 2>/dev/null || true
+  # Server is down now: a second launch must show a clear, local-only error.
+  local pvh2="$D/preview-down-home" pvc2="$D/preview-down-cfg" pvlog2="$D/preview-down.log" pvpid2 pv_down=""
+  mkdir -p "$pvh2" "$pvc2"
+  seed_login "$pvh2" "$pvc2" "alpha"
+  write_settings "$pvc2" "{\"machine_name\":\"CODE-PREVIEW\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$pvh2" "$pvc2" "$pvlog2" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 "BUFFDECK_DEV_CODE_PREVIEW=http://127.0.0.1:$pvclosed/"
+  pvpid2="$LAST_PID"
+  if ! wait_ctl "$pvc2" 12; then
+    fail "code preview (server down) app did not start: $(head -c 300 "$pvlog2" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 50); do
+    if grep -Fq "dev preview evidence: target=http://127.0.0.1:$pvclosed/ kind=loopback-http ok=false" "$pvlog2" 2>/dev/null \
+      && grep -Fq "err=Server is not running" "$pvlog2" 2>/dev/null; then
+      pv_down=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$pv_down" ]; then
+    fail "CODE PREVIEW did not show a clear error when the server was down: $(tail -c 500 "$pvlog2" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "preview-down" "stopped server showed the clear Server is not running error"
+  kill "$pvpid2" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$pvpid2" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$pvpid2" 2>/dev/null || true
+  wait "$pvpid2" 2>/dev/null || true
   kill "$SWAY_PID" 2>/dev/null || true
   wait "$SWAY_PID" 2>/dev/null || true
 

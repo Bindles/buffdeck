@@ -53,11 +53,13 @@ safe CODE file editing (snapshot save, new file, external-change refusal),
 **PD2-W3 / DP-B3** CONFIG shortcut remapping (capture, conflict checks, reset),
 and **PD2-W4 / DP-B4** DECK launcher polish (RECENT PROJECTS, WT badges, CODE
 buttons on chat rows and VISUAL cards).
-Unit tests are green (540 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 359.0s`).
-WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job sync, DP6
-browser preview, DP7 per-turn undo, DP-B5 goal templates, AM9 and AM10 stay
-open.
+**PD3 wave (2026-12-19, parallel delivery):** ran three file-disjoint cards in
+one wave: **PD3-W1 / DP6** embedded local-only CODE preview, **PD3-W2 / DP7**
+per-turn snapshots and UNDO TURN, and **PD3-W3 / AM10** goal-to-project.
+Unit tests are green (559 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 363.9s`).
+WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job sync, DP-B5
+goal templates, and AM9 stay open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -85,7 +87,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (540 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (559 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -298,12 +300,12 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PD2 wave) |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PD3 wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
-| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP9–DP12, DP-B1–DP-B4 done; DP6, DP7 next; DP-B5 backlog |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM8 done; AM9, AM10 next |
+| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP7, DP9–DP12, DP-B1–DP-B4 done; DP-B5 backlog |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM8 and AM10 done; AM9 next |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -788,6 +790,111 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     data reads `.git` files directly (no git subprocess); CODE buttons share
     `open_folder_in_code` with the existing CODE flow, but the launcher e2e
     verifies the rendered screenshot and does not pointer-click those buttons.
+- **PD3 wave (DONE 2026-12-19, parallel delivery):** three file-disjoint
+  cards ran together with one combined check pass (559 + 10 unit tests,
+  `all 30 suites passed in 363.9s`, plus audit fixes):
+  - **PD3-W1 (DP6):** embedded local-only CODE preview. `src/preview.rs` adds
+    loopback-only URL validation (`127.0.0.1`, `localhost`, `[::1]`; refuses
+    remote hosts, credentials, HTTPS, scheme-relative URLs, bad ports, spaces,
+    and control/non-ASCII characters), a raw `TcpStream` HTTP/1.1 GET with a
+    single 1.5 s deadline covering connect, write, and the whole read (a
+    trickled body cannot hold the UI thread past it), 256 KiB body cap,
+    32 KiB header cap, chunked decoding, loopback-only redirects (max 3),
+    and an error for a 3xx response with no `Location`; local file reads
+    inside the project root refuse absolute/parent paths, symlinks, `.git`,
+    skipped build folders, and binary files; files over 512 KiB are cut to
+    512 KiB and marked truncated; HTML becomes readable lines (600 lines,
+    400 chars/line) with scripts/styles stripped and common entities decoded;
+    candidates come from local HTML files, `package.json` scripts (explicit
+    ports and framework defaults), and common local ports. CODE adds the
+    PREVIEW tab (`code-tab-preview`) after TERMINAL with the `codepreview`
+    target input, RELOAD (`code-preview-reload`), candidate buttons
+    (`code-preview-candidate-<idx>`), status line, error state, and scrollable
+    pane (`code-preview-scroll`). Six unit tests cover URL refusal/loopback
+    acceptance, paths, redirects, no-location 3xx, total read deadline, HTML
+    text, and candidates; `BUFFDECK_DEV_CODE_PREVIEW` loads a target
+    through the real path and logs `dev preview evidence: ...`; the `code`
+    e2e serves a temp page with `python3 -m http.server` on a free loopback
+    port (`HTTP 200`, title `LocalPreview`, `preview.png`, viewed; saved as
+    `docs/screenshots/code-preview-1280x720.png`) and checks a second launch
+    with the server stopped (`ok=false`, `err=Server is not running...`).
+    **Limits:** no webview (JavaScript, CSS layout, and images do not run;
+    text only); HTTPS is not fetched; the request runs synchronously on the UI
+    thread; `localhost` connects to IPv4; candidate detection is heuristic;
+    typing, RELOAD, and candidate clicks are not pointer-driven in e2e (dev
+    hook and unit paths cover them).
+  - **PD3-W2 (DP7):** per-turn snapshots and UNDO TURN. `src/snapshots.rs`
+    captures a capped baseline under `<home>/turn_snapshots/<turn-id>/`
+    (manifest + blobs, 0600 files / 0700 dirs, atomic manifest; max 200 files,
+    2 MiB per file, 20 MiB stored including baseline and result data, newest
+    20 snapshots; up to 10,000 git-listed paths, 200 changed entries, and 400
+    skipped rows) from `git ls-files -co --exclude-standard -z`; it records
+    every baseline path (including skipped ones) so a skipped baseline file
+    (binary, oversized, conflicted, symlinked) changed by the turn is never
+    misreported as created or removed by undo. It skips `.git`/build folders,
+    symlinks, conflicted paths (`git ls-files -u`), binary/non-UTF-8 files,
+    and over-cap files; projects with more than 10,000 paths skip snapshots
+    with a note. Finalize compares against baseline and records
+    `modified`/`created`/`deleted` with result blobs and hashes, enforcing
+    the changed-file cap and the baseline+result byte cap. Undo restores
+    modified/deleted files and removes created files only when the current
+    size and bytes exactly match the turn result (size is checked before the
+    read, so a huge manual replacement is skipped without loading it);
+    manually changed, binary, conflicted, oversized, symlinked, and failed
+    files are reported, not forced; per-file writes are atomic temp+rename
+    and never use `git reset`, `checkout`, or `clean`. CHAT and queue delivery
+    snapshot before typing; a follow-up sent while the CLI is still working
+    keeps the active baseline instead of replacing it mid-turn; a working→idle
+    edge finalizes; the TURN SNAPSHOT panel lists changed files, skipped and
+    left-alone rows, and **UNDO TURN** (`chat-undo-turn`); incognito tabs and
+    non-git folders are skipped without blocking sends. Ten unit tests cover
+    caps/skip rules, skipped-baseline classification, result caps, bounded
+    undo reads, mid-turn send policy, binary/symlink/conflict handling,
+    changed lists, inverse restore, manual-change skip, prune, corrupt/tampered
+    input, and path safety. `BUFFDECK_DEV_CHAT_UNDO=1` (5 s delay in e2e) and
+    `FAKE_FREEBUFF_TURN_EDITS` drive the real path: the `ui` e2e runs a fake
+    turn editing `a.txt` and `b.txt`, checks `finalized changed=2`, overwrites
+    `b.txt` with `manual-b`, then checks the log
+    `turn snapshot undone: ... restored=1 skipped=1 failed=0` and
+    `skipped_files=b.txt:changed since the turn`, `a.txt` back to `before-a`,
+    `b.txt` still `manual-b`, and takes `undo.png` (viewed; saved as
+    `docs/screenshots/chat-undo-1280x720.png`). **Limits:** git work trees
+    only; capture/finalize/undo run synchronously on the UI thread; queue
+    delivery is wired to the same path but the e2e covers the composer send;
+    empty parent folders left after removing a created file are not deleted;
+    no CLI/control undo; an interrupted active snapshot is left to prune.
+  - **PD3-W3 (AM10):** goal-to-project. `src/project.rs` adds
+    `GOAL_MAX_CHARS` (1,000), `GoalProject`, `prepare_goal_project` (uses
+    `validate_name`/`preflight`, normalizes whitespace, refuses traversal,
+    existing folders, symlinks, and empty/too-long goals, confirms one direct
+    child under the projects root before `create_project_simple` writes the
+    folder + `.projmap.json`, and creates a missing projects root only when
+    its own parent already exists; a symlink/non-folder root or missing parent
+    is refused), and `rollback_created_project`.
+    `Control::handle_goal_project_in` checks the PLAN gate, holds a
+    process-wide goal lock so concurrent requests for one name cannot both
+    pass, makes the folder, reuses `handle_build_create` for an active build
+    with its pending `plan` task, and rolls back the folder/map entry on build
+    failure.
+    `POST /ctl/autonomy` accepts
+    `{"action":"goal"|"project","name":"...","idea"|"goal":"..."}`
+    synchronously; `buffdeck-msg autonomy goal <name> --idea "<short goal>"`
+    (aliases `--goal`, `--name`, `-n`, `-g`) prints the folder/build/task ids
+    and updates help; VISUAL AUTONOMY adds a wrapping `GOAL → PROJECT` row
+    (`autonomy-goal-name`, `autonomy-goal-text`, `autonomy-goal-start`) and
+    `INPUT_IDS` registers both inputs. Unit tests in project/control/msg_cli
+    cover validation, normalized goals, traversal/duplicate refusals, the
+    root-parent rule, a concurrent duplicate race, build-failure rollback,
+    JSON, and CLI parsing. The `autonomy` e2e runs
+    `autonomy goal goal-demo --idea "make a small notes app"` with
+    `PROJMAP_ROOT` under its temp dir, checks the folder, `.projmap.json`
+    entry, active `plan` build, pending `plan` task tied to the build/folder,
+    and `goal project: created` log; it then checks `../escape` and a duplicate
+    `goal-demo` are refused and the build count stays 1. **Limits:** goal is
+    plain short text (no goals/templates store); the VISUAL row and button
+    were viewed in the 1280x720 and 420x800 screenshots but are not
+    pointer-clicked in e2e; duplicate/traversal/build checks run through the
+    CLI/control route.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

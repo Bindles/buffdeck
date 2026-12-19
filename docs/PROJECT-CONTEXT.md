@@ -6,8 +6,34 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, and the PD2 wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, and the PD3 wave 2026-12-19)
 
+- **PD3 wave (2026-12-19, parallel delivery):** three cards landed together.
+  **DP6 local-only CODE preview:** `src/preview.rs` (loopback URL validation,
+  raw HTTP GET with one 1.5 s overall deadline per request covering connect,
+  write, and the whole read / 256 KiB body / 32 KiB headers / loopback-only
+  redirects / 3xx without `Location` is an error, local file reads inside the
+  project with 512 KiB cap (larger files are cut and marked truncated) and
+  symlink/skip-folder refusal, HTML-to-readable-lines renderer, candidates
+  from local HTML files, `package.json` scripts, and common ports); CODE
+  PREVIEW tab (`code-tab-preview`, `codepreview`, `code-preview-reload`,
+  candidate buttons, status/error, text pane); `BUFFDECK_DEV_CODE_PREVIEW`
+  hook; `code` e2e loopback page + server-down error. **DP7 per-turn snapshots
+  and UNDO TURN:** `src/snapshots.rs` (`<home>/turn_snapshots/`, 200 files /
+  2 MiB per file / 20 MiB stored including baseline and result data / 20
+  snapshots / 10,000 paths / 200 changed / 400 skipped rows, 0600, atomic
+  manifest, skip rules, all baseline paths recorded so skipped baseline files
+  are never treated as created, size-checked result-match inverse restore,
+  prune; never `git reset`); CHAT/queue snapshot before typing, mid-turn
+  follow-ups keep the active baseline, finalize on working→idle, TURN
+  SNAPSHOT panel + `chat-undo-turn`; `BUFFDECK_DEV_CHAT_UNDO` and
+  `FAKE_FREEBUFF_TURN_EDITS` drive the e2e (`a.txt` restored, manual `b.txt`
+  stays). **AM10 goal-to-project:** `project::prepare_goal_project` /
+  `rollback_created_project` (missing root only created when its parent
+  exists; symlink/non-folder root refused), `Control::handle_goal_project_in`
+  (single-flight goal lock), `/ctl/autonomy` `goal`, `buffdeck-msg autonomy
+  goal <name> --idea ...`, VISUAL `GOAL → PROJECT` row, `autonomy` e2e
+  (`goal-demo` folder/map/build/plan task, traversal and duplicate refused).
 - **PD2 wave (2026-12-19, parallel delivery):** four cards landed together.
   **AM6 autonomy limits:** `autonomy_max_parallel` (1–4, default 4) and
   `autonomy_daily_cap` (1–999, default 100) guard automatic dispatch and RUN
@@ -342,9 +368,9 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   an incognito chat never enters the prompt queue via the helper or composer
   (tested) but typing directly into the CLI terminal is unchanged (CLI-owned
   logs stay on disk); CODE search runs synchronously on the UI thread, shows
-  up to 6 lines per result file, and does not highlight matches; DP6 browser
-  preview, DP7 per-turn snapshots/undo, LAN mesh sync, and DP-B2–DP-B5
-  remain open.
+  up to 6 lines per result file, and does not highlight matches; at the end
+  of PF, DP6 browser preview, DP7 per-turn snapshots/undo, LAN mesh sync, and
+  DP-B2–DP-B5 were open (DP-B2–DP-B4, DP6, and DP7 are DONE since).
 - **Verified (WB9 follow-up routing wave, 2026-12-19, WSL Ubuntu 24.04):**
   `cargo fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 521
   passed + 5 ignored (main) and 10 passed (helper); `bash -n scripts/e2e.sh`
@@ -399,8 +425,51 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   LIMITS inputs and SAVE LIMITS are not pointer-clicked (CLI/status/e2e and unit
   paths cover the caps); the AM6 ledger counts autonomous dispatches only and
   explicit human `task dispatch` is uncapped and unrecorded; DP-B5 goal
-  templates, DP6 browser preview, DP7 per-turn snapshots/undo, AM9, AM10, and
-  optional LAN mesh/job sync remain open.
+  templates, AM9, and optional LAN mesh/job sync remain open (DP6, DP7, and
+  AM10 are DONE in the PD3 wave below).
+
+- **Verified (PD3 wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 559 passed + 5 ignored
+  (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 363.9s` (0 FAIL) in
+  headless sway. Suite timings in that run: `autonomy` 7.6s (`goal-project`:
+  `goal-demo` folder + `.projmap.json` + active build + pending plan task;
+  `../escape` and duplicate refused), `code` 24.0s (`preview` loopback HTTP
+  200 page, title `LocalPreview`; `preview-down` clear server error), `ui`
+  53.8s (`snapshot` restored `a.txt`, left manual `b.txt`),
+  `autonomy-mode` 4.5s (real START/STOP clicks still pass with the goal row),
+  `tiny` 16.8s (420x800 VISUAL), `workbench` 12.1s. After the single audit
+  pass, these fixes were applied and the checks were rerun on the fixed
+  tree: snapshot skipped-baseline classification, baseline+result byte /
+  changed / skipped / path caps, size-before-read undo, mid-turn follow-up
+  keeping the active baseline, PREVIEW overall read deadline and 3xx
+  without-location refusal, AM10 root-parent/symlink check and single-flight
+  lock, and the `codepreview` input registration. Screenshots viewed:
+  `code/preview.png` (PREVIEW tab, status `HTTP 200`, candidate row, readable
+  page), `ui/undo.png` (TURN SNAPSHOT`UNDONE`, `a.txt`/`b.txt` M rows,
+  `LEFT ALONE ... b.txt`), `autonomy-mode/visual.png` (GOAL → PROJECT row,
+  caps, board at 1280x720), and `tiny/tiny-visual.png` (goal row wraps at
+  420x800). New copies in `docs/screenshots/`: `code-preview-1280x720.png`,
+  `chat-undo-1280x720.png`, and `autonomy-goal-420x800.png`.
+- **Not yet verified (PD3 wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); CI workflows never ran on GitHub; no real
+  Windows build or macOS app; live provider CLI spikes (WB8b); PREVIEW has
+  no webview (JavaScript, CSS layout, and images do not run; text only),
+  HTTPS is not fetched, each request runs synchronously on the UI thread with
+  the 1.5 s overall deadline, and candidate detection is heuristic; turn
+  snapshots work only in git work trees (projects over 10,000 git-listed paths
+  skip snapshots with a clear note), capture/finalize/undo run synchronously
+  on the UI thread, the queue delivery path is wired to the same code but the
+  e2e covers the CHAT composer send, the mid-turn follow-up policy is covered
+  by a unit-tested action helper rather than an e2e, binary/non-UTF-8/
+  symlinked/conflicted/oversized/manually changed files are skipped, empty
+  folders left after a created file is removed are not deleted, and no
+  CLI/control undo exists; AM10 root-parent, symlink, concurrent-duplicate,
+  and build-failure rollback paths are covered by unit tests, while the goal
+  row and START FROM GOAL button were viewed at 1280x720 and 420x800 but not
+  pointer-clicked (CLI/control path covers creation and refusals), and the
+  goal is plain short text with no templates store; DP-B5 goal templates, AM9
+  multi-PC board, and optional LAN mesh/job sync remain open.
 
 ## Source map
 
@@ -411,6 +480,9 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Phone forced command + iPhone setup | `src/phone.rs`, `src/msg_cli.rs`, `scripts/iphone-ssh-setup.sh`, `docs/IPHONE.md` | `buffdeck-msg phone` parses `SSH_ORIGINAL_COMMAND` as data; only `help`, `status`, `send`, `cancel`, `handoff`; setup script installs one restricted key line |
 | Hosted web workbench | `hosted/index.html`, `hosted/app.mjs`, `hosted/style.css`, `hosted/providers.mjs`, `hosted/providers.test.mjs`, `hosted/manifest.webmanifest`, icons | Browser helper chat over Kilo AI Gateway / AI Horde with zero-price check; Node tests; add to iPhone Home Screen |
 | Autonomy limits (AM6, PD2) | `src/autonomy.rs`, `src/config.rs`, `src/brain.rs`, `src/views_autonomy.rs`, `src/msg_cli.rs`, `src/control.rs` | `autonomy_max_parallel` 1–4 / `autonomy_daily_cap` 1–999, 0600 `autonomy_limits.json` local-day ledger, cap checks in auto-dispatch + RUN NOW/DISPATCH NEXT, `limits stop:` log, status `limits:` + blockers, `autonomy limits` CLI, VISUAL LIMITS card |
+| Local-only CODE preview (DP6, PD3) | `src/preview.rs`, `src/views_code.rs`, `src/app.rs` | Loopback URL validation, raw HTTP GET with one overall 1.5 s deadline, byte/header caps, loopback-only redirects, 3xx without Location refused, local file reads with 512 KiB truncation and symlink/skip-folder refusal, HTML-to-text, candidates, PREVIEW tab (`codepreview`, RELOAD, status/error), dev hook |
+| Per-turn snapshots and UNDO TURN (DP7, PD3) | `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs` | Capped git-listed baseline under `<home>/turn_snapshots/` (200 files / 2 MiB per file / 20 MiB stored baseline+results / 20 snapshots / 10,000 paths / 200 changed / 400 skipped, 0600), all baseline paths recorded, size-checked result-match inverse restore, skip rules, mid-turn follow-ups keep the active baseline, TURN SNAPSHOT panel + `chat-undo-turn`, dev hook |
+| Goal → project (AM10, PD3) | `src/project.rs`, `src/autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `prepare_goal_project`/`rollback_created_project` (root parent/symlink checks), `/ctl/autonomy` `goal`, `autonomy goal <name> --idea`, single-flight goal lock, VISUAL `GOAL → PROJECT` row, build + pending plan task |
 | Safe CODE editing (DP-B2, PD2) | `src/code.rs`, `src/views_code.rs`, `src/views_common.rs`, `src/app.rs` | `EditSnapshot`, `load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, snapshot refusal, atomic, safe paths), `multi_input_box` editor, FILES EDIT/SAVE/CANCEL/RELOAD/NEW FILE, dev hook |
 | Shortcut remapping (DP-B3, PD2) | `src/keymap.rs`, `src/actions.rs`, `src/app.rs`, `src/views_settings.rs` | 0600 `keymap.json`, canonical combos, sanitize/conflict checks, effective-key lookup and shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, dev hooks |
 | Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |
@@ -580,5 +652,6 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
    `scripts/iphone-ssh-setup.sh` + `docs/IPHONE.md` finish the Shortcuts SSH
    path, and `hosted/` gains a web manifest, Home Screen icons and safe-area
    CSS. Evidence and screenshots: see TASKS.md and `studio` e2e.
-8. **PD2 follow-ups:** DP-B5 goal templates, AM9, AM10, DP6 browser preview,
-   DP7 per-turn snapshots/undo, and optional LAN mesh/job sync remain open.
+8. **PD3 follow-ups:** DP-B5 goal templates, AM9 multi-PC task board, live
+   provider CLI spikes (WB8b), LAN mesh/job sync, and a real webview/HTTPS
+   preview option remain open. DP6, DP7, and AM10 are DONE.

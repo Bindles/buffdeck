@@ -1,6 +1,6 @@
 # Freebuff Desktop parity roadmap: kanban cards
 
-Status: active board (2026-12-19; DP8, DP9, DP10, DP11, DP12, DP-B1, DP-B2, DP-B3, and DP-B4 are DONE; DP-B5 is backlog). This is the plan to make BuffDeck the
+Status: active board (2026-12-19; DP6, DP7, DP8, DP9, DP10, DP11, DP12, DP-B1, DP-B2, DP-B3, and DP-B4 are DONE; DP-B5 is backlog). This is the plan to make BuffDeck the
 stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
 Autonomy, and history strengths, and close the code-workspace gap against
 Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
@@ -14,8 +14,8 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 | Agent chats | Local desktop agent with Plan and Build modes, browser and preview tools, subagents | Official Freebuff CLI in real PTY tabs, graphical CHAT timeline, multi-account and multi-chat tabs; PLAN / BUILD composer guard (`src/plan.rs`, rule-based, not a sandbox) |
 | Accounts | One desktop sign-in (paid cap allows two) | Four CLI slots, HOLD, LOG OUT, LOG OUT ALL, login limits, brain failover, today's usage |
 | Parallel work | Parallel agents in separate worktrees | Parallel chats and accounts, Build Loop, Autonomous Mode, and now git worktrees in CODE |
-| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, safe text editor + preview, project-wide search, git status and diff viewer, MCP, terminal, command runner, worktrees |
-| Review and undo | Per-turn diffs with inverse-patch undo | Git status and per-file diff viewer now; per-turn snapshots and undo are DP7 |
+| Code view | File tree, diffs, live browser preview | CODE workspace: file tree, safe text editor + preview, local-only readable preview tab, project-wide search, git status and diff viewer, MCP, terminal, command runner, worktrees |
+| Review and undo | Per-turn diffs with inverse-patch undo | Git status and per-file diff viewer plus per-turn snapshots with changed-file list and **UNDO TURN** (capped, result-match guarded, never `git reset`) |
 | Terminal | Built-in shell with up to 12 live terminals | CLI PTY tabs now; command runner in CODE; general shell tabs are DP11 |
 | Automation | Mission mode, local scheduling | Brain, away and night mode, Build Loop, a2a bridge, Autonomous Mode kanban, Fleet across LAN PCs |
 | Data and privacy | Local files; ad-funded service | Local data, no tracking, LAN only, optional a2a mailbox |
@@ -24,9 +24,9 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 BuffDeck is stronger for many accounts, team-style handoffs, local history,
 LAN Fleet, and unattended work. The CODE workspace closes the first workspace
 gap; PLAN/BUILD, incognito chats, MCP, shell tabs, packaging, and project-wide
-search are DONE; browser preview (DP6) and per-turn snapshots/undo (DP7) are
-next, and file editing, shortcut remapping, launcher polish, and goal templates
-stay in the backlog.
+search, browser preview (DP6), per-turn snapshots/undo (DP7), file editing,
+shortcut remapping, and launcher polish are DONE; goal templates (DP-B5) stay
+in the backlog.
 
 ## Board rules
 
@@ -154,7 +154,7 @@ Cards that share an owned path land in separate serial passes; never run two of
 them in one parallel wave. Every card lists what it may write, what it reads
 only, and the sibling paths it must not touch.
 
-### DP6 — Embedded browser preview (L)
+### DP6 — Embedded browser preview (L) — DONE (2026-12-19)
 
 - **Owns:** `src/preview.rs`, `src/views_code.rs`, `src/config.rs`,
   `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
@@ -168,8 +168,26 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for URL validation and candidate detection;
   `scripts/e2e.sh code` serves a temporary local page and checks the preview
   status and screenshot; docs updated.
+- **Status (2026-12-19):** DONE. `src/preview.rs` adds loopback-only URL
+  validation, raw loopback HTTP GET (one 1.5 s deadline covering connect,
+  write, and the whole read; 256 KiB body, 32 KiB headers; loopback-only
+  redirects max 3; a 3xx with no `Location` is an error), project-local file
+  reads (512 KiB cap: larger files are cut and marked truncated; symlink and
+  skip-folder refusal), a lightweight HTML-to-readable-lines renderer, and
+  candidate detection (local HTML files, `package.json` scripts, common local
+  ports). CODE adds the PREVIEW tab (`code-tab-preview`, `codepreview`,
+  `code-preview-reload`, `code-preview-candidate-<idx>`) with status,
+  error/empty states, and a scrollable text pane. Six unit tests cover URL
+  refusal/loopback acceptance, paths, redirects, 3xx without location, total
+  read deadline, HTML text, and candidates. `BUFFDECK_DEV_CODE_PREVIEW` loads
+  a target and logs `dev preview evidence:`. The `code` e2e serves a temp
+  loopback page (`HTTP 200`, title `LocalPreview`, `preview.png`) and checks
+  the clear server-down error. **Limits:** no webview: JavaScript, CSS layout,
+  and images do not run; text only (600 lines, 400 chars/line); HTTPS is not
+  fetched; each request is synchronous on the UI thread; `localhost` uses
+  IPv4.
 
-### DP7 — Per-turn snapshots and undo (L)
+### DP7 — Per-turn snapshots and undo (L) — DONE (2026-12-19)
 
 - **Owns:** `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs`,
   `src/control.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`, `docs/DESKTOP-PARITY.md`
@@ -185,6 +203,35 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for snapshot cap, changed-file list, inverse
   restore, and skip rules; e2e edits a file through a fake turn, undoes it,
   checks the original content, and checks a skipped manual edit stays.
+- **Status (2026-12-19):** DONE. `src/snapshots.rs` captures capped baselines
+  (`<home>/turn_snapshots/`, 200 files / 2 MiB per file / 20 MiB stored for
+  baseline plus result data / 20 snapshots kept; up to 10,000 git-listed
+  paths, 200 changed entries, 400 skipped rows; 0600, atomic manifest, skip
+  rules), finalizes changed files, and performs inverse restores only when
+  the current bytes and size match the turn's result (size is checked before
+  reading, so a huge manual replacement cannot exhaust memory); atomic
+  per-file writes, never `git reset`/`checkout`/`clean`. Every capture stores
+  all baseline paths, so a file skipped at capture (binary, oversized,
+  conflicted, symlinked) is never misreported as created or removed by UNDO.
+  `views_chat.rs`/`app.rs` snapshot before CHAT composer sends and queue
+  delivery, finalize on working→idle, and show the TURN SNAPSHOT panel with
+  changed files, skipped/manual-change notes, and **UNDO TURN**
+  (`chat-undo-turn`). A follow-up prompt sent while the CLI is still working
+  keeps the active baseline, so the whole running turn can still be undone.
+  Ten unit tests cover caps, skip rules, skipped-baseline classification,
+  result caps, bounded undo reads, mid-turn send policy, changed lists,
+  inverse restore, manual-change refusal, prune, corrupt input, and path
+  safety. `BUFFDECK_DEV_CHAT_UNDO` runs undo in e2e with a fake turn edit
+  (`FAKE_FREEBUFF_TURN_EDITS`); the `ui` e2e checks `a.txt` is restored while
+  a manual edit to `b.txt` stays and logs `restored=1 skipped=1 failed=0`
+  with `undo.png`. **Limits:** git work trees only; projects with more than
+  10,000 git-listed paths skip turn snapshots with a clear note; the
+  capture/finalize/undo work runs synchronously on the UI thread; queue
+  delivery is wired to the same path but the e2e covers the CHAT composer
+  send; binary, non-UTF-8, symlinked, conflicted, oversized, and manually
+  changed files are skipped; empty parent folders left by a removed created
+  file are not deleted; no CLI/control undo was added; an interrupted active
+  snapshot is left to prune.
 
 ### DP8 — Plan and Build mode guard (M) — DONE (2026-12-19)
 
@@ -478,7 +525,7 @@ only, and the sibling paths it must not touch.
 - [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md) — multi-provider slots, grouped left sidebar, Accounts manager, and provider adapters.
 - [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) — checked provider terms, free tiers, Luna, ChatGPT, and Hermes analysis.
 - [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
-- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards AM1–AM10.
+- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM8 and AM10 done; AM9 open).
 - [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
 - [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
 - [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.

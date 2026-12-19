@@ -538,6 +538,83 @@ impl AppView {
         cx.notify();
     }
 
+    /// START FROM GOAL on the autonomy card: read the project name and short
+    /// goal inputs, create the simple project folder under the chosen projects
+    /// root, and start a build with its plan task through the shared control
+    /// path. Refuses bad names, existing folders, empty goals, and PLAN mode.
+    pub fn autonomy_goal_start(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let name = self.input_text("autonomy-goal-name").trim().to_string();
+        let goal = self.input_text("autonomy-goal-text").trim().to_string();
+        if name.is_empty() {
+            self.toast("Type a project name for the goal.", pal().amber);
+            cx.notify();
+            return;
+        }
+        if goal.is_empty() {
+            self.toast("Type a short goal for the build.", pal().amber);
+            cx.notify();
+            return;
+        }
+        self.autonomy_goal_apply(&name, &goal, true, cx);
+    }
+
+    fn autonomy_goal_apply(
+        &mut self,
+        name: &str,
+        goal: &str,
+        clear_inputs: bool,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let out = self.control.handle_goal_project(name, goal);
+        let ok = out.get("ok").and_then(|b| b.as_bool()) == Some(true);
+        if ok {
+            let pname = out.get("name").and_then(|x| x.as_str()).unwrap_or(name);
+            let path = out.get("path").and_then(|x| x.as_str()).unwrap_or("");
+            let bid = out
+                .get("build")
+                .and_then(|b| b.get("id"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("?");
+            let tid = out
+                .get("task")
+                .and_then(|t| t.get("id"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("?");
+            if clear_inputs {
+                self.clear_input("autonomy-goal-name");
+                self.clear_input("autonomy-goal-text");
+            }
+            let msg = format!(
+                "Goal project created: {} at {} · build {} · plan task {}",
+                pname, path, bid, tid
+            );
+            self.autonomy_last_action = msg.clone();
+            self.toast(
+                format!("Created {} and started build {}.", one_line(pname, 40), bid),
+                pal().lime,
+            );
+            self.auto_dispatch_next_ms = 0;
+            bd_log!(
+                info,
+                "autonomy",
+                "goal project ui: created {} build={} plan_task={}",
+                pname,
+                bid,
+                tid
+            );
+        } else {
+            let err = out
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("goal project failed");
+            let msg = format!("Goal project failed: {}", one_line(err, 140));
+            self.autonomy_last_action = msg.clone();
+            self.toast(format!("Goal project: {}", one_line(err, 120)), pal().rose);
+        }
+        self.publish_brain_status();
+        cx.notify();
+    }
+
     /// Snapshot for the card and `buffdeck-msg autonomy status`.
     pub fn autonomy_status_json(&self) -> Value {
         let now = now_ms();
@@ -1053,6 +1130,15 @@ impl AppView {
                 }
                 "run" | "now" => {
                     self.autonomy_run_now(cx);
+                }
+                "goal" | "project" => {
+                    let name = cmd.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    let goal = cmd
+                        .get("goal")
+                        .or_else(|| cmd.get("idea"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    self.autonomy_goal_apply(name, goal, false, cx);
                 }
                 "limits" => {
                     let mut par = self.settings.autonomy_max_parallel;

@@ -42,7 +42,7 @@ fail.
 | Zero-cost agent link | Passive mail, shared agent bus, quick prompt from any PC, unread counts, shared `a2a` mailbox |
 | Autonomy | Brain mode, away ticks, night mode (lead agent, restart up to 3x, `MORNING.md`), task list with dependencies and verify commands, shared memory, **Build Loop** (plan → build → verify → review → done with capped rounds) |
 | History | Unified CLI + Desktop history, search, filters, pins, notes, export, FIND CURRENT CHAT; desktop activity arrives in DECK, the bell, and notifications with blue **DESKTOP** marks |
-| Quality | 540 unit tests, 30 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
+| Quality | 559 unit tests, 30 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
 | Windows | Platform layer, Win32 tiler, and guardrails merged into main; GitHub Actions CI runs Linux and Windows checks |
 | Discoverability | Top bar **COMMAND** chip opens the `Ctrl+K` palette (`Search` icon only on narrow windows); CONFIG and DECK account actions use plain wording |
 
@@ -231,8 +231,9 @@ a2a bridge. Delivered in this work tree:
 - [x] **AM4. Roadmap, docs, and e2e.** This board, guide updates, and the
   `autonomy-mode` e2e suite.
 
-See the board for NEXT cards AM5–AM10 (scheduled hours, limits,
-auto-recovery, digest, multi-PC board, project from a goal).
+Delivered since: AM5 scheduled hours, AM6 limits, AM7 auto-recovery, AM8
+digest, and AM10 goal-to-project. AM9 (multi-PC task board) stays open on the
+board.
 
 ## Post-1.0: Freebuff Desktop parity
 
@@ -251,10 +252,18 @@ Delivered in this work tree:
   under `<buffdeck_home>/worktrees` on `buffdeck/<name>` branches.
 - [x] **DP5. Code CLI, docs, and e2e.** `buffdeck-msg code` and `worktree`
   commands, this board, README, changelog, and the `code` e2e suite.
+- [x] **DP6. Local-only CODE preview (PD3).** A CODE **PREVIEW** tab loads a
+  local HTML/text file or loopback HTTP URL as readable text with RELOAD,
+  status, candidates, and a clear server-down error; no remote requests and
+  no webview.
+- [x] **DP7. Per-turn snapshots and UNDO TURN (PD3).** Capped snapshots of
+  git-listed files before CHAT/queue prompts, a changed-file panel after the
+  turn, and result-match-guarded inverse restore that skips manual edits.
 
-See the board for NEXT cards DP6–DP12 (embedded browser preview, per-turn
-snapshots and undo, Plan/Build guard, incognito chats, MCP server manager,
-shell terminal tabs, and cross-platform packaging).
+Delivered since: DP8 Plan/Build guard, DP9 incognito chats, DP10 MCP server
+manager, DP11 shell terminal tabs, DP12 cross-platform packaging, DP-B1
+project-wide search, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
+DP-B4 launcher polish. DP-B5 goal templates stays in the backlog.
 
 ## Post-1.0: multi-provider workbench (planning)
 
@@ -269,14 +278,16 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 ## Remaining for 1.0
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
-  the user's OK).** Local gate on the combined tree (2026-12-19): `cargo fmt
-  --check` clean; `cargo check` clean; `cargo test --quiet` = 540 passed + 5
-  ignored (main) and 10 passed (helper); `node --test
-  hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 359.0s`
-  (0 FAIL). After one audit pass, the keymap conflict resolver, case-insensitive
-  CODE skip checks, dirty-buffer guard, stale cap-block display, `commondir`
-  worktree detection, and launcher log evidence were fixed and the gate was
-  rerun. `README.md`, `TASKS.md`, `CHANGELOG.md`, and the boards are
+  the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3
+  wave): `cargo fmt --check` clean; `cargo check` clean; `cargo test
+  --quiet` = 559 passed + 5 ignored (main) and 10 passed (helper); `node
+  --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 363.9s`
+  (0 FAIL). After one audit pass, snapshot skipped-baseline classification,
+  baseline+result byte/changed/skipped/path caps, size-before-read undo,
+  mid-turn follow-up baseline handling, PREVIEW overall read deadline and
+  3xx without-location refusal, AM10 root-parent/symlink and single-flight
+  guards, and the `codepreview` input registration were fixed and the gate
+  was rerun. `README.md`, `TASKS.md`, `CHANGELOG.md`, and the boards are
   updated; `buffdeck --version` prints `1.0.0`. Left before tagging `v1.0.0`:
   user OK, tag and push, CI (never ran on GitHub), a real Windows/macOS build,
   live provider CLI spikes (WB8b), and installing the release archive on a
