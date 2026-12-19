@@ -244,7 +244,7 @@ fn print_help() {
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
     );
     println!(
-        "  buffdeck-msg task board [--json]            shared board: local + paired PCs tasks and claims (same four columns)"
+        "  buffdeck-msg task board [--json] [--project P] [--build ID] [--history]  shared board: local + paired PCs tasks and claims (same four columns), optional filter or 24h+ saved-report history"
     );
     println!(
         "  buffdeck-msg task assign <id> <PC>/aN       assign a task to a worker; tasks on another PC use signed agent trust"
@@ -1254,6 +1254,19 @@ pub fn cli(args: &[String]) -> i32 {
                             v.get("pending").and_then(|x| x.as_u64()).unwrap_or(0),
                             v.get("ticks").and_then(|x| x.as_u64()).unwrap_or(0)
                         );
+                        let gap_ms = v.get("tick_gap_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let tick_state = get_str("tick_state");
+                        if gap_ms > 0 {
+                            println!(
+                                "  tick gap: {}s ({})",
+                                gap_ms.div_ceil(1000),
+                                if tick_state.is_empty() {
+                                    "active"
+                                } else {
+                                    tick_state
+                                }
+                            );
+                        }
                         println!("  auto-dispatch: {}", on_off(get_bool("auto_dispatch")));
                         println!(
                             "  work: tasks {} pending / {} claimed; mail {} unread; queue {}; idle accounts {}",
@@ -4406,8 +4419,43 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
             }
         }
         "board" | "boards" => {
-            let raw = rest.iter().any(|w| w == "--json");
-            let body = json!({"pull": true}).to_string();
+            let words: Vec<String> = rest.iter().skip(1).cloned().collect();
+            let raw = words.iter().any(|w| w == "--json");
+            let want_history = words.iter().any(|w| w == "--history");
+            let flags: Vec<String> = words
+                .iter()
+                .filter(|w| *w != "--json" && *w != "--history")
+                .cloned()
+                .collect();
+            let missing_project_value = flags.last().is_some_and(|w| w == "--project");
+            let (project_raw, flags) = take_flag(&flags, "--project");
+            if missing_project_value
+                || project_raw.as_deref().is_some_and(|v| {
+                    let t = v.trim();
+                    t.is_empty() || t.starts_with("--")
+                })
+            {
+                eprintln!("buffdeck-msg: --project needs a project name");
+                return 1;
+            }
+            let missing_build_value = flags.last().is_some_and(|w| w == "--build");
+            let (build_raw, _rest) = take_flag(&flags, "--build");
+            if missing_build_value
+                || build_raw.as_deref().is_some_and(|v| {
+                    let t = v.trim();
+                    t.is_empty() || t.starts_with("--")
+                })
+            {
+                eprintln!("buffdeck-msg: --build needs a build id");
+                return 1;
+            }
+            let body = json!({
+                "pull": true,
+                "project": project_raw.unwrap_or_default(),
+                "build": build_raw.unwrap_or_default(),
+                "history": want_history,
+            })
+            .to_string();
             match ctl_request(env, "POST", "/ctl/task-board", Some(&body), 8000) {
                 Ok(resp) => {
                     let Ok(v) = serde_json::from_str::<Value>(&resp) else {
@@ -4420,6 +4468,20 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                     }
                     let home = v.get("home").and_then(|x| x.as_str()).unwrap_or("?");
                     println!("TASK BOARD · home {}", home);
+                    if let Some(f) = v.get("filter") {
+                        let p = f.get("project").and_then(|x| x.as_str()).unwrap_or("");
+                        let b = f.get("build").and_then(|x| x.as_str()).unwrap_or("");
+                        let mut parts = Vec::new();
+                        if !p.is_empty() {
+                            parts.push(format!("project {}", p));
+                        }
+                        if !b.is_empty() {
+                            parts.push(format!("build {}", b));
+                        }
+                        if !parts.is_empty() {
+                            println!("FILTER: {}", parts.join(" · "));
+                        }
+                    }
                     for (key, title) in [
                         ("waiting", "WAITING"),
                         ("running", "RUNNING"),
@@ -4467,6 +4529,33 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
                         let until = c.get("until_ms").and_then(|x| x.as_i64()).unwrap_or(0);
                         let mins = ((until - now).max(0) + 59_999) / 60_000;
                         println!("  {} · {} · {}m", path, owner, mins);
+                    }
+                    if let Some(list) = v.get("history").and_then(|x| x.as_array()) {
+                        println!("HISTORY · 24H+ ({})", list.len());
+                        for row in list {
+                            let id = row.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                            let title = row.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                            let status = row.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                            let project = row.get("project").and_then(|x| x.as_str()).unwrap_or("");
+                            let updated =
+                                row.get("updated_at").and_then(|x| x.as_i64()).unwrap_or(0);
+                            println!(
+                                "  [{}] {} · {} · {} · {}",
+                                id,
+                                title,
+                                status,
+                                if project.is_empty() {
+                                    "no project"
+                                } else {
+                                    project
+                                },
+                                if updated > 0 {
+                                    crate::util::fmt_ago(updated)
+                                } else {
+                                    "?".to_string()
+                                }
+                            );
+                        }
                     }
                     0
                 }
@@ -4531,7 +4620,7 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN|provider|heavy|support] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id> | board [--json] | assign <id> <PC>/aN"
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN|provider|heavy|support] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id> | board [--json] [--project P] [--build ID] [--history] | assign <id> <PC>/aN"
             );
             1
         }

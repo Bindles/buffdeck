@@ -23,6 +23,7 @@ pub enum EventKind {
     Desktop,
     Rule,
     Budget,
+    Autonomy,
     Info,
 }
 
@@ -68,6 +69,10 @@ impl EventTarget {
     pub fn settings() -> Self {
         Self::screen("settings")
     }
+
+    pub fn visual() -> Self {
+        Self::screen("visual")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +98,7 @@ pub struct NotifyPrefs {
     pub desktop: bool,
     pub rule: bool,
     pub budget: bool,
+    pub autonomy: bool,
 }
 
 impl Default for NotifyPrefs {
@@ -105,6 +111,7 @@ impl Default for NotifyPrefs {
             desktop: true,
             rule: true,
             budget: true,
+            autonomy: true,
         }
     }
 }
@@ -119,6 +126,7 @@ impl NotifyPrefs {
             EventKind::Desktop => self.desktop,
             EventKind::Rule => self.rule,
             EventKind::Budget => self.budget,
+            EventKind::Autonomy => self.autonomy,
             EventKind::Info => true,
         }
     }
@@ -307,8 +315,15 @@ mod tests {
             EventTarget::history("chat-1").chat_id.as_deref(),
             Some("chat-1")
         );
-        // Desktop activity is a separate kind and is allowed by default.
+        // Desktop activity and autonomy alerts are separate kinds and default on.
         assert!(NotifyPrefs::default().allows(EventKind::Desktop));
+        assert!(NotifyPrefs::default().allows(EventKind::Autonomy));
+        let no_auto = NotifyPrefs {
+            autonomy: false,
+            ..NotifyPrefs::default()
+        };
+        assert!(!no_auto.allows(EventKind::Autonomy));
+        assert_eq!(EventTarget::visual().screen, "visual");
         assert!(log.push_event(
             EventKind::Desktop,
             "DESKTOP · App",

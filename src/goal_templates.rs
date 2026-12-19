@@ -187,16 +187,22 @@ fn sanitize_for_load(list: Vec<GoalTemplate>) -> Vec<GoalTemplate> {
     out
 }
 
+static TEMPLATES_CACHE: crate::util::TextCache<Vec<GoalTemplate>> = crate::util::TextCache::new();
+
 /// Read the template list from `path`. A missing or corrupt file gives an
-/// empty list; invalid entries and duplicates are dropped.
+/// empty list; invalid entries and duplicates are dropped. The file text is
+/// re-read on every call (so CLI edits show at once) and the JSON parse +
+/// sanitize step is cached while the bytes are unchanged.
 pub fn load_from(path: &Path) -> Vec<GoalTemplate> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    match serde_json::from_str::<Vec<GoalTemplate>>(&raw) {
-        Ok(list) => sanitize_for_load(list),
-        Err(_) => Vec::new(),
-    }
+    TEMPLATES_CACHE.get(path, |text| {
+        let Some(raw) = text else {
+            return Vec::new();
+        };
+        match serde_json::from_str::<Vec<GoalTemplate>>(raw) {
+            Ok(list) => sanitize_for_load(list),
+            Err(_) => Vec::new(),
+        }
+    })
 }
 
 pub fn list() -> Vec<GoalTemplate> {

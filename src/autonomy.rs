@@ -378,6 +378,37 @@ impl AppView {
                 && (self.settings.brain_enabled || self.provider_auto_available()))
     }
 
+    /// AM-B2: notify once when a task newly reaches NEEDS YOU while autonomy
+    /// or night mode is active. The first tick of each active spell seeds the
+    /// board (so enabling autonomy or night mode never replays old failures);
+    /// leaving both modes clears the arming so the next spell seeds again.
+    /// Bell event text is generic (no task title).
+    pub fn autonomy_needs_you_tick(&mut self) -> bool {
+        if !(self.autonomy_on || self.night_on) {
+            self.autonomy_needs_armed = false;
+            self.autonomy_needs_seen.clear();
+            return false;
+        }
+        let tasks = crate::autopilot::list(None, None);
+        if !self.autonomy_needs_armed {
+            self.autonomy_needs_seen = needs_you_task_ids(&tasks);
+            self.autonomy_needs_armed = true;
+            return false;
+        }
+        let new_count = newly_needs_you(&self.autonomy_needs_seen, &tasks).len();
+        self.autonomy_needs_seen = needs_you_task_ids(&tasks);
+        if new_count == 0 {
+            return false;
+        }
+        let text = if new_count == 1 {
+            "Needs you: 1 task needs you.".to_string()
+        } else {
+            format!("Needs you: {} tasks need you.", new_count)
+        };
+        self.autonomy_notice(&text);
+        true
+    }
+
     /// True when at least one on, unlocked account is signed in.
     pub fn autonomy_ready(&self) -> bool {
         (0..MAX_PROFILES).any(|a| {
@@ -444,7 +475,9 @@ impl AppView {
             self.autonomy_cap_notified = reason.clone();
             let msg = format!("Auto-dispatch paused: {}", reason);
             bd_log!(info, "autonomy", "limits stop: {}", reason);
-            self.toast(msg, pal().amber);
+            self.toast(msg.clone(), pal().amber);
+            // AM-B2: one generic bell/desktop notice per cap stop (no task text).
+            self.autonomy_notice(&msg);
             self.publish_brain_status();
             cx.notify();
         }
@@ -1357,6 +1390,10 @@ pub const BOARD_COLUMNS: [BoardColumn; 4] = [
 
 /// Most cards shown in one board column. Extra work is shown as a count.
 pub const BOARD_COLUMN_LIMIT: usize = 2;
+/// Most old saved-report cards shown in the board history row.
+pub const BOARD_HISTORY_LIMIT: usize = 6;
+/// Most project/build filter buttons shown per kind on the card.
+pub const BOARD_FILTER_CHIP_LIMIT: usize = 4;
 
 /// Finished cards leave the DONE lane after this window.
 pub const BOARD_DONE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
@@ -1410,6 +1447,25 @@ impl BoardColumns {
             BoardColumn::Done => &self.done,
         }
     }
+}
+
+/// Local task ids that need a person: failed or pending with all tries used.
+pub fn needs_you_task_ids(tasks: &[Task]) -> HashSet<String> {
+    tasks
+        .iter()
+        .filter(|t| classify_task(t) == BoardColumn::NeedsYou)
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+/// Ids that just entered NEEDS YOU since `seen`, sorted for stable tests.
+pub fn newly_needs_you(seen: &HashSet<String>, tasks: &[Task]) -> Vec<String> {
+    let mut out: Vec<String> = needs_you_task_ids(tasks)
+        .into_iter()
+        .filter(|id| !seen.contains(id))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Which board column a task belongs to. Failed tasks and pending tasks that
@@ -2013,6 +2069,59 @@ impl BoardView {
     }
 }
 
+/// Board filter: exact project and/or build id, case-insensitive. Empty
+/// fields match everything, so the default filter leaves the board unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardFilter {
+    pub project: String,
+    pub build: String,
+}
+
+impl BoardFilter {
+    pub fn is_empty(&self) -> bool {
+        self.project.trim().is_empty() && self.build.trim().is_empty()
+    }
+
+    pub fn matches(&self, task: &Task) -> bool {
+        let project = self.project.trim();
+        let build = self.build.trim();
+        (project.is_empty() || task.project.trim().eq_ignore_ascii_case(project))
+            && (build.is_empty() || task.build_id.trim().eq_ignore_ascii_case(build))
+    }
+
+    pub fn matches_report(&self, id: &str, project: &str) -> bool {
+        let want_project = self.project.trim();
+        let want_build = self.build.trim();
+        (want_project.is_empty() || project.trim().eq_ignore_ascii_case(want_project))
+            && (want_build.is_empty() || id.trim().eq_ignore_ascii_case(want_build))
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "project": self.project.trim(),
+            "build": self.build.trim(),
+        })
+    }
+}
+
+/// Apply a board filter to an existing column view without re-sorting.
+pub fn filter_board_view(view: BoardView, filter: &BoardFilter) -> BoardView {
+    if filter.is_empty() {
+        return view;
+    }
+    let keep = |list: Vec<BoardEntry>| -> Vec<BoardEntry> {
+        list.into_iter()
+            .filter(|entry| filter.matches(&entry.task))
+            .collect()
+    };
+    BoardView {
+        waiting: keep(view.waiting),
+        running: keep(view.running),
+        needs_you: keep(view.needs_you),
+        done: keep(view.done),
+    }
+}
+
 /// Merge local tasks and remote cached tasks into the same four board columns.
 /// Local tasks win if a remote row uses the same task id (one home per task).
 pub fn board_entries(
@@ -2119,8 +2228,29 @@ pub fn board_snapshot_json(
     now: i64,
 ) -> Value {
     let view = board_entries(local, local_home, remote, now);
+    board_view_json(view, local_home, None)
+}
+
+/// Filtered snapshot with an optional echo of the active filter.
+pub fn board_snapshot_json_filtered(
+    local: &[Task],
+    local_home: &str,
+    remote: &[RemoteTask],
+    now: i64,
+    filter: &BoardFilter,
+) -> Value {
+    let view = filter_board_view(board_entries(local, local_home, remote, now), filter);
+    let echo = if filter.is_empty() {
+        None
+    } else {
+        Some(filter)
+    };
+    board_view_json(view, local_home, echo)
+}
+
+fn board_view_json(view: BoardView, local_home: &str, filter: Option<&BoardFilter>) -> Value {
     let rows = |list: &[BoardEntry]| -> Vec<Value> { list.iter().map(board_row_json).collect() };
-    json!({
+    let mut out = json!({
         "ok": true,
         "home": clean_board_home(local_home),
         "columns": {
@@ -2135,7 +2265,11 @@ pub fn board_snapshot_json(
             "needs_you": view.needs_you.len(),
             "done": view.done.len(),
         },
-    })
+    });
+    if let Some(f) = filter {
+        out["filter"] = f.json();
+    }
+    out
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -3452,6 +3586,104 @@ mod tests {
                 .all(|e| !e.remote || e.task.id != "b-run")
         );
         remote.clear();
+    }
+
+    #[test]
+    fn needs_you_helpers_track_new_failures_without_replays() {
+        let now = 10_000_000i64;
+        let wait = task("w1", "pending", 0, "normal", now - 5_000);
+        let fail = task("f1", "failed", 2, "normal", now - 5_000);
+        let exhausted = task("x1", "pending", 3, "normal", now - 5_000);
+        let done = task("d1", "done", 1, "normal", now - 5_000);
+        let rows = vec![wait.clone(), fail.clone(), exhausted.clone(), done.clone()];
+        let ids = needs_you_task_ids(&rows);
+        assert!(ids.contains("f1"));
+        assert!(ids.contains("x1"));
+        assert!(!ids.contains("w1"));
+        assert!(!ids.contains("d1"));
+
+        // First look from an empty set reports both needs-you tasks, sorted.
+        let fresh = newly_needs_you(&HashSet::new(), &rows);
+        assert_eq!(fresh, vec!["f1".to_string(), "x1".to_string()]);
+        // Seeded set suppresses old failures, then one new failure is reported.
+        let mut seen = ids;
+        assert!(newly_needs_you(&seen, &rows).is_empty());
+        let mut fail2 = task("f2", "failed", 1, "normal", now - 1_000);
+        fail2.tries = 1;
+        let rows2 = vec![wait, fail, exhausted, done, fail2];
+        assert_eq!(newly_needs_you(&seen, &rows2), vec!["f2".to_string()]);
+        // Re-ticking with the updated set stays quiet (no repeat notice).
+        seen = needs_you_task_ids(&rows2);
+        assert!(newly_needs_you(&seen, &rows2).is_empty());
+    }
+
+    #[test]
+    fn board_filter_matches_project_build_reports_and_snapshot() {
+        let now = 10_000_000i64;
+        let mut a = task("a1", "pending", 0, "normal", now - 5_000);
+        a.project = "Alpha".into();
+        a.build_id = "b-one".into();
+        let mut b = task("b1", "failed", 2, "normal", now - 5_000);
+        b.project = "beta".into();
+        let mut c = task("c1", "done", 1, "normal", now - 5_000);
+        c.project = "alpha".into();
+        c.build_id = "b-two".into();
+        let remote = vec![RemoteTask {
+            home: "PC-B".into(),
+            id: "r1".into(),
+            title: "Remote alpha".into(),
+            status: "pending".into(),
+            priority: "normal".into(),
+            created_at: now - 4_000,
+            updated_at: now - 4_000,
+            ..RemoteTask::default()
+        }];
+        let rows = vec![a, b, c];
+        let view = board_entries(&rows, "PC-A", &remote, now);
+        assert!(BoardFilter::default().is_empty());
+        assert!(BoardFilter::default().matches(&rows[0]));
+
+        let by_project = BoardFilter {
+            project: "alpha".into(),
+            build: String::new(),
+        };
+        let filtered = filter_board_view(view.clone(), &by_project);
+        let ids = |list: &[BoardEntry]| {
+            list.iter()
+                .map(|e| e.task.id.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(ids(&filtered.waiting), "a1");
+        assert!(filtered.needs_you.is_empty());
+        assert_eq!(ids(&filtered.done), "c1");
+
+        let by_build = BoardFilter {
+            project: "alpha".into(),
+            build: "b-one".into(),
+        };
+        let both = filter_board_view(view.clone(), &by_build);
+        assert_eq!(ids(&both.waiting), "a1");
+        assert!(both.done.is_empty());
+        assert_eq!(both.needs_you.len(), 0);
+
+        let snap = board_snapshot_json_filtered(&rows, "PC-A", &remote, now, &by_project);
+        assert_eq!(snap["filter"]["project"], "alpha");
+        assert_eq!(snap["filter"]["build"], "");
+        assert_eq!(snap["counts"]["waiting"], 1);
+        assert_eq!(snap["counts"]["done"], 1);
+        assert_eq!(snap["counts"]["needs_you"], 0);
+        // Default filter snapshot keeps the old shape (no filter echo).
+        let plain =
+            board_snapshot_json_filtered(&rows, "PC-A", &remote, now, &BoardFilter::default());
+        assert!(plain.get("filter").is_none());
+        assert_eq!(plain["counts"]["waiting"], 2);
+
+        // Report matching uses build id + project.
+        assert!(by_build.matches_report("B-ONE", "ALPHA"));
+        assert!(!by_build.matches_report("b-one", "beta"));
+        assert!(!by_build.matches_report("b-two", "alpha"));
+        assert!(by_project.matches_report("old-1", "Alpha"));
     }
 
     #[test]

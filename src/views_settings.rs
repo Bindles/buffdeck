@@ -1438,6 +1438,13 @@ impl AppView {
                 EventKind::Desktop,
                 self.settings.notify_desktop,
             ),
+            (
+                "notify-autonomy",
+                "AUTONOMY",
+                "autonomy stops on a cap or a task reaches NEEDS YOU",
+                EventKind::Autonomy,
+                self.settings.notify_autonomy,
+            ),
         ];
         let mut notify_body = div()
             .flex()
@@ -4030,6 +4037,7 @@ impl AppView {
             turn_ended: self.settings.notify_turn,
             peer_offline: self.settings.notify_peer,
             desktop: self.settings.notify_desktop,
+            autonomy: self.settings.notify_autonomy,
             ..Default::default()
         };
         self.save_settings();
@@ -4060,6 +4068,7 @@ impl AppView {
                     turn_ended: self.settings.notify_turn,
                     peer_offline: self.settings.notify_peer,
                     desktop: self.settings.notify_desktop,
+                    autonomy: self.settings.notify_autonomy,
                     ..Default::default()
                 };
                 self.settings_ui = SettingsUi::default();

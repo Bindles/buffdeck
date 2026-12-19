@@ -93,6 +93,7 @@ computer.
   Limits: ids are not home-prefixed; remote assign does not open a remote
   chat or send `task-result`; remote claims are a memory cache rebuilt from
   bus events (not a separate lease store).
+- **Autonomy polish wave (AM-B2, AM-B3, AM-B4 + caches):** `EventKind::Autonomy` + `Settings.notify_autonomy` (CONFIG `notify-autonomy` switch, default on) send generic notices (no task text) for cap stops and newly NEEDS YOU tasks, with lazy arming on the first active autonomy/night tick; bell target `visual` opens VISUAL. `BrainTickState`/`board_tick_state`/`adaptive_interval_ms` adapt away tick gaps (quiet 4x base capped 4 h, verifying half base floor 100 ms, active base), pull a quiet gap forward when work arrives, and show `tick_state`/`tick_gap_ms` in brain status (`tick gap: Ns (state)`). `BoardFilter`/`filter_board_view`/`board_snapshot_json_filtered`, `/ctl/task-board` `project`/`build`/`history`, `buffdeck-msg task board [--json] [--project P] [--build ID] [--history]`, VISUAL `FILTER` chips + `OLDER REPORTS · 24H+` row, and head-only cached `build::report_history` from `<home>/builds/*.md` (finished, older than 24 h, newest 6, filtered before limiting). `goal_templates::load_from` uses `TextCache`. Limits: UI chips/history row not pointer-clicked or visually inspected in e2e; UI chips cap at 4 options per kind; report cache assumes temp+rename writes.
 - **Goal templates (AM-B1 / DP-B5):** `src/goal_templates.rs` stores saved
   goals in local `<home>/goal_templates.json` (0600, atomic temp+rename,
   process lock; max 50 templates, id <= 32 chars `[a-z0-9][a-z0-9_-]*`,
@@ -268,7 +269,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 571 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 575 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -276,7 +277,7 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 384.6s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 372.1s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and

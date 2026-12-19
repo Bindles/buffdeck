@@ -995,6 +995,210 @@ fn fmt_stamp(ms: i64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
+/// Most saved report files scanned for the older-than-24h board history.
+pub const MAX_REPORT_HISTORY_FILES: usize = 200;
+/// Bytes read from the head of one saved report for its summary fields.
+const REPORT_HEAD_BYTES: u64 = 8192;
+
+/// One older finished build shown from its saved report file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportSummary {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub status: String,
+    pub updated_at: i64,
+    pub report: String,
+}
+
+impl ReportSummary {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "title": self.title,
+            "project": self.project,
+            "status": self.status,
+            "updated_at": self.updated_at,
+            "report": self.report,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ReportHead {
+    id: String,
+    title: String,
+    project: String,
+    status: String,
+    updated_at: i64,
+}
+
+fn parse_report_stamp(raw: &str) -> Option<i64> {
+    chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M UTC")
+        .ok()
+        .map(|dt| dt.and_utc().timestamp_millis())
+}
+
+/// Parse the summary fields from the head of a saved build report.
+fn parse_report_head(text: &str) -> ReportHead {
+    let mut head = ReportHead::default();
+    for (idx, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if idx == 0
+            && let Some(title) = line.strip_prefix("# Build: ")
+        {
+            head.title = one_line(title, MAX_BUILD_TITLE);
+        }
+        if let Some(v) = line.strip_prefix("- **ID:** ") {
+            head.id = v.trim().trim_matches('`').trim().chars().take(64).collect();
+        } else if let Some(v) = line.strip_prefix("- **Status:** ") {
+            head.status = v
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+        } else if let Some(v) = line.strip_prefix("- **Project:** ") {
+            head.project = one_line(v, 200);
+        } else if let Some(v) = line.strip_prefix("- **Updated:** ") {
+            head.updated_at = parse_report_stamp(v).unwrap_or(0);
+        }
+    }
+    head
+}
+
+fn read_report_head(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(REPORT_HEAD_BYTES).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn scan_report_dir(dir: &Path) -> Vec<ReportSummary> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    files.sort();
+    files.truncate(MAX_REPORT_HISTORY_FILES);
+    let mut out = Vec::new();
+    for path in files {
+        let Some(text) = read_report_head(&path) else {
+            continue;
+        };
+        let mut head = parse_report_head(&text);
+        let mtime_ms = fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if head.id.is_empty() {
+            head.id = path
+                .file_stem()
+                .and_then(|x| x.to_str())
+                .unwrap_or("build")
+                .to_string();
+        }
+        if head.title.is_empty() {
+            head.title = head.id.clone();
+        }
+        if head.updated_at <= 0 {
+            head.updated_at = mtime_ms;
+        }
+        if head.status.is_empty() {
+            continue;
+        }
+        out.push(ReportSummary {
+            id: head.id,
+            title: head.title,
+            project: head.project,
+            status: head.status,
+            updated_at: head.updated_at,
+            report: path.to_string_lossy().to_string(),
+        });
+    }
+    out
+}
+
+struct ReportDirCache {
+    dir: PathBuf,
+    stamp: Option<std::time::SystemTime>,
+    entries: Vec<ReportSummary>,
+}
+
+static REPORT_DIR_CACHE: Mutex<Option<ReportDirCache>> = Mutex::new(None);
+
+/// Parsed reports for one directory, cached until the directory changes. Saved
+/// reports are written through temp+rename, so a new or updated report moves
+/// the directory mtime and invalidates the cache at once.
+fn reports_in_dir(dir: &Path) -> Vec<ReportSummary> {
+    let stamp = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    if stamp.is_none() {
+        return Vec::new();
+    }
+    {
+        let guard = REPORT_DIR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cache) = guard.as_ref()
+            && cache.dir == dir
+            && cache.stamp == stamp
+        {
+            return cache.entries.clone();
+        }
+    }
+    let entries = scan_report_dir(dir);
+    let mut guard = REPORT_DIR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(ReportDirCache {
+        dir: dir.to_path_buf(),
+        stamp,
+        entries: entries.clone(),
+    });
+    entries
+}
+
+/// Finished builds older than `older_than_ms` from saved reports in `dir`,
+/// newest first and capped at `limit`.
+pub fn history_from_reports(
+    dir: &Path,
+    now: i64,
+    older_than_ms: i64,
+    limit: usize,
+) -> Vec<ReportSummary> {
+    let mut out: Vec<ReportSummary> = reports_in_dir(dir)
+        .into_iter()
+        .filter(|r| matches!(r.status.as_str(), "done" | "failed" | "cancelled"))
+        .filter(|r| r.updated_at > 0 && now.saturating_sub(r.updated_at) > older_than_ms)
+        .collect();
+    out.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out.truncate(limit);
+    out
+}
+
+/// Older finished builds from `<buffdeck_home>/builds` (AM-B4 history).
+pub fn report_history(now: i64, older_than_ms: i64, limit: usize) -> Vec<ReportSummary> {
+    history_from_reports(
+        &crate::config::buffdeck_home().join("builds"),
+        now,
+        older_than_ms,
+        limit,
+    )
+}
+
 /// Markdown report path under `<buffdeck_home>/builds/<id>.md`.
 pub fn report_path(id: &str) -> PathBuf {
     let safe: String = clean_id(id)
@@ -2112,6 +2316,107 @@ mod tests {
             );
             assert!(red.ok);
             assert!(!red.output.contains("supersecretvalue123"));
+        });
+    }
+
+    #[test]
+    fn report_history_lists_old_finished_builds_and_cache_sees_new_files() {
+        with_home("history", |_work| {
+            let dir = crate::config::buffdeck_home().join("builds");
+            fs::create_dir_all(&dir).unwrap();
+            let now = parse_report_stamp("2026-01-05 00:00 UTC").unwrap();
+            let write_report = |name: &str,
+                                id: &str,
+                                title: &str,
+                                status: &str,
+                                project: &str,
+                                stamp: &str| {
+                let text = format!(
+                    "# Build: {}\n\n- **ID:** {}\n- **Status:** {}\n- **Project:** {}\n- **Updated:** {}\n\nBody text\n",
+                    title, id, status, project, stamp
+                );
+                fs::write(dir.join(name), text).unwrap();
+            };
+            write_report(
+                "old-done.md",
+                "old-done",
+                "Old Done",
+                "done",
+                "alpha",
+                "2026-01-01 00:00 UTC",
+            );
+            write_report(
+                "old-failed.md",
+                "old-failed",
+                "Old Failed",
+                "failed",
+                "beta",
+                "2026-01-02 00:00 UTC",
+            );
+            write_report(
+                "recent.md",
+                "recent",
+                "Recent Done",
+                "done",
+                "alpha",
+                "2026-01-04 12:00 UTC",
+            );
+            write_report(
+                "old-running.md",
+                "old-running",
+                "Old Running",
+                "running",
+                "alpha",
+                "2026-01-01 00:00 UTC",
+            );
+            fs::write(dir.join("corrupt.md"), "not a report\n").unwrap();
+            fs::write(dir.join("ignored.txt"), "ignored\n").unwrap();
+
+            let day = 24 * 60 * 60 * 1000i64;
+            let hist = report_history(now, day, 10);
+            let ids: Vec<&str> = hist.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(ids, vec!["old-failed", "old-done"]);
+            assert_eq!(hist[0].status, "failed");
+            assert_eq!(hist[0].project, "beta");
+            assert_eq!(hist[1].title, "Old Done");
+            assert_eq!(hist[1].json()["id"], "old-done");
+            // Limit and project filtering use the parsed summaries.
+            let one = report_history(now, day, 1);
+            assert_eq!(one.len(), 1);
+            assert_eq!(one[0].id, "old-failed");
+            let alpha: Vec<String> = history_from_reports(&dir, now, day, 10)
+                .into_iter()
+                .filter(|r| r.project == "alpha")
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(alpha, vec!["old-done".to_string()]);
+
+            // Second call hits the directory cache; a new report invalidates it.
+            assert_eq!(report_history(now, day, 10).len(), 2);
+            write_report(
+                "old-third.md",
+                "old-third",
+                "Third",
+                "cancelled",
+                "alpha",
+                "2026-01-03 00:00 UTC",
+            );
+            let ids: Vec<String> = report_history(now, day, 10)
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert_eq!(
+                ids,
+                vec![
+                    "old-third".to_string(),
+                    "old-failed".to_string(),
+                    "old-done".to_string()
+                ]
+            );
+
+            // A missing directory is empty, not an error.
+            let missing = crate::config::buffdeck_home().join("no-such-builds");
+            assert!(history_from_reports(&missing, now, day, 10).is_empty());
         });
     }
 }

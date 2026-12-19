@@ -267,6 +267,7 @@ fn notify_prefs_from_settings(s: &Settings) -> NotifyPrefs {
         turn_ended: s.notify_turn,
         peer_offline: s.notify_peer,
         desktop: s.notify_desktop,
+        autonomy: s.notify_autonomy,
         ..NotifyPrefs::default()
     }
 }
@@ -309,6 +310,7 @@ fn event_kind_label(kind: EventKind) -> &'static str {
         EventKind::Desktop => "desktop activity",
         EventKind::Rule => "rule",
         EventKind::Budget => "budget",
+        EventKind::Autonomy => "autonomy",
         EventKind::Info => "info",
     }
 }
@@ -536,6 +538,12 @@ pub struct AppView {
     pub autonomy_last_action: String,
     /// Goal template selected on the autonomy card (empty = none).
     pub autonomy_goal_template: String,
+    /// Board filter chosen on the autonomy card (project and/or build).
+    pub autonomy_board_filter: crate::autonomy::BoardFilter,
+    /// Task ids already shown in NEEDS YOU, for one-shot autonomy notices.
+    pub autonomy_needs_seen: HashSet<String>,
+    /// True after the first NEEDS YOU tick of an active autonomy/night spell.
+    pub autonomy_needs_armed: bool,
     /// Manual RUN NOW triggers in this session.
     pub autonomy_runs: u32,
     /// True once the debug incognito evidence line was logged (e2e only).
@@ -1075,6 +1083,9 @@ impl AppView {
             autonomy_started_ms: 0,
             autonomy_last_action: String::new(),
             autonomy_goal_template: String::new(),
+            autonomy_board_filter: Default::default(),
+            autonomy_needs_seen: HashSet::new(),
+            autonomy_needs_armed: false,
             autonomy_runs: 0,
             incognito_dev_logged: false,
             night_sched_try_ms: 0,
@@ -6269,6 +6280,13 @@ impl AppView {
         }
     }
 
+    /// Record one autonomy alert for the bell and optional desktop notice.
+    /// The text is generic and never contains task titles or other task text.
+    pub(crate) fn autonomy_notice(&mut self, text: &str) {
+        bd_log!(info, "autonomy", "notify: {}", text);
+        self.notify_event(EventKind::Autonomy, "AUTONOMY", text, EventTarget::visual());
+    }
+
     /// Record one desktop thread change: mark it new in Deck, add a bell event
     /// with a DESKTOP source, send a desktop notification when unfocused, and
     /// show a blue toast so it is visible without opening the desktop window.
@@ -6345,6 +6363,7 @@ impl AppView {
             EventKind::TurnEnded => self.settings.notify_turn = on,
             EventKind::PeerOffline => self.settings.notify_peer = on,
             EventKind::Desktop => self.settings.notify_desktop = on,
+            EventKind::Autonomy => self.settings.notify_autonomy = on,
             _ => return,
         }
         self.notify_prefs = notify_prefs_from_settings(&self.settings);
@@ -6373,6 +6392,7 @@ impl AppView {
         match target.screen.as_str() {
             "fleet" | "messages" => self.nav = Nav::Fleet,
             "stats" => self.nav = Nav::Stats,
+            "visual" => self.nav = Nav::Visual,
             "history" => {
                 self.nav = Nav::History;
                 if let Some(chat_id) = &target.chat_id
@@ -8104,6 +8124,10 @@ impl AppView {
         if self.tick_auto_dispatch(now, cx) {
             dirty = true;
         }
+        // Autonomy alerts: notify once when a task newly reaches NEEDS YOU.
+        if self.autonomy_needs_you_tick() {
+            dirty = true;
+        }
         // Task leases: put a claimed task back in the queue when its worker
         // stopped working and the lease ran out.
         if self.tick_task_lease(now, cx) {
@@ -8580,6 +8604,7 @@ impl AppView {
                 EventKind::Desktop => p.blue,
                 EventKind::Rule => p.violet,
                 EventKind::Budget => p.pink,
+                EventKind::Autonomy => p.lime,
                 EventKind::Info => p.muted,
             };
             list = list.child(

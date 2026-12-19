@@ -138,6 +138,8 @@ pub struct Settings {
     pub notify_peer: bool,
     /// Freebuff Desktop thread activity (new, working, finished, failed).
     pub notify_desktop: bool,
+    /// Autonomy alerts (auto-dispatch stopped on a cap, tasks reached NEEDS YOU).
+    pub notify_autonomy: bool,
     /// Named teams for `@name` targets (`buffdeck-msg team`).
     #[serde(default)]
     pub teams: Vec<crate::teams::Team>,
@@ -273,6 +275,7 @@ impl Default for Settings {
             notify_turn: true,
             notify_peer: true,
             notify_desktop: true,
+            notify_autonomy: true,
             teams: Vec::new(),
             budgets: Default::default(),
             ui_scale: Default::default(),

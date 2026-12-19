@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, and the GT wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, and the PO wave 2026-12-19)
 
 - **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
   `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
@@ -91,6 +91,27 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   a pending `stage:"build"` task on the new build/folder/project with source
   `goal-template:<id>:<build>:<n>`; VISUAL adds a `GOAL TEMPLATES` row and
   CODE FILES a bottom `GOAL TEMPLATES` row (`code_goal_template_use`).
+  **PO wave (2026-12-19):** `src/notify.rs` adds `EventKind::Autonomy` and
+  `EventTarget::visual()`; `Settings.notify_autonomy` (default true) drives
+  the CONFIG `notify-autonomy` switch. `AppView::autonomy_notice` logs
+  `[autonomy] notify: <text>` and sends a generic bell/desktop event for cap
+  stops (`autonomy_limits_check`) and newly NEEDS YOU tasks
+  (`autonomy_needs_you_tick` in `app::tick`, lazily armed on the first active
+  autonomy/night tick). `src/brain.rs` adds `BrainTickState`,
+  `board_tick_state`, `adaptive_interval_ms` (quiet 4x base capped 4 h,
+  verifying half base floor 100 ms, active base), uses the gap for away ticks
+  and after user instructions, pulls a quiet gap forward when work appears,
+  and exposes `tick_state`/`tick_gap_ms` in status JSON (`tick gap: Ns (state)`
+  in the CLI). `src/autonomy.rs` adds `BoardFilter`, `filter_board_view`,
+  `board_snapshot_json_filtered`; `Control::handle_task_board_filtered` serves
+  `/ctl/task-board` `project`/`build`/`history`; `src/build.rs` adds
+  `ReportSummary`, head-only regular-file parsing of `<home>/builds/*.md`
+  (8 KiB head, up to 200 files, symlinks skipped), directory-mtime cache
+  `reports_in_dir`, and `report_history` (done/failed/cancelled older than
+  24 h, newest first). `buffdeck-msg task board [--json] [--project P]
+  [--build ID] [--history]` adds filters and history plus missing-value
+  errors; VISUAL adds `FILTER` chips and an `OLDER REPORTS · 24H+` row.
+  `goal_templates::load_from` caches parsed templates through `TextCache`.
 - **PD2 wave (2026-12-19, parallel delivery):** four cards landed together.
   **AM6 autonomy limits:** `autonomy_max_parallel` (1–4, default 4) and
   `autonomy_daily_cap` (1–999, default 100) guard automatic dispatch and RUN
@@ -602,6 +623,33 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   template task add fails after the build exists (disk error), the build stays
   and an error naming the build is returned; all AM9 and PD3 unverified items
   above still apply.
+- **Verified (PO wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 575 passed + 5 ignored
+  (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean; focused
+  `autonomy`, `autonomy-mode`, `brain`, and `code` suites pass; full
+  `./scripts/e2e.sh all` = `all 30 suites passed in 372.1s` (0 FAIL) in
+  headless sway. Five new unit tests cover notification prefs/target, board
+  filter matching/snapshot/report matching, report history + cache
+  invalidation, adaptive tick state/gap boundaries, and needs-you transitions.
+  `autonomy` e2e checks cap-stop `[autonomy] notify:` (exactly one line),
+  `task board --project/--build/--history` JSON/text/filtering and missing-value
+  errors; `autonomy-mode` checks one NEEDS YOU notify line; `brain` checks the
+  `tick gap:` status line. After the single audit pass, the fixes were applied
+  and checks rerun: lazy NEEDS YOU arming so night mode does not replay old
+  failures, report history filtered before the 200-file scan cap, old-report
+  projects/builds offered as UI filter chips, quiet-gap pull-in when active
+  work arrives, reset-all NotifyPrefs sync, top-level CLI help update, and a
+  `--build` missing-value e2e check.
+- **Not yet verified (PO wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); the new VISUAL filter chips and `OLDER
+  REPORTS · 24H+` row are rendered in the `autonomy-mode` screenshot path but
+  were not pointer-clicked or visually inspected; the bell panel `visual`
+  target and CONFIG `AUTONOMY` switch were not pointer-clicked; `/ctl/task-board`
+  filter/history is covered through the CLI/e2e path, not a separate HTTP unit
+  test; the report cache assumes temp+rename report writes (an in-place edit
+  does not move directory mtime); UI filter chips cap at 4 options per kind;
+  remote-only tasks do not shorten the adaptive brain gap; all GT/AM9/PD3
+  unverified items above still apply.
 
 ## Source map
 
@@ -615,7 +663,8 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Local-only CODE preview (DP6, PD3) | `src/preview.rs`, `src/views_code.rs`, `src/app.rs` | Loopback URL validation, raw HTTP GET with one overall 1.5 s deadline, byte/header caps, loopback-only redirects, 3xx without Location refused, local file reads with 512 KiB truncation and symlink/skip-folder refusal, HTML-to-text, candidates, PREVIEW tab (`codepreview`, RELOAD, status/error), dev hook |
 | Per-turn snapshots and UNDO TURN (DP7, PD3) | `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs` | Capped git-listed baseline under `<home>/turn_snapshots/` (200 files / 2 MiB per file / 20 MiB stored baseline+results / 20 snapshots / 10,000 paths / 200 changed / 400 skipped, 0600), all baseline paths recorded, size-checked result-match inverse restore, skip rules, mid-turn follow-ups keep the active baseline, TURN SNAPSHOT panel + `chat-undo-turn`, dev hook |
 | Goal → project (AM10, PD3) | `src/project.rs`, `src/autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `prepare_goal_project`/`rollback_created_project` (root parent/symlink checks), `/ctl/autonomy` `goal`, `autonomy goal <name> --idea`, single-flight goal lock, VISUAL `GOAL → PROJECT` row, build + pending plan task |
-| Goal templates (AM-B1, DP-B5, GT) | `src/goal_templates.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/autonomy.rs`, `src/views_autonomy.rs`, `src/views_code.rs`, `src/app.rs` | 0600 local `goal_templates.json` (50 templates, 12 tasks x 120 chars, redaction, atomic), `goal template list|save|rm` CLI, `/ctl/goal-templates`, `/ctl/autonomy` + `build create` `--template`, pending build tasks with `goal-template:<id>:<build>:<n>` source, VISUAL and CODE `GOAL TEMPLATES` rows, `BUFFDECK_DEV_CODE_GOAL_TEMPLATE` hook |
+| Goal templates (AM-B1, DP-B5, GT) | `src/goal_templates.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/autonomy.rs`, `src/views_autonomy.rs`, `src/views_code.rs`, `src/app.rs` | 0600 local `goal_templates.json` (50 templates, 12 tasks x 120 chars, redaction, atomic), `goal template list|save|rm` CLI, `/ctl/goal-templates`, `/ctl/autonomy` + `build create` `--template`, pending build tasks with `goal-template:<id>:<build>:<n>` source, VISUAL and CODE `GOAL TEMPLATES` rows, `BUFFDECK_DEV_CODE_GOAL_TEMPLATE` hook, parsed-list `TextCache` |
+| Autonomy polish (AM-B2, AM-B3, AM-B4, PO) | `src/notify.rs`, `src/config.rs`, `src/app.rs`, `src/views_settings.rs`, `src/autonomy.rs`, `src/brain.rs`, `src/build.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `EventKind::Autonomy` + `notify_autonomy` + generic cap-stop/NEEDS YOU notices with lazy arming and `visual` bell target; `BrainTickState`/`adaptive_interval_ms` gap (quiet 4x/4 h, verifying half/100 ms) + `tick_state`/`tick_gap_ms`; `BoardFilter` + filtered snapshot + `/ctl/task-board` + `task board --project/--build/--history`; head-only `ReportSummary`/`report_history` from `<home>/builds/*.md` with directory-mtime cache; VISUAL `FILTER` chips + `OLDER REPORTS · 24H+` row |
 | Safe CODE editing (DP-B2, PD2) | `src/code.rs`, `src/views_code.rs`, `src/views_common.rs`, `src/app.rs` | `EditSnapshot`, `load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, snapshot refusal, atomic, safe paths), `multi_input_box` editor, FILES EDIT/SAVE/CANCEL/RELOAD/NEW FILE, dev hook |
 | Shortcut remapping (DP-B3, PD2) | `src/keymap.rs`, `src/actions.rs`, `src/app.rs`, `src/views_settings.rs` | 0600 `keymap.json`, canonical combos, sanitize/conflict checks, effective-key lookup and shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, dev hooks |
 | Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |

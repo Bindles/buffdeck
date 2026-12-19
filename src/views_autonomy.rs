@@ -234,6 +234,27 @@ impl AppView {
         self.card_input(id, &format!("input-{}", id), placeholder, cx)
     }
 
+    /// Toggle a board filter chip: empty clears, `project:<name>` and
+    /// `build:<id>` toggle their field while keeping the other field.
+    pub fn autonomy_board_filter_set(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key.is_empty() {
+            self.autonomy_board_filter = Default::default();
+        } else if let Some(v) = key.strip_prefix("project:") {
+            if self.autonomy_board_filter.project.eq_ignore_ascii_case(v) {
+                self.autonomy_board_filter.project.clear();
+            } else {
+                self.autonomy_board_filter.project = v.to_string();
+            }
+        } else if let Some(v) = key.strip_prefix("build:") {
+            if self.autonomy_board_filter.build.eq_ignore_ascii_case(v) {
+                self.autonomy_board_filter.build.clear();
+            } else {
+                self.autonomy_board_filter.build = v.to_string();
+            }
+        }
+        cx.notify();
+    }
+
     /// AUTONOMOUS MODE card in VISUAL OVERVIEW: one switch for brain, away
     /// ticks, auto-dispatch, build step and a2a import, plus the task board.
     pub fn render_autonomy_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -246,7 +267,50 @@ impl AppView {
         let local_home = self.control.local_pc_name();
         let remote = crate::autonomy::remote_tasks();
         (&self.control).ensure_task_board_sync(now);
-        let cols = board_entries(&tasks, &local_home, &remote, now);
+        let all_cols = board_entries(&tasks, &local_home, &remote, now);
+        let board_filter = self.autonomy_board_filter.clone();
+        let cols = crate::autonomy::filter_board_view(all_cols.clone(), &board_filter);
+        let all_reports = crate::build::report_history(
+            now,
+            crate::autonomy::BOARD_DONE_WINDOW_MS,
+            crate::build::MAX_REPORT_HISTORY_FILES,
+        );
+        let mut project_opts: Vec<String> = Vec::new();
+        let mut build_opts: Vec<String> = Vec::new();
+        for entry in all_cols
+            .waiting
+            .iter()
+            .chain(all_cols.running.iter())
+            .chain(all_cols.needs_you.iter())
+            .chain(all_cols.done.iter())
+        {
+            let project = entry.task.project.trim();
+            if !project.is_empty() && !project_opts.iter().any(|x| x.eq_ignore_ascii_case(project))
+            {
+                project_opts.push(project.chars().take(32).collect());
+            }
+            let build = entry.task.build_id.trim();
+            if !build.is_empty() && !build_opts.iter().any(|x| x.eq_ignore_ascii_case(build)) {
+                build_opts.push(build.chars().take(32).collect());
+            }
+        }
+        // Old-report projects and build ids are filterable too, so history-only
+        // names do not drop out of the UI chip row.
+        for report in &all_reports {
+            let project = report.project.trim();
+            if !project.is_empty() && !project_opts.iter().any(|x| x.eq_ignore_ascii_case(project))
+            {
+                project_opts.push(project.chars().take(32).collect());
+            }
+            let build = report.id.trim();
+            if !build.is_empty() && !build_opts.iter().any(|x| x.eq_ignore_ascii_case(build)) {
+                build_opts.push(build.chars().take(32).collect());
+            }
+        }
+        project_opts.sort_by_key(|s| s.to_lowercase());
+        project_opts.truncate(crate::autonomy::BOARD_FILTER_CHIP_LIMIT);
+        build_opts.sort_by_key(|s| s.to_lowercase());
+        build_opts.truncate(crate::autonomy::BOARD_FILTER_CHIP_LIMIT);
         let claims = self.control.active_claims(now);
         let brain = self.brain_account_index();
         let idle_labels = self.idle_account_labels();
@@ -605,6 +669,64 @@ impl AppView {
             ));
         }
         let mut board_el = div().flex().flex_col().gap_1().w_full().child(board_head);
+        if !project_opts.is_empty() || !build_opts.is_empty() || !board_filter.is_empty() {
+            let none_active = board_filter.is_empty();
+            let mut filter_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .w_full()
+                .child(section_label("FILTER", p.muted))
+                .child(
+                    button_base(
+                        "autonomy-board-filter-all",
+                        "ALL",
+                        if none_active { p.cyan } else { p.muted },
+                        none_active,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.autonomy_board_filter_set("", cx))),
+                );
+            for (i, name) in project_opts.iter().enumerate() {
+                let selected = board_filter.project.eq_ignore_ascii_case(name);
+                let key = format!("project:{}", name);
+                filter_row = filter_row.child(
+                    button_base(
+                        format!("autonomy-board-filter-project-{}", i),
+                        format!("P · {}", one_line(name, 18).to_uppercase()),
+                        if selected { p.cyan } else { p.muted },
+                        selected,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.autonomy_board_filter_set(&key, cx)),
+                    ),
+                );
+            }
+            for (i, id) in build_opts.iter().enumerate() {
+                let selected = board_filter.build.eq_ignore_ascii_case(id);
+                let key = format!("build:{}", id);
+                filter_row = filter_row.child(
+                    button_base(
+                        format!("autonomy-board-filter-build-{}", i),
+                        format!("B · {}", one_line(id, 18).to_uppercase()),
+                        if selected { p.amber } else { p.muted },
+                        selected,
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.autonomy_board_filter_set(&key, cx)),
+                    ),
+                );
+            }
+            if !board_filter.is_empty() {
+                filter_row = filter_row.child(
+                    button_base("autonomy-board-filter-clear", "CLEAR FILTER", p.rose, false)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.autonomy_board_filter_set("", cx)),
+                        ),
+                );
+            }
+            board_el = board_el.child(filter_row);
+        }
         let mut cols_el = div().flex().flex_wrap().items_start().gap_2().w_full();
         for col in BOARD_COLUMNS {
             let color = column_color(col, &p);
@@ -670,6 +792,53 @@ impl AppView {
             cols_el = cols_el.child(col_el);
         }
         board_el = board_el.child(cols_el);
+        let old_reports: Vec<crate::build::ReportSummary> = all_reports
+            .iter()
+            .filter(|r| board_filter.matches_report(&r.id, &r.project))
+            .cloned()
+            .collect();
+        if !old_reports.is_empty() {
+            let mut hist_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .w_full()
+                .child(section_label("OLDER REPORTS · 24H+", p.muted));
+            for r in old_reports
+                .iter()
+                .take(crate::autonomy::BOARD_HISTORY_LIMIT)
+            {
+                let color = match r.status.as_str() {
+                    "done" => p.lime,
+                    "failed" => p.rose,
+                    _ => p.muted,
+                };
+                hist_row = hist_row.child(pill(
+                    format!(
+                        "{} · {} · {}",
+                        one_line(&r.id, 18).to_uppercase(),
+                        one_line(&r.title, 24).to_uppercase(),
+                        r.status.to_uppercase()
+                    ),
+                    color,
+                    0.1,
+                    color,
+                ));
+            }
+            if old_reports.len() > crate::autonomy::BOARD_HISTORY_LIMIT {
+                hist_row = hist_row.child(pill(
+                    format!(
+                        "+{} MORE",
+                        old_reports.len() - crate::autonomy::BOARD_HISTORY_LIMIT
+                    ),
+                    p.muted,
+                    0.08,
+                    p.muted,
+                ));
+            }
+            board_el = board_el.child(hist_row);
+        }
         if !claims.is_empty() {
             let mut claim_row = div()
                 .flex()
@@ -732,7 +901,7 @@ impl AppView {
                 ),
         );
         card = card.child(hint_line(
-            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused. GOAL TEMPLATES fill the goal input and add their tasks to the new build; manage them with buffdeck-msg goal template. Paired PCs' tasks and claims show on this board over signed agent trust (HOME pill); task assign <id> <PC>/aN is signed and rate limited (10/min), and trust changes stay human-only.",
+            "START turns on brain, away ticks, AUTO-DISPATCH and a2a import (with a hub). RUN NOW runs one cycle. STOP ends away/night auto work. CAPS limit parallel workers (1-4) and automatic dispatches per day (1-999); raise a cap or wait for the next day to resume. START FROM GOAL makes a simple project folder under your projects root and starts a build with a plan task; bad names and existing folders are refused. GOAL TEMPLATES fill the goal input and add their tasks to the new build; manage them with buffdeck-msg goal template. Paired PCs' tasks and claims show on this board over signed agent trust (HOME pill); task assign <id> <PC>/aN is signed and rate limited (10/min), and trust changes stay human-only. FILTER chips narrow the board (and the OLDER REPORTS · 24H+ row from saved build reports) by exact project or build; buffdeck-msg task board takes --project, --build and --history.",
         ));
         card.into_any_element()
     }

@@ -280,10 +280,10 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
   the user's OK).** Local gate on the combined tree (2026-12-19, after the PD3,
-  AM9, and GT waves): `cargo fmt --check` clean; `cargo check` clean; `cargo
-  test --quiet` = 571 passed + 5 ignored (main) and 10 passed (helper); `node
+  AM9, GT, and PO waves): `cargo fmt --check` clean; `cargo check` clean; `cargo
+  test --quiet` = 575 passed + 5 ignored (main) and 10 passed (helper); `node
   --test hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30
-  suites passed in 384.6s` (0 FAIL). After one audit pass per wave:
+  suites passed in 372.1s` (0 FAIL). After one audit pass per wave:
   snapshot skipped-baseline classification, baseline+result
   byte/changed/skipped/path caps, size-before-read undo, mid-turn follow-up
   baseline handling, PREVIEW overall read deadline and 3xx without-location
@@ -297,7 +297,13 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
   redaction before store limits, template tasks chained after the plan task,
   stale template selection clear, all templates listed in both UI rows,
   `build create --template` value validation, canonical project derivation,
-  `from_slot` forwarding, and `/ctl/goal-templates` route tests. The full
+  `from_slot` forwarding, and `/ctl/goal-templates` route tests; and the PO
+  wave added AM-B2 autonomy notifications, AM-B3 adaptive brain ticks, AM-B4
+  board filters + 24h+ saved-report history, and goal-template/report-history
+  caches, and its audit pass fixed lazy NEEDS YOU arming for night mode,
+  report filtering before the scan cap, old-report UI filter options,
+  quiet-gap pull-in when work arrives, the reset-all notification pref, CLI
+  help text, and a `--build` missing-value e2e check. The full
   gate was rerun after each wave. `README.md`, `TASKS.md`, `CHANGELOG.md`,
   and the boards are updated; `buffdeck --version` prints `1.0.0`. Left before
   tagging `v1.0.0`: user OK, tag and push, CI (never ran on GitHub), a real

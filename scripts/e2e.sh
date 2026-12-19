@@ -839,6 +839,13 @@ suite_brain() {
     fail "brain did not reserve a1 chat 2"
     return 1
   fi
+  # AM-B3: adaptive away tick state and gap are shown (empty board -> quiet).
+  out="$(msg_cmd "$D/home" "$D/cfg" brain status 2>/dev/null || true)"
+  if ! printf '%s\n' "$out" | grep -Fq "tick gap:" \
+    || ! printf '%s\n' "$out" | grep -Eq 'tick gap: [0-9]+s \((quiet|active|verifying)\)'; then
+    fail "brain status did not show the adaptive tick gap: $(printf '%s' "$out" | tr '\n' '|' | head -c 300)"
+    return 1
+  fi
 
   # 1b. Auto account: picks the signed-in account with lowest usage today
   #     (all zero -> tie goes to a1); a manual pick clears auto.
@@ -3356,10 +3363,15 @@ t2 = next((x for x in tasks if x.get("title") == "limit task two"), {})
 print(t2.get("status", ""))
 PY
 )"
-  local lcount
+  local lcount lncount
   lcount="$(grep -Fc "limits stop: WORKER CAP 1/1 workers busy" "$llog" 2>/dev/null || true)"
+  lncount="$(grep -Fc "[autonomy] notify: Auto-dispatch paused: WORKER CAP 1/1 workers busy" "$llog" 2>/dev/null || true)"
   if [ "$lcheck" != "pending" ] || [ "$lcount" != "1" ]; then
     fail "capped RUN NOW was not a single-line no-op (task two: $lcheck, log lines: $lcount)"
+    return 1
+  fi
+  if [ "$lncount" != "1" ]; then
+    fail "cap stop did not emit one autonomy notice (notify lines: $lncount)"
     return 1
   fi
   # Raise the worker cap to 2: the blocker clears and the next task dispatches.
@@ -3419,6 +3431,61 @@ PY
   fi
   printf '  %-12s %s\n' "limits-stop" "worker cap 1/1 stopped the second task with a blocker and one log line"
   printf '  %-12s %s\n' "limits-resume" "raising the cap to 2 resumed dispatch to OpenCode (2/10 dispatches today)"
+  # 5b) AM-B4 board filter + older saved-report history, and the CLI flag checks.
+  mkdir -p "$lc/builds"
+  local oldstamp oldout
+  oldstamp="$(date -u -d "3 days ago" +"%Y-%m-%d %H:%M UTC")"
+  printf '# Build: Old Ship\n\n- **ID:** old-build\n- **Status:** done\n- **Project:** legacy\n- **Updated:** %s\n\nfinished long ago\n' "$oldstamp" > "$lc/builds/old-build.md"
+  msg_cmd "$lh" "$lc" task add "other project task" --project other >/dev/null 2>&1 || { fail "other project task add failed"; return 1; }
+  oldout="$(msg_cmd "$lh" "$lc" task board --project e2e --json 2>&1)"
+  lrc=$?
+  if [ "$lrc" -ne 0 ] || ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["filter"]=={"project":"e2e","build":""}; rows=[r for col in v["columns"].values() for r in col]; assert rows and all(r["project"]=="e2e" for r in rows), rows; assert v["counts"]["running"]==2, v["counts"]' 2>/dev/null; then
+    fail "task board --project filter was wrong (exit $lrc): $(printf '%s' "$oldout" | head -c 400)"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --build b-none --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["filter"]["build"]=="b-none"; assert sum(v["counts"].values())==0, v["counts"]' 2>/dev/null; then
+    fail "task board --build filter was wrong: $(printf '%s' "$oldout" | head -c 300)"
+    return 1
+  fi
+  if msg_cmd "$lh" "$lc" task board --project >/dev/null 2>"$ld/proj.err"; then
+    fail "task board --project without a value was accepted"
+    return 1
+  fi
+  if ! grep -Fq -- "--project needs a project name" "$ld/proj.err"; then
+    fail "task board --project error text was wrong: $(head -c 200 "$ld/proj.err")"
+    return 1
+  fi
+  if msg_cmd "$lh" "$lc" task board --build >/dev/null 2>"$ld/build.err"; then
+    fail "task board --build without a value was accepted"
+    return 1
+  fi
+  if ! grep -Fq -- "--build needs a build id" "$ld/build.err"; then
+    fail "task board --build error text was wrong: $(head -c 200 "$ld/build.err")"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --history --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert "filter" not in v; assert v["history_total"]==1, v.get("history_total"); assert [r["id"] for r in v["history"]]==["old-build"], v["history"]; assert v["history"][0]["project"]=="legacy"' 2>/dev/null; then
+    fail "task board --history did not include the old saved report: $(printf '%s' "$oldout" | head -c 400)"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --history --project legacy --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert sum(v["counts"].values())==0; assert [r["id"] for r in v["history"]]==["old-build"]' 2>/dev/null; then
+    fail "task board --history --project legacy was wrong: $(printf '%s' "$oldout" | head -c 400)"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --history --project other --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["history_total"]==0 and v["history"]==[]; rows=[r for col in v["columns"].values() for r in col]; assert any(r["title"]=="other project task" for r in rows), rows' 2>/dev/null; then
+    fail "task board --history --project other was wrong: $(printf '%s' "$oldout" | head -c 400)"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --history 2>&1)"
+  if ! printf '%s\n' "$oldout" | grep -Fq "HISTORY · 24H+ (1)" \
+    || ! printf '%s\n' "$oldout" | grep -Fq "[old-build] Old Ship · done · legacy"; then
+    fail "task board --history text output was wrong: $(printf '%s' "$oldout" | tail -c 400)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "board-filter" "task board --project/--build filtered columns; --history listed the old saved report and filtered it"
   # 6) AM10 goal-to-project: create a simple project folder from a goal and
   #    start a build with its plan task; refuse bad names and duplicate folders.
   local gproj="$ld/projects/goal-demo" gout grc gcount
@@ -5412,6 +5479,32 @@ PY
     return 1
   fi
   printf '  %-12s %s\n' "autonomy-auto" "auto-import added the open a2a task; the brain held the only CLI account so Freebuff work stayed pending"
+
+  # 3b) AM-B2: a task that fails and reaches NEEDS YOU sends one generic notice.
+  msg_cmd "$D/home" "$D/cfg" task add "autonomy notice task" --project e2e >/dev/null 2>&1 || { fail "notice task add failed"; return 1; }
+  nid="$(python3 - "$D/cfg/tasks.json" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1]))
+tasks = payload.get("tasks", []) if isinstance(payload, dict) else payload
+print(next((t.get("id", "") for t in tasks if t.get("title") == "autonomy notice task"), ""))
+PY
+)"
+  if [ -z "$nid" ]; then
+    fail "could not find the autonomy notice task id for the NEEDS YOU notice"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" task fail "$nid" "e2e failure" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "task fail for the NEEDS YOU notice failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  if ! wait_log_grep "$D/app.log" 6 "[autonomy] notify: Needs you: 1 task needs you."; then
+    fail "NEEDS YOU did not emit one autonomy notice: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" task rm "$nid" >/dev/null 2>&1 || true
+  printf '  %-12s %s\n' "autonomy-notify" "a failed task emitted a generic NEEDS YOU autonomy notice"
 
   # 4) RUN NOW records one manual run in the status snapshot.
   out="$(msg_cmd "$D/home" "$D/cfg" autonomy run 2>&1)"

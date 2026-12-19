@@ -228,6 +228,63 @@ pub fn interval_ms(settings: &config::Settings) -> i64 {
     secs as i64 * 1000
 }
 
+/// Board activity for adaptive away-tick gaps (AM-B3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrainTickState {
+    /// At least one task is verifying; use a shorter gap.
+    Verifying,
+    /// Pending or claimed work exists; use the base gap.
+    Active,
+    /// No pending, claimed, or verifying work; use a longer gap.
+    Quiet,
+}
+
+impl BrainTickState {
+    pub fn key(self) -> &'static str {
+        match self {
+            BrainTickState::Verifying => "verifying",
+            BrainTickState::Active => "active",
+            BrainTickState::Quiet => "quiet",
+        }
+    }
+}
+
+/// Quiet boards stretch the gap by this factor (4x base, capped below).
+pub const BRAIN_QUIET_FACTOR: i64 = 4;
+/// Verifying builds shorten the gap to half the base, but not below this.
+pub const BRAIN_VERIFY_MIN_MS: i64 = 100;
+/// Upper bound for one quiet gap (4 hours).
+pub const BRAIN_ADAPTIVE_MAX_MS: i64 = 4 * 60 * 60 * 1000;
+
+/// Classify the current task board for adaptive brain sleep. Verifying wins
+/// over active work; done/failed-only boards are quiet.
+pub fn board_tick_state(tasks: &[crate::autopilot::Task]) -> BrainTickState {
+    if tasks.iter().any(|t| t.status == "verifying") {
+        BrainTickState::Verifying
+    } else if tasks
+        .iter()
+        .any(|t| matches!(t.status.as_str(), "pending" | "claimed"))
+    {
+        BrainTickState::Active
+    } else {
+        BrainTickState::Quiet
+    }
+}
+
+/// AM-B3: adapt the away heartbeat gap to board activity while keeping the
+/// same quota guard. Quiet -> 4x base (capped at 4 h); verifying -> half the
+/// base (floor 100 ms, never above base); active -> base.
+pub fn adaptive_interval_ms(base_ms: i64, state: BrainTickState) -> i64 {
+    let base = base_ms.max(50);
+    match state {
+        BrainTickState::Verifying => (base / 2).max(BRAIN_VERIFY_MIN_MS.min(base)),
+        BrainTickState::Active => base,
+        BrainTickState::Quiet => base
+            .saturating_mul(BRAIN_QUIET_FACTOR)
+            .min(BRAIN_ADAPTIVE_MAX_MS.max(base)),
+    }
+}
+
 /// Parse `a1`..`a4`, `1`..`4` or `account 2` into a 0-based account slot.
 pub fn parse_account_token(token: &str) -> Option<usize> {
     let t = token.trim().to_ascii_lowercase();
@@ -581,7 +638,11 @@ impl AppView {
         } else {
             0
         };
+        let tick_state = board_tick_state(&crate::autopilot::list(None, None));
+        let tick_gap_ms = adaptive_interval_ms(interval_ms(&self.settings), tick_state);
         json!({
+            "tick_state": tick_state.key(),
+            "tick_gap_ms": tick_gap_ms,
             "ok": true,
             "enabled": self.settings.brain_enabled,
             "auto": self.settings.brain_auto,
@@ -1726,6 +1787,13 @@ impl AppView {
 
     /// Tick work for the brain: away ticks and prompt delivery. Cheap when the
     /// brain is off (a few bool checks and a small status publish).
+    /// AM-B3: adapt the away-tick gap to board activity (quiet 4x, verifying
+    /// half, active base). The quota guard and wake paths are unchanged.
+    fn brain_adaptive_gap(&self, base_ms: i64) -> i64 {
+        let tasks = crate::autopilot::list(None, None);
+        adaptive_interval_ms(base_ms, board_tick_state(&tasks))
+    }
+
     pub fn tick_brain(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         if !self.brain_away {
@@ -1856,6 +1924,28 @@ impl AppView {
             }
         }
 
+        // AM-B3: new active work pulls a long quiet gap forward to the active
+        // or verifying gap, so a queued task is not left waiting hours.
+        if self.brain_away && !self.brain_sleeping && self.brain_pending.is_empty() {
+            let tasks = crate::autopilot::list(None, None);
+            let state = board_tick_state(&tasks);
+            if state != BrainTickState::Quiet {
+                let gap = adaptive_interval_ms(interval, state);
+                let target = now + gap;
+                if self.brain_next_tick_ms > target {
+                    self.brain_next_tick_ms = target;
+                    bd_log!(
+                        info,
+                        "brain",
+                        "tick gap shortened to {} ms ({})",
+                        gap,
+                        state.key()
+                    );
+                    changed = true;
+                }
+            }
+        }
+
         // A brain chat that ends while away turns away mode off (no restart
         // loop), except in night mode: there BuffDeck restarts it a few times
         // so one crash does not stop the whole night.
@@ -1954,7 +2044,9 @@ impl AppView {
                     prompt: BrainPrompt::AwayTick,
                     at_ms: now,
                 });
-                self.brain_next_tick_ms = now + interval;
+                let gap = self.brain_adaptive_gap(interval);
+                self.brain_next_tick_ms = now + gap;
+                bd_log!(info, "brain", "away tick queued; next gap {} ms", gap);
                 // A working brain means the night-restart budget can reset.
                 if self.night_on {
                     self.night_restarts = 0;
@@ -2053,7 +2145,8 @@ impl AppView {
                         // stale `brain idle` command landed just after the ask.
                         self.brain_sleeping = false;
                         self.brain_last_note = "Instruction sent to the brain".into();
-                        self.brain_next_tick_ms = now + interval;
+                        let gap = self.brain_adaptive_gap(interval);
+                        self.brain_next_tick_ms = now + gap;
                         bd_log!(
                             info,
                             "brain",
@@ -2134,7 +2227,8 @@ pub fn quota_error_in(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrainContext, BrainPrompt, brain_tab_for, build_prompt, ensure_office, interval_ms,
+        BRAIN_ADAPTIVE_MAX_MS, BrainContext, BrainPrompt, BrainTickState, adaptive_interval_ms,
+        board_tick_state, brain_tab_for, build_prompt, ensure_office, interval_ms,
         parse_account_token, pick_auto_account, playbook, quota_error_in, wake_reason,
     };
     use crate::config::{EXTRA_CHAT_TABS, MAX_PROFILES, Settings};
@@ -2469,6 +2563,49 @@ mod tests {
             quota_error_in("move a task after a limit or quota error"),
             None
         );
+    }
+
+    #[test]
+    fn adaptive_tick_state_and_gap_follow_board_activity() {
+        let mk = |status: &str| crate::autopilot::Task {
+            status: status.into(),
+            ..Default::default()
+        };
+        assert_eq!(board_tick_state(&[]), BrainTickState::Quiet);
+        assert_eq!(
+            board_tick_state(&[mk("done"), mk("failed"), mk("cancelled")]),
+            BrainTickState::Quiet
+        );
+        assert_eq!(
+            board_tick_state(&[mk("pending"), mk("claimed")]),
+            BrainTickState::Active
+        );
+        // Verifying wins over other active work.
+        assert_eq!(
+            board_tick_state(&[mk("pending"), mk("verifying")]),
+            BrainTickState::Verifying
+        );
+        assert_eq!(BrainTickState::Quiet.key(), "quiet");
+        assert_eq!(BrainTickState::Active.key(), "active");
+        assert_eq!(BrainTickState::Verifying.key(), "verifying");
+
+        // Base gap passes through for active boards; quiet stretches 4x up to 4 h.
+        assert_eq!(adaptive_interval_ms(45_000, BrainTickState::Active), 45_000);
+        assert_eq!(adaptive_interval_ms(45_000, BrainTickState::Quiet), 180_000);
+        assert_eq!(
+            adaptive_interval_ms(3_600_000, BrainTickState::Quiet),
+            BRAIN_ADAPTIVE_MAX_MS
+        );
+        // Verifying uses half the base, never below 100 ms and never above base.
+        assert_eq!(
+            adaptive_interval_ms(45_000, BrainTickState::Verifying),
+            22_500
+        );
+        assert_eq!(adaptive_interval_ms(500, BrainTickState::Verifying), 250);
+        assert_eq!(adaptive_interval_ms(120, BrainTickState::Verifying), 100);
+        assert_eq!(adaptive_interval_ms(50, BrainTickState::Verifying), 50);
+        // Tiny bases are clamped to 50 ms before adapting.
+        assert_eq!(adaptive_interval_ms(10, BrainTickState::Active), 50);
     }
 
     #[test]

@@ -4369,6 +4369,18 @@ impl Control {
     /// (same four columns, each row tagged with its home PC), plus active claims
     /// from every PC. `pull` asks peers for bus events after the saved cursor.
     pub fn handle_task_board(&self, pull: bool) -> Value {
+        self.handle_task_board_filtered(pull, "", "", false)
+    }
+
+    /// AM-B4: merged task board filtered by exact project and/or build id,
+    /// with optional older finished-build history from saved reports.
+    pub fn handle_task_board_filtered(
+        &self,
+        pull: bool,
+        project: &str,
+        build: &str,
+        history: bool,
+    ) -> Value {
         let local_name = self.local_pc_name();
         self.sync_local_task_board(&local_name);
         if pull {
@@ -4377,9 +4389,42 @@ impl Control {
         let now = now_ms();
         let tasks = crate::autopilot::list(None, None);
         let remote = crate::autonomy::remote_tasks();
-        let mut out = crate::autonomy::board_snapshot_json(&tasks, &local_name, &remote, now);
+        let filter = crate::autonomy::BoardFilter {
+            project: project.trim().chars().take(64).collect(),
+            build: build.trim().chars().take(64).collect(),
+        };
+        let mut out = if filter.is_empty() {
+            crate::autonomy::board_snapshot_json(&tasks, &local_name, &remote, now)
+        } else {
+            crate::autonomy::board_snapshot_json_filtered(
+                &tasks,
+                &local_name,
+                &remote,
+                now,
+                &filter,
+            )
+        };
         out["claims"] = json!(self.active_claims(now));
         out["remote_tasks"] = json!(remote.len());
+        if history {
+            let all = crate::build::report_history(
+                now,
+                crate::autonomy::BOARD_DONE_WINDOW_MS,
+                crate::build::MAX_REPORT_HISTORY_FILES,
+            );
+            let matching: Vec<crate::build::ReportSummary> = all
+                .into_iter()
+                .filter(|r| filter.matches_report(&r.id, &r.project))
+                .collect();
+            out["history_total"] = json!(matching.len());
+            out["history"] = Value::Array(
+                matching
+                    .into_iter()
+                    .take(crate::autonomy::BOARD_HISTORY_LIMIT)
+                    .map(|r| r.json())
+                    .collect(),
+            );
+        }
         out
     }
 
@@ -10205,11 +10250,19 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/task-board") => {
-            let pull = serde_json::from_str::<Value>(&req.body)
-                .ok()
-                .and_then(|v| v.get("pull").and_then(|x| x.as_bool()))
-                .unwrap_or(true);
-            let out = ctl.handle_task_board(pull);
+            let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let pull = body.get("pull").and_then(|x| x.as_bool()).unwrap_or(true);
+            let project = body.get("project").and_then(|x| x.as_str()).unwrap_or("");
+            let build = body.get("build").and_then(|x| x.as_str()).unwrap_or("");
+            let history = body
+                .get("history")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let out = if project.trim().is_empty() && build.trim().is_empty() && !history {
+                ctl.handle_task_board(pull)
+            } else {
+                ctl.handle_task_board_filtered(pull, project, build, history)
+            };
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
         ("POST", "/ctl/task-assign") => {

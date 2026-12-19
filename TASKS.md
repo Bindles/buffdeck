@@ -105,7 +105,25 @@ all templates in both UI rows (no 6-template cutoff); refuse a missing/empty
 `build create --template` value; derive the build project from the canonical
 folder; forward `from_slot`; and unit-test the `/ctl/goal-templates` route.
 Full `./scripts/e2e.sh all` = `all 30 suites passed in 384.6s`.
-Open: optional AM-B2–AM-B4, WB8b (live provider CLI spikes), hover tooltips,
+**PO wave (2026-12-19, user direction "Lets get all features fullly polishd up and optimized"):**
+closed the optional autonomy backlog with **AM-B2** autonomy notifications,
+**AM-B3** adaptive brain tick gaps, and **AM-B4** board filters plus older
+saved-report history, and added two hot-path caches (goal templates JSON parse
+cache, saved-report history directory cache). `EventKind::Autonomy` +
+`notify_autonomy` (CONFIG `AUTONOMY` switch, default on) send generic notices
+with no task text for cap stops and newly NEEDS YOU tasks (seeded lazily on the
+first active tick, so enabling autonomy or night mode never replays old
+failures); `brain status` shows `tick gap: Ns (quiet|active|verifying)`
+(quiet 4x base capped at 4 h, verifying half base floor 100 ms; new work pulls
+a long gap forward); `task board [--json] [--project P] [--build ID]
+[--history]` and `/ctl/task-board` filter by exact project/build and list
+finished builds older than 24 h from `<home>/builds/*.md` (head-only regular
+file reads, cached by directory mtime, up to 200 files / 6 rows shown); the
+VISUAL card adds filter chips (ALL, project/build chips, CLEAR FILTER) and an
+`OLDER REPORTS · 24H+` row. Unit tests: 575 passed + 5 ignored (580 total) and
+10 helper; focused `autonomy`, `autonomy-mode`, `brain`, `code` e2e pass; full
+`./scripts/e2e.sh all` = `all 30 suites passed in 372.1s`.
+Open: WB8b (live provider CLI spikes), hover tooltips,
 LAN mesh/job sync, a real webview/HTTPS preview option, and the R5 release gate
 (user OK, tag, push, CI, real Windows/macOS build).
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
@@ -348,12 +366,12 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (GT wave) |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PO wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
 | [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP12, DP-B1–DP-B5 all done |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM10 and AM-B1 done; optional AM-B2–AM-B4 backlog |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM10 and AM-B1–AM-B4 done; backlog closed |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -397,6 +415,9 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | PD2-W3 | DP-B3 CONFIG shortcut remapping | DONE | `src/keymap.rs` (0600 `keymap.json`, canonical keys, sanitize, conflict checks), `actions::effective_key*`/shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, 6 tests, `ui` e2e remap + conflict checks |
 | PD2-W4 | DP-B4 DECK launcher polish | DONE | `workbench::ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT badge + CODE, CODE buttons on pinned/recent chats and VISUAL cards, 8 workbench tests, `workbench` e2e launcher screenshot |
 | GT-W1 | AM-B1 + DP-B5 goal templates | DONE | `src/goal_templates.rs` (0600 `goal_templates.json`, max 50, 12 tasks x 120 chars, redact-before-limits, atomic), `goal template list|save|rm` CLI (works app closed), `/ctl/goal-templates`, `autonomy goal --template` + `/ctl/autonomy`, `build create --template` + `/ctl/build-create`, pending `stage:"build"` tasks chained after the plan task with `goal-template:<id>:<build>:<n>` source, VISUAL + CODE `GOAL TEMPLATES` rows listing all templates, stale-selection clear; 7 unit tests; `autonomy` + `code` e2e; single audit fixes applied |
+| PO-W1 | AM-B2 autonomy notifications | DONE | `EventKind::Autonomy` + `EventTarget::visual()`, `Settings.notify_autonomy` (default true), CONFIG `notify-autonomy` switch, generic `autonomy_notice` (no task titles) for cap stops and newly NEEDS YOU tasks, bell click opens VISUAL, lazily armed on the first active tick (autonomy or night) and cleared when both are off; unit + `autonomy` / `autonomy-mode` e2e (`[autonomy] notify:` log lines) |
+| PO-W2 | AM-B3 adaptive brain sleep | DONE | `BrainTickState` (verifying/active/quiet), `board_tick_state`, `adaptive_interval_ms` (quiet 4x base capped 4 h, verifying half base floor 100 ms), gap used when queueing away ticks and after user instructions, new active work pulls a quiet gap forward, `tick_state`/`tick_gap_ms` in brain status JSON and `tick gap: Ns (state)` in CLI; unit + `brain` e2e check; quota stop unchanged |
+| PO-W3 | AM-B4 board filters and history | DONE | `BoardFilter` + `filter_board_view`, filtered snapshot with filter echo, `/ctl/task-board` `project`/`build`/`history`, `task board [--json] [--project P] [--build ID] [--history]` with missing-value errors, `ReportSummary`/`report_history` from `<home>/builds/*.md` (head-only regular files, directory-mtime cache, finished statuses older than 24 h, newest first), VISUAL filter chips + `OLDER REPORTS · 24H+` row; unit + `autonomy` e2e `board-filter`; report cache test |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -1024,6 +1045,54 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     sync; task lists have no per-task detail/priority/verify fields; if adding
     a template task fails after the build exists (disk error), the build stays
     and the call returns an error naming the build instead of rolling it back.
+  - **PO wave (2026-12-19): AM-B2, AM-B3, AM-B4 + caches.** **AM-B2
+    notifications:** `EventKind::Autonomy`, `NotifyPrefs.autonomy`,
+    `Settings.notify_autonomy` (default true; CONFIG switch `notify-autonomy`),
+    `EventTarget::visual()` (bell click opens VISUAL), and
+    `AppView::autonomy_notice` (`[autonomy] notify: <text>` log + bell/desktop
+    event) with generic text only (no task titles). Cap stops emit
+    `Auto-dispatch paused: <reason>` once per distinct stop; NEEDS YOU emits
+    `Needs you: N task(s) need you.` once per newly failed/exhausted task. The
+    arming is lazy inside `autonomy_needs_you_tick` (first tick of an active
+    autonomy or night spell seeds the board; leaving both clears it), so night
+    mode cannot replay old failures. **AM-B3 adaptive sleep:** pure
+    `BrainTickState { Verifying, Active, Quiet }`, `board_tick_state`,
+    `adaptive_interval_ms` (verifying = half base with 100 ms floor, active =
+    base, quiet = 4x base capped at 4 h); `brain_adaptive_gap` is used when
+    queuing away ticks and after user instructions; new active work pulls a
+    long quiet gap forward to the active/verifying gap; `brain_status_json`
+    adds `tick_state` + `tick_gap_ms` and `buffdeck-msg brain status` prints
+    `tick gap: Ns (state)`; the quota stop is unchanged. **AM-B4 filters and
+    history:** `BoardFilter { project, build }` (case-insensitive exact match,
+    empty = all), `filter_board_view`, `board_snapshot_json_filtered` (echoes
+    `filter` only when set), `handle_task_board_filtered` with `history`
+    (`history` + `history_total`), `/ctl/task-board` reads `project`, `build`,
+    `history`; `build::ReportSummary` + `report_history` reads only the head
+    (8 KiB) of regular `*.md` files in `<home>/builds` (up to 200 per scan,
+    skips symlinks, cache keyed by directory path + mtime, invalidated by the
+    temp+rename report writes) and returns done/failed/cancelled reports older
+    than 24 h, newest first, filtered before the display limit. CLI `task board
+    [--json] [--project P] [--build ID] [--history]` refuses missing/empty or
+    dash-prefixed flag values and prints `FILTER:` + `HISTORY · 24H+ (n)` in
+    text mode. VISUAL adds a wrapping `FILTER` chip row (`ALL`, up to 4 project
+    and 4 build chips drawn from board tasks and old reports, `CLEAR FILTER`)
+    and an `OLDER REPORTS · 24H+` pill row filtered by the active filter.
+    **Caches:** `goal_templates::load_from` uses `TextCache` (still re-reads
+    file text so CLI edits show at once, skips re-parse); report history uses
+    the directory-mtime cache. **Audit fixes applied:** lazy NEEDS YOU arming
+    for night mode, report filtering before the 100-row scan cap (now scans up
+    to 200), old-report projects/builds offered as UI chips, quiet-gap pull-in
+    when work arrives, reset-all NotifyPrefs sync, top-level CLI help update,
+    `--build` missing-value e2e. Unit tests: 5 new (needs-you helpers, board
+    filter, report history/cache, adaptive gap) = 575 passed + 5 ignored (580)
+    + 10 helper. **Limits (unviewed UI):** the filter chips and history pill
+    row are rendered in the `autonomy-mode` screenshot path but are not
+    pointer-clicked or visually inspected in this wave, and `/ctl/task-board`
+    filter/history is covered through the CLI/e2e path rather than a separate
+    HTTP unit test; report cache assumes reports are written via temp+rename
+    (an in-place edit does not move directory mtime); UI chips cap at 4
+    options per kind (CLI has no cap); history needs a project/build chip
+    value from the current board or old reports.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

@@ -1,6 +1,6 @@
 # Autonomous mode roadmap: kanban cards
 
-Status: active board (2026-12-19; AM1–AM10 and AM-B1 are DONE; optional AM-B2–AM-B4 remain in the backlog). This is the post-1.0 plan for one clear
+Status: active board (2026-12-19; AM1–AM10 and AM-B1–AM-B4 are DONE; no open cards in this board). This is the post-1.0 plan for one clear
 Autonomous Mode in BuffDeck. Use it with
 [ROADMAP-1.0.md](ROADMAP-1.0.md), [AUTONOMY.md](AUTONOMY.md),
 [BUILD-LOOP.md](BUILD-LOOP.md), [NIGHT-MODE.md](NIGHT-MODE.md), and
@@ -416,15 +416,70 @@ only, and the sibling paths it must not touch.
   exists (disk error), the build stays and an error naming the build is
   returned.
 
+- **AM-B2 — Notification hooks (DONE 2026-12-19, PO wave).**
+  `EventKind::Autonomy`, `NotifyPrefs.autonomy`, `Settings.notify_autonomy`
+  (default true; CONFIG switch `notify-autonomy`: `autonomy stops on a cap or
+  a task reaches NEEDS YOU`), `EventTarget::visual()` (bell click opens
+  VISUAL) and `AppView::autonomy_notice` (`[autonomy] notify: <text>` log plus
+  bell/desktop event). Text is generic and never contains task titles: cap
+  stops emit `Auto-dispatch paused: <reason>` once per distinct blocked state
+  from `autonomy_limits_check`; newly NEEDS YOU tasks emit `Needs you: 1 task
+  needs you.` or `Needs you: N tasks need you.` from
+  `autonomy_needs_you_tick` in `app::tick`. Arming is lazy: the first active
+  tick of an autonomy or night spell seeds the board, so enabling either mode
+  never replays existing failures; leaving both clears the state. Old
+  `settings.json` files get the default via `#[serde(default)]`. Evidence:
+  unit coverage in `notify.rs` (pref allowed/disabled + visual target) and
+  autonomy needs-you helpers; `autonomy-mode` e2e fails a task and waits for
+  `[autonomy] notify: Needs you: 1 task needs you.`; `autonomy` e2e checks one
+  `[autonomy] notify: Auto-dispatch paused: WORKER CAP 1/1 workers busy` line.
+  **Limits:** the bell panel click target "visual" is not pointer-clicked in
+  e2e; desktop notifications follow the existing notifier/quiet rules.
+- **AM-B3 — Adaptive brain sleep (DONE 2026-12-19, PO wave).** Pure
+  `BrainTickState { Verifying, Active, Quiet }`, `board_tick_state` (verifying
+  wins; pending/claimed active; done/failed-only quiet) and
+  `adaptive_interval_ms` (verifying = half base with 100 ms floor, active =
+  base, quiet = 4x base capped at 4 h) in `src/brain.rs`. The gap is used when
+  queueing an away tick and after a user instruction; when active or verifying
+  work appears while waiting on a long quiet gap, `tick_brain` pulls the next
+  tick forward to the shorter gap. `brain_status_json` adds `tick_state` and
+  `tick_gap_ms`; `buffdeck-msg brain status` prints `tick gap: Ns (state)`.
+  The quota guard, failover, sleep/wake rules and night restart budget are
+  unchanged. Evidence: `brain::tests::adaptive_tick_state_and_gap_follow_board_activity`;
+  `brain` e2e asserts the `tick gap:` line format; `autonomy-mode` log shows
+  an adapted gap (`away tick queued; next gap ... ms`). **Limits:** adaptive
+  state is sampled from local tasks; remote-only work does not shorten the
+  gap, and the 4 h cap keeps quiet boards responsive.
+- **AM-B4 — Board filters and history (DONE 2026-12-19, PO wave).**
+  `BoardFilter { project, build }` (case-insensitive exact match, empty field
+  = all), `filter_board_view`, and `board_snapshot_json_filtered` (adds
+  `filter` only when set). `handle_task_board_filtered` serves `POST
+  /ctl/task-board` with `project`, `build`, and `history`; with `history` it
+  adds `history` + `history_total` from `build::report_history`: saved
+  `*.md` reports under `<home>/builds` with finished statuses (done, failed,
+  cancelled) older than 24 h, newest first, filtered by the same project/build
+  filter before the 6-row display limit. Reports are read head-only (8 KiB,
+  regular files only, symlinks skipped, up to 200 files) and cached by
+  directory path + mtime, so the temp+rename report writes invalidate it at
+  once (an in-place edit does not). CLI: `buffdeck-msg task board [--json]
+  [--project P] [--build ID] [--history]`, with `--project needs a project
+  name` / `--build needs a build id` errors and `FILTER:` + `HISTORY · 24H+
+  (n)` text lines. VISUAL card: wrapping `FILTER` row with `ALL`, up to 4
+  project and 4 build chips (from current board tasks and old reports),
+  `CLEAR FILTER`, plus an `OLDER REPORTS · 24H+` pill row filtered by the
+  active filter. Evidence: `autonomy::tests::board_filter_matches_project_build_reports_and_snapshot`,
+  `build::tests::report_history_lists_old_finished_builds_and_cache_sees_new_files`,
+  and `autonomy` e2e `board-filter` (project/build filters, `--history` JSON
+  and text, filtered history, missing-value errors). **Limits:** the VISUAL
+  chips and history row are rendered in the `autonomy-mode` screenshot path
+  but were not pointer-clicked or visually inspected in this wave; UI chips
+  show at most 4 options per kind (CLI has no option cap); history only shows
+  saved reports (no separate archive store).
+
 ## BACKLOG (later)
 
-- **AM-B2 — Notification hooks.** Optional bell or desktop notice when the
-  mode stops on a cap or reaches NEEDS YOU (reuse the existing notifier, never
-  put task text in a notice).
-- **AM-B3 — Adaptive brain sleep.** Longer tick gaps while the board is quiet,
-  shorter gaps while a build verifies; keep the current quota stop.
-- **AM-B4 — Board filters and history.** Filter the kanban board by project or
-  build and browse finished cards older than 24 hours from the saved reports.
+No open autonomy cards. Future ideas stay out of this board until the user
+names one (for example remote-only adaptive ticks or a report archive).
 
 ## Links
 

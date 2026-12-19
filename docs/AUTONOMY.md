@@ -312,9 +312,18 @@ buffdeck-msg task rm <id>
   `task reopen` puts it back to `pending` and clears account and result.
 - `task claim <id> <aN>` checks that `aN` is signed in, idle and not the
   enabled brain account.
-- `task board [--json]` pulls peer bus events and prints the merged WAITING /
-  RUNNING / NEEDS YOU / DONE board (local + paired PCs, each row's home PC,
-  worker `<PC>/<account>`, and active claims from every PC).
+- `task board [--json] [--project P] [--build ID] [--history]` pulls peer bus
+  events and prints the merged WAITING / RUNNING / NEEDS YOU / DONE board
+  (local + paired PCs, each row's home PC, worker `<PC>/<account>`, and active
+  claims from every PC). `--project` and `--build` filter by exact
+  (case-insensitive) project or build id and print `FILTER: ...`; a missing or
+  empty value is refused (`--project needs a project name` / `--build needs a
+  build id`). `--history` adds the `HISTORY · 24H+ (n)` list of finished builds
+  (done, failed, cancelled) older than 24 hours from `<home>/builds/*.md`
+  reports, filtered by the same project/build filter; JSON output adds
+  `filter` (only when set), `history`, and `history_total`. The VISUAL
+  autonomy card has matching `FILTER` chips (`ALL`, project/build chips,
+  `CLEAR FILTER`) and an `OLDER REPORTS · 24H+` pill row.
 - `task assign <id> <PC>/aN` assigns a task to a worker. A local task can be
   claimed for a local account. A task on another PC goes as a signed
   `POST /task-assign` to its home PC; both sides need peer trust `agent` (or
@@ -427,6 +436,40 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
   `autolimdaily` inputs, and SAVE LIMITS; `POST /ctl/autonomy` accepts
   `limits` (aliases `parallel` / `daily`). Explicit human `task dispatch` is
   not capped, and manual dispatches do not increment the ledger.
+
+- **Notifications (AM-B2):** CONFIG has an `AUTONOMY` notification switch
+  (`notify_autonomy`, default on) next to the other bell/desktop switches.
+  While autonomy or night mode is active, a task that newly reaches NEEDS YOU
+  sends one generic notice (`Needs you: N tasks need you.`), and a cap stop
+  sends one `Auto-dispatch paused: <reason>` notice; neither contains task
+  titles or other task text. Alerts go to the bell and existing desktop
+  notifier, and clicking the bell event opens VISUAL OVERVIEW. The first tick
+  after autonomy/night turns on records the failures already on the board, so
+  old failures are never replayed as new alerts; turning both modes off clears
+  that record. Limits: one notice per newly failed task set and per distinct
+  cap stop; the notice target is not pointer-clicked in e2e.
+
+- **Adaptive brain sleep (AM-B3):** while away, the brain tick gap follows the
+  local task board: quiet (no pending/claimed/verifying work) uses 4x the base
+  gap capped at 4 hours, active uses the base gap, and verifying uses half the
+  base gap with a 100 ms floor. New active or verifying work pulls a long quiet
+  gap forward to the shorter gap. `buffdeck-msg brain status` prints `tick
+  gap: Ns (quiet|active|verifying)` and the status JSON adds `tick_state` and
+  `tick_gap_ms`. The quota stop, failover, sleep/wake rules and night restart
+  budget are unchanged; remote-only work does not shorten the gap.
+
+- **Board filters and history (AM-B4):** the VISUAL task board has a `FILTER`
+  row with `ALL`, up to 4 project and 4 build chips (taken from board tasks
+  and older reports), and `CLEAR FILTER`; filtered columns and counts show
+  only matching tasks. An `OLDER REPORTS · 24H+` row lists up to 6 finished
+  builds (done, failed, cancelled) older than 24 hours from saved reports in
+  `<home>/builds/*.md`, filtered by the active filter. Reports are read
+  head-only (8 KiB, regular files, symlinks skipped) with a directory-mtime
+  cache; the CLI equivalent is `buffdeck-msg task board [--json] [--project P]
+  [--build ID] [--history]`. Limits: finished cards older than 24 hours come
+  from saved report files only, not a separate archive; UI chips are capped at
+  4 options per kind (the CLI has no option cap); the chips and history row
+  were not pointer-clicked in e2e.
 
 - **Goal → project:** `buffdeck-msg autonomy goal <name> --idea "<short goal>"
   [--template <id>]` (aliases `--goal`, `--name`, `-t`; `POST /ctl/autonomy`
