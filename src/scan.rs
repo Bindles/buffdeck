@@ -8,7 +8,7 @@
 
 use crate::config::{MAX_CHAT_TABS, Profile, tab_account};
 use crate::desktop::{self, DesktopCache, DesktopData};
-use crate::history::{self, ChatSummary};
+use crate::history::{self, ChatSummary, HiddenChat};
 use crate::stats::{self, StatsSummary};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -295,6 +295,9 @@ pub struct ScanRequest {
     pub profiles: Vec<Profile>,
     pub full: bool,
     pub live: Vec<LiveQuery>,
+    /// Live incognito tabs: their chats stay out of the visible list, the stats,
+    /// and the live-chat results.
+    pub hidden: Vec<HiddenChat>,
 }
 
 /// Result of one worker pass; the UI thread only swaps `Arc` values.
@@ -355,6 +358,7 @@ impl ScanEngine {
                 Some(cur) => {
                     cur.profiles = req.profiles;
                     cur.full |= req.full;
+                    cur.hidden = req.hidden;
                     for q in req.live {
                         if let Some(existing) = cur.live.iter_mut().find(|x| x.slot == q.slot) {
                             *existing = q;
@@ -416,10 +420,13 @@ fn worker_loop(
 ) {
     let mut chat_cache = ChatCache::new();
     let mut desktop_cache = DesktopCache::default();
+    // Full merged list before incognito chats are filtered out.
+    let mut base_chats: Arc<Vec<ChatSummary>> = Arc::new(Vec::new());
     let mut chats: Arc<Vec<ChatSummary>> = Arc::new(Vec::new());
     let mut desktop: Arc<DesktopData> = Arc::new(DesktopData::default());
     let mut kept_desktop = DesktopData::default();
     let mut stats_out: Arc<StatsSummary> = Arc::new(StatsSummary::default());
+    let mut hidden_sig: Vec<HiddenChat> = Vec::new();
     let mut chats_rev: u64 = 0;
     let mut cli_rev: u64 = 0;
     let mut desktop_rev: u64 = 0;
@@ -446,6 +453,7 @@ fn worker_loop(
                 };
             }
         };
+        let mut base_changed = false;
         if req.full {
             let fresh = desktop::scan_cached(&mut desktop_cache).keep_failed_from(&kept_desktop);
             let desktop_changed = fresh != kept_desktop;
@@ -463,13 +471,33 @@ fn worker_loop(
                 // Desktop threads live in the desktop app's SQLite files, not in
                 // the CLI chat folders, so merge them here. History, STATS and
                 // Visual read the merged list.
-                chats = Arc::new(desktop::merge_chats(new_chats.as_ref().clone(), &desktop));
-                stats_out = Arc::new(stats::compute_stats(&chats, 14));
-                chats_rev += 1;
+                base_chats = Arc::new(desktop::merge_chats(new_chats.as_ref().clone(), &desktop));
+                base_changed = true;
             }
+        }
+        let hidden_changed = req.hidden != hidden_sig;
+        if base_changed || hidden_changed {
+            hidden_sig = req.hidden.clone();
+            chats = if hidden_sig.is_empty() {
+                base_chats.clone()
+            } else {
+                let visible = history::filter_hidden_chats(&base_chats, &hidden_sig);
+                if visible.len() == base_chats.len() {
+                    base_chats.clone()
+                } else {
+                    Arc::new(visible)
+                }
+            };
+            stats_out = Arc::new(stats::compute_stats(&chats, 14));
+            chats_rev += 1;
         }
         for q in &req.live {
             if q.slot >= MAX_CHAT_TABS {
+                continue;
+            }
+            // Never hand a live chat summary of an incognito tab to the UI.
+            if hidden_sig.iter().any(|h| h.tab == q.slot) {
+                live_state[q.slot] = (q.ticket, q.started_at, None);
                 continue;
             }
             let account = tab_account(q.slot);
@@ -686,6 +714,7 @@ mod tests {
                 started_at: 77,
                 ticket: 9,
             }],
+            hidden: Vec::new(),
         });
         let mut got = None;
         for _ in 0..400 {
@@ -702,6 +731,74 @@ mod tests {
             Some("hello")
         );
         assert_eq!(out.live_done[1].0, 0);
+        drop(engine);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn wait_out(engine: &ScanEngine) -> Arc<ScanOutput> {
+        for _ in 0..600 {
+            if let Some(out) = engine.poll() {
+                return out;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("engine result");
+    }
+
+    #[test]
+    fn engine_hides_incognito_chat_and_restores_it_when_cleared() {
+        let base = std::env::temp_dir().join(format!("bd_scan_hidden_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let cfg = base.join("freebuff");
+        // write_chat logs pid 123 for the first chat; give the second pid 999.
+        write_chat(&cfg, "2026-12-17T06-01-00.000Z", "secret");
+        let d2 = write_chat(&cfg, "2026-12-17T06-02-00.000Z", "visible");
+        let log = fs::read_to_string(d2.join("log.jsonl"))
+            .unwrap()
+            .replace("\"pid\":123", "\"pid\":999");
+        fs::write(d2.join("log.jsonl"), log).unwrap();
+        let profiles = vec![profile_at(cfg.clone())];
+        let engine = ScanEngine::start();
+        let hidden = vec![HiddenChat {
+            tab: 0,
+            slot: 0,
+            pid: Some(123),
+            since_ms: 0,
+        }];
+        engine.request(ScanRequest {
+            profiles: profiles.clone(),
+            full: true,
+            live: vec![LiveQuery {
+                slot: 0,
+                pid: Some(123),
+                since_ms: 0,
+                started_at: 55,
+                ticket: 3,
+            }],
+            hidden: hidden.clone(),
+        });
+        let out = wait_out(&engine);
+        assert_eq!(out.chats.len(), 1);
+        assert_eq!(out.chats[0].last_prompt, "visible");
+        assert_eq!(out.stats.chats, 1, "stats must exclude the incognito chat");
+        // The live lookup for the incognito tab must not return its chat.
+        assert!(out.live_chats[0].is_none());
+        assert_eq!(out.live_done[0], (3, 55));
+        let rev = out.chats_rev;
+        // Hidden cleared (tab closed): the chat is listed again and stats refresh.
+        engine.request(ScanRequest {
+            profiles: profiles.clone(),
+            full: false,
+            live: Vec::new(),
+            hidden: Vec::new(),
+        });
+        let out = wait_out(&engine);
+        assert_eq!(out.chats.len(), 2);
+        assert_eq!(
+            out.stats.chats, 2,
+            "stats rebuild when the incognito chat returns"
+        );
+        assert_eq!(out.chats_rev, rev + 1);
         drop(engine);
         let _ = fs::remove_dir_all(&base);
     }

@@ -27,6 +27,25 @@ The kanban plan for the next autonomy work is
   go to idle signed-in worker accounts; every app tick advances the build loop
   (verify, review, close); and open a2a asks/tasks import when AUTO-IMPORT is
   on. The top-bar brain chip shows **AUTO** while the mode is active.
+- **Scheduled hours:** `buffdeck-msg autonomy schedule 22:00 07:00` sets a
+  local-time window (overnight works; `buffdeck-msg autonomy schedule off`
+  clears it). The next app tick starts AUTONOMOUS MODE when the window opens and
+  a signed-in, unlocked account can be the brain; if none is available it tries
+  again in a minute. At window end the mode stops and writes the digest with
+  reason `Schedule window ended`. A scheduled stop only ends a run the schedule
+  started; a mode you started by hand keeps running. Any manual off inside a
+  window (STOP, brain off, away off, night mode off, or closing the brain chat)
+  suppresses the schedule until that window ends; status then shows
+  `next: none`, and an overdue schedule-owned run shows `next: stop at now`
+  until the next tick stops it. Clearing the schedule never stops a running
+  mode. The card shows a `SCHEDULE …` line and a `SCHEDULED` pill;
+  `autonomy status` prints
+  `  schedule: 22:00 → 07:00 · outside window · next: start at 22:00` (or
+  `  schedule: off`). The control route accepts
+  `{"action":"schedule","start":"22:00","end":"07:00"}` (send both fields
+  empty or `off` to clear; missing fields are refused, and a bare
+  `buffdeck-msg autonomy schedule` prints the usage error). The schedule never
+  changes login or pairing.
 - **RUN NOW:** runs one manual cycle at once: a build step, an a2a import when
   auto-import is on, a wake of the brain tick when away mode is on, and
   dispatch of one ready task. Use it when the board is quiet or after you add
@@ -54,7 +73,7 @@ The kanban plan for the next autonomy work is
   board counts, active/paused/failed builds, idle workers, blockers (no signed
   in brain, failed or stuck tasks, failed or paused builds, no worker), the
   next step, the last action, and the manual run count. The CLI takes
-  `status|on|off|run`; the control route is `POST /ctl/autonomy`.
+  `status|on|off|run|schedule <HH:MM> <HH:MM>|schedule off`; the control route is `POST /ctl/autonomy`.
 - **Safety:** the mode uses existing CLI logins and never changes account
   login, fleet sharing, pairing, trust, or remote control. It never approves a
   remote request and never stores secrets in tasks, memory, notes, logs, or

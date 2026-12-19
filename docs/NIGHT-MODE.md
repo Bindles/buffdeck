@@ -18,6 +18,11 @@ AI brain account keep the command center working while the user is asleep.
 - Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`
   or `{"action":"night-schedule","start":"23:00","end":"07:00"}`.
 
+AUTONOMOUS MODE has its own separate local-time window:
+`buffdeck-msg autonomy schedule 22:00 07:00` (`schedule off` clears it); see
+[AUTONOMY.md](AUTONOMY.md). The two schedules are independent and neither
+changes login or pairing.
+
 Night mode is powered by one signed-in agent. If the current brain slot is not
 signed in, BuffDeck picks the signed-in slot with the most free usage today.
 To choose the lead agent yourself, open **BRAIN** (or `Ctrl+Shift+B`), click a

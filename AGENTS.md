@@ -203,7 +203,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 506 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 519 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -211,7 +211,12 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 5 minutes). Fixtures use one signed-in Freebuff CLI
+all 30 suites (about 5 minutes). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+starts one incognito chat (`dev incognito evidence:` log line),
+`BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
+CODE FILES search (`dev search evidence:` log line), and
+`buffdeck-msg autonomy schedule HH:MM HH:MM|off` sets a window around the
+current local minute to force schedule boundaries. Fixtures use one signed-in Freebuff CLI
 account, `BUFFDECK_DEV_START=none` when no tab must start, temp
 `HOME`/`BUFFDECK_HOME`, and fake CLIs (`fake-freebuff`, `fake-provider`). The
 `clicks`/`desktop` suites use real pointer clicks at 1280×720: rail items are

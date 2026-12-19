@@ -1,7 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 506 + 10 unit
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 519 + 10 unit
 tests green. **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build

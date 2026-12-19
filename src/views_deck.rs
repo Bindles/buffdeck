@@ -1145,10 +1145,13 @@ impl AppView {
                         .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .child(title),
                 );
+            if self.incognito_tabs.is_set(tab) {
+                chip = chip.child(pill("INCOGNITO", p.violet, 0.16, p.violet));
+            }
             if active && active_plan {
                 chip = chip.child(pill("PLAN", p.amber, 0.16, p.amber));
             }
-            if queue_count > 0 {
+            if queue_count > 0 && !self.incognito_tabs.is_set(tab) {
                 chip = chip.child(
                     div()
                         .px(px(4.))
@@ -1282,6 +1285,35 @@ impl AppView {
                     .text_color(hx(p.text_soft))
                     .child("NEW CHAT"),
             );
+        let new_incognito = div()
+            .id("deck-newincognito")
+            .h(px(24.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_none()
+            .cursor_pointer()
+            .border_1()
+            .bg(hx(p.bg_deep))
+            .border_color(hx(p.border))
+            .when(full, |el| el.opacity(0.5))
+            .when(!full, |el| {
+                el.hover(|s| s.border_color(hxa(p.violet, 0.55)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.new_incognito_chat(window, cx);
+            }))
+            .child(dot(p.violet, false))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(9.))
+                    .text_color(hx(p.violet))
+                    .child("NEW INCOGNITO"),
+            );
         div()
             .flex_none()
             .w_full()
@@ -1315,6 +1347,7 @@ impl AppView {
             )
             .child(brain_btn)
             .child(new_chat)
+            .child(new_incognito)
             .into_any_element()
     }
 
@@ -3729,6 +3762,38 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal();
+        if self.incognito_tabs.is_set(tab) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(pill("INCOGNITO", p.violet, 0.16, p.violet))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.))
+                                .text_color(hx(p.violet))
+                                .child("NO PROMPT QUEUE"),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child("Incognito chats never use BuffDeck's prompt queue. Type directly in the terminal: nothing is queued, saved, or sent after a turn. Closing this tab drops its BuffDeck mark. The CLI's own chat files stay on disk."),
+                )
+                .into_any_element();
+        }
         // The editor is reset to the active tab from the tick and queue
         // actions (`queue_editor_sync_tab`), never during render, so a hidden
         // or collapsed panel cannot keep a stale editor either.
@@ -5198,6 +5263,14 @@ impl AppView {
             } else {
                 format!("last activity {}", fmt_ago(l.last_activity_at))
             };
+            if self.incognito_tabs.is_set(slot) {
+                col = col.child(pill(
+                    "INCOGNITO · NOT IN HISTORY, STATS, QUEUE, FLEET OR RESTORE",
+                    p.violet,
+                    0.12,
+                    p.violet,
+                ));
+            }
             col = col.child(
                 div()
                     .flex()

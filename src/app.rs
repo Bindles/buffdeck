@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 66] = [
+pub const INPUT_IDS: [&str; 67] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -100,6 +100,7 @@ pub const INPUT_IDS: [&str; 66] = [
     "slot7",
     "mcpname",
     "mcpcmd",
+    "codesearch",
 ];
 
 /// Inputs that hold prompts or notes and are autosaved to drafts.json on every
@@ -473,6 +474,8 @@ pub struct AppView {
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],
     pub live: [Option<LiveState>; MAX_CHAT_TABS],
+    /// BuffDeck-only marks for incognito tabs (never saved or restored).
+    pub incognito_tabs: crate::pty_session::IncognitoTabs,
     pub active_tab: Option<usize>,
     /// Last chat tab shown for each account (for instant account switches).
     pub account_last_tab: [usize; MAX_PROFILES],
@@ -524,8 +527,18 @@ pub struct AppView {
     pub autonomy_last_action: String,
     /// Manual RUN NOW triggers in this session.
     pub autonomy_runs: u32,
+    /// True once the debug incognito evidence line was logged (e2e only).
+    pub incognito_dev_logged: bool,
     /// Last time the night schedule tried to start or stop night mode.
     pub night_sched_try_ms: i64,
+    /// True while the autonomy schedule started AUTONOMOUS MODE (cleared
+    /// when the mode ends, so a manual stop never races the window end).
+    pub autonomy_sched_owned: bool,
+    /// Last time the autonomy schedule tried to start or stop autonomy.
+    pub autonomy_sched_try_ms: i64,
+    /// True after a manual STOP inside a scheduled window, until the window
+    /// ends or the schedule changes, so the tick does not turn the mode back on.
+    pub autonomy_sched_suppressed: bool,
     pub(crate) night_inhibit: Option<std::process::Child>,
     /// True while the extra rail screens (Stats, Messages, Prompts, Visual) show.
     pub nav_more_open: bool,
@@ -917,6 +930,7 @@ impl AppView {
             profiles: profiles.clone(),
             full: true,
             live: Vec::new(),
+            hidden: Vec::new(),
         });
         // Restore any prompt/notes drafts before the UI is built. Drafts are
         // cleared only after a successful send, so nothing is lost on restart.
@@ -1001,6 +1015,7 @@ impl AppView {
             nav: start_nav,
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
+            incognito_tabs: Default::default(),
             active_tab: Some(start_tab),
             account_last_tab: std::array::from_fn(|i| {
                 if tab_account(start_tab) == i {
@@ -1033,7 +1048,11 @@ impl AppView {
             autonomy_started_ms: 0,
             autonomy_last_action: String::new(),
             autonomy_runs: 0,
+            incognito_dev_logged: false,
             night_sched_try_ms: 0,
+            autonomy_sched_owned: false,
+            autonomy_sched_try_ms: 0,
+            autonomy_sched_suppressed: false,
             night_inhibit: None,
             nav_more_open: false,
             morning_dismissed: false,
@@ -1204,6 +1223,10 @@ impl AppView {
                     app.new_chat_in_active_account(None, window, cx);
                 }
             }
+            // BUFFDECK_DEV_INCOGNITO=1 opens one incognito chat at launch (e2e).
+            if std::env::var("BUFFDECK_DEV_INCOGNITO").ok().as_deref() == Some("1") {
+                app.new_incognito_chat(window, cx);
+            }
             // BUFFDECK_DEV_BRAIN=1 opens the Brain dialog (render check).
             if std::env::var("BUFFDECK_DEV_BRAIN").ok().as_deref() == Some("1") {
                 app.open_brain_dialog(window, cx);
@@ -1372,11 +1395,6 @@ impl AppView {
         self.live.iter().flatten().count()
     }
 
-    pub fn live_for(&self, account: usize) -> Option<&LiveState> {
-        self.account_tab_live(account)
-            .and_then(|t| self.live.get(t).and_then(|l| l.as_ref()))
-    }
-
     /// A live chat tab of an account: a working one first, then any live one.
     pub fn account_tab_live(&self, account: usize) -> Option<usize> {
         let account = account.min(MAX_PROFILES - 1);
@@ -1390,6 +1408,82 @@ impl AppView {
             .find(|t| alive(*t) && self.live[*t].as_ref().is_some_and(|l| l.working))
             .or_else(|| account_tabs(account).find(|t| alive(*t)))
             .or_else(|| account_tabs(account).find(|t| self.live[*t].is_some()))
+    }
+
+    /// True when the tab is marked incognito (BuffDeck-only, in memory).
+    pub fn is_incognito(&self, tab: usize) -> bool {
+        self.incognito_tabs.is_set(tab)
+    }
+
+    /// Live tab state only when the tab is not incognito.
+    pub fn exposed_live_tab(&self, tab: usize) -> Option<&LiveState> {
+        if self.is_incognito(tab) {
+            return None;
+        }
+        self.live.get(tab).and_then(|l| l.as_ref())
+    }
+
+    /// Live tab of an account that may be exposed to Fleet, routes, and agent
+    /// messages. Incognito tabs are never exposed.
+    pub fn live_for_exposed(&self, account: usize) -> Option<&LiveState> {
+        self.account_tab_live_exposed(account)
+            .and_then(|t| self.live.get(t).and_then(|l| l.as_ref()))
+    }
+
+    /// A live, non-incognito chat tab of an account: working first, then any live.
+    pub fn account_tab_live_exposed(&self, account: usize) -> Option<usize> {
+        let account = account.min(MAX_PROFILES - 1);
+        let alive = |t: usize| {
+            self.live
+                .get(t)
+                .and_then(|l| l.as_ref())
+                .is_some_and(|l| l.session.alive())
+        };
+        let normal = |t: usize| !self.incognito_tabs.is_set(t);
+        account_tabs(account)
+            .filter(|t| normal(*t))
+            .find(|t| alive(*t) && self.live[*t].as_ref().is_some_and(|l| l.working))
+            .or_else(|| {
+                account_tabs(account)
+                    .filter(|t| normal(*t))
+                    .find(|t| alive(*t))
+            })
+            .or_else(|| {
+                account_tabs(account)
+                    .filter(|t| normal(*t))
+                    .find(|t| self.live[*t].is_some())
+            })
+    }
+
+    /// Chats that the history filter must hide: one descriptor per live
+    /// incognito tab. Empty when no incognito tab is open.
+    pub fn hidden_chats(&self) -> Vec<crate::history::HiddenChat> {
+        let mut out = Vec::new();
+        for slot in self.incognito_tabs.slots() {
+            if let Some(live) = self.live.get(slot).and_then(|l| l.as_ref()) {
+                out.push(crate::history::HiddenChat {
+                    tab: slot,
+                    slot: tab_account(slot),
+                    pid: live.session.pid,
+                    since_ms: live.session.started_at.saturating_sub(8000),
+                });
+            }
+        }
+        out
+    }
+
+    /// Drop an incognito chat from the in-memory list right away; the next scan
+    /// applies the same filter in the worker before stats are built.
+    fn refresh_hidden_chats(&mut self) {
+        let hidden = self.hidden_chats();
+        if hidden.is_empty() {
+            return;
+        }
+        let visible = crate::history::filter_hidden_chats(&self.chats, &hidden);
+        if visible.len() != self.chats.len() {
+            self.chats = Arc::new(visible);
+            self.stats = Arc::new(crate::stats::compute_stats(&self.chats, 14));
+        }
     }
 
     /// Tab that an account button / `Alt+N` shows: keep the current tab when it
@@ -1451,6 +1545,9 @@ impl AppView {
                 .map(|p| p.name.clone())
                 .unwrap_or_default();
             return format!("Brain · {}", one_line(&name, 16));
+        }
+        if self.incognito_tabs.is_set(tab) {
+            return "Incognito".into();
         }
         let extra = extra_chat_number(tab);
         let max = if extra.is_some() { 18 } else { 22 };
@@ -1520,8 +1617,31 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.open_chat_tab(false, cwd_override, window, cx)
+    }
+
+    /// Open a new incognito chat in the active account, in the current folder.
+    /// The tab is marked incognito: BuffDeck keeps it out of history lists,
+    /// recent chats, stats, prompt queues, Fleet, routes, and the restore offer
+    /// until it closes. The CLI's own files are not changed or deleted.
+    pub fn new_incognito_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.open_chat_tab(true, None, window, cx)
+    }
+
+    fn open_chat_tab(
+        &mut self,
+        incognito: bool,
+        cwd_override: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let account = self.active_account();
-        let Some(tab) = self.free_account_tab(account) else {
+        let free: Vec<usize> = account_tabs(account)
+            .filter(|t| {
+                !self.is_brain_tab(*t) && self.sessions[*t].is_none() && self.live[*t].is_none()
+            })
+            .collect();
+        let Some(first_free) = free.first().copied() else {
             let name = self
                 .profiles
                 .get(account)
@@ -1538,6 +1658,32 @@ impl AppView {
             cx.notify();
             return false;
         };
+        // An incognito tab never uses the prompt queue. Pick a free tab with no
+        // held prompts and never drop the user's queued prompts to make room.
+        let tab = if incognito
+            && !self
+                .prompt_queues
+                .get(first_free)
+                .is_some_and(|q| q.items.is_empty())
+        {
+            match free.iter().copied().find(|t| {
+                self.prompt_queues
+                    .get(*t)
+                    .is_some_and(|q| q.items.is_empty())
+            }) {
+                Some(clean) => clean,
+                None => {
+                    self.toast(
+                        "Clear the queued prompts in this tab before starting an incognito chat.",
+                        pal().amber,
+                    );
+                    cx.notify();
+                    return false;
+                }
+            }
+        } else {
+            first_free
+        };
         let cwd = cwd_override
             .map(str::trim)
             .filter(|d| !d.is_empty())
@@ -1550,7 +1696,7 @@ impl AppView {
                     .map(|l| l.cwd.clone())
                     .filter(|d| std::path::Path::new(d).is_dir())
             });
-        self.spawn_session_in(tab, None, cwd.as_deref(), true, Some(window), cx)
+        self.spawn_session_opts(tab, None, cwd.as_deref(), true, incognito, Some(window), cx)
     }
 
     /// Cycle through open chat tabs (those with a session), grouped by
@@ -2541,6 +2687,7 @@ impl AppView {
             "a2ato" | "a2asubject" | "a2atext" => self.a2a_send_ui(cx),
             "a2areply" => self.a2a_reply_ui(cx),
             "search" | "promptsearch" => {}
+            "codesearch" => self.code_search_run(cx),
             "peer" => {
                 let raw = self.input_text("peer").to_string();
                 if let Some(addr) = config::normalize_peer_addr(&raw, self.settings.fleet_port) {
@@ -3345,6 +3492,31 @@ impl AppView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A sign-in fallback inside an incognito tab keeps the tab incognito
+        // until it closes; closing and restarting starts a normal chat.
+        let incognito = self.incognito_tabs.is_set(slot);
+        self.spawn_session_opts(
+            slot,
+            continue_chat,
+            cwd_override,
+            focus,
+            incognito,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_session_opts(
+        &mut self,
+        slot: usize,
+        continue_chat: Option<&str>,
+        cwd_override: Option<&str>,
+        focus: bool,
+        incognito: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if slot >= MAX_CHAT_TABS {
             return false;
         }
@@ -3497,8 +3669,34 @@ impl AppView {
                 self.login_auto[slot] = crate::login::LoginAuto::new(profile.logged_in);
                 let mut live = LiveState::new(sess.clone(), continue_chat.map(|s| s.to_string()));
                 live.last_chat_refresh = 0;
+                if incognito {
+                    live.chat = None;
+                    live.chat_title = None;
+                }
                 self.live[slot] = Some(live);
+                if incognito {
+                    self.incognito_tabs.mark(slot);
+                    self.prompt_queues[slot].inflight = None;
+                    self.prompt_queues[slot].paused = false;
+                    if self.queue_ui.edit.is_some_and(|(t, _)| t == slot) {
+                        self.queue_ui.edit = None;
+                        self.queue_ui.edit_undo = None;
+                        self.clear_input("queue");
+                    }
+                    bd_log!(
+                        info,
+                        "incognito",
+                        "started incognito tab {} (pid {:?}) in {}",
+                        label,
+                        sess.pid,
+                        cwd
+                    );
+                } else {
+                    self.incognito_tabs.clear(slot);
+                }
                 self.last_history_scan_ms = 0;
+                self.last_snapshot_ms = 0;
+                self.refresh_hidden_chats();
                 self.update_routes();
                 let started_msg = if is_primary_tab(slot) {
                     format!("Started {} in {}", profile.name, stats::shorten_path(&cwd))
@@ -3509,6 +3707,10 @@ impl AppView {
                         stats::shorten_path(&cwd)
                     )
                 };
+                let incognito_msg = format!(
+                    "Incognito chat started in {}. BuffDeck hides it from history, stats, queues, Fleet and restore.",
+                    stats::shorten_path(&cwd)
+                );
                 if focus {
                     self.active_tab = Some(slot);
                     self.account_last_tab[account] = slot;
@@ -3517,7 +3719,9 @@ impl AppView {
                         window.focus(&self.term_focus[slot], cx);
                     }
                     self.focused_term = Some(slot);
-                    if !profile.logged_in {
+                    if incognito {
+                        self.toast(incognito_msg, pal().violet);
+                    } else if !profile.logged_in {
                         self.toast(
                             format!(
                                 "{} is signing in: pressing Enter and opening the login link. Use the sign-in bar if the browser does not open.",
@@ -3529,7 +3733,11 @@ impl AppView {
                         self.toast(started_msg, pal().cyan);
                     }
                 } else if !self.is_brain_tab(slot) {
-                    self.toast(started_msg, pal().cyan);
+                    if incognito {
+                        self.toast(incognito_msg, pal().violet);
+                    } else {
+                        self.toast(started_msg, pal().cyan);
+                    }
                 }
                 true
             }
@@ -3748,6 +3956,8 @@ impl AppView {
         if slot >= MAX_CHAT_TABS {
             return;
         }
+        let was_incognito = self.incognito_tabs.is_set(slot);
+        self.incognito_tabs.clear(slot);
         if let Some(live) = self.live[slot].take() {
             live.session.terminate();
         }
@@ -3756,7 +3966,24 @@ impl AppView {
         // starts in BUILD, so a stale gate cannot outlive its composer.
         self.plan_ui.set_mode(slot, crate::plan::PlanMode::Build);
         self.prompt_queues[slot].inflight = None;
-        if keep_queue {
+        if was_incognito {
+            // Closing an incognito tab drops every BuffDeck-only trace: its mark,
+            // its queue (never used), and its editor. Nothing goes to RECENTLY
+            // REMOVED. The CLI's own chat files stay as they are.
+            self.prompt_queues[slot].clear();
+            self.prompt_queues[slot].paused = false;
+            if self.queue_ui.edit.is_some_and(|(t, _)| t == slot) {
+                self.queue_ui.edit = None;
+                self.queue_ui.edit_undo = None;
+                self.clear_input("queue");
+            }
+            bd_log!(
+                info,
+                "incognito",
+                "closed incognito tab {}",
+                self.tab_name(slot)
+            );
+        } else if keep_queue {
             let kept = self.prompt_queues[slot].items.len();
             if kept > 0 {
                 bd_log!(
@@ -3912,7 +4139,7 @@ impl AppView {
         //    running for the next start.
         self.flush_drafts(true);
         self.save_queues();
-        let mut tabs: Vec<RestoreTab> = Vec::new();
+        let mut candidates: Vec<RestoreCandidate> = Vec::new();
         for (tab, live) in self.live.iter().enumerate() {
             let Some(live) = live.as_ref() else {
                 continue;
@@ -3928,12 +4155,14 @@ impl AppView {
                 .map(|c| c.chat_id.clone())
                 .filter(|id| !id.trim().is_empty())
                 .or_else(|| live.continue_chat.clone());
-            tabs.push(RestoreTab {
-                slot: tab,
+            candidates.push(RestoreCandidate {
+                tab,
                 cwd: live.cwd.clone(),
                 chat_id,
+                incognito: self.incognito_tabs.is_set(tab),
             });
         }
+        let tabs = restore_entries(&candidates);
         if !tabs.is_empty() {
             restore::save(&tabs);
         } else if self.restore_offer.is_none() {
@@ -4325,7 +4554,7 @@ impl AppView {
     }
 
     pub fn live_snapshot_for(&self, slot: usize) -> Option<LiveSnapshot> {
-        let live = self.live_for(slot)?;
+        let live = self.live_for_exposed(slot)?;
         let chat = live.chat.as_ref();
         let mut agents: Vec<AgentBeat> = Vec::new();
         if let Some(c) = chat {
@@ -4553,8 +4782,17 @@ impl AppView {
             .profiles
             .iter()
             .filter(|p| self.settings.account_on(p.slot) && !self.settings.account_locked(p.slot))
+            .filter(|p| {
+                // An account whose only live tab is incognito is left out of
+                // routing and `buffdeck-msg list` completely.
+                let has_incognito_live = self.incognito_tabs.slots().any(|t| {
+                    tab_account(t) == p.slot && self.live.get(t).and_then(|l| l.as_ref()).is_some()
+                });
+                !(has_incognito_live && self.account_tab_live_exposed(p.slot).is_none())
+            })
             .map(|p| {
-                let live = self.live_for(p.slot);
+                // Incognito tabs are never offered as live targets or folders.
+                let live = self.live_for_exposed(p.slot);
                 RouteAccount {
                     slot: p.slot,
                     name: p.name.clone(),
@@ -4696,15 +4934,42 @@ impl AppView {
             // Prefer the account's primary chat. If only an extra chat is live,
             // deliver there so a running account can always take the message.
             let primary_alive = self.sessions[slot].is_some()
+                && !self.incognito_tabs.is_set(slot)
                 && self
                     .live
                     .get(slot)
                     .and_then(|l| l.as_ref())
                     .is_some_and(|l| l.session.alive());
             let tab = match target_tab {
-                Some(t) => t,
-                None if primary_alive => slot,
-                None => self.account_tab_live(slot).unwrap_or(slot),
+                Some(t) if self.incognito_tabs.is_set(t) => {
+                    self.control
+                        .drop_injection(&inj, "the target tab is an incognito chat");
+                    changed = true;
+                    continue;
+                }
+                Some(t) => Some(t),
+                None if primary_alive => Some(slot),
+                None => self.account_tab_live_exposed(slot),
+            };
+            let Some(tab) = tab else {
+                // No normal live tab: never type into an incognito chat and do
+                // not start one in its place. Wait and drop like a missing tab.
+                match control::delivery_action(control::TabPhase::Missing {
+                    wait_ms: now - inj.created_at,
+                }) {
+                    control::InjectAction::Drop(reason) => {
+                        self.control.drop_injection(&inj, reason);
+                        bd_log!(
+                            info,
+                            "delivery",
+                            "dropped a queued message for a{} ({})",
+                            slot + 1,
+                            reason
+                        );
+                    }
+                    _ => requeue.push(inj),
+                }
+                continue;
             };
             let Some(sess) = self.sessions[tab].clone() else {
                 // No session yet: the tick loop starts queued tabs. If none starts,
@@ -4814,7 +5079,8 @@ impl AppView {
     }
 
     pub fn save_queues(&self) {
-        if let Err(e) = crate::queue::save(&Self::queue_path(), &self.prompt_queues) {
+        let queues = sanitized_queues(&self.prompt_queues, &self.incognito_tabs);
+        if let Err(e) = crate::queue::save(&Self::queue_path(), &queues) {
             bd_log!(error, "queue", "could not save prompt queues: {}", e);
         }
         self.publish_queue_status();
@@ -4868,6 +5134,11 @@ impl AppView {
         };
         let tab = self.active_tab_idx();
         self.queue_editor_sync_tab(tab);
+        if let Some(err) = incognito_queue_error(self.is_incognito(tab)) {
+            self.toast(err, pal().amber);
+            cx.notify();
+            return;
+        }
         match self.prompt_queues[tab].add(&entry.text) {
             Ok(id) => {
                 self.queue_recovery.remove(index);
@@ -4897,6 +5168,11 @@ impl AppView {
         };
         let tab = self.active_tab_idx();
         self.queue_editor_sync_tab(tab);
+        if let Some(err) = incognito_queue_error(self.is_incognito(tab)) {
+            self.toast(err, pal().amber);
+            cx.notify();
+            return;
+        }
         let indices: Vec<usize> = self
             .queue_recovery
             .iter()
@@ -4965,35 +5241,44 @@ impl AppView {
     }
 
     /// Publish the queue snapshot for `buffdeck-msg queue list` and the brain.
+    /// Incognito tabs are marked and never publish queue items.
     pub fn publish_queue_status(&self) {
         let tabs: Vec<serde_json::Value> = (0..MAX_CHAT_TABS)
             .map(|tab| {
                 let q = &self.prompt_queues[tab];
+                let incognito = self.incognito_tabs.is_set(tab);
                 let live = self.live.get(tab).and_then(|l| l.as_ref());
-                let items: Vec<serde_json::Value> = q
-                    .items
-                    .iter()
-                    .map(|i| {
-                        serde_json::json!({
-                            "id": i.id,
-                            "text": i.text,
-                            "can_undo": i.undo.is_some(),
+                let items: Vec<serde_json::Value> = if incognito {
+                    Vec::new()
+                } else {
+                    q.items
+                        .iter()
+                        .map(|i| {
+                            serde_json::json!({
+                                "id": i.id,
+                                "text": i.text,
+                                "can_undo": i.undo.is_some(),
+                            })
                         })
-                    })
-                    .collect();
+                        .collect()
+                };
                 serde_json::json!({
                     "tab": tab,
                     "account": tab_account(tab) + 1,
                     "name": self.tab_name(tab),
-                    "paused": q.paused,
-                    "inflight": q.inflight.is_some(),
+                    "paused": if incognito { false } else { q.paused },
+                    "inflight": if incognito { false } else { q.inflight.is_some() },
                     "alive": live.map(|l| l.session.alive()).unwrap_or(false),
                     "working": live.map(|l| l.working && l.session.alive()).unwrap_or(false),
                     "items": items,
+                    "incognito": incognito,
                 })
             })
             .collect();
-        let total: usize = self.prompt_queues.iter().map(|q| q.items.len()).sum();
+        let total: usize = (0..MAX_CHAT_TABS)
+            .filter(|tab| !self.incognito_tabs.is_set(*tab))
+            .map(|tab| self.prompt_queues[tab].items.len())
+            .sum();
         self.control.set_queue_status(serde_json::json!({
             "enabled": self.settings.queue_enabled,
             "active_tab": self.active_tab_idx(),
@@ -5026,6 +5311,26 @@ impl AppView {
                 .map(|n| n as usize)
                 .unwrap_or_else(|| self.active_tab_idx())
                 .min(MAX_CHAT_TABS - 1);
+            if self.is_incognito(tab)
+                && matches!(
+                    action.as_str(),
+                    "add"
+                        | "assist"
+                        | "ai"
+                        | "edit"
+                        | "fix"
+                        | "undo"
+                        | "move"
+                        | "delete"
+                        | "clear"
+                        | "pause"
+                )
+            {
+                if let Some(err) = incognito_queue_error(true) {
+                    self.toast(err, pal().amber);
+                }
+                continue;
+            }
             match action.as_str() {
                 "assist" | "ai" => {
                     let text = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -5215,6 +5520,30 @@ impl AppView {
         let editing = self.queue_ui.edit;
         let mut changed = false;
         for tab in 0..MAX_CHAT_TABS {
+            if self.incognito_tabs.is_set(tab) {
+                // Incognito tabs never use the queue. Clear any stray row a
+                // caller added (for example the VISUAL CHAT composer) without
+                // saving, typing, or archiving it.
+                let name = self.tab_name(tab);
+                let q = &mut self.prompt_queues[tab];
+                if !q.is_empty() || q.inflight.is_some() || q.paused {
+                    let n = q.items.len();
+                    q.clear();
+                    q.paused = false;
+                    q.inflight = None;
+                    if n > 0 {
+                        bd_log!(
+                            info,
+                            "queue",
+                            "dropped {} prompt(s) from incognito tab {}",
+                            n,
+                            name
+                        );
+                    }
+                    changed = true;
+                }
+                continue;
+            }
             if self.prompt_queues[tab].is_empty() && self.prompt_queues[tab].inflight.is_none() {
                 continue;
             }
@@ -5336,6 +5665,11 @@ impl AppView {
     pub fn queue_assist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab_idx();
         self.queue_editor_sync_tab(tab);
+        if let Some(err) = incognito_queue_error(self.is_incognito(tab)) {
+            self.toast(err, pal().amber);
+            cx.notify();
+            return;
+        }
         if !self.settings.queue_enabled {
             self.toast(
                 "Turn on the prompt queue first (ENABLE QUEUE in the panel).",
@@ -5364,6 +5698,11 @@ impl AppView {
     pub fn queue_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.active_tab_idx();
         self.queue_editor_sync_tab(tab);
+        if let Some(err) = incognito_queue_error(self.is_incognito(tab)) {
+            self.toast(err, pal().amber);
+            cx.notify();
+            return;
+        }
         if !self.settings.queue_enabled {
             self.toast(
                 "Turn on the prompt queue first (ENABLE QUEUE in the panel).",
@@ -5663,8 +6002,22 @@ impl AppView {
     pub fn apply_scan_output(&mut self, out: &ScanOutput, now: i64, dirty: &mut bool) {
         let mut changed = false;
         if out.chats_rev != self.scan_chats_rev {
-            self.chats = out.chats.clone();
-            self.stats = out.stats.clone();
+            let hidden = self.hidden_chats();
+            let filtered = if hidden.is_empty() {
+                None
+            } else {
+                let f = crate::history::filter_hidden_chats(&out.chats, &hidden);
+                (f.len() != out.chats.len()).then_some(f)
+            };
+            if let Some(f) = filtered {
+                // A scan result computed before an incognito tab started can
+                // still list its chat; never expose it, and rebuild stats to match.
+                self.chats = Arc::new(f);
+                self.stats = Arc::new(crate::stats::compute_stats(&self.chats, 14));
+            } else {
+                self.chats = out.chats.clone();
+                self.stats = out.stats.clone();
+            }
             self.scan_chats_rev = out.chats_rev;
             if out.chats_rev != 0 {
                 self.scanning = false;
@@ -5722,6 +6075,7 @@ impl AppView {
                 continue;
             }
             self.live_inflight[slot] = 0;
+            let incognito = self.incognito_tabs.is_set(slot);
             let Some(live) = self.live[slot].as_mut() else {
                 continue;
             };
@@ -5729,6 +6083,12 @@ impl AppView {
                 continue;
             }
             live.last_chat_refresh = now;
+            if incognito {
+                // Incognito tabs never hold a chat summary.
+                live.chat = None;
+                live.chat_title = None;
+                continue;
+            }
             if let Some(c) = out.live_chats[slot].clone() {
                 let old_steps = live.chat.as_ref().map(|o| o.steps.len()).unwrap_or(0);
                 let old_upd = live.chat.as_ref().map(|o| o.updated_at).unwrap_or(0);
@@ -7164,6 +7524,7 @@ impl AppView {
             });
             if let Some((pid, started_at)) = due_info
                 && self.live_inflight[slot] == 0
+                && !self.incognito_tabs.is_set(slot)
                 && self.profiles.get(tab_account(slot)).is_some()
             {
                 self.scan_live_ticket = self.scan_live_ticket.wrapping_add(1).max(1);
@@ -7185,6 +7546,7 @@ impl AppView {
                 continue;
             };
             let account = tab_account(slot);
+            let incognito = self.incognito_tabs.is_set(slot);
             let label = self.tab_name(slot);
             let sess = live_before.session.clone();
             let bytes = sess.bytes_since();
@@ -7225,7 +7587,7 @@ impl AppView {
                         if m.effort.is_some() {
                             live.effort = m.effort.clone();
                         }
-                        if m.chat_title.is_some() {
+                        if m.chat_title.is_some() && !incognito {
                             live.chat_title = m.chat_title.clone();
                         }
                         if m.context_tokens.is_some() {
@@ -7423,7 +7785,7 @@ impl AppView {
                 // ends must still see the tab as idle and get the auto-reply.
                 self.update_routes();
             }
-            if working_changed && !now_working && alive {
+            if working_changed && !now_working && alive && !self.incognito_tabs.is_set(slot) {
                 let source = self
                     .profiles
                     .get(account)
@@ -7574,6 +7936,7 @@ impl AppView {
                 profiles: self.profiles.clone(),
                 full: full_due,
                 live: live_reqs,
+                hidden: self.hidden_chats(),
             });
         }
 
@@ -7755,6 +8118,57 @@ impl AppView {
 
         // Remember window bounds, last screen, and active tab (debounced write).
         self.persist_ui_state(now);
+
+        // Debug/e2e hook: log one deterministic line once an incognito chat is
+        // live, its CLI created a chat folder, and BuffDeck hides it.
+        #[cfg(debug_assertions)]
+        if !self.incognito_dev_logged
+            && self.incognito_tabs.any()
+            && !self.scanning
+            && std::env::var("BUFFDECK_DEV_INCOGNITO").ok().as_deref() == Some("1")
+        {
+            let slots: Vec<usize> = self.incognito_tabs.slots().collect();
+            for slot in slots {
+                let Some((pid, started_at, account)) = self
+                    .live
+                    .get(slot)
+                    .and_then(|l| l.as_ref())
+                    .map(|l| (l.session.pid, l.session.started_at, tab_account(slot)))
+                else {
+                    continue;
+                };
+                let Some(profile) = self.profiles.get(account) else {
+                    continue;
+                };
+                let since = started_at.saturating_sub(8000);
+                let raw = match pid {
+                    Some(p) => crate::history::chat_for_pid(profile, p, since),
+                    None => crate::history::latest_chat_since(profile, since),
+                };
+                let Some(raw) = raw else {
+                    continue;
+                };
+                let key = raw.key();
+                let exposed = self.chats.iter().any(|c| c.key() == key);
+                if !exposed {
+                    let queue_items = self
+                        .prompt_queues
+                        .get(slot)
+                        .map(|q| q.items.len())
+                        .unwrap_or(0);
+                    bd_log!(
+                        info,
+                        "incognito",
+                        "dev incognito evidence: tab={} visible_chats={} hidden=1 queue_items={} restore_incognito=false",
+                        slot,
+                        self.chats.len(),
+                        queue_items
+                    );
+                    self.incognito_dev_logged = true;
+                    break;
+                }
+            }
+        }
 
         #[cfg(debug_assertions)]
         if self.dev_chat_send_at > 0 && now >= self.dev_chat_send_at {
@@ -9203,11 +9617,57 @@ impl Render for AppView {
     }
 }
 
+/// One running tab offered to `restore.json` before incognito tabs are removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreCandidate {
+    pub tab: usize,
+    pub cwd: String,
+    pub chat_id: Option<String>,
+    pub incognito: bool,
+}
+
+/// Tabs that `restore.json` may store: incognito tabs are always left out, so
+/// they never appear in a saved restore file or in the restore offer.
+pub(crate) fn restore_entries(candidates: &[RestoreCandidate]) -> Vec<crate::restore::RestoreTab> {
+    candidates
+        .iter()
+        .filter(|c| !c.incognito)
+        .map(|c| crate::restore::RestoreTab {
+            slot: c.tab,
+            cwd: c.cwd.clone(),
+            chat_id: c.chat_id.clone(),
+        })
+        .collect()
+}
+
+/// Queues as `prompt_queue.json` may store them: incognito tabs never persist.
+pub(crate) fn sanitized_queues(
+    queues: &[crate::queue::PromptQueue],
+    incognito: &crate::pty_session::IncognitoTabs,
+) -> Vec<crate::queue::PromptQueue> {
+    let mut out = queues.to_vec();
+    for slot in incognito.slots() {
+        if let Some(q) = out.get_mut(slot) {
+            q.items.clear();
+            q.paused = false;
+            q.inflight = None;
+        }
+    }
+    out
+}
+
+/// Error shown when a prompt-queue action targets an incognito tab.
+pub(crate) fn incognito_queue_error(incognito: bool) -> Option<&'static str> {
+    incognito.then_some("Incognito tabs have no prompt queue. Type in the terminal instead.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        MsgOutcome, MsgTarget, RouteAccount, RoutePeer, Routes, log_settings_error,
-        message_targets_from_routes, msg_reply_from_response, pair_code_valid, pick_message_target,
+        MsgOutcome, MsgTarget, RestoreCandidate, RouteAccount, RoutePeer, Routes,
+        incognito_queue_error, log_settings_error, message_targets_from_routes,
+        msg_reply_from_response, pair_code_valid, pick_message_target, restore_entries,
+        sanitized_queues,
     };
 
     #[test]
@@ -9403,5 +9863,70 @@ mod tests {
         assert!(!pair_code_valid("PC-B", "12345"));
         assert!(!pair_code_valid("PC-B", "1234567"));
         assert!(!pair_code_valid("PC-B", "12a456"));
+    }
+
+    #[test]
+    fn incognito_restore_entries_skip_incognito_tabs() {
+        let candidates = vec![
+            RestoreCandidate {
+                tab: 0,
+                cwd: "/work".into(),
+                chat_id: Some("c1".into()),
+                incognito: false,
+            },
+            RestoreCandidate {
+                tab: 1,
+                cwd: "/secret".into(),
+                chat_id: Some("c2".into()),
+                incognito: true,
+            },
+            RestoreCandidate {
+                tab: 5,
+                cwd: "/other".into(),
+                chat_id: None,
+                incognito: false,
+            },
+        ];
+        let tabs = restore_entries(&candidates);
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(
+            tabs[0],
+            crate::restore::RestoreTab {
+                slot: 0,
+                cwd: "/work".into(),
+                chat_id: Some("c1".into()),
+            }
+        );
+        assert_eq!(tabs[1].slot, 5);
+        assert!(tabs.iter().all(|t| t.cwd != "/secret"));
+        // Only incognito tabs running: nothing is written to restore.json.
+        let only_incognito = vec![RestoreCandidate {
+            tab: 0,
+            cwd: "/secret".into(),
+            chat_id: Some("c2".into()),
+            incognito: true,
+        }];
+        assert!(restore_entries(&only_incognito).is_empty());
+    }
+
+    #[test]
+    fn incognito_queues_are_not_saved_or_queued() {
+        let mut queues = vec![crate::queue::PromptQueue::default(); crate::config::MAX_CHAT_TABS];
+        queues[0].add("normal prompt").unwrap();
+        queues[1].add("incognito prompt").unwrap();
+        queues[1].paused = true;
+        let mut marks = crate::pty_session::IncognitoTabs::default();
+        marks.mark(1);
+        let saved = sanitized_queues(&queues, &marks);
+        assert_eq!(saved[0].items.len(), 1);
+        assert!(saved[1].items.is_empty());
+        assert!(!saved[1].paused);
+        // The live queue is untouched by the snapshot helper.
+        assert_eq!(queues[1].items.len(), 1);
+        assert_eq!(
+            incognito_queue_error(true),
+            Some("Incognito tabs have no prompt queue. Type in the terminal instead.")
+        );
+        assert_eq!(incognito_queue_error(false), None);
     }
 }

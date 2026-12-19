@@ -454,6 +454,10 @@ impl AppView {
             if self.settings.brain_enabled && tab == brain_tab {
                 continue;
             }
+            // Incognito tabs never leak folder, status, or title into brain prompts.
+            if self.is_incognito(tab) {
+                continue;
+            }
             let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) else {
                 continue;
             };

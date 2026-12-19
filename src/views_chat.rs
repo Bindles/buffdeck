@@ -189,7 +189,10 @@ impl AppView {
         // PLAN mode adds the read-only instruction prefix to what is queued
         // or typed into the CLI; the stored queue text carries it too.
         let plan_on = self.plan_ui.is_plan(slot);
-        let plan = chat_send_plan(self.settings.queue_enabled, bypass);
+        let plan = chat_send_plan(
+            self.settings.queue_enabled && !self.is_incognito(slot),
+            bypass,
+        );
         match plan {
             ChatSendPlan::BuffDeckQueue => {
                 self.queue_editor_sync_tab(slot);

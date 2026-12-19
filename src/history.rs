@@ -1045,6 +1045,44 @@ pub fn scan_history(profiles: &[Profile]) -> Vec<ChatSummary> {
     out
 }
 
+/// One live incognito tab as the history filter sees it: chat folders owned by
+/// that CLI process stay out of history lists, stats, recent chats, and
+/// snapshots. BuffDeck keeps no copy on disk; the CLI's own files are untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HiddenChat {
+    /// Chat tab index (0..MAX_CHAT_TABS) used to skip live-chat lookups.
+    pub tab: usize,
+    /// Account (profile) slot; `ChatSummary.slot` is the account slot, not the tab.
+    pub slot: usize,
+    pub pid: Option<u32>,
+    pub since_ms: i64,
+}
+
+/// True when `chat` belongs to an incognito CLI process.
+pub fn chat_is_hidden(chat: &ChatSummary, hidden: &[HiddenChat]) -> bool {
+    hidden.iter().any(|h| {
+        if chat.slot != h.slot {
+            return false;
+        }
+        match h.pid {
+            Some(pid) => log_has_pid(&chat.dir.join("log.jsonl"), pid),
+            None => chat.updated_at >= h.since_ms || chat.created_at >= h.since_ms,
+        }
+    })
+}
+
+/// Copy of `chats` without any incognito chat. Order is kept.
+pub fn filter_hidden_chats(chats: &[ChatSummary], hidden: &[HiddenChat]) -> Vec<ChatSummary> {
+    if hidden.is_empty() {
+        return chats.to_vec();
+    }
+    chats
+        .iter()
+        .filter(|c| !chat_is_hidden(c, hidden))
+        .cloned()
+        .collect()
+}
+
 /// Most recently updated CLI chat (not a desktop thread) that is not the live
 /// chat of any open BuffDeck tab and not owned by another running CLI process.
 /// Used by the one-click "Import latest CLI chat".
@@ -1941,5 +1979,69 @@ mod tests {
         let _ = cli.wait();
         let _ = fs::remove_dir_all(&base);
         assert!(!stop_external_cli(std::process::id()));
+    }
+
+    #[test]
+    fn hidden_chat_filter_uses_slot_and_pid_only() {
+        let base = std::env::temp_dir().join(format!("bd_hist_hidden_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mk = |name: &str, pid: u32| {
+            let dir = base.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("log.jsonl"),
+                format!("{{\"level\":\"INFO\",\"pid\":{pid},\"msg\":\"hi\"}}\n"),
+            )
+            .unwrap();
+            ChatSummary {
+                slot: 0,
+                dir: dir.clone(),
+                chat_id: name.into(),
+                created_at: 1000,
+                updated_at: 2000,
+                ..ChatSummary::default()
+            }
+        };
+        let secret = mk("secret", 111);
+        let other = mk("other", 222);
+        // A prompt-like decoy line must not match the hidden pid.
+        fs::write(
+            other.dir.join("log.jsonl"),
+            format!("{{\"level\":\"INFO\",\"pid\":222,\"msg\":\"say \\\"pid\\\":111\"}}\n"),
+        )
+        .unwrap();
+        let mut other_account = mk("acct2", 111);
+        other_account.slot = 1;
+        let chats = vec![secret.clone(), other.clone(), other_account.clone()];
+        let hidden = vec![HiddenChat {
+            tab: 0,
+            slot: 0,
+            pid: Some(111),
+            since_ms: 0,
+        }];
+        assert!(chat_is_hidden(&secret, &hidden));
+        assert!(!chat_is_hidden(&other, &hidden));
+        assert!(!chat_is_hidden(&other_account, &hidden));
+        let visible = filter_hidden_chats(&chats, &hidden);
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().all(|c| c.chat_id != "secret"));
+        // With no pid (unknown session pid), chats at or after since_ms are hidden.
+        let by_time = vec![HiddenChat {
+            tab: 0,
+            slot: 0,
+            pid: None,
+            since_ms: 1500,
+        }];
+        assert!(chat_is_hidden(&secret, &by_time));
+        let early = vec![HiddenChat {
+            tab: 0,
+            slot: 0,
+            pid: None,
+            since_ms: 2500,
+        }];
+        assert!(!chat_is_hidden(&secret, &early));
+        // An empty hidden list keeps order and all chats.
+        assert_eq!(filter_hidden_chats(&chats, &[]).len(), 3);
+        let _ = fs::remove_dir_all(&base);
     }
 }

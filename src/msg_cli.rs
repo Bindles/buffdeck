@@ -2053,12 +2053,68 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
         "on" | "start" | "enable" => json!({"action": "on"}),
         "off" | "stop" | "disable" => json!({"action": "off"}),
         "run" | "now" => json!({"action": "run"}),
+        "schedule" => {
+            let args: Vec<&str> = rest[1..]
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            // A bare `autonomy schedule` must not clear the window by accident.
+            let (start, end) = if args.is_empty() {
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg autonomy schedule <HH:MM> <HH:MM> | off"
+                );
+                return 1;
+            } else if args[0].eq_ignore_ascii_case("off") || args[0].eq_ignore_ascii_case("none") {
+                (String::new(), String::new())
+            } else if args.len() >= 2 {
+                (args[0].to_string(), args[1].to_string())
+            } else {
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg autonomy schedule <HH:MM> <HH:MM> | off"
+                );
+                return 1;
+            };
+            let req = json!({"action": "schedule", "start": start, "end": end});
+            return match ctl_request(env, "POST", "/ctl/autonomy", Some(&req.to_string()), 5000) {
+                Ok(resp) => {
+                    let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        if start.is_empty() {
+                            println!("autonomy schedule: off");
+                        } else {
+                            let norm = |raw: &str| {
+                                crate::night::parse_hhmm(raw)
+                                    .map(crate::night::fmt_hhmm)
+                                    .unwrap_or_else(|| raw.to_string())
+                            };
+                            println!("autonomy schedule: {} → {}", norm(&start), norm(&end));
+                        }
+                        0
+                    } else {
+                        eprintln!(
+                            "buffdeck-msg: {}",
+                            v.get("error")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("schedule failed")
+                        );
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck-msg: {}", e);
+                    1
+                }
+            };
+        }
         other => {
             eprintln!(
-                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run)",
+                "buffdeck-msg: unknown autonomy command '{}' (use status|on|off|run|schedule)",
                 other
             );
-            eprintln!("buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run]");
+            eprintln!(
+                "buffdeck-msg: usage: buffdeck-msg autonomy [status|on|off|run|schedule [HH:MM HH:MM|off]]"
+            );
             return 1;
         }
     };
@@ -2106,6 +2162,27 @@ fn autonomy_cli(env: &CtlEnv, rest: &[String]) -> i32 {
                     get_u("builds_paused"),
                     get_u("builds_failed")
                 );
+                if !get_bool("schedule_on") {
+                    println!("  schedule: off");
+                } else {
+                    let next = get_str("schedule_next");
+                    let next_txt = if next.is_empty() || next == "none" {
+                        "none".to_string()
+                    } else {
+                        format!("{} at {}", next, get_str("schedule_next_at"))
+                    };
+                    println!(
+                        "  schedule: {} → {} · {} · next: {}",
+                        get_str("schedule_start"),
+                        get_str("schedule_end"),
+                        if get_bool("schedule_in_window") {
+                            "in window"
+                        } else {
+                            "outside window"
+                        },
+                        next_txt
+                    );
+                }
                 let labels = v
                     .get("idle_labels")
                     .and_then(|x| x.as_array())

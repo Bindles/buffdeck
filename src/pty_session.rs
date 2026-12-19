@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 use vt100::Color;
 
+use crate::config::MAX_CHAT_TABS;
 use crate::util::now_ms;
 
 #[derive(Clone, Debug, Default)]
@@ -1076,10 +1077,70 @@ mod win_probe {
     }
 }
 
+/// BuffDeck-only marks for tabs that run as incognito chats. Kept in memory
+/// only: never saved, never restored, and cleared when the tab closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IncognitoTabs {
+    mask: u16,
+}
+
+impl IncognitoTabs {
+    pub fn mark(&mut self, slot: usize) {
+        if slot < MAX_CHAT_TABS {
+            self.mask |= 1 << slot;
+        }
+    }
+
+    pub fn clear(&mut self, slot: usize) {
+        if slot < MAX_CHAT_TABS {
+            self.mask &= !(1 << slot);
+        }
+    }
+
+    pub fn is_set(&self, slot: usize) -> bool {
+        slot < MAX_CHAT_TABS && (self.mask & (1 << slot)) != 0
+    }
+
+    pub fn any(&self) -> bool {
+        self.mask != 0
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..MAX_CHAT_TABS).filter(|slot| self.is_set(*slot))
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn incognito_tabs_mark_clear_and_list_slots() {
+        let mut tabs = IncognitoTabs::default();
+        assert!(!tabs.any());
+        assert!(!tabs.is_set(0));
+        tabs.mark(2);
+        tabs.mark(MAX_CHAT_TABS - 1);
+        assert!(tabs.is_set(2));
+        assert!(tabs.is_set(MAX_CHAT_TABS - 1));
+        assert!(!tabs.is_set(0));
+        assert_eq!(tabs.slots().collect::<Vec<_>>(), vec![2, MAX_CHAT_TABS - 1]);
+        // Out-of-range slots never change the mask.
+        tabs.mark(MAX_CHAT_TABS + 3);
+        assert_eq!(tabs, {
+            let mut want = IncognitoTabs::default();
+            want.mark(2);
+            want.mark(MAX_CHAT_TABS - 1);
+            want
+        });
+        tabs.clear(2);
+        assert!(!tabs.is_set(2));
+        assert!(tabs.is_set(MAX_CHAT_TABS - 1));
+        tabs.clear(MAX_CHAT_TABS - 1);
+        assert!(!tabs.any());
+        assert_eq!(tabs.slots().count(), 0);
+    }
 
     fn spawn_test_shell(tag: &str, rows: u16, cols: u16) -> (Arc<PtySession>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("bd_pty_{}_{}", tag, std::process::id()));

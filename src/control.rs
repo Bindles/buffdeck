@@ -7708,9 +7708,44 @@ pub(crate) fn autonomy_command_from_json(body: &str) -> Result<Option<Value>, St
         "on" | "start" | "enable" => json!({"action": "on"}),
         "off" | "stop" | "disable" => json!({"action": "off"}),
         "run" | "now" => json!({"action": "run"}),
+        "schedule" => {
+            let start_raw = v.get("start").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let end_raw = v.get("end").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let is_off = |s: &str| {
+                s.is_empty() || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("none")
+            };
+            // Clearing needs both fields: `{"action":"schedule"}` alone must not wipe a window.
+            let both_sent = v.get("start").is_some_and(|x| !x.is_null())
+                && v.get("end").is_some_and(|x| !x.is_null());
+            if is_off(start_raw) && is_off(end_raw) {
+                if !both_sent {
+                    return Err(
+                        "autonomy schedule needs two HH:MM times, for example 22:00 07:00 (send both start and end empty or off to clear)".into(),
+                    );
+                }
+                json!({"action": "schedule", "start": "", "end": ""})
+            } else {
+                let (Some(s), Some(e)) = (
+                    crate::night::parse_hhmm(start_raw),
+                    crate::night::parse_hhmm(end_raw),
+                ) else {
+                    return Err(
+                        "autonomy schedule needs two HH:MM times, for example 22:00 07:00".into(),
+                    );
+                };
+                if s == e {
+                    return Err("autonomy schedule needs two different HH:MM times".into());
+                }
+                json!({
+                    "action": "schedule",
+                    "start": crate::night::fmt_hhmm(s),
+                    "end": crate::night::fmt_hhmm(e),
+                })
+            }
+        }
         _ => {
             return Err(format!(
-                "unknown autonomy action '{}' (use status|on|off|run)",
+                "unknown autonomy action '{}' (use status|on|off|run|schedule)",
                 action
             ));
         }
@@ -12203,6 +12238,34 @@ mod tests {
                 .unwrap();
             assert_eq!(c["action"], "run", "{action}");
         }
+        let sched =
+            autonomy_command_from_json(r#"{"action":"schedule","start":"7:05","end":"22:00"}"#)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            sched,
+            json!({"action": "schedule", "start": "07:05", "end": "22:00"})
+        );
+        for body in [
+            r#"{"action":"schedule","start":"off","end":"off"}"#,
+            r#"{"action":"schedule","start":"","end":""}"#,
+        ] {
+            let c = autonomy_command_from_json(body).unwrap().unwrap();
+            assert_eq!(c, json!({"action": "schedule", "start": "", "end": ""}));
+        }
+        // A bare schedule action must not clear the window by accident.
+        let err = autonomy_command_from_json(r#"{"action":"schedule"}"#).unwrap_err();
+        assert!(err.contains("needs two HH:MM times"), "{}", err);
+        assert!(autonomy_command_from_json(r#"{"action":"schedule","start":"off"}"#).is_err());
+        assert!(autonomy_command_from_json(r#"{"action":"schedule","start":"22:00"}"#).is_err());
+        assert!(
+            autonomy_command_from_json(r#"{"action":"schedule","start":"25:00","end":"07:00"}"#)
+                .is_err()
+        );
+        assert!(
+            autonomy_command_from_json(r#"{"action":"schedule","start":"07:00","end":"07:00"}"#)
+                .is_err()
+        );
         let err = autonomy_command_from_json(r#"{"action":"dance"}"#).unwrap_err();
         assert!(err.contains("unknown autonomy action"), "{}", err);
         assert!(err.contains("status|on|off|run"), "{}", err);

@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, and the RD wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, and the PF wave 2026-12-19)
 
 - **Freebuff is the center workflow (WB11, 2026-12-19, D20):** the user asked
   to keep Freebuff at the center until another AI with real computer use is
@@ -169,6 +169,60 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
     in the sidebar FREEBUFF row and Freebuff center header. Project details
     are computed in `wb_poll` (selection change, then every 2 s) and cached in
     `WorkbenchUi.details`, not read in the sidebar render path.
+- **PF wave (AM5, DP9, DP-B1; 2026-12-19):** three file-disjoint cards ran
+  in parallel; combined tests and e2e stayed green.
+  - **AM5 scheduled autonomy hours:** `Settings.autonomy_schedule_start` /
+    `autonomy_schedule_end` (empty = off); `ScheduledAutonomy`,
+    `scheduled_autonomy_action`, `AutonomyScheduleInfo` /
+    `autonomy_schedule_info` in `src/autonomy.rs` (overnight windows,
+    end-exclusive, `Stop` only for a schedule-owned run, `suppressed` input);
+    `autonomy_schedule_tick` runs from `night_tick` once a minute, requires
+    `autonomy_ready()` + `brain_auto_candidate()`, sets `autonomy_sched_owned`,
+    and logs/toasts start and stop; status JSON adds
+    `schedule_on/start/end/in_window/next/next_at/owned`; `POST /ctl/autonomy`
+    accepts `schedule` (both fields empty/off clears; missing fields or
+    invalid pairs refused); `buffdeck-msg autonomy schedule HH:MM HH:MM` and
+    `schedule off` (bare `schedule` prints the usage error); `autonomy status` prints
+    `  schedule: 22:00 → 07:00 · outside window · next: start at 22:00` (or
+    `  schedule: off`); the VISUAL card shows a `SCHEDULE …` line and a
+    `SCHEDULED` pill. Any manual off inside a window (STOP, brain/away/night
+    off, brain chat close) suppresses the schedule until the window ends
+    (`autonomy_sched_suppressed`); status shows `next: none` while suppressed
+    and `stop at now` for an overdue owned run; clearing the schedule never
+    stops a running mode; login and pairing are untouched.
+  - **DP9 incognito chats:** `pty_session::IncognitoTabs` (in-memory mask) +
+    `AppView.incognito_tabs` / `is_incognito`; DECK **NEW INCOGNITO**
+    (`deck-newincognito`) and `INCOGNITO` pills; the queue panel notes
+    `INCOGNITO · NO PROMPT QUEUE`. `history::HiddenChat`, `chat_is_hidden`,
+    `filter_hidden_chats`, and `ScanRequest.hidden` filter chats before
+    `stats::compute_stats` and skip live lookups; `apply_scan_output` filters
+    defensively and clears `live.chat` / title. `live_for_exposed` keeps
+    Fleet, `update_routes` (`buffdeck-msg list`), and agent injections from
+    seeing or typing into incognito tabs; `exposed_live_tab` also hides
+    incognito tabs from WORKBENCH project groups and OPEN FREEBUFF TABS,
+    `brain_context`, and handoff targets (Use in Freebuff starts a normal tab).
+    The queue refuses adds/edits on
+    incognito tabs, `save_queues` skips them, `publish_queue_status` marks
+    `"incognito": true` with `items: []` and excludes them from `total`, and
+    the VISUAL composer bypasses the queue. `shutdown` filters incognito tabs
+    from `restore.json` (incognito-only writes none) and closing clears every
+    BuffDeck mark. **Limit:** CLI-owned chat folders/logs are unchanged and
+    not deleted; after the tab closes or the app restarts they can appear in
+    History again.
+  - **DP-B1 CODE project-wide search:** `code::search_tree` (`SearchHit`,
+    `SearchFile`, `SearchResult`) reuses the tree skip rules, skips symlinks,
+    binary/non-UTF-8 files, and files over 1 MiB, matches case-insensitive
+    substrings per line, counts hits per file, stores up to 20 matching lines
+    per file, caps at 100 files / 500 hits (`truncated`; the file cap counts
+    only matching files), and sorts by path then line. Long-line previews show
+    a window around the match. FILES has a search row (`codesearch`,
+    `code-search-go`,
+    `code-search-clear`), `N hits in M files` summary (+ `CAPPED` pill),
+    result rows with hit pills and matching lines, click-to-open preview, and
+    empty/no-match/error states; folder changes clear results.
+    `BUFFDECK_DEV_CODE_SEARCH` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` prefill and
+    run a search and log `dev search evidence: query=… hits=… files=…
+    capped=…`.
 - **Verified in this pass (RD wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo
   fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 506 passed +
   5 ignored (main) and 10 passed (helper); `node --test
@@ -213,6 +267,44 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   reads the local `freebuff` alias and the selected-project details line was
   checked in the 1280×720 screenshot only; user-level `mcp.json` read-only
   rows have unit tests only.
+- **Verified in this pass (PF wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo
+  fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 519 passed +
+  5 ignored (main) and 10 passed (helper); `node --test
+  hosted/providers.test.mjs` = 2 passed; `bash -n scripts/e2e.sh` clean;
+  `./scripts/e2e.sh all` = `all 30 suites passed in 337.4s` (0 FAIL)
+  in headless sway. Focused PF runs: `autonomy-mode` (`autonomy-sched` window
+  start/stop boundaries and CLI status lines, 6.1s), `code` (`search` hook
+  found `BuffDeck` = 1 hit in `README.md` and opened it, 21.7s), and
+  `lifecycle` (`incognito` hidden from list/queue/restore while alive, CLI log
+  left on disk, 10.3s). Screenshots viewed: `incognito.png` (INCOGNITO chip
+  and pills, NEW INCOGNITO button, NOW note), `code/search.png` (search row,
+  `1 hits in 1 files`, README preview), and `autonomy-mode/visual.png`
+  (`SCHEDULE off` line). New copies in `docs/screenshots/`:
+  `incognito-1280x720.png` and `code-search-1280x720.png`. After the single
+  audit pass, the privacy and schedule fixes (Workbench/brain/handoff hiding,
+  manual-off suppression, bare `schedule` refusal, false `CAPPED` fix,
+  long-line preview window) added two tests; `cargo fmt --check` and `cargo
+  check` stayed clean, `cargo test --quiet` = 519 + 10, focused `autonomy-mode`
+  (3x), `code`, `lifecycle`, and `workbench` passed, and `./scripts/e2e.sh all`
+  = `all 30 suites passed in 337.4s` (0 FAIL).
+- **Not yet verified (PF wave, 2026-12-19):** `cargo clippy` (component not
+  installed in the WSL toolchain); CI workflows never ran on GitHub; no real
+  Windows build or macOS app; live provider CLI spikes (WB8b); scheduled
+  autonomy was driven with `buffdeck-msg autonomy schedule` around the current
+  local minute and the retry timer reset, not by waiting for a wall-clock
+  boundary overnight; the suppression flag (any manual off inside a window) is
+  runtime-only and was not exercised by e2e; incognito hiding from Workbench
+  tab lists, brain context, and handoff targets is checked by code paths and
+  compile/tests, not by a UI e2e; the NEW INCOGNITO button and CODE search SEARCH/CLEAR
+  buttons were checked by dev hooks and unit tests, not by pointer clicks
+  (`lifecycle/incognito.png` shows the button and badge); History was checked
+  through the visible-chat evidence count rather than a separate screenshot;
+  an incognito chat never enters the prompt queue via the helper or composer
+  (tested) but typing directly into the CLI terminal is unchanged (CLI-owned
+  logs stay on disk); CODE search runs synchronously on the UI thread, shows
+  up to 6 lines per result file, and does not highlight matches; DP6 browser
+  preview, DP7 per-turn snapshots/undo, away/night provider auto-dispatch,
+  LAN mesh sync, and DP-B2–DP-B5 remain open.
 
 ## Source map
 

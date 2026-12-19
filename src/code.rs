@@ -18,6 +18,11 @@ pub const CODE_MAX_FILE_BYTES: usize = 200 * 1024;
 pub const CODE_MAX_DIFF_BYTES: usize = 120 * 1024;
 pub const CODE_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const CODE_MAX_STATUS_FILES: usize = 400;
+pub const CODE_MAX_SEARCH_FILES: usize = 100;
+pub const CODE_MAX_SEARCH_HITS: usize = 500;
+pub const CODE_MAX_SEARCH_HITS_PER_FILE: usize = 20;
+pub const CODE_MAX_SEARCH_FILE_BYTES: usize = 1024 * 1024;
+pub const CODE_MAX_SEARCH_SCAN_FILES: usize = 5000;
 pub const CODE_MAX_GIT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 pub const CODE_CMD_TIMEOUT_MS: u64 = 60_000;
 pub const CODE_GIT_TIMEOUT_MS: u64 = 20_000;
@@ -187,6 +192,244 @@ fn scan_dir(root: &Path, rel: &str, depth: u8, out: &mut Vec<TreeEntry>) -> Stri
         }
     }
     String::new()
+}
+
+/// One matching line in a project-wide text search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchHit {
+    /// 1-based line number in the matched file.
+    pub line: usize,
+    /// Trimmed line text, capped for display.
+    pub text: String,
+}
+
+/// One file with at least one search hit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchFile {
+    /// Path relative to the project root, with `/` separators.
+    pub path: String,
+    /// Total matching lines in this file (may exceed `hits.len()`).
+    pub hit_count: usize,
+    /// First few matching lines (capped at [`CODE_MAX_SEARCH_HITS_PER_FILE`]).
+    pub hits: Vec<SearchHit>,
+}
+
+impl SearchFile {
+    /// Matching lines that were counted but not stored in `hits`.
+    pub fn more_hits(&self) -> usize {
+        self.hit_count.saturating_sub(self.hits.len())
+    }
+}
+
+/// Result of one project-wide text search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchResult {
+    pub query: String,
+    pub files: Vec<SearchFile>,
+    /// Matching lines counted across all reported files.
+    pub total_hits: usize,
+    /// Text files that were read and searched.
+    pub scanned_files: usize,
+    /// True when a file, hit, or walk cap stopped the search early.
+    pub truncated: bool,
+    pub error: String,
+}
+
+/// Search text across the project tree under `root`.
+///
+/// Matching is a case-insensitive substring match per line. The walk skips
+/// `.git`, [`CODE_SKIP_DIRS`] folders, and all symlinks (so it cannot leave the
+/// project or loop). Binary files, files that are not valid UTF-8, and files
+/// over [`CODE_MAX_SEARCH_FILE_BYTES`] are skipped. `max_files` caps result
+/// files ([`CODE_MAX_SEARCH_FILES`] when 0) and `max_hits` caps counted hits
+/// ([`CODE_MAX_SEARCH_HITS`] when 0). The result is sorted by path and line.
+pub fn search_tree(root: &Path, query: &str, max_files: usize, max_hits: usize) -> SearchResult {
+    let query = query.trim();
+    let mut out = SearchResult {
+        query: query.to_string(),
+        ..SearchResult::default()
+    };
+    if query.is_empty() {
+        return out;
+    }
+    if !root.exists() {
+        out.error = format!("folder does not exist: {}", root.display());
+        return out;
+    }
+    if !root.is_dir() {
+        out.error = format!("not a folder: {}", root.display());
+        return out;
+    }
+    let max_files = if max_files == 0 {
+        CODE_MAX_SEARCH_FILES
+    } else {
+        max_files
+    };
+    let max_hits = if max_hits == 0 {
+        CODE_MAX_SEARCH_HITS
+    } else {
+        max_hits
+    };
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    if collect_search_files(root, "", 0, &mut paths) {
+        out.truncated = true;
+    }
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    let needle = query.to_lowercase();
+    for (rel, path) in paths.iter() {
+        let Some(text) = read_search_text(path) else {
+            continue;
+        };
+        out.scanned_files += 1;
+        let lines: Vec<&str> = text.lines().collect();
+        let mut hit_count = 0usize;
+        let mut hits: Vec<SearchHit> = Vec::new();
+        let mut stopped = false;
+        for (li, line) in lines.iter().enumerate() {
+            if !line.to_lowercase().contains(&needle) {
+                continue;
+            }
+            // Check the file cap only when a matching file would be added, so a
+            // non-matching file after the last result never reports CAPPED.
+            if out.files.len() >= max_files {
+                out.truncated = true;
+                stopped = true;
+                break;
+            }
+            if out.total_hits >= max_hits {
+                out.truncated = true;
+                stopped = true;
+                break;
+            }
+            hit_count += 1;
+            out.total_hits += 1;
+            if hits.len() < CODE_MAX_SEARCH_HITS_PER_FILE {
+                hits.push(SearchHit {
+                    line: li + 1,
+                    text: preview_line(line, &needle),
+                });
+            }
+        }
+        if hit_count > 0 {
+            out.files.push(SearchFile {
+                path: rel.clone(),
+                hit_count,
+                hits,
+            });
+        }
+        if stopped {
+            break;
+        }
+    }
+    out
+}
+
+fn collect_search_files(
+    root: &Path,
+    rel: &str,
+    depth: u8,
+    out: &mut Vec<(String, PathBuf)>,
+) -> bool {
+    if out.len() >= CODE_MAX_SEARCH_SCAN_FILES {
+        return true;
+    }
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(iter) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let mut items: Vec<(String, bool)> = Vec::new();
+    for entry in iter.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // Search never follows symlinks, so it stays inside the project and
+        // cannot loop.
+        if ft.is_symlink() {
+            continue;
+        }
+        let is_dir = ft.is_dir();
+        if name == ".git" || (is_dir && CODE_SKIP_DIRS.contains(&name.as_str())) {
+            continue;
+        }
+        items.push((name, is_dir));
+    }
+    items.sort();
+    let mut capped = false;
+    for (name, is_dir) in items {
+        if out.len() >= CODE_MAX_SEARCH_SCAN_FILES {
+            return true;
+        }
+        let path = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", rel, name)
+        };
+        if is_dir {
+            if depth >= 64 {
+                capped = true;
+                continue;
+            }
+            if collect_search_files(root, &path, depth.saturating_add(1), out) {
+                capped = true;
+            }
+        } else {
+            out.push((path, dir.join(&name)));
+        }
+    }
+    capped
+}
+
+fn read_search_text(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > CODE_MAX_SEARCH_FILE_BYTES as u64 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.by_ref()
+        .take((CODE_MAX_SEARCH_FILE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > CODE_MAX_SEARCH_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// One-line preview for a hit. Long lines show a window around the match so
+/// the matched text stays visible instead of being cut off at 160 chars.
+fn preview_line(line: &str, needle: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let trimmed = line.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let lower = trimmed.to_lowercase();
+    let byte_pos = if needle.is_empty() {
+        0
+    } else {
+        lower.find(needle).unwrap_or(0)
+    };
+    let match_char = lower[..byte_pos].chars().count();
+    let start = match_char
+        .saturating_sub(40)
+        .min(chars.len().saturating_sub(1));
+    let end = (start + MAX_CHARS).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// Read a text preview of `rel` under `root` (never outside `root`).
@@ -1479,5 +1722,165 @@ mod tests {
         let wt2 = worktree_create(&root, "demo2", &base).unwrap();
         worktree_remove(&root, &wt2.path).unwrap();
         assert_eq!(worktree_list(&root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_tree_finds_hits_skips_noise_and_orders_paths() {
+        let tmp = TempDir::new("search");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(
+            root.join("README.md"),
+            "Hello from BuffDeck\nsecond BUFFDECK line\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() {\n    println!(\"hello\");\n}\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn nothing() {}\n").unwrap();
+        fs::write(root.join("real/a.txt"), "buffdeck lowercase\n").unwrap();
+        fs::write(root.join("sub/.git"), "BuffDeck\n").unwrap();
+        fs::write(root.join("node_modules/pkg.js"), "BuffDeck\n").unwrap();
+        fs::write(root.join("target/out.txt"), "BuffDeck\n").unwrap();
+        fs::write(root.join("blob.bin"), [b'a', 0, b'B', b'u', b'f', b'f']).unwrap();
+        fs::write(root.join("bad.txt"), [0xff, 0xfe, b'B']).unwrap();
+        let mut big = vec![b'a'; CODE_MAX_SEARCH_FILE_BYTES + 10];
+        big.extend_from_slice(b"BuffDeck");
+        fs::write(root.join("big.txt"), &big).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("real"), root.join("loop")).unwrap();
+
+        let res = search_tree(root, "  buffDeck ", 0, 0);
+        assert!(res.error.is_empty(), "err={}", res.error);
+        assert_eq!(res.query, "buffDeck");
+        let paths: Vec<&str> = res.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["README.md", "real/a.txt"]);
+        assert_eq!(res.total_hits, 3);
+        assert_eq!(res.scanned_files, 4);
+        assert!(!res.truncated);
+        let readme = &res.files[0];
+        assert_eq!(readme.hit_count, 2);
+        assert_eq!(readme.hits.len(), 2);
+        assert_eq!(readme.hits[0].line, 1);
+        assert_eq!(readme.hits[0].text, "Hello from BuffDeck");
+        assert_eq!(readme.hits[1].line, 2);
+        assert_eq!(res.files[1].hit_count, 1);
+
+        let hello = search_tree(root, "HELLO", 0, 0);
+        let hello_paths: Vec<&str> = hello.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(hello_paths, vec!["README.md", "src/main.rs"]);
+        assert_eq!(hello.total_hits, 2);
+    }
+
+    #[test]
+    fn search_tree_caps_results_per_file_and_total() {
+        let tmp = TempDir::new("searchcaps");
+        let root = tmp.path();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.join(name), "match\nmatch\nmatch\n").unwrap();
+        }
+        let res = search_tree(root, "match", 2, 0);
+        assert_eq!(res.files.len(), 2);
+        assert!(res.truncated);
+        assert_eq!(res.total_hits, 6);
+        assert_eq!(res.files[0].path, "a.txt");
+
+        let res = search_tree(root, "match", 0, 4);
+        assert_eq!(res.total_hits, 4);
+        assert!(res.truncated);
+        assert_eq!(res.files.len(), 2);
+        assert_eq!(res.files[1].hit_count, 1);
+
+        let res = search_tree(root, "match", 0, 9);
+        assert_eq!(res.total_hits, 9);
+        assert!(!res.truncated);
+
+        let many: String = (0..30).map(|i| format!("match line {}\n", i)).collect();
+        fs::write(root.join("many.txt"), many).unwrap();
+        let res = search_tree(root, "match", 10, 500);
+        let f = res.files.iter().find(|f| f.path == "many.txt").unwrap();
+        assert_eq!(f.hit_count, 30);
+        assert_eq!(f.hits.len(), CODE_MAX_SEARCH_HITS_PER_FILE);
+        assert_eq!(f.more_hits(), 10);
+        assert_eq!(f.hits[19].line, 20);
+    }
+
+    #[test]
+    fn search_tree_file_cap_counts_only_matching_files() {
+        let tmp = TempDir::new("searchfilecap");
+        let root = tmp.path();
+        fs::write(
+            root.join("a.txt"),
+            "needle
+",
+        )
+        .unwrap();
+        fs::write(
+            root.join("b.txt"),
+            "other
+",
+        )
+        .unwrap();
+        let res = search_tree(root, "needle", 1, 0);
+        assert_eq!(res.files.len(), 1);
+        assert_eq!(res.files[0].path, "a.txt");
+        assert_eq!(res.total_hits, 1);
+        assert_eq!(res.scanned_files, 2);
+        assert!(!res.truncated);
+    }
+
+    #[test]
+    fn search_tree_preview_keeps_match_on_long_lines() {
+        let tmp = TempDir::new("searchlong");
+        let root = tmp.path();
+        let line = format!("{}needle{}", "a".repeat(300), "b".repeat(300));
+        fs::write(
+            root.join("long.txt"),
+            format!(
+                "{line}
+"
+            ),
+        )
+        .unwrap();
+        let res = search_tree(root, "needle", 0, 0);
+        assert_eq!(res.files.len(), 1);
+        let text = &res.files[0].hits[0].text;
+        assert!(text.contains("needle"), "text={}", text);
+        assert!(text.starts_with('…'), "text={}", text);
+        assert!(text.ends_with('…'), "text={}", text);
+    }
+
+    #[test]
+    fn search_tree_handles_empty_query_no_matches_and_bad_root() {
+        let tmp = TempDir::new("searchmisc");
+        let root = tmp.path();
+        fs::write(root.join("a.txt"), "alpha\nbeta\n").unwrap();
+        let res = search_tree(root, "   ", 0, 0);
+        assert!(res.error.is_empty());
+        assert!(res.files.is_empty());
+        assert_eq!(res.total_hits, 0);
+        assert_eq!(res.scanned_files, 0);
+
+        let res = search_tree(root, "zzz", 0, 0);
+        assert!(res.error.is_empty());
+        assert!(res.files.is_empty());
+        assert_eq!(res.total_hits, 0);
+        assert_eq!(res.scanned_files, 1);
+        assert!(!res.truncated);
+
+        let res = search_tree(&root.join("missing"), "x", 0, 0);
+        assert!(res.error.contains("does not exist"), "err={}", res.error);
+        let res = search_tree(&root.join("a.txt"), "x", 0, 0);
+        assert!(res.error.contains("not a folder"), "err={}", res.error);
+
+        let res = search_tree(root, "ALPHA", 0, 0);
+        assert_eq!(res.total_hits, 1);
+        assert_eq!(res.files[0].hits[0].line, 1);
     }
 }

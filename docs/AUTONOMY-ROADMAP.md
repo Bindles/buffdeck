@@ -124,7 +124,7 @@ Cards that share an owned path land in separate serial passes; never run two of
 them in one parallel wave. Every card lists what it may write, what it reads
 only, and the sibling paths it must not touch.
 
-### AM5 — Scheduled autonomy hours (M)
+### AM5 — Scheduled autonomy hours (M) — DONE (2026-12-19)
 
 - **Owns:** `src/config.rs`, `src/autonomy.rs`, `src/night.rs`,
   `src/views_autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `scripts/e2e.sh`
@@ -138,6 +138,34 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for the window helper and settings round trip;
   `cargo test autonomy:: night::` passes; CLI status shows the window and the
   next action; e2e checks a forced window boundary.
+- **Status (2026-12-19):** DONE. `Settings.autonomy_schedule_start` /
+  `autonomy_schedule_end` (serde default, empty = off; round-trip test);
+  `ScheduledAutonomy`, `scheduled_autonomy_action`, `AutonomyScheduleInfo` /
+  `autonomy_schedule_info` in `src/autonomy.rs` (overnight windows supported,
+  end-exclusive, `Stop` only when the schedule owns the run);
+  `autonomy_schedule_tick` runs from `night_tick` at most once a minute, needs
+  `autonomy_ready()` and `brain_auto_candidate()`, sets `autonomy_sched_owned`,
+  and logs/toasts start and stop; status JSON adds
+  `schedule_on/start/end/in_window/next/next_at/owned`; `POST /ctl/autonomy`
+  accepts `schedule` with `start`/`end` (both empty/off clears; missing fields
+  or invalid pairs refused); `buffdeck-msg autonomy schedule HH:MM HH:MM` and
+  `schedule off` (a bare `schedule` prints the usage error);
+  `autonomy status` prints
+  `  schedule: 22:00 → 07:00 · outside window · next: start at 22:00` (or
+  `  schedule: off`); the VISUAL card shows a `SCHEDULE …` line and a
+  `SCHEDULED` pill. Any manual off inside a window (STOP, brain/away/night off,
+  brain chat close) suppresses the schedule until the window ends
+  (`autonomy_sched_suppressed`); status shows `next: none` while suppressed and
+  `stop at now` for an overdue owned run; clearing the schedule leaves a
+  running mode on; login and pairing are untouched. Unit tests in `autonomy`,
+  `night`, and `config`; the `autonomy-mode` e2e sets a window around the
+  current local minute, checks the next tick starts autonomy (`autonomy: on`,
+  schedule line, `scheduled autonomy started` log), moves the window away, and
+  checks the next tick stops it (`autonomy: off`, `scheduled autonomy ended`
+  log), then clears the schedule (`autonomy-sched`). **Limit:** the forced
+  boundary uses the real local clock plus the command's retry-timer reset
+  rather than a clock override, and the suppression flag is runtime-only and
+  not driven by e2e.
 
 ### AM6 — Autonomy limits (M)
 

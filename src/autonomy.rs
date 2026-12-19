@@ -19,6 +19,130 @@ use crate::log::bd_log;
 use crate::theme::pal;
 use crate::util::{now_ms, one_line};
 
+/// What the autonomy schedule wants on this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledAutonomy {
+    None,
+    Start,
+    Stop,
+}
+
+/// Decide from the local clock and the schedule. A window that crosses
+/// midnight (start > end) is active from `start` through midnight to `end`.
+/// `Stop` requires `sched_owned`: an AUTONOMOUS MODE run the user started by
+/// hand is never stopped by the schedule.
+pub fn scheduled_autonomy_action(
+    now_min: u32,
+    autonomy_on: bool,
+    sched_owned: bool,
+    schedule: Option<(u32, u32)>,
+) -> ScheduledAutonomy {
+    let Some((start, end)) = schedule else {
+        return ScheduledAutonomy::None;
+    };
+    let in_window = if start < end {
+        now_min >= start && now_min < end
+    } else {
+        now_min >= start || now_min < end
+    };
+    if in_window && !autonomy_on {
+        ScheduledAutonomy::Start
+    } else if !in_window && autonomy_on && sched_owned {
+        ScheduledAutonomy::Stop
+    } else {
+        ScheduledAutonomy::None
+    }
+}
+
+/// Summary of the autonomy schedule for status JSON, CLI and the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutonomyScheduleInfo {
+    pub on: bool,
+    pub start: String,
+    pub end: String,
+    pub in_window: bool,
+    /// Next scheduler action: `"start"`, `"stop"` or `"none"`.
+    pub next: &'static str,
+    pub next_at: String,
+}
+
+impl AutonomyScheduleInfo {
+    /// One compact line for the card and CLI status.
+    pub fn text(&self) -> String {
+        if !self.on {
+            return "off".into();
+        }
+        let state = if self.in_window {
+            "in window"
+        } else {
+            "outside window"
+        };
+        if self.next == "none" || self.next_at.is_empty() {
+            format!("{} → {} · {} · next: none", self.start, self.end, state)
+        } else {
+            format!(
+                "{} → {} · {} · next: {} at {}",
+                self.start, self.end, state, self.next, self.next_at
+            )
+        }
+    }
+}
+
+/// Build the schedule summary from raw settings strings and runtime state.
+/// `suppressed` is true after a manual off inside the current window.
+pub fn autonomy_schedule_info(
+    now_min: u32,
+    autonomy_on: bool,
+    sched_owned: bool,
+    suppressed: bool,
+    start_raw: &str,
+    end_raw: &str,
+) -> AutonomyScheduleInfo {
+    let Some((start, end)) = crate::night::parse_schedule(start_raw, end_raw) else {
+        return AutonomyScheduleInfo {
+            on: false,
+            start: String::new(),
+            end: String::new(),
+            in_window: false,
+            next: "none",
+            next_at: String::new(),
+        };
+    };
+    let in_window = if start < end {
+        now_min >= start && now_min < end
+    } else {
+        now_min >= start || now_min < end
+    };
+    let (next, next_at) = if in_window {
+        if suppressed && !autonomy_on {
+            ("none", String::new())
+        } else if !autonomy_on {
+            ("start", crate::night::fmt_hhmm(start))
+        } else if sched_owned {
+            ("stop", crate::night::fmt_hhmm(end))
+        } else {
+            ("none", String::new())
+        }
+    } else if autonomy_on {
+        if sched_owned {
+            // The window end already passed; the next tick stops the run.
+            ("stop", "now".to_string())
+        } else {
+            ("none", String::new())
+        }
+    } else {
+        ("start", crate::night::fmt_hhmm(start))
+    };
+    AutonomyScheduleInfo {
+        on: true,
+        start: crate::night::fmt_hhmm(start),
+        end: crate::night::fmt_hhmm(end),
+        in_window,
+        next,
+        next_at,
+    }
+}
+
 impl AppView {
     /// True while the hands-free pipeline is active: the explicit switch,
     /// night mode, or away mode with auto-dispatch on.
@@ -86,6 +210,14 @@ impl AppView {
         } else {
             String::new()
         };
+        let sched = autonomy_schedule_info(
+            crate::night::local_minutes(now),
+            self.autonomy_active(),
+            self.autonomy_sched_owned,
+            self.autonomy_sched_suppressed,
+            &self.settings.autonomy_schedule_start,
+            &self.settings.autonomy_schedule_end,
+        );
         json!({
             "ok": true,
             "on": self.autonomy_active(),
@@ -114,6 +246,13 @@ impl AppView {
             "blockers": blocker_lines,
             "next_step": step,
             "digest": digest,
+            "schedule_on": sched.on,
+            "schedule_start": sched.start,
+            "schedule_end": sched.end,
+            "schedule_in_window": sched.in_window,
+            "schedule_next": sched.next,
+            "schedule_next_at": sched.next_at,
+            "schedule_owned": self.autonomy_sched_owned,
         })
     }
 
@@ -128,6 +267,10 @@ impl AppView {
     pub fn autonomy_mark_off(&mut self, why: &str) {
         let was_on = self.autonomy_on;
         self.autonomy_on = false;
+        self.autonomy_sched_owned = false;
+        // Any manual off (brain, away, night, close) or STOP suppresses a
+        // scheduled restart until the current window ends.
+        self.autonomy_sched_suppressed = true;
         self.auto_dispatch_next_ms = 0;
         if was_on {
             // Write the digest while the last action and start time are intact.
@@ -212,10 +355,19 @@ impl AppView {
     /// Turn AUTONOMOUS MODE off: end away or night mode so no ticks, auto
     /// dispatches, or background imports start. The brain chat stays open.
     pub fn autonomy_disable(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        // A manual STOP inside a scheduled window suppresses the schedule until
+        // the window ends, so the next tick does not turn the mode back on.
+        self.autonomy_sched_suppressed = true;
+        self.autonomy_disable_why("Stopped by user", cx);
+    }
+
+    /// Turn AUTONOMOUS MODE off and record `why` in the mode digest.
+    fn autonomy_disable_why(&mut self, why: &str, cx: &mut gpui_kit::Context<Self>) {
         let was = self.autonomy_active();
         // Snapshot the running mode before STOP clears night/away and last_action.
         let snap = self.digest_snapshot(self.autonomy_started_ms, &self.autonomy_last_action);
         self.autonomy_on = false;
+        self.autonomy_sched_owned = false;
         self.autonomy_started_ms = 0;
         self.auto_dispatch_next_ms = 0;
         if self.night_on {
@@ -226,12 +378,88 @@ impl AppView {
         self.autonomy_last_action = "Autonomous mode off".into();
         if was {
             // STOP writes the mode summary for the user to read later.
-            self.write_autonomy_digest_snapshot("Stopped by user", &snap);
-            bd_log!(info, "autonomy", "autonomous mode off");
+            self.write_autonomy_digest_snapshot(why, &snap);
+            bd_log!(info, "autonomy", "autonomous mode off ({})", why);
             self.toast("Autonomous mode OFF.", pal().muted);
         }
         self.publish_brain_status();
         cx.notify();
+    }
+
+    /// Scheduled AUTONOMOUS MODE: start and stop from the local clock. Tries
+    /// at most once a minute so a failed start does not toast every tick.
+    pub fn autonomy_schedule_tick(&mut self, now: i64, cx: &mut gpui_kit::Context<Self>) -> bool {
+        let Some(schedule) = crate::night::parse_schedule(
+            &self.settings.autonomy_schedule_start,
+            &self.settings.autonomy_schedule_end,
+        ) else {
+            // Clearing the schedule drops ownership but never stops a manual run.
+            self.autonomy_sched_owned = false;
+            self.autonomy_sched_suppressed = false;
+            return false;
+        };
+        let now_min = crate::night::local_minutes(now);
+        let auto_on = self.autonomy_active();
+        let info = autonomy_schedule_info(
+            now_min,
+            auto_on,
+            self.autonomy_sched_owned,
+            self.autonomy_sched_suppressed,
+            &self.settings.autonomy_schedule_start,
+            &self.settings.autonomy_schedule_end,
+        );
+        if !info.in_window {
+            self.autonomy_sched_suppressed = false;
+        }
+        if now - self.autonomy_sched_try_ms < 60_000 {
+            return false;
+        }
+        let window = format!(
+            "{} → {}",
+            crate::night::fmt_hhmm(schedule.0),
+            crate::night::fmt_hhmm(schedule.1)
+        );
+        let mut action =
+            scheduled_autonomy_action(now_min, auto_on, self.autonomy_sched_owned, Some(schedule));
+        if action == ScheduledAutonomy::Start && self.autonomy_sched_suppressed {
+            action = ScheduledAutonomy::None;
+        }
+        match action {
+            ScheduledAutonomy::Start => {
+                self.autonomy_sched_try_ms = now;
+                if !self.autonomy_ready() || self.brain_auto_candidate().is_none() {
+                    return false;
+                }
+                if self.autonomy_enable(cx) {
+                    self.autonomy_sched_owned = true;
+                    self.autonomy_sched_suppressed = false;
+                    self.autonomy_last_action = format!("Scheduled autonomy ON ({})", window);
+                    bd_log!(info, "autonomy", "scheduled autonomy started ({})", window);
+                    self.toast(format!("Scheduled autonomy ON ({}).", window), pal().lime);
+                    self.publish_brain_status();
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            ScheduledAutonomy::Stop => {
+                self.autonomy_sched_try_ms = now;
+                self.autonomy_sched_owned = false;
+                self.autonomy_sched_suppressed = false;
+                self.autonomy_disable_why("Schedule window ended", cx);
+                self.autonomy_last_action = format!("Scheduled autonomy OFF ({})", window);
+                bd_log!(info, "autonomy", "scheduled autonomy ended ({})", window);
+                self.toast(
+                    format!("Scheduled autonomy ended ({}).", window),
+                    pal().muted,
+                );
+                self.publish_brain_status();
+                cx.notify();
+                true
+            }
+            ScheduledAutonomy::None => false,
+        }
     }
 
     /// Mode flags and action captured before STOP clears them, so the digest
@@ -366,6 +594,60 @@ impl AppView {
                 }
                 "run" | "now" => {
                     self.autonomy_run_now(cx);
+                }
+                "schedule" => {
+                    let start = cmd
+                        .get("start")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let end = cmd
+                        .get("end")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let parsed = if start.is_empty() && end.is_empty() {
+                        Some(None)
+                    } else {
+                        crate::night::parse_schedule(&start, &end).map(Some)
+                    };
+                    let Some(parsed) = parsed else {
+                        let msg = format!(
+                            "Autonomy schedule not saved: use two different HH:MM times (got '{}' '{}')",
+                            start, end
+                        );
+                        self.autonomy_last_action = msg.clone();
+                        bd_log!(info, "autonomy", "{}", msg);
+                        self.toast(msg, pal().amber);
+                        self.publish_brain_status();
+                        cx.notify();
+                        continue;
+                    };
+                    let (start, end) = match parsed {
+                        Some((s, e)) => (crate::night::fmt_hhmm(s), crate::night::fmt_hhmm(e)),
+                        None => (String::new(), String::new()),
+                    };
+                    self.settings.autonomy_schedule_start = start.clone();
+                    self.settings.autonomy_schedule_end = end.clone();
+                    self.save_settings();
+                    // Apply the new window on the next tick without the retry gap.
+                    self.autonomy_sched_try_ms = 0;
+                    self.autonomy_sched_suppressed = false;
+                    if start.is_empty() {
+                        self.autonomy_sched_owned = false;
+                    }
+                    let msg = if start.is_empty() {
+                        "Autonomy schedule off".to_string()
+                    } else {
+                        format!("Autonomy schedule: {} → {} (local time)", start, end)
+                    };
+                    self.autonomy_last_action = msg.clone();
+                    bd_log!(info, "autonomy", "{}", msg);
+                    self.toast(msg, pal().cyan);
+                    self.publish_brain_status();
+                    cx.notify();
                 }
                 other => {
                     bd_log!(info, "autonomy", "unknown command '{}'", other);
@@ -1369,5 +1651,117 @@ mod tests {
             assert_eq!(rec2.recoveries, 2);
             assert_eq!(rec2.recovered_at, next);
         });
+    }
+
+    #[test]
+    fn autonomy_window_covers_daytime_and_overnight() {
+        let night = Some((22 * 60, 7 * 60));
+        // Start minute inside the overnight window, autonomy off: start.
+        assert_eq!(
+            scheduled_autonomy_action(1320, false, false, night),
+            ScheduledAutonomy::Start
+        );
+        // Inside the window, owned and on: keep going.
+        assert_eq!(
+            scheduled_autonomy_action(1410, true, true, night),
+            ScheduledAutonomy::None
+        );
+        // After midnight is still inside.
+        assert_eq!(
+            scheduled_autonomy_action(120, false, false, night),
+            ScheduledAutonomy::Start
+        );
+        assert_eq!(
+            scheduled_autonomy_action(419, false, false, night),
+            ScheduledAutonomy::Start
+        );
+        // The end minute is exclusive: owned autonomy stops at 07:00.
+        assert_eq!(
+            scheduled_autonomy_action(420, true, true, night),
+            ScheduledAutonomy::Stop
+        );
+        // Outside the window a manual run (not owned) is never stopped.
+        assert_eq!(
+            scheduled_autonomy_action(1319, true, false, night),
+            ScheduledAutonomy::None
+        );
+        // Outside the window, autonomy off: nothing.
+        assert_eq!(
+            scheduled_autonomy_action(720, false, false, night),
+            ScheduledAutonomy::None
+        );
+        // Daytime schedule 09:00-17:00.
+        let day = Some((9 * 60, 17 * 60));
+        assert_eq!(
+            scheduled_autonomy_action(8 * 60 + 59, false, false, day),
+            ScheduledAutonomy::None
+        );
+        assert_eq!(
+            scheduled_autonomy_action(9 * 60, false, false, day),
+            ScheduledAutonomy::Start
+        );
+        assert_eq!(
+            scheduled_autonomy_action(17 * 60, true, true, day),
+            ScheduledAutonomy::Stop
+        );
+        assert_eq!(
+            scheduled_autonomy_action(17 * 60, true, false, day),
+            ScheduledAutonomy::None
+        );
+        // No schedule: never acts.
+        assert_eq!(
+            scheduled_autonomy_action(600, false, false, None),
+            ScheduledAutonomy::None
+        );
+        assert_eq!(
+            scheduled_autonomy_action(600, true, true, None),
+            ScheduledAutonomy::None
+        );
+    }
+
+    #[test]
+    fn autonomy_schedule_info_reports_window_and_next_action() {
+        let off = autonomy_schedule_info(600, false, false, false, "", "");
+        assert!(!off.on);
+        assert_eq!(off.next, "none");
+        assert_eq!(off.text(), "off");
+        let equal = autonomy_schedule_info(600, false, false, false, "10:00", "10:00");
+        assert!(!equal.on);
+        // Overnight window, 21:00 outside, autonomy off: next start at 22:00.
+        let before = autonomy_schedule_info(21 * 60, false, false, false, "22:00", "7:00");
+        assert!(before.on);
+        assert_eq!(before.start, "22:00");
+        assert_eq!(before.end, "07:00");
+        assert!(!before.in_window);
+        assert_eq!(before.next, "start");
+        assert_eq!(before.next_at, "22:00");
+        assert_eq!(
+            before.text(),
+            "22:00 → 07:00 · outside window · next: start at 22:00"
+        );
+        // 23:00 inside, autonomy off: next start at 22:00.
+        let due = autonomy_schedule_info(23 * 60, false, false, false, "22:00", "07:00");
+        assert!(due.in_window);
+        assert_eq!(due.next, "start");
+        assert_eq!(due.next_at, "22:00");
+        // 23:00 inside, owned and on: next stop at 07:00.
+        let owned = autonomy_schedule_info(23 * 60, true, true, false, "22:00", "07:00");
+        assert!(owned.in_window);
+        assert_eq!(owned.next, "stop");
+        assert_eq!(owned.next_at, "07:00");
+        // 23:00 inside, manual autonomy on (not owned): the schedule idles.
+        let manual = autonomy_schedule_info(23 * 60, true, false, false, "22:00", "07:00");
+        assert_eq!(manual.next, "none");
+        assert!(manual.text().ends_with("next: none"));
+        // Manual STOP at 23:00 suppresses a restart until the window ends.
+        let stopped = autonomy_schedule_info(23 * 60, false, false, true, "22:00", "07:00");
+        assert!(stopped.in_window);
+        assert_eq!(stopped.next, "none");
+        assert!(stopped.text().ends_with("next: none"));
+        // 08:00 outside, owned and on: the next tick stops the overdue run now.
+        let closing = autonomy_schedule_info(8 * 60, true, true, false, "22:00", "07:00");
+        assert!(!closing.in_window);
+        assert_eq!(closing.next, "stop");
+        assert_eq!(closing.next_at, "now");
     }
 }

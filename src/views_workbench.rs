@@ -134,7 +134,7 @@ fn dir_mtime(path: &Path) -> SystemTime {
 impl AppView {
     fn wb_current_path(&self) -> String {
         if let Some(tab) = self.active_tab
-            && let Some(live) = self.live.get(tab).and_then(|l| l.as_ref())
+            && let Some(live) = self.exposed_live_tab(tab)
             && !live.cwd.trim().is_empty()
         {
             return live.cwd.clone();
@@ -176,7 +176,7 @@ impl AppView {
             // so a full root list can never push an active session out of the
             // sidebar by hitting the group cap.
             for tab in 0..crate::config::MAX_CHAT_TABS {
-                if let Some(live) = self.live.get(tab).and_then(|l| l.as_ref()) {
+                if let Some(live) = self.exposed_live_tab(tab) {
                     add(&live.cwd);
                 }
             }
@@ -205,7 +205,7 @@ impl AppView {
                 .map(|(name, path)| {
                     let mut items: Vec<(String, bool)> = Vec::new();
                     for t in 0..crate::config::MAX_CHAT_TABS {
-                        if let Some(live) = self.live.get(t).and_then(|l| l.as_ref())
+                        if let Some(live) = self.exposed_live_tab(t)
                             && live.cwd == path
                         {
                             let working = live.working && live.session.alive();
@@ -1573,12 +1573,9 @@ impl AppView {
             cx.notify();
             return;
         };
-        let tab_alive = |this: &Self, t: usize| {
-            this.live
-                .get(t)
-                .and_then(|l| l.as_ref())
-                .is_some_and(|l| l.session.alive())
-        };
+        // Incognito tabs are never handoff targets.
+        let tab_alive =
+            |this: &Self, t: usize| this.exposed_live_tab(t).is_some_and(|l| l.session.alive());
         // A loaded handoff remembers its tab; prefer that tab while it is alive.
         let preferred = item.tab.filter(|t| tab_alive(self, *t));
         let mut tab = preferred
@@ -1604,7 +1601,19 @@ impl AppView {
                 cx.notify();
                 return;
             }
-            if self.start_session(0, None, window, cx) {
+            // Never reuse an incognito tab: start a normal chat in a free tab.
+            let free = (0..crate::config::MAX_CHAT_TABS).find(|t| {
+                self.sessions.get(*t).map_or(true, |s| s.is_none()) && !self.is_incognito(*t)
+            });
+            let Some(free) = free else {
+                self.toast(
+                    "No normal Freebuff tab is free. Close an incognito tab or start a chat in DECK.",
+                    pal().amber,
+                );
+                cx.notify();
+                return;
+            };
+            if self.start_session(free, None, window, cx) {
                 tab = self
                     .active_tab
                     .filter(|t| tab_alive(self, *t))
@@ -1899,7 +1908,7 @@ impl AppView {
                         ),
                 );
         let live_tabs: Vec<usize> = (0..crate::config::MAX_CHAT_TABS)
-            .filter(|t| self.live.get(*t).and_then(|l| l.as_ref()).is_some())
+            .filter(|t| self.exposed_live_tab(*t).is_some())
             .collect();
         col = col.child(
             div()
@@ -1924,7 +1933,7 @@ impl AppView {
             let mut rows = div().flex().flex_col().gap_2().w_full().flex_none();
             for t in live_tabs {
                 let (alive, working, folder) = {
-                    let live = self.live.get(t).and_then(|l| l.as_ref());
+                    let live = self.exposed_live_tab(t);
                     let alive = live.is_some_and(|l| l.session.alive());
                     let working = live.is_some_and(|l| l.working && l.session.alive());
                     let folder = live

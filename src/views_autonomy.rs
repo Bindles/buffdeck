@@ -210,6 +210,26 @@ impl AppView {
         if self.night_on {
             head = head.child(pill("NIGHT", p.amber, 0.12, p.amber));
         }
+        let sched = crate::autonomy::autonomy_schedule_info(
+            crate::night::local_minutes(now),
+            active,
+            self.autonomy_sched_owned,
+            self.autonomy_sched_suppressed,
+            &self.settings.autonomy_schedule_start,
+            &self.settings.autonomy_schedule_end,
+        );
+        if sched.on {
+            head = head.child(pill(
+                if self.autonomy_sched_owned {
+                    "SCHEDULED · ON"
+                } else {
+                    "SCHEDULED"
+                },
+                p.cyan,
+                0.12,
+                p.cyan,
+            ));
+        }
         head = head.child(div().flex_1()).child(run_btn).child(toggle_btn);
 
         let a2a_word = if self.settings.a2a_auto_import {
@@ -262,6 +282,14 @@ impl AppView {
                     .text_color(hx(p.text_soft))
                     .whitespace_normal()
                     .child(status),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(if sched.on { p.cyan } else { p.muted }))
+                    .whitespace_normal()
+                    .child(format!("SCHEDULE {}", sched.text())),
             );
         if !self.autonomy_last_action.trim().is_empty() {
             card = card.child(

@@ -1,6 +1,6 @@
 # Freebuff Desktop parity roadmap: kanban cards
 
-Status: active board (2026-12-19; DP8, DP10, DP11, DP12 are DONE). This is the plan to make BuffDeck the
+Status: active board (2026-12-19; DP8, DP9, DP10, DP11, DP12, and DP-B1 are DONE). This is the plan to make BuffDeck the
 stronger daily driver for Freebuff work: keep BuffDeck's account, Fleet,
 Autonomy, and history strengths, and close the code-workspace gap against
 Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
@@ -23,8 +23,10 @@ Freebuff Desktop. Use it with [ROADMAP-1.0.md](ROADMAP-1.0.md),
 
 BuffDeck is stronger for many accounts, team-style handoffs, local history,
 LAN Fleet, and unattended work. The CODE workspace closes the first workspace
-gap; the NEXT cards cover browser preview, turn undo, Plan mode, incognito,
-MCP, shell tabs, and packaging.
+gap; PLAN/BUILD, incognito chats, MCP, shell tabs, packaging, and project-wide
+search are DONE; browser preview (DP6) and per-turn snapshots/undo (DP7) are
+next, and file editing, shortcut remapping, launcher polish, and goal templates
+stay in the backlog.
 
 ## Board rules
 
@@ -218,7 +220,7 @@ only, and the sibling paths it must not touch.
   BUILD (including `/ctl/queue` entries) are wrapped when sent while PLAN is
   on.
 
-### DP9 — Incognito chats (M)
+### DP9 — Incognito chats (M) — DONE (2026-12-19)
 
 - **Owns:** `src/config.rs`, `src/app.rs`, `src/pty_session.rs`,
   `src/history.rs`, `src/scan.rs`, `src/views_deck.rs`, `scripts/e2e.sh`,
@@ -233,6 +235,37 @@ only, and the sibling paths it must not touch.
 - **Acceptance:** unit tests for tab flags, filtering from snapshots and
   restore, and no queue use; e2e starts one incognito chat and checks it is
   absent from `list`, History, and restore while the tab still works.
+- **Status (2026-12-19):** DONE. `pty_session::IncognitoTabs` (in-memory mask)
+  + `AppView.incognito_tabs` / `is_incognito`; DECK **NEW INCOGNITO**
+  (`deck-newincognito`) and `INCOGNITO` pills in the chat strip and NOW panel;
+  the queue panel notes `INCOGNITO · NO PROMPT QUEUE`. `history::HiddenChat`,
+  `chat_is_hidden`, `filter_hidden_chats`, and `ScanRequest.hidden` filter
+  chats before `stats::compute_stats` and skip live lookups;
+  `apply_scan_output` filters defensively and clears `live.chat` / title.
+  `live_for_exposed` keeps Fleet, `update_routes` (`buffdeck-msg list`), and
+  agent injections from seeing or typing into incognito tabs (an account whose
+  only live tab is incognito is dropped from `Routes`). `exposed_live_tab`
+  also hides incognito tabs from WORKBENCH project groups and OPEN FREEBUFF
+  TABS, `brain_context`, and handoff targets (Use in Freebuff never loads
+  into or reuses an incognito tab). The queue refuses
+  adds/edits on incognito tabs, `save_queues` skips them,
+  `publish_queue_status` marks `"incognito": true` with `items: []` and
+  excludes them from `total`, and the VISUAL composer bypasses the queue.
+  `shutdown` filters incognito tabs from `restore.json` (an incognito-only
+  session writes none) and closing clears every BuffDeck mark. Unit tests
+  cover the tab mask, hidden-chat filtering, scan hiding/restoring, queue
+  refusal, and restore filtering; the routes, Fleet, Workbench, brain-context
+  and handoff skips are checked by the `lifecycle` e2e and code paths, not
+  dedicated unit tests. `lifecycle` e2e uses
+  `BUFFDECK_DEV_INCOGNITO=1`, checks the hidden-chat evidence line, `list`,
+  queue refusal, no `restore.json` after close, and a CLI-owned `log.jsonl`
+  still on disk; `incognito.png` was viewed and saved as
+  `docs/screenshots/incognito-1280x720.png`. **Limit:** BuffDeck hides the
+  chat only in its own views, stats, Fleet, routes, Workbench, brain prompts,
+  handoff targets, queues, and restore file;
+  the CLI's own chat folders/logs are unchanged and not deleted, and once the
+  tab closes (or the app restarts) those CLI files can appear in History
+  again.
 
 ### DP10 — MCP server manager (M) — DONE (2026-12-19)
 
@@ -314,10 +347,41 @@ only, and the sibling paths it must not touch.
   or signing keys added. Workflows never ran on GitHub; no real Windows build
   or macOS app.
 
+### DP-B1 — Project-wide search (M) — DONE (2026-12-19)
+
+- **Owns:** `src/code.rs`, `src/views_code.rs`, `scripts/e2e.sh`,
+  `docs/DESKTOP-PARITY.md`
+- **Reads:** `src/app.rs`, `src/widgets.rs`, `scripts/e2e.sh`
+- **Do not touch:** `src/control.rs`, `src/msg_cli.rs`, `src/views_fleet.rs`
+- **Deliverable:** Search text across the CODE file tree with hit counts and
+  jump-to-file, with skip rules and a result cap.
+- **Acceptance:** unit tests for matching, skip rules, and caps; the `code`
+  e2e finds a seeded string in the FILES tab and opens the result.
+- **Status (2026-12-19):** DONE. `code::search_tree` (and `SearchHit`,
+  `SearchFile`, `SearchResult`) walks the same skip rules as `scan_tree`,
+  skips symlinks, binary/non-UTF-8 files, and files over 1 MiB, matches
+  case-insensitive substrings per line, counts all hits per file, stores up to
+  20 matching lines per file, and caps at 100 files / 500 hits (`truncated`);
+  results sort by path then line; the file cap counts only matching files and
+  long-line previews show a window around the match. The FILES tab has a search row (`codesearch`
+  input, `code-search-go` SEARCH, `code-search-clear` CLEAR), an
+  `N hits in M files` summary with a `CAPPED` pill, result rows with hit pills
+  and up to 6 matching lines, click-to-open in the preview, and empty,
+  no-match, and error states; folder changes clear results. Enter in the
+  search box calls `input_submit` → `code_search_run` (not clicked through in
+  e2e). Five new unit tests in `code::tests` (matching/skip rules, caps and
+  false-cap regression, long-line preview window, empty/bad-root).
+  `BUFFDECK_DEV_CODE_SEARCH` /
+  `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` prefill and run a search and log
+  `dev search evidence: query=… hits=… files=… capped=…`; the `code` e2e
+  searches `BuffDeck` (`hits=1 files=1`, `README.md` opened) and saves
+  `search.png` (viewed; saved as
+  `docs/screenshots/code-search-1280x720.png`). **Limit:** the search runs
+  synchronously on the UI thread, shows up to 6 lines per file, and does not
+  highlight matched substrings (long-line previews keep the match in view).
+
 ## BACKLOG (later)
 
-- **DP-B1 — Project-wide search.** Search text across the CODE file tree with
-  hit counts and jump-to-file, with skip rules and a result cap.
 - **DP-B2 — File editing.** Safe save and create in the CODE viewer with
   external-change detection; diffs refresh after save. Editing waits for the
   snapshot and trust work.

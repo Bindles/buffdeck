@@ -38,10 +38,15 @@ PLAN/BUILD composer guard (read-only prompt prefix + control plan gate),
 **RD-W3 / DP11** embedded shell **TERMINAL** tab in CODE (max 4 live shells,
 LRU eviction), and **RD-W4 / WB9 polish** (selected-project details line
 `branch · age · computer` and a `MESH n` unread pill).
-Unit tests are green (506 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 338.2s`).
+**PF wave (2026-12-19, parallel delivery, user direction "continue and polish
+tasks")** ran three file-disjoint cards in one wave: **PF-W1 / AM5**
+scheduled autonomy hours, **PF-W2 / DP9** incognito chats, and **PF-W3 /
+DP-B1** CODE project-wide search.
+Unit tests are green (519 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 337.4s`).
 WB8b (live provider CLI spikes), away/night provider auto-dispatch, hover
-tooltips, LAN sync, and the remaining WB9 follow-ups stay open.
+tooltips, LAN sync, DP6 browser preview, DP7 per-turn undo, and the remaining
+WB9 follow-ups stay open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -69,7 +74,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | G3 | Four new providers plus local/BYOK | OpenCode, Kilo, Antigravity, Junie Lite (GPT-6 Luna), Local/BYOK; 8th slot reserved; no ChatGPT slot | DONE (adapters + unit tests); live CLI spikes pending |
 | G4 | Calm, simple provider management | One compact Providers & Fair Use card; one primary action per slot; no secrets shown | DONE (unit tests); visual check pending |
 | G5 | Safe, compliant provider use | Official CLIs/PTYs; hard Freebuff caps + fair-use ack; no automatic Freebuff sends by default; Hermes trial disabled/non-Freebuff only | DONE |
-| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (506 + 10 tests; check/fmt clean; debug build succeeds) |
+| G6 | Keep the platform strong | No regressions in existing screens, CODE workspace, Fleet, autonomy, history; checks green | DONE (519 + 10 tests; check/fmt clean; debug build succeeds) |
 | G7 | Blazing-fast, low-cost agent communication | Zero-token local mesh notes on existing bus; passive, per-agent cursors, CLI works without app; no prompt injection | DONE (local-only; LAN mesh sync backlog) |
 | G10 | Non-Freebuff provider workers | Role/alias worker queue that auto-launches enabled provider PTYs and delivers prompts while Freebuff stays human-only; works with Freebuff acks OFF | DONE: `src/worker_queue.rs`, `buffdeck-msg worker ...`, app tick delivery with startup grace + pacing, provider `e2e` suite with acks OFF |
 | G8 | Never lose a long prompt | Durable autosave + backup + journal; restore on startup; clear only after success | DONE |
@@ -208,20 +213,39 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   CHAT screenshot flow; the `phone` suite covers `help`, handoffs, the setup
   script and the installed forced command; the `code` suite checks the CODE
   tabs, the `providers` suite checks non-Freebuff worker delivery with Freebuff
-  acks off, and `autonomy-mode` checks STOP → `AUTONOMY.md`. `cargo clippy`
+  acks off, and   `autonomy-mode` checks STOP → `AUTONOMY.md`. `cargo clippy`
   was not run (component not installed in the WSL toolchain).
+- **Checks (PF wave, 2026-12-19):** `cargo fmt --check` clean; `cargo check`
+  clean; `cargo test --quiet`: 519 passed, 5 ignored (main) + 10 passed
+  (helper); `bash -n scripts/e2e.sh` clean; `./scripts/e2e.sh all` (WSL
+  Ubuntu 24.04, headless sway, 2026-12-19): `all 30 suites passed in
+  337.4s` (0 FAIL). Focused PF runs: `autonomy-mode` passed the new
+  `autonomy-sched` window start/stop check (6.1s), `code` passed the new
+  `search` hook check (21.7s), and `lifecycle` passed the new `incognito`
+  check (10.3s). Screenshots viewed: `lifecycle/incognito.png` (INCOGNITO
+  chip and pills, NEW INCOGNITO button, NOW note), `code/search.png`
+  (search row, `1 hits in 1 files`, README preview), and
+  `autonomy-mode/visual.png` (`SCHEDULE off` line). New screenshot copies:
+  `docs/screenshots/incognito-1280x720.png` and
+  `docs/screenshots/code-search-1280x720.png`. After the single audit pass,
+  the privacy and schedule fixes (Workbench/brain/handoff hiding, manual-off
+  suppression, bare `schedule` refusal, false `CAPPED` fix, long-line preview
+  window) added two tests and kept `cargo fmt --check`/`cargo check` clean;
+  `cargo test --quiet` = 519 + 10; focused `autonomy-mode` (3x), `code`,
+  `lifecycle`, and `workbench` passed; `./scripts/e2e.sh all` =
+  `all 30 suites passed in 337.4s` (0 FAIL).
 
 ## Active boards
 
 | Board | Scope | Status / next |
 | --- | --- | --- |
 | [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md) | 8-slot registry, caps, Accounts UI, WORKBENCH, adapters, mesh, drafts | WB1–WB7 DONE; WB8 IN PROGRESS (e2e migration, spikes, screenshots) |
-| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-18 |
+| [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) | Architecture, file map, protocols, Astra 6.3 handoff | Current as of 2026-12-19 (PF wave) |
 | [docs/USING-PROVIDERS.md](docs/USING-PROVIDERS.md) | Plain user guide for providers, mesh, drafts, safety | DONE |
 | [docs/PROVIDER-RESEARCH.md](docs/PROVIDER-RESEARCH.md) | Checked provider evidence and sources | DONE; re-verify in live spikes |
 | [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md) | Future paid ChatGPT connection plan | PLAN ONLY; no slot/login/usage |
-| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP10, DP12 done; DP6–DP9, DP11 next |
-| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM4, AM8 done; AM5–AM7, AM9, AM10 next |
+| [docs/DESKTOP-PARITY.md](docs/DESKTOP-PARITY.md) | CODE workspace parity | DP1–DP5, DP9–DP12, DP-B1 done; DP6, DP7 next; DP-B2–DP-B5 backlog |
+| [docs/AUTONOMY-ROADMAP.md](docs/AUTONOMY-ROADMAP.md) | Autonomous mode | AM1–AM5, AM7, AM8 done; AM6, AM9, AM10 next |
 | [docs/ROADMAP-1.0.md](docs/ROADMAP-1.0.md) | 1.0 release gate R5 | Active; R5 waits for user go-ahead |
 
 ## Current cycle
@@ -257,6 +281,9 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | RD-W2 | DP8 PLAN/BUILD composer guard | DONE | `src/plan.rs` `wrap_prompt` + `PlanUi`, VISUAL CHAT MODE row/pills/labels, DECK PLAN state, atomic control plan gate blocks build/a2a/build-task/task-dispatch writes, plain tasks allowed; 4 tests + `ui` e2e real clicks and refused/allowed `build create` (`plan-mode`); send-time wrap covers DECK MESSAGE and queue drain, closing a chat clears PLAN and the gate follows the visible chat (off with no chat); DECK queue composer paused in PLAN, prompts queued in PLAN keep the prefix after switching to BUILD |
 | RD-W3 | DP11 embedded shell terminal tabs | DONE | `src/views_terminal.rs`, `pty_session::spawn_shell`/`pick_shell`, CODE → TERMINAL tab after MCP (cap 4 shells, LRU evict unattached, copy/close/scroll, no-sandbox note); tests (incl. `encode_key`, `scroll_offset_after`) + `code` e2e real tab click and `printf 'shell-ok\n'; exit` via dev hook (`term-tab`, `terminal`); wheel direction matches DECK, PTY size resynced on shell switch; keyboard path and 5-shell UI LRU not e2e |
 | RD-W4 | WB9 Polish: project details + mesh unread | DONE | `workbench.rs` `ProjectDetails` (`branch · age · computer` under the selected project), `agent_mesh::unread_count` + `wb_poll` 2 s refresh, `MESH n` pill in the sidebar FREEBUFF row and Freebuff center header; details computed in `wb_poll` (selection change, then every 2 s) and cached in `WorkbenchUi.details`; unit tests + `workbench` e2e seeds; screenshots viewed. Still no hover tooltip (GPUI kit has no hover event); per-slot model editor already existed |
+| PF-W1 | AM5 scheduled autonomy hours | DONE | `autonomy_schedule_start`/`end` settings, `ScheduledAutonomy`/`scheduled_autonomy_action`/`AutonomyScheduleInfo`, `autonomy_schedule_tick` from `night_tick` (60 s throttle, signed-in brain needed), status JSON schedule fields, `/ctl/autonomy` `schedule`, `buffdeck-msg autonomy schedule HH:MM HH:MM|off`, card `SCHEDULE` line + `SCHEDULED` pill, any manual off suppresses until window end, bare `schedule`/missing fields refused, status shows suppressed/overdue next; unit tests in `autonomy`/`night`/`config`; `autonomy-mode` e2e `autonomy-sched` |
+| PF-W2 | DP9 incognito chats | DONE | `pty_session::IncognitoTabs`, DECK **NEW INCOGNITO** + `INCOGNITO` pills, `history::HiddenChat`/`filter_hidden_chats`, `ScanRequest.hidden` filtering before stats + hidden live lookups, `live_for_exposed`/`exposed_live_tab` hiding from Fleet, `buffdeck-msg list`, Workbench, brain context and handoff targets, queue refusal/sanitize/status, restore filtering, close clears marks; unit tests; `lifecycle` e2e `incognito` check + `docs/screenshots/incognito-1280x720.png` |
+| PF-W3 | DP-B1 CODE project-wide search | DONE | `code::search_tree` (skip rules, binary/1 MiB limits, case-insensitive, per-file hit counts, 100 files / 500 hits cap, truncated flag), FILES search row (`codesearch`, `code-search-go`, `code-search-clear`), hit summary/rows, click opens preview, empty/no-match/error states; 5 unit tests; file cap counts matches only; long-line previews keep the match; `BUFFDECK_DEV_CODE_SEARCH*`; `code` e2e `search` check + `docs/screenshots/code-search-1280x720.png` |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -499,6 +526,80 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     details computed in `wb_poll` (selection change, then every 2 s) and
     cached in `WorkbenchUi.details`; `docs/BUILD-LOOP.md` verify step covers
     the recovery pass.
+- **PF wave (DONE 2026-12-19, parallel delivery, "continue and polish tasks"):**
+  three file-disjoint cards run together with one combined check pass (519 + 10
+  unit tests, `all 30 suites passed in 337.4s`, plus audit fixes):
+  - **PF-W1 (AM5):** scheduled autonomy hours. Settings
+    `autonomy_schedule_start` / `autonomy_schedule_end` (empty = off);
+    `ScheduledAutonomy`, `scheduled_autonomy_action`, `AutonomyScheduleInfo` /
+    `autonomy_schedule_info` in `src/autonomy.rs` (overnight windows supported,
+    end-exclusive, `Stop` only for a schedule-owned run); `autonomy_schedule_tick`
+    runs from `night_tick` at most once a minute, needs a signed-in eligible
+    brain account (`autonomy_ready` + `brain_auto_candidate`), sets
+    `autonomy_sched_owned`, and logs/toasts start and stop; status JSON adds
+    `schedule_on/start/end/in_window/next/next_at/owned`; `POST /ctl/autonomy`
+    accepts `{"action":"schedule","start":"22:00","end":"07:00"}`
+    (both fields empty/off clears; missing fields or invalid pairs refused);
+    `buffdeck-msg autonomy schedule HH:MM HH:MM` and `schedule off` (a bare
+    `schedule` prints the usage error instead of clearing); `autonomy status` prints
+    `  schedule: 22:00 → 07:00 · outside window · next: start at 22:00` (or
+    `  schedule: off`); the VISUAL card shows a `SCHEDULE …` line and a
+    `SCHEDULED` pill. Any manual off inside a window (STOP, brain/away/night
+    off, brain chat close) suppresses the schedule until the window ends
+    (`autonomy_sched_suppressed`); status shows `next: none` while suppressed
+    and `stop at now` for an overdue schedule-owned run; clearing the schedule
+    never stops a running mode; login and pairing are untouched. New tests in
+    `autonomy`, `night`, and `config`; the `autonomy-mode` e2e sets a window
+    around the current local minute and then moves it away, checking start and
+    stop in `autonomy status` and the app log (`autonomy-sched`).
+  - **PF-W2 (DP9):** incognito chats. `pty_session::IncognitoTabs` (in-memory
+    mask) + `AppView.incognito_tabs`; DECK **NEW INCOGNITO** button
+    (`deck-newincognito`) and `INCOGNITO` pills in the chat strip and NOW
+    panel; the `PROMPT QUEUE` panel shows `INCOGNITO · NO PROMPT QUEUE`. Hidden
+    chats: `history::HiddenChat` / `filter_hidden_chats`, `ScanRequest.hidden`
+    filters chats before `stats::compute_stats` and skips live lookups, and
+    `apply_scan_output` filters defensively and clears `live.chat` / title.
+    `live_for_exposed` keeps Fleet, `update_routes` (`buffdeck-msg list`), and
+    agent injections from seeing or typing into incognito tabs (an account
+    whose only live tab is incognito is dropped from `Routes`);
+    `exposed_live_tab` also hides incognito tabs from WORKBENCH project groups
+    and OPEN FREEBUFF TABS, the brain prompt context, and handoff targets (Use
+    in Freebuff starts a normal tab instead of reusing an incognito one). The
+    queue rejects add/edit commands on incognito tabs, `save_queues` skips them, and
+    `publish_queue_status` marks `"incognito": true` with `items: []` and
+    excludes them from `total`; the VISUAL composer also bypasses the queue.
+    `shutdown` filters incognito tabs from `restore.json` (an incognito-only
+    session writes none), and closing clears every BuffDeck mark. New tests
+    cover the tab mask, hidden-chat filtering, scan engine hiding and
+    restoring, queue refusal, and restore filtering; the routes, Fleet,
+    Workbench, brain-context and handoff skips are checked by the `lifecycle`
+    e2e and code paths, not dedicated unit tests. `lifecycle`
+    e2e launches `BUFFDECK_DEV_INCOGNITO=1`, checks the hidden-chat evidence
+    line (`visible_chats=0 hidden=1 queue_items=0 restore_incognito=false`),
+    `buffdeck-msg list`, queue refusal, no `restore.json` after close, a live
+    CLI-owned `log.jsonl` still on disk, and takes `incognito.png`.
+    **Limit:** BuffDeck hides incognito chats only in its own views, stats,
+    Fleet, routes, Workbench, brain prompts, handoff targets, queues, and restore file; the CLI's own chat folders and logs
+    are unchanged and are not deleted, and once the tab closes (or the app
+    restarts) those CLI files can appear in History again.
+  - **PF-W3 (DP-B1):** CODE project-wide search. `code::search_tree` walks the
+    same skip rules as `scan_tree`, skips symlinks, binary/non-UTF-8 files, and
+    files over 1 MiB, matches case-insensitive substrings per line, counts hits
+    per file, stores up to 20 matching lines per file, and caps at 100 files /
+    500 hits (`truncated`), sorted by path then line. The FILES tab has a search
+    row (`codesearch` input, `code-search-go` SEARCH, `code-search-clear`
+    CLEAR), an `N hits in M files` summary (+ `CAPPED` pill), result rows with
+    hit pills and matching lines, and click-to-open the file preview; empty,
+    no-match, and error states; folder changes clear results. Five new unit
+    tests (matching/skip rules, caps, false-cap regression, long-line preview
+    window, empty/bad-root). The file cap counts only matching files, and
+    long-line previews show a window around the match.
+    `BUFFDECK_DEV_CODE_SEARCH` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` prefill
+    and run a search, log `dev search evidence: query=… hits=… files=…
+    capped=…`, and open the first result; the `code` e2e searches `BuffDeck`
+    (`hits=1 files=1`, `README.md` opened) and takes `search.png`.
+    **Limit:** the search runs synchronously on the UI thread, shows up to 6
+    lines per result file, and does not highlight matched substrings.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

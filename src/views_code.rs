@@ -12,6 +12,8 @@ use crate::code::{
     self, CODE_CMD_TIMEOUT_MS, CommandResult, FilePreview, GitDiff, GitFile, GitStatus, TreeEntry,
     Worktree,
 };
+#[cfg(debug_assertions)]
+use crate::log::bd_log;
 use crate::theme::{Palette, hx, hxa, pal};
 use crate::util::one_line;
 use crate::views_common::{CARD_RADIUS, PAGE_PAD_X, PAGE_PAD_Y, page_header};
@@ -78,6 +80,9 @@ pub struct CodeUi {
     pub shells: crate::views_terminal::ShellTabs,
     /// TERMINAL tab view state (scrollback offset, painted grid).
     pub term_view: crate::views_terminal::TermView,
+    /// Project-wide text search results for the FILES tab (`None` shows the
+    /// file tree instead).
+    pub search_result: Option<code::SearchResult>,
 }
 
 impl Default for CodeUi {
@@ -111,6 +116,7 @@ impl Default for CodeUi {
             mcp_remove_armed: None,
             shells: crate::views_terminal::ShellTabs::default(),
             term_view: crate::views_terminal::TermView::default(),
+            search_result: None,
         }
     }
 }
@@ -308,6 +314,44 @@ impl AppView {
                 self.set_input_text("mcpname", name.trim().to_string());
                 self.set_input_text("mcpcmd", cmd.trim().to_string());
             }
+            // Debug/e2e hook: prefill and run one project-wide search in the
+            // FILES tab. BUFFDECK_DEV_CODE_SEARCH_OPEN=1 also opens the first
+            // result file. Compiled out of release builds.
+            #[cfg(debug_assertions)]
+            if let Ok(q) = std::env::var("BUFFDECK_DEV_CODE_SEARCH") {
+                let q = q.trim().to_string();
+                if !q.is_empty() && !self.code_ui.loaded_folder.is_empty() {
+                    self.set_input_text("codesearch", q.clone());
+                    self.code_search_run(cx);
+                    let evidence = self.code_ui.search_result.as_ref().map(|r| {
+                        (
+                            r.total_hits,
+                            r.files.len(),
+                            r.truncated,
+                            r.files.first().map(|f| f.path.clone()),
+                        )
+                    });
+                    if let Some((hits, files, capped, first)) = evidence {
+                        bd_log!(
+                            info,
+                            "code",
+                            "dev search evidence: query={} hits={} files={} capped={}",
+                            q,
+                            hits,
+                            files,
+                            capped
+                        );
+                        let open = std::env::var("BUFFDECK_DEV_CODE_SEARCH_OPEN")
+                            .ok()
+                            .as_deref()
+                            == Some("1");
+                        if open && let Some(first) = first {
+                            bd_log!(info, "code", "dev search open evidence: file={}", first);
+                            self.code_select_file(&first, cx);
+                        }
+                    }
+                }
+            }
             return;
         }
         if raw.is_empty()
@@ -320,6 +364,10 @@ impl AppView {
     }
 
     fn code_clear_workspace(&mut self) {
+        if !self.input_text("codesearch").is_empty() {
+            self.set_input_text("codesearch", String::new());
+        }
+        self.code_ui.search_result = None;
         let ui = &mut self.code_ui;
         ui.folder.clear();
         ui.loaded_folder.clear();
@@ -348,6 +396,12 @@ impl AppView {
     fn code_load_folder(&mut self, folder: &str, keep_selection: bool) -> bool {
         let folder = folder.trim().to_string();
         let root = PathBuf::from(&folder);
+        if self.code_ui.loaded_folder != folder {
+            self.code_ui.search_result = None;
+            if !self.input_text("codesearch").is_empty() {
+                self.set_input_text("codesearch", String::new());
+            }
+        }
         self.code_ui.folder = folder.clone();
         self.code_ui.loaded_folder = folder.clone();
         self.code_ui.wt_remove_armed = None;
@@ -473,6 +527,39 @@ impl AppView {
         }
         self.code_ui.selected_file = Some(rel.to_string());
         self.code_ui.preview = Some(code::read_preview(&root, rel));
+        cx.notify();
+    }
+
+    /// Run a project-wide text search in the loaded folder (FILES tab).
+    pub fn code_search_run(&mut self, cx: &mut Context<Self>) {
+        let query = self.input_text("codesearch").trim().to_string();
+        if query.is_empty() {
+            self.code_ui.search_result = None;
+            self.toast("Type text to search for.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let folder = self.code_ui.loaded_folder.trim().to_string();
+        let root = PathBuf::from(&folder);
+        if folder.is_empty() || !root.is_dir() {
+            self.code_ui.search_result = None;
+            self.toast("Open a project folder before searching.", pal().rose);
+            cx.notify();
+            return;
+        }
+        self.code_ui.search_result = Some(code::search_tree(
+            &root,
+            &query,
+            code::CODE_MAX_SEARCH_FILES,
+            code::CODE_MAX_SEARCH_HITS,
+        ));
+        cx.notify();
+    }
+
+    /// Clear the search text and results, and show the file tree again.
+    pub fn code_search_clear(&mut self, cx: &mut Context<Self>) {
+        self.set_input_text("codesearch", String::new());
+        self.code_ui.search_result = None;
         cx.notify();
     }
 
@@ -954,7 +1041,7 @@ impl AppView {
         }
 
         let body = match self.code_ui.tab {
-            CodeTab::Files => self.render_code_files(cx, narrow),
+            CodeTab::Files => self.render_code_files(window, cx, narrow),
             CodeTab::Changes => self.render_code_changes(cx, narrow),
             CodeTab::Run => self.render_code_run(window, cx),
             CodeTab::Worktrees => self.render_code_worktrees(window, cx),
@@ -987,11 +1074,45 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_code_files(&self, cx: &mut Context<Self>, narrow: bool) -> AnyElement {
+    fn render_code_files(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        narrow: bool,
+    ) -> AnyElement {
         let p = pal();
         let ui = &self.code_ui;
         if ui.loaded_folder.is_empty() {
             return no_folder(&p);
+        }
+
+        let has_clear =
+            ui.search_result.is_some() || !self.input_text("codesearch").trim().is_empty();
+        let mut search_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .flex_none()
+            .px(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(hx(p.border))
+            .child(div().flex_1().min_w(px(60.)).child(self.input_box(
+                "codesearch",
+                "Search text…",
+                window,
+                cx,
+            )))
+            .child(
+                button_base("code-search-go", "SEARCH", p.cyan, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.code_search_run(cx))),
+            );
+        if has_clear {
+            search_row = search_row.child(
+                button_base("code-search-clear", "CLEAR", p.muted, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.code_search_clear(cx))),
+            );
         }
 
         let mut list = div()
@@ -1004,7 +1125,138 @@ impl AppView {
             .flex_col()
             .gap_0p5()
             .p(px(6.));
-        if !ui.files_error.is_empty() && ui.files.is_empty() {
+        if let Some(res) = &ui.search_result {
+            let mut head = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .w_full()
+                .px(px(2.))
+                .pb(px(2.))
+                .child(mono(
+                    format!("{} hits in {} files", res.total_hits, res.files.len()),
+                    10.5,
+                    p.text_soft,
+                ));
+            if res.truncated {
+                head = head.child(pill("CAPPED", p.amber, 0.12, p.amber));
+            }
+            list = list.child(head);
+            if !res.error.is_empty() {
+                list = list.child(empty_state("SEARCH FAILED", &res.error, p.rose));
+            } else if res.files.is_empty() {
+                list = list.child(empty_state(
+                    "NO MATCHES",
+                    &format!("No matches for “{}”.", one_line(&res.query, 60)),
+                    p.amber,
+                ));
+            } else {
+                for (i, file) in res.files.iter().enumerate() {
+                    let path = file.path.clone();
+                    let selected = ui.selected_file.as_deref() == Some(file.path.as_str());
+                    let mut block = div()
+                        .id(format!("code-search-file-{}", i))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(6.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(selected, |el| {
+                            el.bg(hxa(p.cyan, 0.14))
+                                .border_1()
+                                .border_color(hxa(p.cyan, 0.35))
+                        })
+                        .when(!selected, |el| el.hover(|s| s.bg(hxa(p.text, 0.06))))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.code_select_file(&path, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .w_full()
+                                .min_w(px(0.))
+                                .child(icon(
+                                    IconName::FileText,
+                                    if selected { p.cyan } else { p.muted },
+                                    12.,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.5))
+                                        .text_color(hx(if selected { p.text } else { p.text_soft }))
+                                        .truncate()
+                                        .child(file.path.clone()),
+                                )
+                                .child(pill(
+                                    format!(
+                                        "{} HIT{}",
+                                        file.hit_count,
+                                        if file.hit_count == 1 { "" } else { "S" }
+                                    ),
+                                    p.cyan,
+                                    0.10,
+                                    p.cyan,
+                                )),
+                        );
+                    const SHOWN_HITS: usize = 6;
+                    for hit in file.hits.iter().take(SHOWN_HITS) {
+                        block = block.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .w_full()
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .w(px(26.))
+                                        .flex_none()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.faint))
+                                        .child(format!("{}", hit.line)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(hx(p.text_soft))
+                                        .truncate()
+                                        .child(hit.text.clone()),
+                                ),
+                        );
+                    }
+                    let more = file.more_hits() + file.hits.len().saturating_sub(SHOWN_HITS);
+                    if more > 0 {
+                        block = block.child(div().pl(px(34.)).child(hint_line(&format!(
+                            "+{} more matching line{}",
+                            more,
+                            if more == 1 { "" } else { "s" }
+                        ))));
+                    }
+                    list = list.child(block);
+                }
+                if res.truncated {
+                    list = list.child(
+                        div()
+                            .pt(px(4.))
+                            .child(hint_line("Results are capped. Use a narrower search text.")),
+                    );
+                }
+            }
+        } else if !ui.files_error.is_empty() && ui.files.is_empty() {
             list = list.child(empty_state("CANNOT READ FOLDER", &ui.files_error, p.rose));
         } else if ui.files.is_empty() {
             list = list.child(empty_state(
@@ -1088,10 +1340,16 @@ impl AppView {
         }
 
         let list_header_right = Some(
-            pill(format!("{} ITEMS", ui.files.len()), p.muted, 0.08, p.muted).into_any_element(),
+            if let Some(res) = &ui.search_result {
+                pill(format!("{} HITS", res.total_hits), p.cyan, 0.10, p.cyan)
+            } else {
+                pill(format!("{} ITEMS", ui.files.len()), p.muted, 0.08, p.muted)
+            }
+            .into_any_element(),
         );
         let list_pane = pane_shell(&p)
             .child(pane_title("PROJECT FILES", p.cyan, list_header_right))
+            .child(search_row)
             .child(list)
             .when(narrow, |el| el.w_full().flex_none().h(px(185.)))
             .when(!narrow, |el| el.w(px(300.)).flex_none().h_full());
@@ -1279,7 +1537,7 @@ impl AppView {
             .gap_2()
             .child(body)
             .child(hint_line(
-                "Project files are read-only here. Hidden build folders (.git, node_modules, target, dist) are skipped.",
+                "Project files are read-only here. Hidden build folders (.git, node_modules, target, dist) are skipped. Search skips binary files and files over 1 MB.",
             ))
             .into_any_element()
     }

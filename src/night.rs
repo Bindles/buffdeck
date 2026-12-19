@@ -492,6 +492,10 @@ impl AppView {
     /// Cheap tick work for night mode: the 6-hour safety stop, turning off
     /// when the brain is disabled, and the periodic recheck after `brain idle`.
     pub fn night_tick(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        // Scheduled AUTONOMOUS MODE shares this clock tick.
+        if self.autonomy_schedule_tick(now, cx) {
+            return true;
+        }
         // Scheduled night mode: start and stop from the local clock. Try at
         // most once a minute so a failed start does not toast every tick.
         let schedule = parse_schedule(

@@ -1329,6 +1329,7 @@ EOS
   launch_app "$D/home" "$D/cfg" "$D/app.log" \
     BUFFDECK_DEV_START=0 \
     FAKE_FREEBUFF_LOGIN=1 FAKE_FREEBUFF_LOGIN_DROP=1 FAKE_FREEBUFF_LOGIN_WAIT_MS=1200 \
+    FAKE_FREEBUFF_READY_MS=300 \
     FAKE_FREEBUFF_LOGIN_LOG="$D/login.log" \
     "BUFFDECK_OPEN_URL_BIN=$D/bin/open-url" OPEN_URL_LOG="$D/open-urls.log"
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
@@ -1398,6 +1399,7 @@ EOS
   launch_app "$D2/home" "$D2/cfg" "$D2/app.log" \
     BUFFDECK_DEV_START=0 \
     FAKE_FREEBUFF_LOGIN=1 FAKE_FREEBUFF_LOGIN_HANG=1 FAKE_FREEBUFF_LOGIN_WAIT_MS=300 \
+    FAKE_FREEBUFF_READY_MS=300 \
     FAKE_FREEBUFF_LOGIN_LOG="$D2/login.log" \
     "BUFFDECK_OPEN_URL_BIN=$D2/bin/open-url" OPEN_URL_LOG="$D2/open-urls.log"
   wait_ctl "$D2/cfg" 12 || { fail "fallback app did not start: $(head -c 300 "$D2/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
@@ -2960,6 +2962,77 @@ if [t.get("cwd") for t in tabs] != [sys.argv[2]]:
     sys.exit(f"restore.json lost the saved folders: {data}")
 PY
 )" || { fail "restore.json folder check failed: $(printf '%s' "$ids" | head -c 300)"; return 1; }
+
+  # 7) Incognito chat: starts marked, stays out of list/queue/restore while
+  #    alive, and the CLI's own chat log file stays on disk (stated limit).
+  local IH="$D/inc-home" IC="$D/inc-cfg" ILOG="$D/inc.log" IWORK="$D/inc-work" ipid iout iinfo
+  mkdir -p "$IH" "$IC" "$IWORK"
+  start_sway "$D/inc" || return 1
+  seed_login "$IH" "$IC" "alpha"
+  write_settings "$IC" "{\"machine_name\":\"INC-PC\",\"share_fleet\":false,\"last_cwd\":\"$IWORK\"}"
+  launch_app "$IH" "$IC" "$ILOG" BUFFDECK_DEV_INCOGNITO=1
+  ipid="$LAST_PID"
+  if ! wait_ctl "$IC" 12; then
+    fail "incognito app did not start: $(head -c 300 "$ILOG" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$ILOG" 15 "dev incognito evidence: tab="; then
+    fail "incognito dev evidence missing: $(tail -c 400 "$ILOG" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Fq "visible_chats=0 hidden=1 queue_items=0 restore_incognito=false" "$ILOG"; then
+    fail "incognito chat was not hidden from visible chats: $(grep -F 'dev incognito evidence' "$ILOG" | tail -1)"
+    return 1
+  fi
+  iout="$(list_out "$IH" "$IC")"
+  if printf '%s\n' "$iout" | grep -Fq "INC-PC/a1" \
+    || printf '%s\n' "$iout" | grep -Fq "$IWORK"; then
+    fail "incognito chat appeared in buffdeck-msg list: $(printf '%s' "$iout" | head -c 300)"
+    return 1
+  fi
+  # Prompt queue must refuse items for an incognito tab and publish none.
+  msg_cmd "$IH" "$IC" queue add "should not stick" >/dev/null 2>&1 || true
+  if ! wait_queue 5 "$IH" "$IC" 'd["tabs"][0].get("incognito") is True and d["tabs"][0]["items"] == [] and d["total"] == 0 and d["tabs"][0]["alive"] is True'; then
+    fail "incognito tab used the prompt queue: $(queue_json "$IH" "$IC" | head -c 300)"
+    return 1
+  fi
+  if ! wait_window 8; then
+    fail "incognito BuffDeck window did not appear"
+    return 1
+  fi
+  if ! take_shot "$D/incognito.png"; then
+    fail "grim failed on the incognito DECK screen"
+    return 1
+  fi
+  if ! iinfo="$(check_png "$D/incognito.png" 5000 1280 720 2>&1)"; then
+    fail "incognito DECK screenshot is not usable: $iinfo"
+    return 1
+  fi
+  if ! sway_cmd -t command '[app_id="buffdeck"] kill'; then
+    fail "swaymsg could not close the incognito BuffDeck window"
+    return 1
+  fi
+  for i in $(seq 1 120); do
+    if ! kill -0 "$ipid" 2>/dev/null; then break; fi
+    sleep 0.05
+  done
+  if kill -0 "$ipid" 2>/dev/null; then
+    fail "incognito app did not exit after the window closed"
+    return 1
+  fi
+  wait "$ipid" 2>/dev/null || true
+  if [ -e "$IC/restore.json" ]; then
+    fail "restore.json was written for an incognito-only session: $(head -c 200 "$IC/restore.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! find "$IH/.config/manicode" -name log.jsonl -print -quit 2>/dev/null | grep -q .; then
+    fail "the CLI's own chat log file was removed (stated limit: CLI files stay unchanged)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "incognito" "chat hidden from list/queue/restore while alive; CLI log left on disk"
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+  SWAY_PID=""
   return 0
 }
 
@@ -2979,6 +3052,13 @@ suite_autonomy() {
 
   launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_START=0
   wait_ctl "$D/cfg" 12 || { fail "app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+  # Wait until the profile scan has loaded the signed-in account; ctl.env
+  # appears before the account is marked logged in.
+  if ! wait_in_list 12 "$D/home" "$D/cfg" -E '^  AUTONOMY-PC/a1  .*\[(idle|working|no session)\]'; then
+    dump_list "$D/home" "$D/cfg"
+    fail "autonomy app did not finish loading the signed-in account"
+    return 1
+  fi
 
   # 1) Mail: send to a local slot, read it with --all, then status shows 0 unread.
   if ! out="$(msg_cmd "$D/home" "$D/cfg" mail send a1 "e2e mail" 2>&1)"; then
@@ -4786,6 +4866,84 @@ PY
     return 1
   fi
   printf '  %-12s %s\n' "autonomy-click" "START and STOP on the mode card turned autonomy on and off"
+  # 7b) Scheduled autonomy hours: a window around the current local minute
+  #     starts autonomy on the next tick; moving the window away stops it.
+  local now_min fmt_hm s1 e1 s2 e2
+  now_min=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
+  fmt_hm() { printf '%02d:%02d' $(( ($1 / 60) % 24 )) $(( $1 % 60 )); }
+  s1="$(fmt_hm $(( (now_min - 2 + 1440) % 1440 )))"
+  e1="$(fmt_hm $(( (now_min + 4) % 1440 )))"
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy schedule "$s1" "$e1" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "autonomy schedule: $s1 → $e1"; then
+    fail "autonomy schedule set failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: on" \
+      && printf '%s\n' "$out" | grep -Fq "schedule: $s1 → $e1 · in window · next: stop at $e1"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy schedule did not start autonomy inside the window: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  if ! wait_log_grep "$D/app.log" 5 "scheduled autonomy started ($s1 → $e1)"; then
+    fail "scheduled autonomy start was not logged: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  s2="$(fmt_hm $(( (now_min + 120) % 1440 )))"
+  e2="$(fmt_hm $(( (now_min + 180) % 1440 )))"
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy schedule "$s2" "$e2" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "autonomy schedule: $s2 → $e2"; then
+    fail "autonomy schedule move failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "autonomy: off" \
+      && printf '%s\n' "$out" | grep -Fq "schedule: $s2 → $e2 · outside window · next: start at $s2"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy schedule did not stop autonomy outside the window: $(printf '%s' "$out" | head -c 400)"
+    return 1
+  fi
+  if ! wait_log_grep "$D/app.log" 5 "scheduled autonomy ended ($s2 → $e2)"; then
+    fail "scheduled autonomy stop was not logged: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" autonomy schedule off 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fxq "autonomy schedule: off"; then
+    fail "autonomy schedule off failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  # The status JSON is published on the app tick, so retry until the clear lands.
+  st_ok=""
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" autonomy status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "  schedule: off"; then
+      st_ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ -z "$st_ok" ]; then
+    fail "autonomy status after schedule off missed schedule: off: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-sched" "window start/stop boundaries and CLI status schedule lines passed"
   printf '  %-12s %s\n' "autonomy-loop" "status, on, auto-import/dispatch, run, off and card clicks passed"
   kill "$main_pid" 2>/dev/null || true
   for i in $(seq 1 30); do
@@ -5465,6 +5623,48 @@ suite_code() {
   done
   kill -9 "$rpid" 2>/dev/null || true
   wait "$rpid" 2>/dev/null || true
+
+  # 7b) Project-wide search in the FILES tab through the dev hook: hit counts,
+  #     skip rules and jump-to-file (BUFFDECK_DEV_CODE_SEARCH*).
+  local sh="$D/search-home" sc="$D/search-cfg" slog="$D/search.log" spid search_ok=""
+  mkdir -p "$sh" "$sc"
+  seed_login "$sh" "$sc" "alpha"
+  write_settings "$sc" "{\"machine_name\":\"CODE-SEARCH\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
+  launch_app "$sh" "$sc" "$slog" BUFFDECK_DEV_NAV=code BUFFDECK_DEV_START=0 BUFFDECK_DEV_CODE_SEARCH=BuffDeck BUFFDECK_DEV_CODE_SEARCH_OPEN=1
+  spid="$LAST_PID"
+  if ! wait_ctl "$sc" 12; then
+    fail "code search app did not start: $(head -c 300 "$slog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for i in $(seq 1 40); do
+    if grep -Fq "dev search evidence: query=BuffDeck hits=1 files=1 capped=false" "$slog" 2>/dev/null \
+      && grep -Fq "dev search open evidence: file=README.md" "$slog" 2>/dev/null; then
+      search_ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$search_ok" ]; then
+    fail "CODE project-wide search did not log the expected evidence: $(tail -c 500 "$slog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 0.5
+  if ! take_shot "$D/search.png"; then
+    fail "grim failed on the CODE search results"
+    return 1
+  fi
+  if ! info="$(check_png "$D/search.png" 5000 1280 720 2>&1)"; then
+    fail "CODE search screenshot is not usable: $info"
+    return 1
+  fi
+  printf '  %-12s %s\n' "search" "FILES search for BuffDeck found 1 hit in README.md and opened it ($info)"
+  kill "$spid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    kill -0 "$spid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$spid" 2>/dev/null || true
+  wait "$spid" 2>/dev/null || true
   kill "$SWAY_PID" 2>/dev/null || true
   wait "$SWAY_PID" 2>/dev/null || true
 
@@ -5649,11 +5849,15 @@ suite_phone() {
     fail "unexpected phone status"
     return 1
   fi
-  SSH_ORIGINAL_COMMAND="cancel $id" msg_cmd "$D/home" "$D/cfg" phone || return 1
-  SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone | grep -Fxq "0 pending" || {
-    fail "phone cancel did not clear the queue"
+  SSH_ORIGINAL_COMMAND="cancel $id" msg_cmd "$D/home" "$D/cfg" phone >/dev/null || return 1
+  out="$(SSH_ORIGINAL_COMMAND=status msg_cmd "$D/home" "$D/cfg" phone)" || {
+    fail "phone status after cancel failed"
     return 1
   }
+  if [[ "$out" != "0 pending"* ]]; then
+    fail "phone cancel did not clear the queue: $(printf '%s' "$out" | head -c 160)"
+    return 1
+  fi
 
   # Handoffs for Freebuff: the phone can ask, the reply and status never echo
   # the text, and the CLI queue (send --from, list, done, cancel, clear) works.
@@ -5668,7 +5872,8 @@ suite_phone() {
     fail "unexpected phone status with a handoff: $(printf '%s' "$out" | head -c 160)"
     return 1
   fi
-  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "from phone · pending"; then
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff list)" || { fail "handoff list failed"; return 1; }
+  if [[ "$out" != *"from phone · pending"* ]]; then
     fail "handoff list did not show the phone handoff"
     return 1
   fi
@@ -5678,17 +5883,27 @@ suite_phone() {
     fail "unexpected handoff send reply: $(printf '%s' "$out" | head -c 160)"
     return 1
   fi
-  if ! msg_cmd "$D/home" "$D/cfg" handoff status | grep -Fq "2 open · 2 kept"; then
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff status)" || { fail "handoff status failed"; return 1; }
+  if [[ "$out" != *"2 open · 2 kept"* ]]; then
     fail "handoff status did not count two open handoffs"
     return 1
   fi
-  msg_cmd "$D/home" "$D/cfg" handoff cancel "$hid" | grep -Fxq "handoff $hid cancelled" || { fail "handoff cancel failed"; return 1; }
-  msg_cmd "$D/home" "$D/cfg" handoff done "$cid" | grep -Fxq "handoff $cid marked done" || { fail "handoff done failed"; return 1; }
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff cancel "$hid")" || { fail "handoff cancel failed"; return 1; }
+  if [[ "$out" != *"handoff $hid cancelled"* ]]; then
+    fail "handoff cancel failed"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff done "$cid")" || { fail "handoff done failed"; return 1; }
+  if [[ "$out" != *"handoff $cid marked done"* ]]; then
+    fail "handoff done failed"
+    return 1
+  fi
   if msg_cmd "$D/home" "$D/cfg" handoff done "$cid" >/dev/null 2>&1; then
     fail "handoff done accepted a finished handoff"
     return 1
   fi
-  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "0 open · 2 kept"; then
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff list)" || { fail "handoff list failed"; return 1; }
+  if [[ "$out" != *"0 open · 2 kept"* ]]; then
     fail "handoff list did not clear both handoffs"
     return 1
   fi
@@ -5704,13 +5919,23 @@ suite_phone() {
     fail "unexpected handoff send --from reply: $(printf '%s' "$out" | head -c 160)"
     return 1
   fi
-  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "from kilo · pending · copy files --from Downloads to Documents"; then
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff list)" || { fail "handoff list failed"; return 1; }
+  if [[ "$out" != *"from kilo · pending · copy files --from Downloads to Documents"* ]]; then
     fail "handoff send dropped --from from the task text"
     return 1
   fi
-  msg_cmd "$D/home" "$D/cfg" handoff cancel "$cid" | grep -Fxq "handoff $cid cancelled" || { fail "handoff cancel for --from check failed"; return 1; }
-  msg_cmd "$D/home" "$D/cfg" handoff clear | grep -Fxq "cleared 3 finished handoff(s)" || { fail "handoff clear after --from check failed"; return 1; }
-  if ! msg_cmd "$D/home" "$D/cfg" handoff list | grep -Fq "no handoffs yet"; then
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff cancel "$cid")" || { fail "handoff cancel for --from check failed"; return 1; }
+  if [[ "$out" != *"handoff $cid cancelled"* ]]; then
+    fail "handoff cancel for --from check failed"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff clear)" || { fail "handoff clear after --from check failed"; return 1; }
+  if [[ "$out" != *"cleared 3 finished handoff(s)"* ]]; then
+    fail "handoff clear after --from check failed"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" handoff list)" || { fail "handoff list failed"; return 1; }
+  if [[ "$out" != *"no handoffs yet"* ]]; then
     fail "handoff clear left finished handoffs behind"
     return 1
   fi
@@ -5747,11 +5972,19 @@ suite_phone() {
     fail "iphone setup accepted an unrestricted duplicate key"
     return 1
   fi
-  if ! env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND=status sh -c "$msgbin phone" | grep -Fxq "0 pending"; then
+  out="$(env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND=status sh -c "$msgbin phone" 2>&1)" || {
     fail "installed forced command did not answer status"
     return 1
+  }
+  if [[ "$out" != "0 pending"* ]]; then
+    fail "installed forced command did not answer status: $(printf '%s' "$out" | head -c 160)"
+    return 1
   fi
-  if ! env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND="handoff run the installer from the desktop" sh -c "$msgbin phone" | grep -Fq "saved for Freebuff"; then
+  out="$(env HOME="$D/home" BUFFDECK_HOME="$D/cfg" SSH_ORIGINAL_COMMAND="handoff run the installer from the desktop" sh -c "$msgbin phone" 2>&1)" || {
+    fail "installed forced command did not accept a handoff"
+    return 1
+  }
+  if [[ "$out" != *"saved for Freebuff"* ]]; then
     fail "installed forced command did not accept a handoff"
     return 1
   fi

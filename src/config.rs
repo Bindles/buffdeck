@@ -180,6 +180,12 @@ pub struct Settings {
     pub night_schedule_start: String,
     #[serde(default)]
     pub night_schedule_end: String,
+    /// Scheduled AUTONOMOUS MODE: local `HH:MM` start and end (empty = off).
+    /// A window that crosses midnight (start > end) runs through the night.
+    #[serde(default)]
+    pub autonomy_schedule_start: String,
+    #[serde(default)]
+    pub autonomy_schedule_end: String,
     /// Opt-in prompt queue (v10). Off by default: live tabs keep normal
     /// terminal typing. On: the PROMPT QUEUE panel holds prompts and sends one
     /// after each turn finishes.
@@ -258,6 +264,8 @@ impl Default for Settings {
             a2a_auto_import: false,
             night_schedule_start: String::new(),
             night_schedule_end: String::new(),
+            autonomy_schedule_start: String::new(),
+            autonomy_schedule_end: String::new(),
             queue_enabled: false,
             more_accounts: false,
             provider_slots: crate::providers::default_slots(),
@@ -715,6 +723,20 @@ mod tests {
 
     fn settings_from(json: &str) -> Settings {
         serde_json::from_str::<Settings>(json).unwrap()
+    }
+
+    #[test]
+    fn autonomy_schedule_defaults_off_and_round_trips() {
+        let off = settings_from("{}");
+        assert!(off.autonomy_schedule_start.is_empty());
+        assert!(off.autonomy_schedule_end.is_empty());
+        let mut s = Settings::default();
+        s.autonomy_schedule_start = "22:00".into();
+        s.autonomy_schedule_end = "07:00".into();
+        let json = serde_json::to_string(&s).unwrap();
+        let back = settings_from(&json);
+        assert_eq!(back.autonomy_schedule_start, "22:00");
+        assert_eq!(back.autonomy_schedule_end, "07:00");
     }
 
     #[test]
