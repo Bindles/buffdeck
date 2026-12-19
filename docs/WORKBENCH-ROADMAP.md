@@ -1,8 +1,9 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
-Status date: **2026-12-18**. **WB1–WB7 are implemented in commit `e07a3a2`**
-(459 + 10 unit tests green); **WB8 is IN PROGRESS** (docs/context written,
-legacy e2e migration and visual screenshots still open). This board owns the
+Status date: **2026-12-18**. **WB1–WB7 core is implemented (commits `e07a3a2`,
+`5cb9204`, plus audit fixes)** with 460 + 10 unit tests green; **WB8 is IN
+PROGRESS** and **WB9 (provider workers + sidebar detail UI)** is NEXT. Legacy
+e2e migration, live spikes, and visual screenshots are still open. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -87,8 +88,9 @@ All decisions D1–D12 are **ACCEPTED** (D11 DONE). Summary:
 - **ChatGPT:** plan only ([CONNECT-CHATGPT.md](CONNECT-CHATGPT.md)); no slot.
 - **Hermes:** limited trial only for non-Freebuff ACP providers
   (OpenCode/Kilo); disabled by default; Freebuff stays direct PTY.
-- **Workbench:** new default WORKBENCH; grouped left sidebar by project with
-  Working/Settled groups; Chat/Code switch; keep DECK.
+- **Workbench:** new default WORKBENCH; left sidebar grouped by project folder
+  (Working/Settled groups, collapse, hover, Map/Search are next in WB9);
+  Chat/Code switch; keep DECK.
 
 ## Proposed 8-slot map (canonical)
 
@@ -304,7 +306,7 @@ Rules for waves:
 - **Do not touch:** `src/app.rs`, `src/actions.rs`, `src/ui_state.rs`,
   `src/views_*.rs`, `src/config.rs`, `src/providers/*`.
 
-### WB5 — WORKBENCH screen with grouped sidebar (L) — DONE (unit-tested)
+### WB5 — WORKBENCH screen with grouped sidebar (L) — DONE (core; sidebar detail UI in WB9)
 
 - **Owns:** `src/views_workbench.rs` (new), `src/actions.rs`,
   `src/ui_state.rs`, `src/app.rs`, `src/main.rs`
@@ -474,7 +476,7 @@ Rules for waves:
 - **Do not touch:** other provider files, `pty_session.rs`, `login.rs`,
   `config.rs`, `app.rs`, views, `Cargo.toml`/lockfile.
 
-### WB7 — Slots across app, CLI, control, brain, fleet (L) — DONE
+### WB7 — Slots across app, CLI, control, brain, fleet (L) — DONE (core; provider-worker automation in WB9)
 
 - **Owns:** `src/app.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/brain.rs`,
   `src/mail.rs`, `src/stats.rs`, `src/checks.rs`, `src/views_history.rs`,
@@ -539,19 +541,43 @@ Rules for waves:
   default WORKBENCH screen with provider PTY and `wbprompt`; `src/views_accounts.rs`
   Providers & Fair Use card; hard 1 CLI + 1 Desktop caps on every plan; 6 h night;
   double-ack Freebuff automation guards; app-level draft autosave/restore and
-  slot editing. `cargo check` clean (no warnings); `cargo test --quiet` 459
+  slot editing. `cargo check` clean (no warnings); `cargo test --quiet` 460
   passed, 3 ignored (main) + 10 passed (helper).
 - **Latest user additions folded in:** seamless mostly-hidden agent
   communication via zero-token mesh; 6 h night ceiling; 1 CLI + 1 Desktop
   simultaneous warning and non-default workflow; Desktop off by default; 2
   Desktop never; durable prompt drafts; repo roadmap/context update ritual and
   Astra 6.3 handoff docs.
+- **Audit follow-up (2026-12-18):** added the Freebuff gate to plain-login
+  tabs; Freebuff CLI OFF now blocks Deck/WORKBENCH/login; `LOG OUT ALL` resets
+  one enabled account; provider PTYs stop in `shutdown()` and have a STOP
+  button; draft saves are coalesced (250 ms) and flushed on tick/shutdown, and
+  `.bak` is never overwritten by a corrupt main; non-Freebuff slots default
+  OFF; stale paid-uplift messages removed; README/docs corrected so sidebar,
+  mesh locality, and unattended-provider limits match the code.
 - **Not verified yet:** live GUI look of WORKBENCH/Accounts card; real CLI
   spikes for OpenCode/Kilo/Antigravity/Junie/Hermes; legacy `scripts/e2e.sh`
   suites (they still assume 4 CLI accounts and 10 h night) were not migrated or
   run; screenshots not captured. These remain in WB8.
+- **WB9 next:** provider-worker automation (role-based dispatch/queue/away for
+  non-Freebuff PTYs, gating only Freebuff targets) and the remaining sidebar
+  detail UI (Working/Settled groups, collapse, hover, Map/Search). Mesh notes
+  are local-only today; LAN sync is optional future work.
 
 ## Backlog
+
+### WB9 — Provider workers + sidebar detail UI (L) — NEXT
+
+- **Deliverable:** make provider slots first-class workers: central session
+  lifecycle for provider PTYs; route role-based dispatch, prompt queue, away,
+  and remote work to enabled non-Freebuff providers while Freebuff automation
+  remains gated by the double ack and never receives auto-injected prompts;
+  add Working/Settled grouping, collapse, hover details, and Map/Search to the
+  WORKBENCH sidebar; optional LAN mesh sync.
+- **Acceptance:** tests prove non-Freebuff targets receive queued/dispatched
+  work with acks off while Freebuff targets stay blocked; sidebar tests cover
+  Working/Settled counts, collapse, hover fields; no credential reads; full
+  tests + visual check.
 
 ### WB-B1 — Future ChatGPT/Codex slot (blocked until user enables)
 

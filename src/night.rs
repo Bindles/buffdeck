@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn next_night_action_expires_after_ten_hours() {
+    fn next_night_action_expires_after_six_hours() {
         let start = 1_700_000_000_000i64;
         // Just before 6 hours: still going.
         assert_eq!(

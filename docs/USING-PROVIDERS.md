@@ -36,7 +36,10 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 - **Automatic sends are blocked by default** (away, night, auto-dispatch,
   prompt queues, Fleet/agent injections). Enabling the separate Freebuff
   automation opt-in accepts the ban risk; leave it off unless you understand
-  the risk. Use OpenCode/Kilo/Antigravity/Junie/Local for unattended work.
+  the risk. Prefer OpenCode/Kilo/Antigravity/Junie/Local for work you
+  supervise; full automatic role-based dispatch for non-Freebuff providers is
+  the next card (WB9). Today away/queue automation is tied to Freebuff slots
+  and stays blocked unless both acknowledgements are on.
 - A third-party terminal host may itself be viewed as a wrapper by Freebuff.
   BuffDeck stays passive for Freebuff: human-started prompts in a real PTY,
   no API calls, no automatic prompt injection.
@@ -45,12 +48,16 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 
 WORKBENCH is the default screen:
 
-- **Left sidebar:** projects grouped by folder with Working/Settled counts.
+- **Left sidebar:** project folders grouped with item counts and click-to-open;
+  Working/Settled groups, collapse, hover details, and Map/Search are next for
+  the Astra UI pass (WB9).
 - **Chat / Code switch:** Chat shows the active chat or provider terminal;
   Code opens the existing CODE workspace.
 - **Provider strip:** launch or focus a configured non-Freebuff provider.
   The provider runs in a built-in PTY with isolated config folders and
-  `BUFFDECK_AGENT=<alias>` set.
+  `BUFFDECK_AGENT=<alias>` set; STOP ends it and RELAUNCH starts it again.
+  Non-Freebuff slots start off; turn them on in CONFIG → PROVIDERS & FAIR USE
+  first.
 - **Prompt composer:** type in the WORKBENCH prompt box (`wbprompt`). It
   autosaves as a draft; a failed send keeps the text. Enter sends; newlines from
   multiline paste are preserved.
@@ -77,6 +84,7 @@ buffdeck-msg mesh status
   never auto-injected as prompts.
 - The sender is taken from `BUFFDECK_AGENT` when running inside a provider tab
   (or set `BUFFDECK_AGENT=<alias>` in your shell); otherwise it is `user`.
+- Notes are local to this PC for now; LAN mesh sync is not wired yet.
 - Commands work with or without the BuffDeck app running; state is files under
   `BUFFDECK_HOME`.
 - Inbox shows direct notes for your alias plus broadcasts, oldest first, and
@@ -88,15 +96,18 @@ buffdeck-msg mesh status
 
 - Night mode turns itself off after at most **6 hours**.
 - Freebuff automation requires both acknowledgements and is off by default.
-- Unattended work is best routed to non-Freebuff providers; 1 CLI + 1 Desktop
-  signed in together is warned and non-default.
+- Non-Freebuff provider sessions and mesh notes are interactive/passive today;
+  role-based unattended dispatch for them is the next card (WB9). 1 CLI + 1
+  Desktop signed in together is warned and non-default.
 
 ## Drafts: no lost prompts
 
 Every prompt/notes input autosaves to `<buffdeck-home>/drafts.json` with a
-backup and an append-only journal, and is restored on startup. A draft is
-cleared only after its message/action succeeds. A crash or failed send keeps
-the text. Files are owner-only (`0600`).
+backup and an append-only journal, and is restored on startup. Saves are
+coalesced for 250 ms and flushed on the app tick and on shutdown, so a long
+prompt does not sync on every keystroke. A draft is cleared only after its
+message/action succeeds; a crash or failed send keeps the text. `.bak` is
+never overwritten by a corrupt main file. Files are owner-only (`0600`).
 
 ## Future ChatGPT / Codex
 

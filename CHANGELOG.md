@@ -36,7 +36,7 @@ release tags use semantic versioning (`vX.Y.Z`).
 - Repo context and roadmap records: `AGENTS.md`, `docs/PROJECT-CONTEXT.md`,
   `docs/USING-PROVIDERS.md`; `TASKS.md`, `docs/WORKBENCH-ROADMAP.md`, README,
   night docs, and account guardrails updated for the 8-slot state and Astra
-  6.3 handoff. Unit tests: 459 passed + 3 ignored (main) and 10 passed
+  6.3 handoff. Unit tests: 460 passed + 3 ignored (main) and 10 passed
   (helper).
 - Code workspace: a tenth screen, **CODE** (`Ctrl+0`, rail item after DECK),
   follows the project folder and shows a sorted file tree with a read-only
@@ -230,6 +230,14 @@ release tags use semantic versioning (`vX.Y.Z`).
   default and requires explicit fair-use and automation acknowledgements.
 - Default screen is WORKBENCH; existing screens remain reachable and `DECK`
   is kept.
+- Audit follow-up: Freebuff fair-use/2-Desktop gate now also covers plain-login
+  tabs; turning the Freebuff CLI slot off blocks Deck/WORKBENCH/login paths;
+  `LOG OUT ALL` resets one enabled account; provider PTY sessions stop on app
+  shutdown and have a STOP control; draft saves are coalesced (250 ms) and
+  flushed on tick/shutdown, and `.bak` is never overwritten by a corrupt main;
+  non-Freebuff slots default OFF; stale paid-uplift messages removed; docs
+  corrected for actual sidebar scope, local-only mesh notes, and the WB9
+  provider-worker automation gap.
 
 ### Fixed
 

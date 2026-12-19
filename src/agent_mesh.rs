@@ -13,8 +13,8 @@
 //! - **Efficient / fast**: one append-only event log; `wait` polls cheaply and
 //!   returns as soon as an event appears. No queues to drain, no broker.
 //! - **Modern**: each provider gets a stable identity from its 8-slot map;
-//!   the same protocol works across all providers and paired LAN PCs (bus
-//!   events are already pushed to paired peers by `control.rs`).
+//!   the same protocol works for every provider on this PC. Notes are local
+//!   to this PC for now; LAN sync for mesh notes is not wired yet.
 //! - **No ban risk**: passive notes only. Freebuff agents can read and write
 //!   notes during a human-started session, but the mesh never injects a prompt
 //!   into Freebuff, never signs in, and never runs automation.

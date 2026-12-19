@@ -176,8 +176,16 @@ fn atomic_write(path: &Path, bak: &Path, body: &str) -> Result<(), String> {
     }
     set_private(&tmp);
     if path.is_file() {
-        let _ = fs::copy(path, bak);
-        set_private(bak);
+        // Keep the previous good file as .bak. If the current main file is
+        // corrupt, leave the existing backup in place so recover() can use it.
+        let valid = fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| parse_draft_file(&raw))
+            .is_some();
+        if valid {
+            let _ = fs::copy(path, bak);
+            set_private(bak);
+        }
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -375,6 +383,26 @@ mod tests {
         raw.push_str("\nnot-json\n");
         fs::write(&journal, raw).unwrap();
         assert_eq!(load_drafts_in(&home)["message"].text, "second");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn saving_over_a_corrupt_main_keeps_the_good_backup() {
+        let home = temp_home("bakguard");
+        save_draft_in(&home, "wbprompt", "first important prompt", 1).unwrap();
+        save_draft_in(&home, "wbprompt", "second important prompt", 2).unwrap();
+        let (main, bak, _) = with_home(&home);
+        let bak_before = fs::read_to_string(&bak).unwrap();
+        assert!(bak_before.contains("first important prompt"));
+        fs::write(&main, "{not valid json").unwrap();
+        save_draft_in(&home, "other", "third prompt", 3).unwrap();
+        let bak_after = fs::read_to_string(&bak).unwrap();
+        assert!(
+            bak_after.contains("first important prompt"),
+            "a good backup must not be replaced by a corrupt main file: {}",
+            bak_after
+        );
+        assert!(!bak_after.contains("not valid json"));
         let _ = fs::remove_dir_all(&home);
     }
 

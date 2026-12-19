@@ -392,6 +392,10 @@ impl AppView {
         if let Some(s) = self.settings.provider_slots.get_mut(index) {
             s.enabled = on;
         }
+        if slot.provider == ProviderId::FreebuffCli {
+            // Keep the legacy Freebuff CLI slot flag and provider slot in sync.
+            self.settings.enabled_accounts = [on, false, false, false];
+        }
         self.save_settings();
         self.toast(
             format!("{} {}", slot.label, if on { "on" } else { "off" }),

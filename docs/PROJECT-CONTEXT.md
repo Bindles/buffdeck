@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commit e07a3a2 plus this documentation pass)
+## Current state (commits e07a3a2, 5cb9204, plus audit fixes)
 
 - **8-slot multi-provider workbench** is implemented and tested with unit
   tests; the app's default screen is WORKBENCH.
@@ -21,6 +21,16 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 - **Freebuff safety** is enforced in config sanitization, account limits, app
   spawn gates, night/away/autonomy/queue paths, and the Providers & Fair Use
   card.
+- **Audit fixes applied (2026-12-18):** Freebuff gate on plain-login tabs;
+  Freebuff CLI OFF blocks Deck/WORKBENCH/login; `LOG OUT ALL` resets one
+  enabled account; provider PTYs are included in `shutdown()` and have a STOP
+  control; draft saves are coalesced 250 ms, flushed on tick/shutdown, and
+  `.bak` is never overwritten by a corrupt main file; non-Freebuff slots
+  default OFF; stale paid-uplift messages removed; docs corrected.
+- **Provider-worker gap:** away/night/auto-dispatch/queue/brain still operate
+  on Freebuff CLI tabs and are gated by the double ack; non-Freebuff providers
+  are interactive PTYs + mesh notes today. Role-based unattended dispatch for
+  provider slots is the next card (WB9).
 - **Not yet verified:** live GUI rendering of the new Workbench/Accounts cards
   was not visually inspected; real third-party CLIs (OpenCode, Kilo,
   Antigravity, Junie, Hermes) were not launched in this environment; e2e
@@ -98,6 +108,11 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   advance; `--peek` does not move the cursor.
 - Zero tokens, zero API calls, zero extra service cost; suitable for handoffs
   like "tests pass" or "step 1 done" without user clutter.
+- Notes are **local to this PC for now**; mesh notes are not pushed to paired
+  LAN peers yet (`control.rs` pushes generic bus posts, but the CLI writes the
+  local bus directly). LAN mesh sync is optional future work.
+- Provider PTY tabs set `BUFFDECK_AGENT`; `send` refuses `desktop`/`reserved`,
+  and Freebuff notes stay passive (never auto-injected).
 
 ## Durable drafts
 
@@ -106,6 +121,10 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 - Recovery order: main JSON → backup → journal; a failed/corrupt main file is
   rewritten from recovered data at startup.
 - Limit: 100,000 chars per draft, 160 drafts; journal folds at 512 KB.
+- Saves are coalesced for 250 ms in `AppView` (`autosave_draft` marks pending;
+  `flush_drafts` runs in `tick()` and `shutdown()`). `clear_input_sent`
+  cancels any pending save before clearing the draft. `.bak` is only replaced
+  when the previous main file parses.
 - Autosaved inputs: `wbprompt`, `chat`, `queue`, `msg`, `msgq`, `msgnewtext`,
   `fleetprompt`, `taskadd`, `a2asubject`, `a2atext`, `a2areply`,
   `newprojname`, `newprojidea`, `braintell`, `tpltext`.
@@ -118,9 +137,13 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 - `Nav`: Workbench, Deck, Code, Fleet, Agents, History, Config, Stats,
   Messages, Prompts, Visual Overview (11 screens; 40 registered actions).
 - Default screen is stored in `ui_state` as `"workbench"`.
-- WORKBENCH: left project sidebar (collapsed groups, Working/Settled via
-  `workbench.rs`), main pane Chat (active chat/terminal) or Code (existing
-  CODE workspace), provider strip for non-Freebuff slots, primary rail actions.
+- WORKBENCH (actual today): left sidebar lists project folders with item
+  counts and click-to-open (`group_projects` in `workbench.rs`), main pane
+  Chat (active chat/terminal) or Code (existing CODE workspace), 8-slot
+  provider strip (non-Freebuff slots default OFF), built-in provider PTY with
+  STOP/RELAUNCH and `wbprompt`. Working/Settled groups, collapse, hover
+  details, and Map/Search are NOT rendered yet; they are next for the Astra UI
+  pass (WB9). Provider sessions are not grouped into the sidebar yet.
 - The Providers & Fair Use card lives in CONFIG and shows: fair-use text, ack
   button, CLI/Desktop counters, simultaneous warning, CAP EXCEEDED when 2
   Desktop emails, automation opt-in, 8 slot rows with ON/OFF toggles, primary
@@ -131,11 +154,17 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 
 ## Known gaps / next work
 
-1. **WB8 e2e migration and visual verification:** update `scripts/e2e.sh`
+1. **WB9 provider workers (highest value):** move provider PTY sessions into
+   the central lifecycle; route role-based dispatch, prompt queue, away, and
+   remote work to enabled non-Freebuff providers (`target_for_role`) while
+   `freebuff_auto_allowed()` gates only Freebuff targets. Add Working/Settled +
+   collapse + hover + Map/Search to the WORKBENCH sidebar. Optional LAN mesh
+   sync through the control/peer bridge.
+2. **WB8 e2e migration and visual verification:** update `scripts/e2e.sh`
    legacy suites from 4 Freebuff CLI accounts/10 h/night paid uplift to the
    hard caps and 6 h limit; add provider/workbench/mesh/drafts cases; run in a
    graphical environment; capture 1280×720 and 420×800 screenshots.
-2. **Real provider spikes:** verify current install/login commands, quotas,
+3. **Real provider spikes:** verify current install/login commands, quotas,
    and third-party PTY host rules for OpenCode, Kilo, Antigravity, Junie Lite
    (Lite offer validity), and Hermes ACP (`docs/spikes/` not yet created).
 3. **Model preference editing UI:** slots carry `model_preference`; a compact

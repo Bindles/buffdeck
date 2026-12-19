@@ -217,6 +217,17 @@ impl AppView {
         let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
             return;
         };
+        if !slot.enabled {
+            self.toast(
+                format!(
+                    "{} is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                    slot.label
+                ),
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
         match slot.provider {
             ProviderId::FreebuffDesktop => {
                 self.toast(
@@ -371,6 +382,7 @@ impl AppView {
         if let Some(s) = self.inputs.get_mut("wbprompt") {
             s.text.clear();
         }
+        self.cancel_pending_draft("wbprompt");
         let _ = crate::drafts::clear_draft("wbprompt");
         window.focus(&self.wb_ui.focus, cx);
         self.focused_term = None;
@@ -806,6 +818,21 @@ impl AppView {
                         this.wb_ui.active_slot = None;
                         window.focus(&this.focus_root, cx);
                         this.focused_term = None;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                button_base("wb-stop-term", "STOP", p.rose, false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(run) =
+                            this.wb_ui.sessions.get_mut(slot_idx).and_then(|s| s.take())
+                        {
+                            run.session.terminate();
+                            this.wb_ui.active_slot = None;
+                            this.focused_term = None;
+                            this.toast("Provider session stopped.", pal().muted);
+                        }
                         cx.notify();
                     },
                 )),

@@ -485,6 +485,10 @@ pub struct AppView {
     pub wb_ui: crate::views_workbench::WorkbenchUi,
     /// Last draft-save error (shown once, never per keystroke).
     pub draft_last_error: String,
+    /// Prompt inputs waiting for the short draft-save debounce.
+    pub draft_pending: Vec<&'static str>,
+    /// When the pending drafts should be flushed to disk.
+    pub draft_flush_at: Option<std::time::Instant>,
     /// Prompts removed from a queue without being sent, newest first.
     /// Saved in prompt_queue_recovery.json so a lost queue can be restored.
     pub queue_recovery: Vec<crate::queue::RemovedPrompt>,
@@ -1001,6 +1005,8 @@ impl AppView {
             code_ui: Default::default(),
             wb_ui: crate::views_workbench::WorkbenchUi::new(cx.focus_handle()),
             draft_last_error: String::new(),
+            draft_pending: Vec::new(),
+            draft_flush_at: None,
             queue_recovery,
             next_recovery_batch,
             last_queue_status_ms: 0,
@@ -1573,76 +1579,23 @@ impl AppView {
         if signed < lim.cli {
             return None;
         }
-        if crate::account_limits::paid_plan_active() {
-            Some(format!(
-                "CLI login limit reached ({}/{}). Hold another slot in CONFIG → CLI ACCOUNTS, or turn on ALLOW MORE ACCOUNTS for up to {} CLI + {} desktop accounts.",
-                signed,
-                lim.cli,
-                crate::account_limits::PAID_CLI_LIMIT,
-                crate::account_limits::PAID_DESKTOP_LIMIT
-            ))
-        } else {
-            Some(format!(
-                "CLI login limit reached ({}/{}). The free plan allows {} CLI + {} desktop accounts signed in at once. Any slot can be active: HOLD one slot in CONFIG → CLI ACCOUNTS to make room for another.",
-                signed,
-                lim.cli,
-                crate::account_limits::FREE_CLI_LIMIT,
-                crate::account_limits::FREE_DESKTOP_LIMIT
-            ))
-        }
+        Some(format!(
+            "Freebuff CLI limit reached ({}/{}). Every plan allows {} CLI + {} Desktop account per PC. Hold or log out the current CLI account in CONFIG → CLI ACCOUNTS to sign in another.",
+            signed,
+            lim.cli,
+            crate::account_limits::FREE_CLI_LIMIT,
+            crate::account_limits::FREE_DESKTOP_LIMIT
+        ))
     }
 
-    /// Turn the paid-plan "more accounts" opt-in on/off and apply its caps.
+    /// Legacy "more accounts" control: the hard cap never rises now.
     pub fn toggle_more_accounts(&mut self, cx: &mut Context<Self>) {
-        if !crate::account_limits::paid_plan_active() {
-            self.toast("More accounts need a paid plan.", pal().muted);
-            cx.notify();
-            return;
-        }
-        self.settings.more_accounts = !self.settings.more_accounts;
+        self.settings.more_accounts = false;
         self.save_settings();
-        let live_slots: Vec<bool> = (0..MAX_PROFILES)
-            .map(|a| {
-                account_tabs(a).any(|t| {
-                    self.sessions[t].is_some()
-                        && self.live[t].as_ref().is_some_and(|l| l.session.alive())
-                })
-            })
-            .collect();
-        let enforced = crate::account_limits::enforce_cli(&self.settings, &live_slots);
-        self.refresh_profiles(cx);
-        let lim = crate::account_limits::effective_limits(&self.settings);
-        let msg = if self.settings.more_accounts {
-            format!(
-                "More accounts ON: up to {} CLI + {} desktop signed in{}.",
-                lim.cli,
-                lim.desktop,
-                if enforced.restored.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " · restored {}",
-                        crate::account_limits::slot_list(&enforced.restored)
-                    )
-                }
-            )
-        } else {
-            format!(
-                "More accounts OFF: up to {} CLI + {} desktop signed in{}.",
-                lim.cli,
-                lim.desktop,
-                if enforced.held.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " · held {}",
-                        crate::account_limits::slot_list(&enforced.held)
-                    )
-                }
-            )
-        };
-        bd_log!(info, "accounts", "{}", msg);
-        self.toast(msg, pal().cyan);
+        self.toast(
+            "Freebuff cap is fixed: 1 CLI + 1 Desktop account per PC on every plan. More accounts are never unlocked.",
+            pal().amber,
+        );
         cx.notify();
     }
 
@@ -1768,7 +1721,10 @@ impl AppView {
             cx.notify();
             return false;
         }
-        self.settings.enabled_accounts = [true, true, false, false];
+        self.settings.enabled_accounts = [true, false, false, false];
+        if let Some(slot) = self.settings.provider_slots.first_mut() {
+            slot.enabled = true;
+        }
         self.settings.locked_account = None;
         if self.settings.brain_enabled {
             self.brain_disable(cx);
@@ -2213,25 +2169,66 @@ impl AppView {
     pub fn clear_input_sent(&mut self, id: &'static str) {
         self.clear_input(id);
         if is_draft_input(id) {
+            self.cancel_pending_draft(id);
             let _ = crate::drafts::clear_draft(id);
         }
     }
 
-    /// Autosave one prompt/notes input. Never called for empty non-draft inputs.
+    /// Drop a pending draft save for an input that was just cleared on send.
+    pub fn cancel_pending_draft(&mut self, id: &'static str) {
+        self.draft_pending.retain(|p| *p != id);
+        if self.draft_pending.is_empty() {
+            self.draft_flush_at = None;
+        }
+    }
+
+    /// Autosave one prompt/notes input. Saves are coalesced for 250 ms so a
+    /// 1000+ word prompt never fsyncs on every keystroke; the tick loop and
+    /// shutdown flush pending text, and clear_input_sent removes it first.
     pub fn autosave_draft(&mut self, id: &'static str) {
         if !is_draft_input(id) {
             return;
         }
-        let Some(text) = self.inputs.get(id).map(|s| s.text.clone()) else {
+        if !self.draft_pending.contains(&id) {
+            self.draft_pending.push(id);
+        }
+        self.draft_flush_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+    }
+
+    /// Flush pending draft saves. `force` ignores the debounce timer.
+    pub fn flush_drafts(&mut self, force: bool) {
+        if self.draft_pending.is_empty() {
+            self.draft_flush_at = None;
             return;
-        };
-        if let Err(e) = crate::drafts::save_draft(id, &text, now_ms()) {
-            if self.draft_last_error != e {
-                self.draft_last_error = e.clone();
-                self.toast(format!("Draft save failed: {}", e), pal().rose);
+        }
+        if !force
+            && self
+                .draft_flush_at
+                .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            return;
+        }
+        let ids: Vec<&'static str> = self.draft_pending.drain(..).collect();
+        self.draft_flush_at = None;
+        let now = now_ms();
+        for id in ids {
+            let Some(text) = self.inputs.get(id).map(|s| s.text.clone()) else {
+                continue;
+            };
+            let res = if text.is_empty() {
+                crate::drafts::clear_draft(id)
+            } else {
+                crate::drafts::save_draft(id, &text, now)
+            };
+            if let Err(e) = res {
+                if self.draft_last_error != e {
+                    self.draft_last_error = e.clone();
+                    self.toast(format!("Draft save failed: {}", e), pal().rose);
+                }
+            } else {
+                self.draft_last_error.clear();
             }
-        } else {
-            self.draft_last_error.clear();
         }
     }
 
@@ -3316,6 +3313,21 @@ impl AppView {
             }
             return false;
         }
+        if !self
+            .settings
+            .provider_slots
+            .first()
+            .is_some_and(|s| s.enabled)
+        {
+            if focus {
+                self.toast(
+                    "Freebuff CLI slot is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                    pal().amber,
+                );
+                cx.notify();
+            }
+            return false;
+        }
         let account = tab_account(slot);
         let label = self.tab_name(slot);
         if let Some(reason) = self.account_block_reason(account) {
@@ -3494,6 +3506,29 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         if slot >= MAX_CHAT_TABS {
+            return false;
+        }
+        if let Err(msg) = crate::workbench::freebuff_gate(
+            self.settings.freebuff_ack,
+            crate::account_limits::desktop_signed_in(),
+        ) {
+            if window.is_some() {
+                self.toast(msg, pal().rose);
+                cx.notify();
+            }
+            return false;
+        }
+        if !self
+            .settings
+            .provider_slots
+            .first()
+            .is_some_and(|s| s.enabled)
+        {
+            self.toast(
+                "Freebuff CLI slot is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                pal().amber,
+            );
+            cx.notify();
             return false;
         }
         if !config::cli_installed() {
@@ -3821,7 +3856,9 @@ impl AppView {
         bd_log!(info, "app", "BuffDeck shutting down");
         self.night_stop_inhibit();
 
-        // 1. Record the tabs that are still running for the next start.
+        // 1. Flush pending prompt drafts and record the tabs that are still
+        //    running for the next start.
+        self.flush_drafts(true);
         self.save_queues();
         let mut tabs: Vec<RestoreTab> = Vec::new();
         for (tab, live) in self.live.iter().enumerate() {
@@ -3854,12 +3891,19 @@ impl AppView {
             restore::clear();
         }
 
-        // 2. Stop every tab and make sure no child process is left behind.
-        let sessions: Vec<Arc<PtySession>> = self
+        // 2. Stop every tab and provider PTY, and make sure no child process
+        //    is left behind.
+        let mut sessions: Vec<Arc<PtySession>> = self
             .live
             .iter_mut()
             .filter_map(|l| l.take().map(|live| live.session))
             .collect();
+        sessions.extend(
+            self.wb_ui
+                .sessions
+                .iter_mut()
+                .filter_map(|s| s.take().map(|run| run.session)),
+        );
         self.sessions = std::array::from_fn(|_| None);
         self.focused_term = None;
         for s in &sessions {
@@ -6792,6 +6836,7 @@ impl AppView {
             std::process::exit(0);
         }
         let now = now_ms();
+        self.flush_drafts(false);
         let mut dirty = false;
         if self.code_poll() {
             dirty = true;

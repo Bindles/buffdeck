@@ -186,7 +186,7 @@ pub fn default_slot(provider: ProviderId) -> ProviderSlot {
             label: "OpenCode".into(),
             role: SlotRole::Support,
             model_preference: OPENCODE_MODEL_HINT.into(),
-            enabled: true,
+            enabled: false,
             command_override: String::new(),
         },
         ProviderId::Kilo => ProviderSlot {
@@ -194,7 +194,7 @@ pub fn default_slot(provider: ProviderId) -> ProviderSlot {
             label: "Kilo Code".into(),
             role: SlotRole::Heavy,
             model_preference: KILO_MODEL_HINT.into(),
-            enabled: true,
+            enabled: false,
             command_override: String::new(),
         },
         ProviderId::Antigravity => ProviderSlot {
@@ -202,7 +202,7 @@ pub fn default_slot(provider: ProviderId) -> ProviderSlot {
             label: "Antigravity CLI".into(),
             role: SlotRole::Heavy,
             model_preference: ANTIGRAVITY_MODEL_HINT.into(),
-            enabled: true,
+            enabled: false,
             command_override: String::new(),
         },
         ProviderId::JunieLite => ProviderSlot {
@@ -210,7 +210,7 @@ pub fn default_slot(provider: ProviderId) -> ProviderSlot {
             label: "Junie Lite".into(),
             role: SlotRole::Support,
             model_preference: JUNIE_MODEL_HINT.into(),
-            enabled: true,
+            enabled: false,
             command_override: String::new(),
         },
         ProviderId::LocalByok => ProviderSlot {
@@ -681,7 +681,14 @@ mod tests {
 
     #[test]
     fn role_targets_never_pick_freebuff_for_automatic_work() {
-        let slots = default_slots();
+        let mut slots = default_slots();
+        assert!(
+            target_for_role(SlotRole::Heavy, &slots, false).is_none(),
+            "fresh defaults have no automatic provider enabled"
+        );
+        for i in 2..=6 {
+            slots[i].enabled = true;
+        }
         assert_eq!(
             target_for_role(SlotRole::Heavy, &slots, true),
             Some(0),
@@ -731,7 +738,10 @@ mod tests {
     #[test]
     fn provider_adapters_detect_binaries_and_build_isolated_launch_specs() {
         let (base, c) = ctx("providers", &["opencode", "kilo", "antigravity", "junie"]);
-        let slots = default_slots();
+        let mut slots = default_slots();
+        for i in 2..=6 {
+            slots[i].enabled = true;
+        }
         for (idx, target) in [
             (2, "opencode"),
             (3, "kilo"),

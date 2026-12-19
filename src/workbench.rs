@@ -221,7 +221,10 @@ mod tests {
 
     #[test]
     fn ready_summary_is_compact_and_never_lists_secrets() {
-        let slots = default_slots();
+        let mut slots = default_slots();
+        assert!(ready_summary(&slots).contains("No non-Freebuff provider is on"));
+        slots[2].enabled = true;
+        slots[3].enabled = true;
         let s = ready_summary(&slots);
         assert!(s.contains("OpenCode"));
         assert!(s.contains("Kilo"));

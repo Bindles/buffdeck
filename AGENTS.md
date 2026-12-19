@@ -28,16 +28,27 @@ Linux. It is not Freebuff-only anymore:
   `auto_dispatch = false` without both.
 - **Night mode:** maximum 6 hours (`NIGHT_MAX_MS` in `src/night.rs`), only for
   overnight use. Night/away automation for Freebuff follows the same opt-in
-  gate; use non-Freebuff providers for unattended work.
+  gate. Provider PTYs + mesh notes are interactive/passive today; full role-based
+  unattended dispatch for non-Freebuff providers is the next card (WB9), so do
+  not claim it works yet.
 - **Agent mesh:** zero-token notes on the existing local bus (`agent.<alias>`
   and `agent.all`), per-agent cursors, works without the app running:
   `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status`.
-  Never injects prompts into Freebuff slots; Desktop cannot send/receive.
+  Local to this PC for now (LAN mesh sync is not wired). Never injects prompts
+  into Freebuff slots; Desktop cannot send/receive.
 - **Durable drafts:** `src/drafts.rs` atomically saves prompt inputs to
   `<buffdeck-home>/drafts.json` (+ `.bak` + flushed `drafts.journal`), restores
   on startup, and clears only after a successful send (`clear_input_sent` /
-  workbench submit). Restored inputs include `wbprompt`, `chat`, `queue`,
-  `msg`, `fleetprompt`, `taskadd`, `a2a*`, `newproj*`, `braintell`, `tpltext`.
+  workbench submit). Saves are coalesced for 250 ms and flushed on tick and
+  shutdown; `.bak` is never overwritten by a corrupt main file. Restored
+  inputs include `wbprompt`, `chat`, `queue`, `msg`, `fleetprompt`, `taskadd`,
+  `a2a*`, `newproj*`, `braintell`, `tpltext`.
+- **Non-Freebuff slots start off** until enabled in CONFIG → PROVIDERS & FAIR
+  USE. Freebuff CLI OFF blocks Deck, WORKBENCH, and plain-login launches;
+  provider PTY sessions stop on app shutdown and have a STOP control.
+- **Workbench sidebar (actual):** project folders with item counts; provider
+  rows for all 8 slots. Working/Settled groups, collapse, hover details, and
+  Map/Search are modeled/next for Astra (WB9), not rendered yet.
 
 ## Hard rules
 
@@ -63,7 +74,7 @@ Linux. It is not Freebuff-only anymore:
 ```sh
 cargo fmt
 cargo check
-cargo test --quiet          # 459 passed, 3 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 460 passed, 3 ignored (bin) + 10 passed (helper)
 cargo build
 ```
 
