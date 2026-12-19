@@ -42,11 +42,14 @@ LRU eviction), and **RD-W4 / WB9 polish** (selected-project details line
 tasks")** ran three file-disjoint cards in one wave: **PF-W1 / AM5**
 scheduled autonomy hours, **PF-W2 / DP9** incognito chats, and **PF-W3 /
 DP-B1** CODE project-wide search.
-Unit tests are green (519 passed + 5 ignored main, 10 helper); `hosted` Node
-tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 337.4s`).
-WB8b (live provider CLI spikes), away/night provider auto-dispatch, hover
-tooltips, LAN sync, DP6 browser preview, DP7 per-turn undo, and the remaining
-WB9 follow-ups stay open.
+**WB9 follow-up routing wave (2026-12-19):** away/night/autonomy
+auto-dispatch and task dispatch now route to enabled non-Freebuff worker slots
+while Freebuff stays double-ack gated, with provider-only away/night and busy
+worker guards.
+Unit tests are green (521 passed + 5 ignored main, 10 helper); `hosted` Node
+tests pass (2); `./scripts/e2e.sh all` passes all 30 suites (`all 30 suites passed in 344.3s`).
+WB8b (live provider CLI spikes), hover tooltips, LAN mesh/job sync, DP6
+browser preview, DP7 per-turn undo stay open.
 The old task list is archived at [docs/archive/TASKS-0.2.md](docs/archive/TASKS-0.2.md).
 
 Current records to keep updated:
@@ -150,9 +153,16 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   refused before anything launches or types; Freebuff acks are not needed for
   non-Freebuff jobs. Disabled or missing providers become a clear job error.
   The WORKBENCH PROVIDERS header shows the pending job count.
-  Away/night/auto-dispatch/brain still operate on Freebuff tabs and stay
-  Freebuff-ack-gated; worker dispatch is on-demand via the CLI today (no LAN
-  remote worker dispatch yet).
+  Away/night/autonomy auto-dispatch and `buffdeck-msg task dispatch` /
+  `/ctl/task-dispatch` now route ready tasks to an idle enabled non-Freebuff
+  worker slot (Heavy before Support; busy aliases skipped; explicit
+  `--to <alias|heavy|support>` also works) through the worker queue when
+  Freebuff automation is off or no idle signed-in Freebuff account exists.
+  Freebuff still needs both acknowledgements and its brain loop is skipped
+  while they are off; provider-only away and night start with Freebuff acks
+  off. Provider tasks stay leased while their PTY is alive. The worker queue
+  file stays local (no LAN queue replication yet); paired peers can call the
+  signed `/ctl/task-dispatch` endpoint.
 - **Agent mesh:** `buffdeck-msg mesh send|inbox|wait|list|whoami|status` on the
   shared bus topics `agent.<alias>` / `agent.all`; per-agent cursors; excludes
   own notes and own broadcasts; zero tokens, works with app closed. Notes are
@@ -161,12 +171,18 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   autosaves 15 prompt/notes inputs with 250 ms coalescing + tick/shutdown
   flush; clears only after successful send; `.bak` is never overwritten by a
   corrupt main file.
-- **Night mode:** max 6 h; automation gates wired into autonomy, away, night,
-  auto-dispatch, prompt queues, and injections.
-- **Provider-worker gap:** away/night/auto-dispatch/queue/brain still operate
-  on Freebuff CLI tabs and are gated by the double ack. Non-Freebuff providers
-  launch as interactive PTYs and use zero-token mesh notes; role-based
-  unattended dispatch for them is **WB9** (next).
+- **Night mode:** max 6 h; provider-only night/away start with an enabled
+  non-Freebuff provider while Freebuff acks stay off; Freebuff automation
+  stays double-ack gated in autonomy, away, night, auto-dispatch, prompt
+  queues, and injections.
+- **Provider-worker routing:** away/night/autonomy auto-dispatch and task
+  dispatch route to enabled non-Freebuff OpenCode, Kilo, Antigravity,
+  Junie/Luna, and Local worker sessions via the worker queue; Freebuff
+  automation stays blocked unless both acks are on (and the brain loop is
+  skipped while blocked). Explicit `task dispatch --to <aN|provider|heavy|support>`;
+  explicit provider targets refuse a busy alias; provider tasks stay leased
+  while their PTY is alive. **Limit:** the worker queue stays local (no LAN
+  queue sync); remote Freebuff prompt injections remain ack-gated.
 - **Audit fixes applied:** plain-login Freebuff gate; Freebuff CLI OFF blocks
   Deck/WORKBENCH/login; `LOG OUT ALL` resets one enabled account; provider PTY
   sessions stop in `shutdown()` and have STOP; provider saves flushed on
@@ -234,6 +250,16 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   `cargo test --quiet` = 519 + 10; focused `autonomy-mode` (3x), `code`,
   `lifecycle`, and `workbench` passed; `./scripts/e2e.sh all` =
   `all 30 suites passed in 337.4s` (0 FAIL).
+- **Checks (WB9 follow-up routing wave, 2026-12-19):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet`: 521 passed, 5 ignored
+  (main) + 10 passed (helper); `bash -n scripts/e2e.sh` clean; focused
+  `./scripts/e2e.sh providers` PASS (12.6s; new `worker-away` and
+  `worker-night` checks route tasks to Kilo/OpenCode with Freebuff acks off,
+  `brain_enabled: true`, and no Freebuff brain start) and `autonomy-mode` PASS
+  (6.3s); full `./scripts/e2e.sh all` = `all 30 suites passed in 344.3s`. After the single audit
+  pass, the Freebuff brain gate, busy provider accounting, explicit-target
+  busy refusal, provider PTY lease, provider-only night, and e2e guards were
+  fixed and the checks rerun.
 
 ## Active boards
 
@@ -361,7 +387,7 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | Auto-recovery could loop or burn tries/limits | AM7 | One recovery per task and build per day (`recovery.json`, 0600, atomic, capped); when the cap holds the task and build stay `failed`; a failed reopen releases its reservation and a corrupt file is quarantined; manual RETRY is unchanged; recovery writes a memory note | DONE |
 | Embedded shell runs with user permissions; extra idle shells | DP11 | Tab says shells run as the user, not in a sandbox; max 4 live shells, least recently used unattached closes first; shells stop on app shutdown and workspace clear | DONE |
 | Future ChatGPT plan accidentally consumes usage | WB-B1 | No slot now; plan-only doc; explicit user enable later | Deferred |
-| Away/night/brain auto-dispatch still targets Freebuff tabs only; non-Freebuff worker dispatch is on-demand via `buffdeck-msg worker` | WB9 follow-up | Worker queue delivers to enabled non-freebuff PTYs with acks off and in parallel across slots (PD-W1: `plan_tick`, per-slot auto-launch); away/night integration with provider workers remains open; Freebuff automation stays double-ack gated | PARTIAL |
+| Away/night/brain auto-dispatch reaches enabled provider workers while Freebuff stays ack-gated | WB9 follow-up (DONE 2026-12-19) | `worker_queue::pick_auto_worker` chooses an idle enabled Heavy/Support provider slot; `tick_auto_dispatch`, `brain_set_away`, `autonomy_enable`, `night_set`, and `tick_brain` route ready tasks there when Freebuff automation is off or no idle signed-in worker exists; explicit `task dispatch --to <alias|heavy|support>` refuses busy aliases; provider tasks stay busy while their PTY is alive; Freebuff brain loop is skipped while blocked. Unit tests + `providers` e2e (`worker-away` Kilo, `worker-night` OpenCode, acks off, no Freebuff start) and `autonomy-mode` pass; LAN queue sync, live provider CLIs, and real remote `/ctl/task-dispatch` calls remain open | DONE (routing), OPEN (LAN/live) |
 | Mesh notes and worker jobs are local-only; LAN sync/remote worker dispatch not implemented | WB9 follow-up | Docs say local-only; optional future card can push mesh notes/jobs through control/peers | OPEN |
 | Unread mesh notes are easy to miss | RD-W4 | Sidebar FREEBUFF row and Freebuff center header show a violet `MESH n` pill when the local `freebuff` alias has unread notes; `unread_count` peeks only (no cursor move) and `wb_poll` refreshes it at most every 2 s; local alias only | DONE (local) |
 
@@ -604,9 +630,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored
   `studio::tests::live_review` test in a temp home.
-- **WB9 follow-ups (optional):** wire away/night/brain auto-dispatch to the
-  non-Freebuff worker queue (Freebuff targets stay double-ack gated or
-  skipped); optional LAN mesh/job sync through control/peers. Done in RD-W4:
+- **WB9 follow-ups:** away/night/autonomy auto-dispatch and `task dispatch`
+  now route to the non-Freebuff worker queue (done 2026-12-19; Freebuff
+  targets stay double-ack gated or skipped); optional LAN mesh/job sync
+  through control/peers stays open. Done in RD-W4:
   the selected-project details line (branch/age/computer) and the subtle
   `MESH n` unread pill in the sidebar FREEBUFF row and Freebuff center header.
   Per-slot hover tooltips are not rendered (the GPUI kit has no hover event);

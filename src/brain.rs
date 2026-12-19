@@ -879,6 +879,40 @@ impl AppView {
     /// Turn away mode on or off. Turning it on enables the brain first.
     pub fn brain_set_away(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
         if on {
+            let account = self.brain_account_index();
+            let fb_login_ok = self.settings.account_on(account)
+                && !self.settings.account_locked(account)
+                && self.profiles.get(account).is_some_and(|p| p.logged_in);
+            if (!self.freebuff_auto_allowed() || !fb_login_ok) && self.provider_auto_available() {
+                // Workers-only away: enabled non-Freebuff providers take the
+                // ready tasks through the worker queue. Freebuff stays manual
+                // and the Freebuff brain flag is cleared so no brain loop runs.
+                if !self.settings.auto_dispatch || self.settings.brain_enabled {
+                    self.settings.auto_dispatch = true;
+                    self.settings.brain_enabled = false;
+                    self.save_settings();
+                }
+                self.brain_away = true;
+                self.brain_sleeping = false;
+                self.brain_ticks = 0;
+                self.brain_auto_started = false;
+                self.brain_next_tick_ms = 0;
+                self.brain_pending
+                    .retain(|q| matches!(q.prompt, BrainPrompt::User(_)));
+                self.brain_last_note = "Away mode on: enabled non-Freebuff workers take tasks (Freebuff automation stays off)".into();
+                bd_log!(
+                    info,
+                    "brain",
+                    "away mode on (non-Freebuff workers only; Freebuff automation off)"
+                );
+                self.toast(
+                    "Away mode ON. Enabled non-Freebuff workers take tasks; Freebuff stays manual.",
+                    pal().lime,
+                );
+                self.publish_brain_status();
+                cx.notify();
+                return true;
+            }
             if !self.freebuff_auto_allowed() {
                 let msg = self.freebuff_auto_block_message().to_string();
                 self.brain_last_note = msg.clone();
@@ -978,6 +1012,22 @@ impl AppView {
     /// a live working chat. Free-form owners count as not busy.
     pub fn account_busy(&self, owner: &str) -> bool {
         let Some(slot) = crate::mail::parse_slot(owner) else {
+            // Non-Freebuff worker tasks stay busy while that provider PTY is alive.
+            let owner = owner.trim();
+            if let Some((idx, _)) = self
+                .settings
+                .provider_slots
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.provider.alias() == owner)
+            {
+                return self
+                    .wb_ui
+                    .sessions
+                    .get(idx)
+                    .and_then(|s| s.as_ref())
+                    .is_some_and(|r| r.session.alive());
+            }
             return false;
         };
         account_tabs(slot).any(|t| {
@@ -1035,18 +1085,17 @@ impl AppView {
     }
 
     /// Away/night auto-dispatch: BuffDeck sends the next pending task to an
-    /// idle signed-in account on its own, at most once per gap. Skips tasks
-    /// that used all their tries. Returns true when a task was dispatched.
+    /// idle signed-in Freebuff account (only when Freebuff automation is
+    /// allowed) or an idle enabled non-Freebuff worker slot. Freebuff
+    /// automation stays off unless both acknowledgements are on; provider
+    /// tasks go through the durable worker queue. Skips tasks that used all
+    /// their tries. Returns true when a task was dispatched.
     pub fn tick_auto_dispatch(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         // Build loop: run pending verify checks and build transitions even when
         // auto-dispatch or away mode is off. Control throttles and allows one
         // background step at a time.
         let _ = self.control.build_step_in_background();
-        // Freebuff auto-dispatch is off unless Freebuff automation is on.
-        if !self.freebuff_auto_allowed() {
-            return false;
-        }
-        if !self.settings.auto_dispatch || !self.settings.brain_enabled {
+        if !self.settings.auto_dispatch {
             return false;
         }
         let active = self.brain_away || self.night_on;
@@ -1070,7 +1119,21 @@ impl AppView {
                     && (t.build_id.is_empty() || !blocked_builds.contains(&t.build_id))
             })
             .count();
-        let idle = self.idle_account_labels().len();
+        // Freebuff needs both acks, an enabled brain, and an idle signed-in
+        // account. Non-Freebuff providers only need an enabled, idle slot.
+        let idle_fb = if self.settings.brain_enabled && self.freebuff_auto_allowed() {
+            self.idle_account_labels().len()
+        } else {
+            0
+        };
+        let busy: Vec<String> = all_tasks
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
+            .map(|t| t.account.clone())
+            .collect();
+        let provider_ready =
+            crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &busy).is_some();
+        let idle = idle_fb + usize::from(provider_ready);
         if !crate::autopilot::auto_dispatch_due(
             now,
             self.auto_dispatch_next_ms,
@@ -1111,8 +1174,8 @@ impl AppView {
             }
             self.auto_dispatch_next_ms = now + AUTO_DISPATCH_GAP_MS;
         } else {
-            // Short backoff after a skip (busy tab, send error), so a transient
-            // failure recovers quickly without a tight loop.
+            // Short backoff after a skip (busy worker, send error), so a
+            // transient failure recovers quickly without a tight loop.
             self.auto_dispatch_next_ms = now + 2_000;
             let err = out
                 .get("error")
@@ -1626,14 +1689,47 @@ impl AppView {
             self.brain_quota_hits = 0;
         }
         if !self.settings.brain_enabled {
-            if self.brain_away || self.brain_sleeping || !self.brain_pending.is_empty() {
-                self.brain_away = false;
+            // With no brain account, away mode can still run enabled
+            // non-Freebuff worker auto-dispatch. Without that, clear it.
+            let workers_away =
+                self.brain_away && self.settings.auto_dispatch && self.provider_auto_available();
+            if !workers_away {
+                if self.brain_away || self.brain_sleeping || !self.brain_pending.is_empty() {
+                    self.brain_away = false;
+                    self.brain_sleeping = false;
+                    self.brain_pending.clear();
+                    changed = true;
+                }
+                if self.autonomy_on {
+                    self.autonomy_mark_off("Brain turned off");
+                    changed = true;
+                }
+            } else if self.brain_sleeping || !self.brain_pending.is_empty() {
                 self.brain_sleeping = false;
                 self.brain_pending.clear();
                 changed = true;
             }
-            if self.autonomy_on {
-                self.autonomy_mark_off("Brain turned off");
+            return self.finish_brain_tick(now, changed, cx);
+        }
+        if !self.freebuff_auto_allowed() {
+            // Freebuff automation is off: never start or type into the brain
+            // chat. Keep workers-only away alive when a provider is enabled.
+            let workers_away =
+                self.brain_away && self.settings.auto_dispatch && self.provider_auto_available();
+            if !workers_away {
+                if self.brain_away || self.brain_sleeping || !self.brain_pending.is_empty() {
+                    self.brain_away = false;
+                    self.brain_sleeping = false;
+                    self.brain_pending.clear();
+                    changed = true;
+                }
+                if self.autonomy_on {
+                    self.autonomy_mark_off("Freebuff automation is off");
+                    changed = true;
+                }
+            } else if self.brain_sleeping || !self.brain_pending.is_empty() {
+                self.brain_sleeping = false;
+                self.brain_pending.clear();
                 changed = true;
             }
             return self.finish_brain_tick(now, changed, cx);

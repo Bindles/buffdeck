@@ -24,7 +24,9 @@ selected project shows a `branch · age · computer` details line, and a violet
 `MESH n` pill appears in the sidebar FREEBUFF row and Freebuff center header
 when the local `freebuff` alias has unread mesh notes. Still open: WB8b live
 provider spikes, hover tooltip fields (the GPUI kit has no hover event), LAN
-mesh/job sync, and unattended away/night non-Freebuff auto-dispatch. This board owns the
+mesh/job sync. **WB9-R (2026-12-19) is DONE:** away/night/autonomy
+auto-dispatch and task dispatch route to enabled non-Freebuff worker slots
+with Freebuff acks off while the Freebuff brain loop stays blocked. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -682,6 +684,36 @@ Rules for waves:
     `wb-main · now · WB-PC` and `MESH 1`. The per-slot model preference editor
     already exists in CONFIG (`views_accounts.rs` `SLOT_INPUT_IDS`), so it was
     not duplicated.
+
+### WB9-R — Away/night/remote worker routing (S) — DONE (2026-12-19)
+
+- **Owns:** `src/worker_queue.rs`, `src/control.rs`, `src/brain.rs`,
+  `src/autonomy.rs`, `src/night.rs`, `src/app.rs`, `src/msg_cli.rs`,
+  `scripts/e2e.sh`.
+- **Why:** the WB9 follow-up left away/night/brain auto-dispatch on Freebuff
+  tabs only, which the hard 1 CLI + 1 Desktop cap blocks whenever the brain
+  holds the only Freebuff account. Provider slots must receive unattended work
+  while Freebuff automation stays double-ack gated.
+- **Deliverable:** `worker_queue::pick_auto_worker` picks one idle enabled
+  non-Freebuff Heavy/Support slot (skips Freebuff, Desktop, Reserved, Monitor,
+  disabled, and busy aliases). `Control::handle_task_dispatch` routes
+  `task dispatch` / `/ctl/task-dispatch` and auto-dispatch to a provider
+  worker via the durable queue when Freebuff automation is off or has no idle
+  signed-in account; explicit `--to <alias|heavy|support>` works and refuses a
+  busy alias. `tick_auto_dispatch`, `brain_set_away`, `autonomy_enable`,
+  `night_set`, and `tick_brain` allow provider-only away/night/autonomy with
+  acks off, skip the Freebuff brain loop while automation is blocked, and
+  keep provider-owned tasks leased while their PTY is alive.
+- **Acceptance / evidence:** new unit tests
+  `pick_auto_worker_skips_freebuff_disabled_monitor_and_busy_slots` and
+  `task_dispatch_routes_to_enabled_provider_and_keeps_freebuff_acked`;
+  `cargo fmt --check`, `cargo check`, `cargo test --quiet` = 521 + 5 ignored
+  (main) + 10 helper; `providers` e2e PASS 12.6s (`brain_enabled: true`, acks
+  off, `worker-away` to Kilo, `worker-night` to OpenCode, no Freebuff start or
+  turns); `autonomy-mode` e2e PASS 6.3s; full `./scripts/e2e.sh all` =
+  `all 30 suites passed in 344.3s`. **Not verified:** live provider CLIs, LAN queue sync, real
+  provider `task done` round trip, and remote peer calls to
+  `/ctl/task-dispatch`.
 
 ### WB10 — Hosted Studio workbench + build queue + phone + hosted web app (L) — DONE (2026-12-19; Studio is the ASK helper only and the Free-only guard is removed since WB11)
 

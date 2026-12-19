@@ -21,12 +21,17 @@ The kanban plan for the next autonomy work is
   set, or its slot is locked or off, BuffDeck picks an eligible signed-in
   account with the lowest usage today and turns the brain on. It turns on away
   mode first, then **AUTO-DISPATCH**, and turns on a2a **AUTO-IMPORT** only
-  when an a2a hub exists. If no account is signed in, the mode refuses to
-  start, says why, and saves no new auto-dispatch or auto-import setting.
+  when an a2a hub exists. If no account is signed in and no non-Freebuff
+  provider is enabled, the mode refuses to start, says why, and saves no new
+  auto-dispatch or auto-import setting. With an enabled non-Freebuff provider
+  and Freebuff acks off (or no usable signed-in account), AUTONOMOUS MODE runs
+  workers-only: no Freebuff brain chat or instruction starts, and ready tasks
+  go to the provider worker queue.
 - **What runs:** the brain takes away ticks and wakes on new work; ready tasks
-  go to idle signed-in worker accounts; every app tick advances the build loop
-  (verify, review, close); and open a2a asks/tasks import when AUTO-IMPORT is
-  on. The top-bar brain chip shows **AUTO** while the mode is active.
+  go to idle signed-in worker accounts or an idle enabled non-Freebuff worker
+  slot via the worker queue; every app tick advances the build loop (verify,
+  review, close); and open a2a asks/tasks import when AUTO-IMPORT is on. The
+  top-bar brain chip shows **AUTO** while the mode is active.
 - **Scheduled hours:** `buffdeck-msg autonomy schedule 22:00 07:00` sets a
   local-time window (overnight works; `buffdeck-msg autonomy schedule off`
   clears it). The next app tick starts AUTONOMOUS MODE when the window opens and
@@ -143,12 +148,17 @@ The brain dialog shows the same work state with **WAKE BRAIN**, **PAUSE**,
 Auto-dispatch: while away mode or night mode is on, BuffDeck sends the next
 pending task to the best idle signed-in worker account on its own, at most
 once every 15 seconds. The enabled brain account is never treated as a
-worker. It skips tasks that used all 3 tries (`MAX_TASK_TRIES`). The prompt
+worker. When Freebuff automation is off or no idle signed-in worker exists,
+it routes the task to an idle enabled non-Freebuff worker slot (Heavy before
+Support; busy aliases skipped) through the durable worker queue, and Freebuff
+never receives automation while acks are off. It skips tasks that used all 3
+tries (`MAX_TASK_TRIES`). The prompt
 names the task, up to 3 ranked memory notes for its project (decisions and
 handoffs first), and the `task done` / `task fail` commands. A skipped or
 failed dispatch backs off for 2 seconds instead of waiting the full gap. Turn
 it off with `buffdeck-msg brain auto-dispatch off` or the **AUTO-DISPATCH**
-button in the brain dialog.
+button in the brain dialog. `buffdeck-msg task dispatch [--to <aN|alias|heavy|support>]`
+uses the same routing; explicit provider targets refuse a busy alias.
 
 Closing or reclaiming a task (`task done`, `task fail`, lease reclaim) writes
 a `status` note to shared memory on its own, so the brain and other accounts

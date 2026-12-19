@@ -42,7 +42,7 @@ fail.
 | Zero-cost agent link | Passive mail, shared agent bus, quick prompt from any PC, unread counts, shared `a2a` mailbox |
 | Autonomy | Brain mode, away ticks, night mode (lead agent, restart up to 3x, `MORNING.md`), task list with dependencies and verify commands, shared memory, **Build Loop** (plan → build → verify → review → done with capped rounds) |
 | History | Unified CLI + Desktop history, search, filters, pins, notes, export, FIND CURRENT CHAT; desktop activity arrives in DECK, the bell, and notifications with blue **DESKTOP** marks |
-| Quality | 400+ unit tests, 26 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
+| Quality | 521 unit tests, 30 e2e suites, diagnostics/doctor, backup/reset, CLI update/rollback, installer |
 | Windows | Platform layer, Win32 tiler, and guardrails merged into main; GitHub Actions CI runs Linux and Windows checks |
 | Discoverability | Top bar **COMMAND** chip opens the `Ctrl+K` palette (`Search` icon only on narrow windows); CONFIG and DECK account actions use plain wording |
 
@@ -269,15 +269,16 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
 ## Remaining for 1.0
 
 - [ ] **R5. Final release gate (S, local gate passed; tag and push wait for
-  the user's OK).** The accumulated work (build loop, AGENTS screen, desktop
-  activity, logout and polish wave, and the CODE workspace) is in the work
-  tree; `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, `cargo test` (437 unit + 10
-  integration), and `scripts/e2e.sh all` (26 suites, after a two-way discovery
-  wait in the `link` suite) pass; `README.md` and `CHANGELOG.md` counts and
-  notes are updated; `buffdeck --version` prints `1.0.0`. Left: tag `v1.0.0`,
-  push, and the CI release archive install on a clean home after the user says
-  OK.
+  the user's OK).** Local gate on the combined tree (2026-12-19): `cargo fmt
+  --check` clean; `cargo check` clean; `cargo test --quiet` = 521 passed + 5
+  ignored (main) and 10 passed (helper); `node --test
+  hosted/providers.test.mjs` = 2 passed; `scripts/e2e.sh all` = `all 30 suites passed in 344.3s`
+  (0 FAIL); `README.md`, `TASKS.md`, `CHANGELOG.md`, and the boards are
+  updated; `buffdeck --version` prints `1.0.0`. Left before tagging `v1.0.0`:
+  user OK, tag and push, CI (never ran on GitHub), a real Windows/macOS build,
+  live provider CLI spikes (WB8b), and installing the release archive on a
+  clean home. `cargo clippy` could not run (component not installed in the WSL
+  toolchain).
 
 ## Release order
 

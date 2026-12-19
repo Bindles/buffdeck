@@ -38,8 +38,11 @@ Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
   automation opt-in accepts the ban risk; leave it off unless you understand
   the risk. Prefer OpenCode/Kilo/Antigravity/Junie/Local for unattended work:
   the provider worker queue below sends prompts to enabled non-Freebuff
-  providers with Freebuff acks OFF. Away/night/queue/brain automation still
-  targets Freebuff tabs and stays blocked unless both acknowledgements are on.
+  providers with Freebuff acks OFF. Away/night/autonomy auto-dispatch and task
+  dispatch route to those worker slots when Freebuff automation is off or has
+  no idle signed-in worker; Freebuff automation stays blocked unless both
+  acknowledgements are on, and the Freebuff brain loop is skipped while it is
+  blocked.
 - A third-party terminal host may itself be viewed as a wrapper by Freebuff.
   BuffDeck stays passive for Freebuff: human-started prompts in a real PTY,
   no API calls, no automatic prompt injection.
@@ -151,10 +154,14 @@ buffdeck-msg worker clear
   retypes it. The WORKBENCH PROVIDERS header shows the pending
   count. Jobs and mesh notes are local to this PC; LAN remote dispatch is not
   wired.
-- **Not included:** away/night mode, prompt queues, and brain auto-dispatch
-  still target Freebuff tabs and require both Freebuff acknowledgements. The
-  worker queue is on-demand dispatch, and its prompts go into a real provider
-  TUI, so the provider's own terms and free-tier rules still apply.
+- **Away, night, and task dispatch:** when Freebuff acks are off or no idle
+  signed-in Freebuff worker exists, `buffdeck-msg task dispatch` and
+  away/night/autonomy auto-dispatch send ready tasks to an idle enabled
+  non-Freebuff worker slot through this queue (`--to <alias|heavy|support>`
+  chooses one; explicit busy aliases are refused). Freebuff automation still
+  needs both acknowledgements, and the Freebuff brain loop is skipped while
+  they are off. Prompts go into a real provider TUI, so the provider's own
+  terms and free-tier rules still apply.
 
 ## Talking between agents (agent mesh)
 
@@ -191,9 +198,10 @@ buffdeck-msg mesh status
 - Night mode turns itself off after at most **6 hours**.
 - Freebuff automation requires both acknowledgements and is off by default.
 - For unattended prompts on non-Freebuff providers, use `buffdeck-msg worker`
-  (above); away/night auto-dispatch still uses Freebuff tabs only and stays
-  double-ack gated. 1 CLI + 1 Desktop signed in together is warned and
-  non-default.
+  or `buffdeck-msg task dispatch`; away/night/autonomy auto-dispatch routes to
+  enabled non-Freebuff worker slots when Freebuff automation is off. Freebuff
+  stays double-ack gated and its brain loop is skipped while acks are off.
+  1 CLI + 1 Desktop signed in together is warned and non-default.
 
 ## Drafts: no lost prompts
 

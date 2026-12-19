@@ -13,8 +13,8 @@ AI brain account keep the command center working while the user is asleep.
   clears it. Both times must be valid `HH:MM` and different; an invalid pair
   is refused with a message and nothing is saved. A window that crosses
   midnight works. The brain dialog shows the schedule. A scheduled start needs
-  a signed-in brain account; if none is signed in, BuffDeck tries again in a
-  minute.
+  a signed-in brain account or an enabled non-Freebuff provider; if neither is
+  available, BuffDeck tries again in a minute.
 - Control API: `POST /ctl/brain` with `{"action":"night","on":true|false}`
   or `{"action":"night-schedule","start":"23:00","end":"07:00"}`.
 
@@ -23,7 +23,8 @@ AUTONOMOUS MODE has its own separate local-time window:
 [AUTONOMY.md](AUTONOMY.md). The two schedules are independent and neither
 changes login or pairing.
 
-Night mode is powered by one signed-in agent. If the current brain slot is not
+Night mode is powered by one signed-in agent, or by enabled non-Freebuff
+worker slots when Freebuff automation is off. If the current brain slot is not
 signed in, BuffDeck picks the signed-in slot with the most free usage today.
 To choose the lead agent yourself, open **BRAIN** (or `Ctrl+Shift+B`), click a
 signed-in account (A1–A4), then click **START NIGHT MODE**. The top bar chip
@@ -65,10 +66,16 @@ keep-awake is unavailable.
   account is left does the quota guard end night mode.
 - Auto-dispatch: while night mode (or away mode) is on, BuffDeck sends the
   next pending task to the best idle signed-in account on its own, at most
-  once every 15 seconds. Tasks that used all 3 tries are skipped. The prompt
-  names the task, recent project memory, and the `task done` / `task fail`
-  commands. Turn it off with `buffdeck-msg brain auto-dispatch off` or the
-  **AUTO-DISPATCH** button in the brain dialog.
+  once every 15 seconds. When Freebuff automation is off or no idle signed-in
+  account exists, it routes the task to an idle enabled non-Freebuff worker
+  slot through the worker queue (Freebuff never receives automation while acks
+  are off). Tasks that used all 3 tries are skipped. The prompt names the task,
+  recent project memory, and the `task done` / `task fail` commands. Turn it
+  off with `buffdeck-msg brain auto-dispatch off` or the **AUTO-DISPATCH**
+  button in the brain dialog.
+- Provider-only night: with an enabled non-Freebuff provider and Freebuff acks
+  off, NIGHT MODE starts without a signed-in brain account or brain instruction
+  (the 6-hour cap and morning fallback report still apply).
 - Closing a task writes a `status` note to shared memory on its own.
 - If the brain did not write a fresh `MORNING.md`, BuffDeck writes a simple
   report from the task list and recent memory when night mode ends. The report

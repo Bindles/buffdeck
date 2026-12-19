@@ -14,7 +14,10 @@ Non-Freebuff worker jobs do not require `freebuff_ack` or
 `freebuff_automation_ack`, and Freebuff's own automatic paths stay behind both
 acks. Jobs are local to this PC, owner-only (`worker_jobs.json`, 0600),
 sanitized (one line, control bytes stripped, common secrets redacted), and
-paced per slot. Away/night auto-dispatch still runs on Freebuff tabs only.
+paced per slot. Away/night/autonomy auto-dispatch and task dispatch route
+ready tasks to an idle enabled worker slot through this queue when Freebuff
+automation is off or no idle signed-in worker exists; Freebuff tabs stay
+blocked unless both acknowledgements are on.
 
 ## Hard caps (all plans)
 

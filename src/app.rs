@@ -2418,6 +2418,12 @@ impl AppView {
             && crate::account_limits::desktop_signed_in() <= crate::providers::MAX_FREEBUFF_DESKTOP
     }
 
+    /// True when at least one enabled non-Freebuff worker slot can take
+    /// automatic away/night tasks. Freebuff slots never count.
+    pub fn provider_auto_available(&self) -> bool {
+        crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &[]).is_some()
+    }
+
     pub fn freebuff_auto_block_message(&self) -> &'static str {
         if crate::account_limits::desktop_signed_in() > crate::providers::MAX_FREEBUFF_DESKTOP {
             crate::providers::TWO_DESKTOP_WARNING

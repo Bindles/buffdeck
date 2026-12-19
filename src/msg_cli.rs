@@ -225,7 +225,7 @@ fn print_help() {
         "  buffdeck-msg task next                      claim the next pending task for the best idle signed-in account"
     );
     println!(
-        "  buffdeck-msg task dispatch [--to aN]        claim the next task and send it to an idle account"
+        "  buffdeck-msg task dispatch [--to aN|opencode|kilo|antigravity|luna|local|heavy|support]  claim and dispatch a task (providers use the worker queue)"
     );
     println!(
         "  buffdeck-msg task claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
@@ -3832,7 +3832,7 @@ fn task_cli(env: &CtlEnv, rest: &[String], from_slot: Option<usize>) -> i32 {
         other => {
             eprintln!("buffdeck-msg: unknown task command '{}'", other);
             eprintln!(
-                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
+                "usage: buffdeck-msg task add <title> [--detail <text>] [--project P] [--priority high|normal|low] [--build B] [--stage S] [--folder DIR] [--verify CMD] [--after ID,ID] | list [--status S] [--project P] | next | dispatch [--to aN|provider|heavy|support] | claim <id> <aN> | done <id> [result] | fail <id> [result] | reopen <id> | rm <id>"
             );
             1
         }

@@ -3740,9 +3740,13 @@ impl Control {
     }
 
     /// `POST /ctl/task-dispatch`: claim the next pending task for the best idle
-    /// signed-in worker account (or the account named in `to`), then send it the
-    /// task prompt. The account closes the task with `buffdeck-msg task done|fail`.
-    /// If the send fails, the task goes back to pending without using a try.
+    /// signed-in Freebuff worker account or an idle enabled non-Freebuff worker
+    /// slot, then send it the task prompt. Freebuff automation stays off unless
+    /// both acknowledgements are on; non-Freebuff jobs go through the durable
+    /// worker queue (no Freebuff launch or typing). `to` accepts `a1..a4` for
+    /// Freebuff, or a provider alias / `heavy` / `support` for a provider
+    /// worker. If a send fails, the task goes back to pending without using a
+    /// try.
     pub fn handle_task_dispatch(&self, to: Option<&str>) -> Value {
         let blocked = blocked_build_ids();
         let Some(task) = crate::autopilot::next_dispatchable_excluding_builds(&blocked) else {
@@ -3760,15 +3764,52 @@ impl Control {
         {
             return json!({"ok": false, "error": e, "task": task});
         }
+        let now = now_ms();
+        let settings = config::load_settings();
+        let raw_to = to.map(str::trim).filter(|s| !s.is_empty());
+        // Explicit non-Freebuff target: a provider alias, `heavy`, or `support`.
+        if let Some(raw) = raw_to
+            && crate::mail::parse_slot(raw).is_none()
+        {
+            return match crate::worker_queue::resolve_target(raw, &settings.provider_slots) {
+                Ok(idx) => {
+                    let target = settings.provider_slots[idx].provider.alias().to_string();
+                    let busy = crate::autopilot::list(None, None).into_iter().any(|t| {
+                        matches!(t.status.as_str(), "claimed" | "verifying")
+                            && t.account.trim().eq_ignore_ascii_case(&target)
+                    });
+                    if busy {
+                        return json!({
+                            "ok": false,
+                            "error": format!("{} is busy with another task", target),
+                            "task": task
+                        });
+                    }
+                    self.dispatch_task_to_worker(task, &target, "chosen by you", now)
+                }
+                Err(e) => json!({"ok": false, "error": e, "task": task}),
+            };
+        }
+        let fb_allowed = settings.freebuff_ack
+            && settings.freebuff_automation_ack
+            && crate::account_limits::desktop_signed_in() <= crate::providers::MAX_FREEBUFF_DESKTOP;
         let accounts = self
             .inner
             .lock()
             .map(|g| g.routes.accounts.clone())
             .unwrap_or_default();
-        let (slot, why) = if let Some(raw) = to.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut fb_slot: Option<(usize, String)> = None;
+        if let Some(raw) = raw_to {
             let Some(slot) = crate::mail::parse_slot(raw) else {
-                return json!({"ok": false, "error": "bad account (use a1..a4)", "task": task});
+                unreachable!("explicit worker targets returned above");
             };
+            if !fb_allowed {
+                return json!({
+                    "ok": false,
+                    "error": "Freebuff automation is off. Turn on both Freebuff acknowledgements in CONFIG, or use a non-Freebuff worker target (opencode, kilo, antigravity, luna, local, heavy, support).",
+                    "task": task
+                });
+            }
             let bs = self.brain_status();
             if bs.get("enabled").and_then(|b| b.as_bool()) == Some(true)
                 && bs.get("account").and_then(|n| n.as_u64()) == Some(slot as u64)
@@ -3784,7 +3825,7 @@ impl Control {
             if busy {
                 return json!({"ok": false, "error": format!("a{} is busy", slot + 1), "task": task});
             }
-            if self.quota_paused(slot, now_ms()) {
+            if self.quota_paused(slot, now) {
                 return json!({
                     "ok": false,
                     "error": format!("a{} is paused after a quota or rate-limit error", slot + 1),
@@ -3792,49 +3833,130 @@ impl Control {
                 });
             }
             let tokens = row.map(|a| a.tokens_today).unwrap_or(0);
-            (slot, format!("chosen by you ({} tokens today)", tokens))
-        } else {
+            fb_slot = Some((slot, format!("chosen by you ({} tokens today)", tokens)));
+        } else if fb_allowed {
             let cands = self.worker_candidates(&accounts);
-            let Some(slot) = crate::autopilot::pick_account(&cands) else {
-                return json!({"ok": false, "error": "no idle signed-in worker account", "task": task});
+            if let Some(slot) = crate::autopilot::pick_account(&cands) {
+                let tokens = cands
+                    .iter()
+                    .find(|(s, _, _, _)| *s == slot)
+                    .map(|(_, _, _, t)| *t)
+                    .unwrap_or(0);
+                fb_slot = Some((slot, format!("lowest usage today ({} tokens)", tokens)));
+            }
+        }
+        let mut fb_error: Option<Value> = None;
+        if let Some((slot, why)) = fb_slot {
+            let tag = crate::mail::slot_tag(slot);
+            let claimed = match crate::autopilot::claim(&task.id, &tag, now) {
+                Ok(t) => t,
+                Err(e) => return json!({"ok": false, "error": e, "task": task}),
             };
-            let tokens = cands
+            let claimed = crate::autopilot::set_why(&claimed.id, &why).unwrap_or(claimed);
+            let memory: Vec<String> = crate::memory::context_for(Some(&claimed.project), 3)
                 .iter()
-                .find(|(s, _, _, _)| *s == slot)
-                .map(|(_, _, _, t)| *t)
-                .unwrap_or(0);
-            (slot, format!("lowest usage today ({} tokens)", tokens))
-        };
-        let tag = crate::mail::slot_tag(slot);
-        let claimed = match crate::autopilot::claim(&task.id, &tag, now_ms()) {
+                .map(|n| format!("{}: {}", n.kind, n.text))
+                .collect();
+            let prompt = crate::autopilot::task_prompt_with_memory(&claimed, &memory);
+            let sent = self.handle_send(&tag, &prompt, None, false, 0);
+            if sent.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                let msg_id = sent.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} dispatched", claimed.id),
+                        &tag,
+                        &claimed.title,
+                    ]),
+                );
+                return json!({"ok": true, "task": claimed, "account": tag, "why": why, "message": msg_id});
+            }
+            let _ = crate::autopilot::reopen_after_failed_send(&claimed.id, now);
+            let err = sent
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("send failed");
+            let out = json!({
+                "ok": false,
+                "error": format!("could not send task: {}", err),
+                "task": task.clone()
+            });
+            if raw_to.is_some() {
+                return out;
+            }
+            fb_error = Some(out);
+        }
+        // Auto target: when Freebuff is off or has no idle signed-in worker,
+        // route the task to an idle enabled non-Freebuff worker slot.
+        let busy: Vec<String> = crate::autopilot::list(None, None)
+            .into_iter()
+            .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
+            .map(|t| t.account)
+            .collect();
+        if let Some((_idx, target)) =
+            crate::worker_queue::pick_auto_worker(&settings.provider_slots, &busy)
+        {
+            return self.dispatch_task_to_worker(
+                task,
+                &target,
+                "enabled non-Freebuff provider worker",
+                now,
+            );
+        }
+        if let Some(out) = fb_error {
+            return out;
+        }
+        if !fb_allowed {
+            return json!({
+                "ok": false,
+                "error": "Freebuff automation is off (both acknowledgements are needed) and no enabled non-Freebuff worker slot is idle. Turn one on in CONFIG → PROVIDERS & FAIR USE.",
+                "task": task
+            });
+        }
+        json!({
+            "ok": false,
+            "error": "no idle worker: free a signed-in account or turn on an enabled non-Freebuff provider",
+            "task": task
+        })
+    }
+
+    /// Claim one task for a non-Freebuff provider and queue its prompt in the
+    /// durable worker queue. The app auto-launches and delivers the job; no
+    /// Freebuff process is started or typed into.
+    fn dispatch_task_to_worker(
+        &self,
+        task: crate::autopilot::Task,
+        target: &str,
+        why: &str,
+        now: i64,
+    ) -> Value {
+        let claimed = match crate::autopilot::claim(&task.id, target, now) {
             Ok(t) => t,
             Err(e) => return json!({"ok": false, "error": e, "task": task}),
         };
-        let claimed = crate::autopilot::set_why(&claimed.id, &why).unwrap_or(claimed);
+        let claimed = crate::autopilot::set_why(&claimed.id, why).unwrap_or(claimed);
         let memory: Vec<String> = crate::memory::context_for(Some(&claimed.project), 3)
             .iter()
             .map(|n| format!("{}: {}", n.kind, n.text))
             .collect();
         let prompt = crate::autopilot::task_prompt_with_memory(&claimed, &memory);
-        let sent = self.handle_send(&tag, &prompt, None, false, 0);
-        if sent.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-            let _ = crate::autopilot::reopen_after_failed_send(&claimed.id, now_ms());
-            let err = sent
-                .get("error")
-                .and_then(|x| x.as_str())
-                .unwrap_or("send failed");
-            return json!({"ok": false, "error": format!("could not send task: {}", err), "task": task});
+        match crate::worker_queue::enqueue(target, &prompt, now) {
+            Ok(job) => {
+                self.mirror_bus(
+                    "tasks",
+                    &Self::mirror_line(&[
+                        &format!("task {} dispatched", claimed.id),
+                        target,
+                        &claimed.title,
+                    ]),
+                );
+                json!({"ok": true, "task": claimed, "account": target, "why": why, "job": job.id})
+            }
+            Err(e) => {
+                let _ = crate::autopilot::reopen_after_failed_send(&claimed.id, now);
+                json!({"ok": false, "error": format!("could not queue task for {}: {}", target, e), "task": task})
+            }
         }
-        let msg_id = sent.get("id").and_then(|x| x.as_str()).unwrap_or("");
-        self.mirror_bus(
-            "tasks",
-            &Self::mirror_line(&[
-                &format!("task {} dispatched", claimed.id),
-                &tag,
-                &claimed.title,
-            ]),
-        );
-        json!({"ok": true, "task": claimed, "account": tag, "why": why, "message": msg_id})
     }
 
     /// `POST /ctl/task-claim`: claim a pending task for a local account slot.
@@ -13511,6 +13633,126 @@ mod tests {
         assert_eq!(r["ok"], true, "resp is {}", r);
         let r = ctl.handle_build_step();
         assert_eq!(r["ok"], true, "resp is {}", r);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn task_dispatch_routes_to_enabled_provider_and_keeps_freebuff_acked() {
+        let _guard = lock_env();
+        let home = format!("/tmp/bd_ctl_provider_dispatch_{}", std::process::id());
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", &home) };
+        let mut settings = config::load_settings();
+        settings.freebuff_ack = false;
+        settings.freebuff_automation_ack = false;
+        settings.provider_slots = crate::providers::default_slots();
+        settings.provider_slots[2].enabled = true; // OpenCode, Support
+        settings.provider_slots[3].enabled = true; // Kilo, Heavy
+        config::save_settings(&settings).unwrap();
+        let ctl = Control::start();
+        ctl.set_routes(test_routes());
+        let r = ctl.handle_task_add_full(
+            "Provider task",
+            "do work",
+            "proj",
+            None,
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let tid = r["task"]["id"].as_str().unwrap().to_string();
+        // Explicit a1 is refused while Freebuff automation is off.
+        let r = ctl.handle_task_dispatch(Some("a1"));
+        assert_eq!(r["ok"], false, "resp is {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("Freebuff automation is off"),
+            "resp is {}",
+            r
+        );
+        // Auto dispatch picks the Heavy Kilo slot and queues a worker job.
+        let r = ctl.handle_task_dispatch(None);
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["account"], "kilo", "resp is {}", r);
+        assert!(
+            r["job"].as_str().is_some_and(|j| j.starts_with('w')),
+            "resp is {}",
+            r
+        );
+        let tasks = crate::autopilot::list(None, None);
+        let t = tasks.iter().find(|t| t.id == tid).unwrap();
+        assert_eq!(t.status, "claimed");
+        assert_eq!(t.account, "kilo");
+        let jobs = crate::worker_queue::pending();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].target, "kilo");
+        assert!(
+            jobs[0].text.contains("Provider task"),
+            "job text: {}",
+            jobs[0].text
+        );
+        // Kilo is busy; the support role target picks OpenCode.
+        let r = ctl.handle_task_add_full(
+            "Second task",
+            "",
+            "proj",
+            None,
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        let tid2 = r["task"]["id"].as_str().unwrap().to_string();
+        let r = ctl.handle_task_dispatch(Some("support"));
+        assert_eq!(r["ok"], true, "resp is {}", r);
+        assert_eq!(r["account"], "opencode", "resp is {}", r);
+        let jobs = crate::worker_queue::pending();
+        assert!(
+            jobs.iter()
+                .any(|j| j.target == "opencode" && j.text.contains("Second task"))
+        );
+        // Both providers busy: the next auto dispatch is refused with a clear error.
+        let r = ctl.handle_task_add_full(
+            "Third task",
+            "",
+            "proj",
+            None,
+            "normal",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(r["ok"], true);
+        let r = ctl.handle_task_dispatch(None);
+        assert_eq!(r["ok"], false, "both providers busy: {}", r);
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("no enabled non-Freebuff worker slot is idle"),
+            "resp is {}",
+            r
+        );
+        // Freebuff never received a claimed task.
+        let tasks = crate::autopilot::list(None, None);
+        assert!(tasks.iter().all(|t| t.account != "a1" && t.account != "a2"));
+        let _ = crate::autopilot::finish(&tid, "done", true, crate::util::now_ms());
+        let _ = crate::autopilot::finish(&tid2, "done", true, crate::util::now_ms());
         let _ = fs::remove_dir_all(&home);
     }
 }

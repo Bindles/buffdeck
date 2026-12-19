@@ -346,17 +346,54 @@ impl AppView {
             return true;
         }
         if on {
-            if !self.freebuff_auto_allowed() {
+            let cur = self.brain_account_index();
+            let cur_ok = self.settings.account_on(cur)
+                && !self.settings.account_locked(cur)
+                && self.profiles.get(cur).is_some_and(|p| p.logged_in);
+            let workers_only =
+                self.provider_auto_available() && (!self.freebuff_auto_allowed() || !cur_ok);
+            if !self.freebuff_auto_allowed() && !self.provider_auto_available() {
                 let msg = self.freebuff_auto_block_message().to_string();
                 self.brain_last_note = msg.clone();
                 self.toast(msg, pal().amber);
                 cx.notify();
                 return false;
             }
+            if workers_only {
+                // Provider-only night: no Freebuff brain chat or instruction.
+                if !self.brain_set_away(true, cx) {
+                    self.toast(
+                        "NIGHT MODE could not start. Turn on a provider in CONFIG or check the brain chat.",
+                        pal().amber,
+                    );
+                    cx.notify();
+                    return false;
+                }
+                self.night_on = true;
+                self.night_started_ms = now_ms();
+                self.night_wake_at = 0;
+                self.night_restarts = 0;
+                self.morning_dismissed = false;
+                if self.night_inhibit.is_none() {
+                    self.night_inhibit = spawn_inhibit();
+                }
+                self.night_end_reason.clear();
+                self.brain_last_note = "Night mode on: enabled non-Freebuff workers take tasks (Freebuff automation stays off)".into();
+                self.publish_brain_status();
+                bd_log!(
+                    info,
+                    "night",
+                    "night mode on (non-Freebuff workers only; Freebuff automation off)"
+                );
+                self.toast(
+                    "NIGHT MODE ON · enabled non-Freebuff workers take tasks. This PC stays awake; click NIGHT MODE to end.",
+                    pal().lime,
+                );
+                cx.notify();
+                return true;
+            }
             // Night mode is powered by a signed-in agent. Away/night is capped at 6 hours. If the current brain
             // slot cannot run, pick the signed-in slot with the most free usage.
-            let cur = self.brain_account_index();
-            let cur_ok = self.profiles.get(cur).is_some_and(|p| p.logged_in);
             if !self.settings.brain_enabled || !cur_ok {
                 if self.brain_auto_candidate().is_none() {
                     self.toast(
@@ -506,7 +543,9 @@ impl AppView {
             match scheduled_night_action(local_minutes(now), self.night_on, schedule) {
                 ScheduledNight::Start => {
                     self.night_sched_try_ms = now;
-                    if self.brain_auto_candidate().is_some() && self.night_set(true, cx) {
+                    if (self.brain_auto_candidate().is_some() || self.provider_auto_available())
+                        && self.night_set(true, cx)
+                    {
                         bd_log!(info, "night", "scheduled night mode started");
                         return true;
                     }
@@ -524,7 +563,7 @@ impl AppView {
             now,
             self.night_on,
             self.night_started_ms,
-            self.settings.brain_enabled,
+            self.settings.brain_enabled || self.provider_auto_available(),
             self.brain_sleeping,
             self.night_wake_at,
         ) {

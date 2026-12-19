@@ -148,6 +148,43 @@ pub fn resolve_target(target: &str, slots: &[providers::ProviderSlot]) -> Result
     })
 }
 
+/// Pick one idle enabled non-Freebuff worker slot for away/night auto-dispatch.
+/// Freebuff CLI/Desktop, Reserved, Monitor, and disabled slots are skipped.
+/// Slots whose alias already holds a claimed/verifying task are busy. Heavy
+/// slots are preferred over Support slots, then slot order.
+pub fn pick_auto_worker(
+    slots: &[providers::ProviderSlot],
+    busy_accounts: &[String],
+) -> Option<(usize, String)> {
+    let busy = |alias: &str| {
+        busy_accounts
+            .iter()
+            .any(|a| a.trim().eq_ignore_ascii_case(alias))
+    };
+    for role in [SlotRole::Heavy, SlotRole::Support] {
+        for (idx, slot) in slots.iter().enumerate() {
+            if !slot.enabled || slot.role != role {
+                continue;
+            }
+            let alias = match slot.provider {
+                ProviderId::OpenCode
+                | ProviderId::Kilo
+                | ProviderId::Antigravity
+                | ProviderId::JunieLite
+                | ProviderId::LocalByok => slot.provider.alias(),
+                ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved => {
+                    continue;
+                }
+            };
+            if busy(alias) {
+                continue;
+            }
+            return Some((idx, alias.to_string()));
+        }
+    }
+    None
+}
+
 fn load_in(home: &Path) -> Vec<WorkerJob> {
     fs::read_to_string(jobs_path_in(home))
         .ok()
@@ -539,6 +576,53 @@ mod tests {
                 .contains("is off")
         );
         assert_eq!(resolve_target("support", &slots).unwrap(), 2);
+    }
+
+    #[test]
+    fn pick_auto_worker_skips_freebuff_disabled_monitor_and_busy_slots() {
+        let mut slots = default_slots();
+        // Only Freebuff CLI is on by default: no automatic worker target.
+        assert!(pick_auto_worker(&slots, &[]).is_none());
+        slots[2].enabled = true; // OpenCode, Support
+        slots[3].enabled = true; // Kilo, Heavy
+        slots[5].enabled = true; // Junie Lite, Support (alias luna)
+        slots[6].enabled = true; // Local/BYOK, Support
+        assert_eq!(
+            pick_auto_worker(&slots, &[]),
+            Some((3, "kilo".to_string())),
+            "heavy slots come first"
+        );
+        assert_eq!(
+            pick_auto_worker(&slots, &["kilo".to_string()]),
+            Some((2, "opencode".to_string())),
+            "a busy alias is skipped"
+        );
+        assert_eq!(
+            pick_auto_worker(&slots, &["KILO".to_string(), "opencode".into()]),
+            Some((5, "luna".to_string())),
+            "busy matching ignores case and falls to the next slot"
+        );
+        assert!(
+            pick_auto_worker(
+                &slots,
+                &[
+                    "kilo".into(),
+                    "opencode".into(),
+                    "luna".into(),
+                    "local".into()
+                ]
+            )
+            .is_none()
+        );
+        // Freebuff Desktop or a monitor provider never becomes a worker.
+        slots[4].enabled = true;
+        slots[4].role = SlotRole::Monitor; // Antigravity set as Monitor
+        slots[2].enabled = false;
+        slots[3].enabled = false;
+        slots[5].enabled = false;
+        slots[6].enabled = false;
+        slots[0].enabled = true;
+        assert!(pick_auto_worker(&slots, &[]).is_none());
     }
 
     #[test]

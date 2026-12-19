@@ -108,9 +108,25 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   failed queue write cannot deliver it twice; queue reads are throttled to
   250 ms when idle. Freebuff/Desktop/Reserved/all are refused; Freebuff acks
   are not required for non-Freebuff jobs. WORKBENCH
-  shows pending jobs in the PROVIDERS header. Away/night/auto-dispatch/brain
-  still operate on Freebuff CLI tabs and stay double-ack gated; worker
-  dispatch is on-demand via CLI and local-only (no LAN remote dispatch yet).
+  shows pending jobs in the PROVIDERS header.
+- **Provider worker auto-dispatch (WB9 follow-up, 2026-12-19):** away/night
+  auto-dispatch and `/ctl/task-dispatch` / `buffdeck-msg task dispatch` route
+  ready tasks to an idle enabled non-Freebuff worker slot via the worker queue
+  when Freebuff automation is off or no idle signed-in Freebuff account exists:
+  `worker_queue::pick_auto_worker` prefers Heavy then Support slots and skips
+  busy aliases; explicit `--to <alias|heavy|support>` is accepted and refuses a
+  busy alias. `Control::handle_task_dispatch` checks both Freebuff acks; when
+  Freebuff is blocked or lacks a worker it claims the task for the provider
+  alias and enqueues the task prompt (no Freebuff launch or typing).
+  Provider-only away/night start with an enabled provider even with Freebuff
+  acks off; `tick_brain` skips the Freebuff brain loop whenever automation is
+  blocked and clears `brain_enabled` when workers-only away starts. Provider
+  tasks stay busy while their PTY is alive. E2E `providers` sets
+  `brain_enabled: true`, acks off and checks `worker-away` (Kilo) and
+  `worker-night` (OpenCode) with no Freebuff start. **Limits:** the worker
+  queue stays local (no LAN queue replication); paired peers can call the
+  signed `/ctl/task-dispatch` endpoint; remote Freebuff prompt injections
+  remain ack-gated.
 - **Workbench sidebar detail UI (WB9 core):** Working/Settled groups per
   project with counts, collapse/expand chevrons, selected-project path + W/S
   counts, `wbsearch` case-insensitive search, NEW, ASK, MAP (ProjMap), provider
@@ -246,7 +262,8 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   installed in the WSL toolchain); CI workflows never ran on GitHub; no real
   Windows build or macOS app; live provider CLI spikes (WB8b) and a live
   two-provider parallel launch assertion beyond `providers`; away/night/brain
-  auto-dispatch to provider workers is still open; LAN mesh/job sync is not
+  auto-dispatch to provider workers was still open at RD time (closed by the
+  WB9 follow-up wave); LAN mesh/job sync is not
   implemented; hover tooltips are not rendered (the GPUI kit has no hover
   event); any computer-use alternative (Open Interpreter is a documented
   candidate in [COMPUTER-USE.md](COMPUTER-USE.md); none installed or tested);
@@ -303,8 +320,22 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   (tested) but typing directly into the CLI terminal is unchanged (CLI-owned
   logs stay on disk); CODE search runs synchronously on the UI thread, shows
   up to 6 lines per result file, and does not highlight matches; DP6 browser
-  preview, DP7 per-turn snapshots/undo, away/night provider auto-dispatch,
-  LAN mesh sync, and DP-B2–DP-B5 remain open.
+  preview, DP7 per-turn snapshots/undo, LAN mesh sync, and DP-B2–DP-B5
+  remain open.
+- **Verified (WB9 follow-up routing wave, 2026-12-19, WSL Ubuntu 24.04):**
+  `cargo fmt --check` clean; `cargo check` clean; `cargo test --quiet` = 521
+  passed + 5 ignored (main) and 10 passed (helper); `bash -n scripts/e2e.sh`
+  clean; focused `./scripts/e2e.sh providers` = PASS 12.6s (`worker-away` task
+  claimed by Kilo and `worker-night` task claimed by OpenCode with Freebuff
+  acks off, `brain_enabled: true`, no Freebuff brain start/turns);
+  `autonomy-mode` = PASS 6.3s; full `./scripts/e2e.sh all` = `all 30 suites passed in 344.3s`
+  (0 FAIL). After the single audit pass, the Freebuff brain gate, busy provider
+  accounting, explicit-target busy refusal, provider PTY lease, provider-only
+  night, and e2e guards were fixed and the checks rerun. **Not verified:**
+  live provider CLIs (WB8b), LAN worker queue sync, real remote peer calling
+  `/ctl/task-dispatch`, and provider tasks completing through a real
+  provider's `buffdeck-msg task done` flow (the e2e fake provider only receives
+  the prompt).
 
 ## Source map
 

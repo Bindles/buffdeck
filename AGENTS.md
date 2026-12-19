@@ -128,9 +128,9 @@ computer.
   unless the user explicitly opts in. `sanitize_account_settings` forces
   `auto_dispatch = false` without both.
 - **Night mode:** maximum 6 hours (`NIGHT_MAX_MS` in `src/night.rs`), only for
-  overnight use. Night/away automation still targets Freebuff tabs and follows
-  the double-ack gate; do not claim away/night auto-dispatch for non-Freebuff
-  providers yet.
+  overnight use. Provider-only night/away start with an enabled non-Freebuff
+  provider while Freebuff acks stay off; Freebuff automation follows the
+  double-ack gate and its brain loop is skipped while blocked.
 - **Provider workers (WB9 core):** `buffdeck-msg worker send <alias|heavy|support> <text>`
   queues durable jobs (`src/worker_queue.rs`, `<home>/worker_jobs.json`, 0600,
   stale-lock recovery, corrupt-file quarantine, max 32 pending, 8 KB one-line
@@ -145,8 +145,12 @@ computer.
   1.5 s startup grace with 1.8 s per-slot pacing. Freebuff/Desktop/Reserved/all
   are refused; Freebuff acks are NOT needed for non-Freebuff jobs. Role
   targets (`heavy`/`support`) skip Freebuff via `target_for_role(..., false)`.
-  Disabled slots become clear job errors. Jobs/mesh are local-only (no LAN
-  remote dispatch).
+  Disabled slots become clear job errors. Away/night/autonomy auto-dispatch
+  and `task dispatch` / `/ctl/task-dispatch` route ready tasks to an idle
+  enabled worker slot via this queue when Freebuff automation is off or has no
+  idle signed-in account; explicit `--to <alias|heavy|support>` works and
+  refuses a busy alias. Jobs/mesh are local-only (no LAN queue sync); paired
+  peers can call the signed `/ctl/task-dispatch` endpoint.
 - **Agent mesh:** zero-token notes on the existing local bus (`agent.<alias>`
   and `agent.all`), per-agent cursors, works without the app running:
   `buffdeck-msg mesh list|whoami|send <to|all> <text>|inbox [--peek]|wait [--timeout N]|status`.
@@ -203,7 +207,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 519 passed, 5 ignored (bin) + 10 passed (helper)
+cargo test --quiet          # 521 passed, 5 ignored (bin) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 2 passed
 cargo build
 ```
@@ -211,7 +215,7 @@ cargo build
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
 `CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 5 minutes). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+all 30 suites (about 6 minutes; last run 344.3s). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line), and
@@ -226,7 +230,10 @@ rail shrinks to fit (LESS 465, STATS 499, MESSAGES 548, PROMPTS 597, VISUAL
 Do not pass `BUFFDECK_DEV_NAV` when a suite checks saved screen changes (the
 hook pins the saved screen); seed `ui_state.json` instead. Under the hard cap
 the brain holds the only signed-in CLI account, so Freebuff auto-dispatch
-cannot claim worker tasks (the suites assert this). `cargo clippy` is not
+cannot claim worker tasks (the suites assert this). With Freebuff acks off and
+an enabled provider, the `providers` suite asserts `worker-away` and
+`worker-night` route tasks to Kilo/OpenCode and no Freebuff brain starts.
+`cargo clippy` is not
 installed in the WSL toolchain; live provider CLI spikes and live hosted
 inference are not run.
 

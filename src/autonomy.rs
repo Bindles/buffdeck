@@ -149,7 +149,9 @@ impl AppView {
     pub fn autonomy_active(&self) -> bool {
         self.autonomy_on
             || self.night_on
-            || (self.settings.brain_enabled && self.brain_away && self.settings.auto_dispatch)
+            || (self.settings.auto_dispatch
+                && self.brain_away
+                && (self.settings.brain_enabled || self.provider_auto_available()))
     }
 
     /// True when at least one on, unlocked account is signed in.
@@ -174,6 +176,19 @@ impl AppView {
         let builds = crate::build::list(None);
         let columns = board(&tasks, now);
         let idle = self.idle_account_labels();
+        let busy_accounts: Vec<String> = tasks
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
+            .map(|t| t.account.clone())
+            .collect();
+        let provider_workers =
+            crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &busy_accounts)
+                .is_some();
+        let mut idle_labels = idle.clone();
+        if provider_workers {
+            idle_labels.push("provider-worker".into());
+        }
+        let idle_workers = idle_labels.len();
         let brain_enabled = self.settings.brain_enabled;
         let away = self.brain_away;
         let night = self.night_on;
@@ -182,10 +197,10 @@ impl AppView {
         let account = self.brain_account_index();
         let account_label = format!("a{}", account + 1);
         let account_name = self.brain_profile_name(account);
-        let ready = self.autonomy_ready();
+        let ready = self.autonomy_ready() || provider_workers;
         let a2a_hub = crate::a2a::resolve_hub().is_some();
         let a2a_open = crate::a2a::open_direct_count_cached(now);
-        let blocker_lines = blockers(&tasks, &builds, idle.len(), ready);
+        let blocker_lines = blockers(&tasks, &builds, idle_workers, ready);
         let step = next_step(
             &tasks,
             &builds,
@@ -193,7 +208,7 @@ impl AppView {
             away || night,
             auto_dispatch,
             sleeping,
-            idle.len(),
+            idle_workers,
             a2a_open,
         );
         let builds_active = builds.iter().filter(|b| b.status == "active").count();
@@ -234,8 +249,8 @@ impl AppView {
             "a2a_hub": a2a_hub,
             "brain_account_label": account_label,
             "brain_account_name": account_name,
-            "idle_workers": idle.len(),
-            "idle_labels": idle,
+            "idle_workers": idle_workers,
+            "idle_labels": idle_labels,
             "waiting": columns.waiting.len(),
             "running": columns.running.len(),
             "needs_you": columns.needs_you.len(),
@@ -285,7 +300,8 @@ impl AppView {
     /// Turn AUTONOMOUS MODE on: pick a signed-in brain if needed, enable away
     /// mode, AUTO-DISPATCH, and a2a auto-import when a hub exists.
     pub fn autonomy_enable(&mut self, cx: &mut gpui_kit::Context<Self>) -> bool {
-        if !self.freebuff_auto_allowed() {
+        let fb_allowed = self.freebuff_auto_allowed();
+        if !fb_allowed && !self.provider_auto_available() {
             let msg = self.freebuff_auto_block_message().to_string();
             self.autonomy_last_action = msg.clone();
             self.toast(msg, pal().amber);
@@ -293,18 +309,23 @@ impl AppView {
             cx.notify();
             return false;
         }
-        let account = self.brain_account_index();
-        let cur_ok = self.autonomy_brain_ok(account);
-        if (!self.settings.brain_enabled || !cur_ok) && !self.brain_enable_auto(cx) {
-            self.autonomy_last_action = if self.brain_last_note.trim().is_empty() {
-                "Could not start: sign in to an account first.".into()
-            } else {
-                format!("Could not start: {}", one_line(&self.brain_last_note, 100))
-            };
-            bd_log!(info, "autonomy", "on blocked: no usable brain account");
-            self.publish_brain_status();
-            cx.notify();
-            return false;
+        if fb_allowed {
+            let account = self.brain_account_index();
+            let cur_ok = self.autonomy_brain_ok(account);
+            if (!self.settings.brain_enabled || !cur_ok)
+                && !self.brain_enable_auto(cx)
+                && !self.provider_auto_available()
+            {
+                self.autonomy_last_action = if self.brain_last_note.trim().is_empty() {
+                    "Could not start: sign in to an account first.".into()
+                } else {
+                    format!("Could not start: {}", one_line(&self.brain_last_note, 100))
+                };
+                bd_log!(info, "autonomy", "on blocked: no usable brain account");
+                self.publish_brain_status();
+                cx.notify();
+                return false;
+            }
         }
         if !self.brain_away && !self.brain_set_away(true, cx) {
             self.autonomy_last_action = if self.brain_last_note.trim().is_empty() {
@@ -340,13 +361,28 @@ impl AppView {
         if self.brain_away {
             self.brain_next_tick_ms = now + 500;
         }
-        self.autonomy_last_action =
-            "Autonomous mode ON: brain, away ticks, auto-dispatch and a2a import".into();
-        bd_log!(info, "autonomy", "autonomous mode on");
-        self.toast(
-            "Autonomous mode ON. The brain and idle workers take over.",
-            pal().lime,
-        );
+        if self.settings.brain_enabled {
+            self.autonomy_last_action =
+                "Autonomous mode ON: brain, away ticks, auto-dispatch and a2a import".into();
+            bd_log!(info, "autonomy", "autonomous mode on");
+            self.toast(
+                "Autonomous mode ON. The brain and idle workers take over.",
+                pal().lime,
+            );
+        } else {
+            self.autonomy_last_action =
+                "Autonomous mode ON: enabled non-Freebuff worker auto-dispatch (Freebuff automation off)"
+                    .into();
+            bd_log!(
+                info,
+                "autonomy",
+                "autonomous mode on (non-Freebuff workers only; Freebuff automation off)"
+            );
+            self.toast(
+                "Autonomous mode ON. Enabled non-Freebuff workers take tasks; Freebuff stays manual.",
+                pal().lime,
+            );
+        }
         self.publish_brain_status();
         cx.notify();
         true
@@ -427,7 +463,8 @@ impl AppView {
         match action {
             ScheduledAutonomy::Start => {
                 self.autonomy_sched_try_ms = now;
-                if !self.autonomy_ready() || self.brain_auto_candidate().is_none() {
+                let brain_ready = self.autonomy_ready() && self.brain_auto_candidate().is_some();
+                if !brain_ready && !self.provider_auto_available() {
                     return false;
                 }
                 if self.autonomy_enable(cx) {
@@ -492,6 +529,14 @@ impl AppView {
         let tasks = crate::autopilot::list(None, None);
         let builds = crate::build::list(None);
         let idle = self.idle_account_labels();
+        let busy_accounts: Vec<String> = tasks
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
+            .map(|t| t.account.clone())
+            .collect();
+        let provider_idle =
+            crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &busy_accounts)
+                .is_some();
         let input = DigestInput {
             now,
             reason,
@@ -505,8 +550,8 @@ impl AppView {
             a2a_auto_import: snap.a2a_auto_import,
             tasks: &tasks,
             builds: &builds,
-            idle_workers: idle.len(),
-            brain_ready: self.autonomy_ready(),
+            idle_workers: idle.len() + usize::from(provider_idle),
+            brain_ready: self.autonomy_ready() || provider_idle,
             a2a_open: crate::a2a::open_direct_count_cached(now),
         };
         write_digest_file(&input)
@@ -873,7 +918,7 @@ pub fn next_step(
         .filter(|t| classify_task(t) == BoardColumn::NeedsYou)
         .count();
     let active_builds = builds.iter().filter(|b| b.status == "active").count();
-    if !brain_enabled {
+    if !brain_enabled && !(away && auto_dispatch) {
         return "Turn on AUTONOMOUS MODE to start the brain and workers.".into();
     }
     if !auto_dispatch {

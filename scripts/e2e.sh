@@ -6009,8 +6009,8 @@ suite_providers() {
   start_sway "$D" "1280x720" || return 1
   # Freebuff acks are OFF on purpose: non-Freebuff worker jobs must still run,
   # while every Freebuff target stays blocked.
-  write_settings "$D/cfg" "{\"machine_name\":\"PROV-PC\",\"last_cwd\":\"$work\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true},{\"provider\":\"opencode\",\"enabled\":true}]}"
-  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$D/bin:$PATH" FAKE_PROVIDER_LOG="$D/provider.log" FAKE_PROVIDER_PIDFILE="$D/cfg/fake-pids"
+  write_settings "$D/cfg" "{\"machine_name\":\"PROV-PC\",\"last_cwd\":\"$work\",\"share_fleet\":false,\"brain_enabled\":true,\"freebuff_ack\":false,\"freebuff_automation_ack\":false,\"provider_slots\":[{\"provider\":\"kilo\",\"enabled\":true},{\"provider\":\"opencode\",\"enabled\":true}]}"
+  launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$root" "PATH=$D/bin:$PATH" FAKE_PROVIDER_LOG="$D/provider.log" FAKE_PROVIDER_PIDFILE="$D/cfg/fake-pids" FAKE_FREEBUFF_TURN_LOG="$D/freebuff-turns.log"
   local main_pid="$LAST_PID"
   if ! wait_ctl "$D/cfg" 12; then
     fail "providers app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
@@ -6111,6 +6111,96 @@ suite_providers() {
     fail "opencode did not use the isolated profile folder"
     return 1
   }
+
+  # Away/night auto-dispatch routes to an enabled non-Freebuff worker while
+  # Freebuff acks are off. Freebuff must never start or take the task.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "away worker task" --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "away worker task"; then
+    fail "task add for away dispatch failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" autonomy on >/dev/null 2>&1 || {
+    fail "autonomy on should work with enabled providers while Freebuff acks are off"
+    return 1
+  }
+  deadline=$(( $(now_ms) + 15000 ))
+  local tstate=""
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    tstate="$(python3 - "$D/cfg/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+t = next((x for x in tasks if x.get("title") == "away worker task"), {})
+print(t.get("status", ""), t.get("account", ""))
+PY
+)"
+    if grep -Fq $'INPUT\tkilo\t' "$D/provider.log" 2>/dev/null \
+      && grep -Fq "away worker task" "$D/provider.log" 2>/dev/null \
+      && [ "$tstate" = "claimed kilo" ]; then
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$tstate" != "claimed kilo" ] || ! grep -Fq "away worker task" "$D/provider.log" 2>/dev/null; then
+    fail "away auto-dispatch did not route the task to Kilo while Freebuff acks were off (task: $tstate, log: $(tail -c 300 "$D/provider.log" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  if [ -s "$D/freebuff-turns.log" ] || grep -Fq "started brain chat" "$D/app.log" 2>/dev/null; then
+    fail "Freebuff brain ran during provider-only auto-dispatch"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" autonomy off >/dev/null 2>&1 || true
+  sleep 0.3
+  printf '  %-12s %s\n' "worker-away" "away auto-dispatch sent the task to enabled Kilo with Freebuff acks off"
+
+  # Provider-only night mode starts with Freebuff acks off and dispatches the
+  # next task to the idle Support OpenCode slot.
+  out="$(msg_cmd "$D/home" "$D/cfg" task add "night worker task" --project e2e 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "night worker task"; then
+    fail "task add for night dispatch failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  out="$(msg_cmd "$D/home" "$D/cfg" night on 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "night: on"; then
+    fail "provider-only night mode did not start: $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  deadline=$(( $(now_ms) + 15000 ))
+  tstate=""
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    tstate="$(python3 - "$D/cfg/tasks.json" <<'PY'
+import json, sys
+try:
+    tasks = json.load(open(sys.argv[1])).get("tasks", [])
+except Exception:
+    tasks = []
+t = next((x for x in tasks if x.get("title") == "night worker task"), {})
+print(t.get("status", ""), t.get("account", ""))
+PY
+)"
+    if grep -Fq $'INPUT\topencode\t' "$D/provider.log" 2>/dev/null \
+      && grep -Fq "night worker task" "$D/provider.log" 2>/dev/null \
+      && [ "$tstate" = "claimed opencode" ]; then
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$tstate" != "claimed opencode" ] || ! grep -Fq "night worker task" "$D/provider.log" 2>/dev/null; then
+    fail "night mode did not route the task to OpenCode (task: $tstate, log: $(tail -c 300 "$D/provider.log" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  msg_cmd "$D/home" "$D/cfg" night off >/dev/null 2>&1 || true
+  sleep 0.3
+  if [ -s "$D/freebuff-turns.log" ] || grep -Fq "started brain chat" "$D/app.log" 2>/dev/null; then
+    fail "Freebuff brain ran during provider-only night mode"
+    return 1
+  fi
+  printf '  %-12s %s\n' "worker-night" "provider-only night mode routed the task to OpenCode with Freebuff acks off"
 
   # A disabled provider slot becomes a clear error and never launches.
   msg_cmd "$D/home" "$D/cfg" worker send antigravity "disabled slot" >/dev/null 2>&1 || {
