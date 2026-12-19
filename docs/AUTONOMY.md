@@ -450,13 +450,14 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
   cap stop; the notice target is not pointer-clicked in e2e.
 
 - **Adaptive brain sleep (AM-B3):** while away, the brain tick gap follows the
-  local task board: quiet (no pending/claimed/verifying work) uses 4x the base
-  gap capped at 4 hours, active uses the base gap, and verifying uses half the
-  base gap with a 100 ms floor. New active or verifying work pulls a long quiet
-  gap forward to the shorter gap. `buffdeck-msg brain status` prints `tick
-  gap: Ns (quiet|active|verifying)` and the status JSON adds `tick_state` and
+  merged task board (local tasks plus cached remote tasks from paired PCs):
+  quiet (no pending/claimed/verifying work) uses 4x the base gap capped at 4
+  hours, active uses the base gap, and verifying uses half the base gap with a
+  100 ms floor. New active or verifying work pulls a long quiet gap forward to
+  the shorter gap. `buffdeck-msg brain status` prints `tick gap: Ns
+  (quiet|active|verifying)` and the status JSON adds `tick_state` and
   `tick_gap_ms`. The quota stop, failover, sleep/wake rules and night restart
-  budget are unchanged; remote-only work does not shorten the gap.
+  budget are unchanged.
 
 - **Board filters and history (AM-B4):** the VISUAL task board has a `FILTER`
   row with `ALL`, up to 4 project and 4 build chips (taken from board tasks
@@ -467,9 +468,10 @@ accounts and 1 desktop account; paid opt-in allows 4 CLI and 2 desktop.
   head-only (8 KiB, regular files, symlinks skipped) with a directory-mtime
   cache; the CLI equivalent is `buffdeck-msg task board [--json] [--project P]
   [--build ID] [--history]`. Limits: finished cards older than 24 hours come
-  from saved report files only, not a separate archive; UI chips are capped at
-  4 options per kind (the CLI has no option cap); the chips and history row
-  were not pointer-clicked in e2e.
+  from   saved report files only, not a separate archive; UI chips are capped at 4
+  options per kind (the CLI has no option cap); `autonomy-mode` pointer-clicks
+  the ALL, project and CLEAR FILTER chips and views the chips + history row
+  in the 1280x720 screenshot.
 
 - **Goal → project:** `buffdeck-msg autonomy goal <name> --idea "<short goal>"
   [--template <id>]` (aliases `--goal`, `--name`, `-t`; `POST /ctl/autonomy`

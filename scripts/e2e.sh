@@ -3479,6 +3479,17 @@ PY
     fail "task board --history --project other was wrong: $(printf '%s' "$oldout" | head -c 400)"
     return 1
   fi
+  # Combined project + build filter and history lookup by build id.
+  oldout="$(msg_cmd "$lh" "$lc" task board --project e2e --build b-none --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["filter"]=={"project":"e2e","build":"b-none"}; assert sum(v["counts"].values())==0, v["counts"]' 2>/dev/null; then
+    fail "task board combined project+build filter was wrong: $(printf '%s' "$oldout" | head -c 300)"
+    return 1
+  fi
+  oldout="$(msg_cmd "$lh" "$lc" task board --build old-build --history --json 2>&1)"
+  if ! printf '%s\n' "$oldout" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["filter"]["build"]=="old-build"; assert sum(v["counts"].values())==0; assert [r["id"] for r in v["history"]]==["old-build"], v["history"]' 2>/dev/null; then
+    fail "task board --history --build old-build was wrong: $(printf '%s' "$oldout" | head -c 300)"
+    return 1
+  fi
   oldout="$(msg_cmd "$lh" "$lc" task board --history 2>&1)"
   if ! printf '%s\n' "$oldout" | grep -Fq "HISTORY · 24H+ (1)" \
     || ! printf '%s\n' "$oldout" | grep -Fq "[old-build] Old Ship · done · legacy"; then
@@ -5359,6 +5370,7 @@ PY
   cp "$D/cfg/settings.json" "$tc/settings.json"
   cp "$D/cfg/tasks.json" "$tc/tasks.json"
   cp "$D/cfg/builds.json" "$tc/builds.json"
+  cp -r "$D/cfg/builds" "$tc/builds"
   launch_app "$th" "$tc" "$tlog" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0
   main_pid="$LAST_PID"
   if ! wait_ctl "$tc" 12; then
@@ -5398,6 +5410,11 @@ SH
   seed_login "$D/home" "$D/cfg" "alpha"
   write_settings "$D/cfg" "{\"machine_name\":\"AUTONOMY-PC\",\"share_fleet\":false,\"last_cwd\":\"$D/work\"}"
   local out rc i info main_pid st st_ok
+  # Seed an older saved report so the OLDER REPORTS row renders in the screenshot.
+  mkdir -p "$D/cfg/builds"
+  local oldstamp
+  oldstamp="$(date -u -d "3 days ago" +"%Y-%m-%d %H:%M UTC")"
+  printf '# Build: Old Ship\n\n- **ID:** old-ship\n- **Status:** done\n- **Project:** e2e\n- **Updated:** %s\n\nfinished long ago\n' "$oldstamp" > "$D/cfg/builds/old-ship.md"
   launch_app "$D/home" "$D/cfg" "$D/app.log" BUFFDECK_DEV_NAV=visual BUFFDECK_DEV_START=0 A2A_HUB="$D/a2a-hub" A2A_AGENT="linux-buffy" A2A_BIN="$D/fake-a2a" FAKE_A2A_LOG="$D/a2a-calls.log"
   main_pid="$LAST_PID"
   if ! wait_ctl "$D/cfg" 12; then
@@ -5571,10 +5588,21 @@ PY
   printf '  %-12s %s\n' "autonomy-digest" "STOP wrote AUTONOMY.md with the running mode, real last action, board counts, blockers and next step"
   printf '  %-12s %s\n' "autonomy-off" "STOP returned autonomy to off"
 
-  # 6) VISUAL OVERVIEW 1280x720 screenshot with the autonomy card and task board.
+  # 6) VISUAL OVERVIEW 1280x720 screenshot with the autonomy card, the project
+  #    filter chip clicked on and the filtered OLDER REPORTS row.
   sleep 1.0
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "autonomy app exited before the visual screenshot"
+    return 1
+  fi
+  VPTR="$D/vptr"
+  if ! build_vptr "$D"; then
+    fail "could not build the virtual pointer helper for the filter clicks"
+    return 1
+  fi
+  click_at 278 510
+  if ! wait_log_grep "$D/app.log" 5 "[autonomy] board filter: project=e2e build="; then
+    fail "P · E2E filter chip click did not set project=e2e: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
   if ! take_shot "$D/visual.png"; then
@@ -5591,12 +5619,39 @@ PY
   esac
   printf '  %-12s %s\n' "visual" "$info"
 
-  # 7) Click START AUTONOMOUS / STOP AUTONOMOUS on the card, check status each time.
-  VPTR="$D/vptr"
-  if ! build_vptr "$D"; then
-    fail "could not build the virtual pointer helper for the autonomy click"
+  # 6b) FILTER chips: ALL clears, B · OLD-SHIP sets the build chip, then ALL,
+  #     P · E2E and CLEAR FILTER cycle the filter again.
+  click_at 155 510
+  if ! wait_log_grep "$D/app.log" 5 "[autonomy] board filter: project= build="; then
+    fail "ALL filter chip click did not clear the board filter: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
+  click_at 346 510
+  if ! wait_log_grep "$D/app.log" 5 "[autonomy] board filter: project= build=old-ship"; then
+    fail "build filter chip click did not set build=old-ship: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  click_at 155 510
+  sleep 0.5
+  click_at 278 510
+  sleep 0.5
+  click_at 451 510
+  local fcount fwait=""
+  for i in $(seq 1 20); do
+    fcount="$(grep -Fc "[autonomy] board filter: project= build=" "$D/app.log" 2>/dev/null || true)"
+    if [ "${fcount:-0}" -ge 3 ]; then
+      fwait=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$fwait" ]; then
+    fail "CLEAR FILTER cycle did not log three cleared states (clears: ${fcount:-0}): $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "autonomy-filter" "VISUAL FILTER chips ALL, P · E2E, B · OLD-SHIP and CLEAR FILTER updated the board filter"
+
+  # 7) Click START AUTONOMOUS / STOP AUTONOMOUS on the card, check status each time.
   click_at 1172 203
   st_ok=""
   for i in $(seq 1 24); do

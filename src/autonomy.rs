@@ -1717,11 +1717,17 @@ pub fn published_board_path() -> PathBuf {
     crate::config::buffdeck_home().join("task_board_published.json")
 }
 
+static REMOTE_FILE_CACHE: crate::util::TextCache<RemoteTaskFile> = crate::util::TextCache::new();
+
+/// Read the remote task cache; the file text is re-read so peer events show at
+/// once, while the JSON parse is skipped when the bytes are unchanged.
 fn load_remote_file() -> RemoteTaskFile {
-    let Ok(text) = std::fs::read_to_string(remote_tasks_path()) else {
-        return RemoteTaskFile::default();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+    REMOTE_FILE_CACHE.get(&remote_tasks_path(), |text| {
+        let Some(raw) = text else {
+            return RemoteTaskFile::default();
+        };
+        serde_json::from_str(raw).unwrap_or_default()
+    })
 }
 
 fn save_remote_file(f: &RemoteTaskFile) -> Result<(), String> {

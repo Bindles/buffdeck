@@ -123,6 +123,23 @@ VISUAL card adds filter chips (ALL, project/build chips, CLEAR FILTER) and an
 `OLDER REPORTS · 24H+` row. Unit tests: 575 passed + 5 ignored (580 total) and
 10 helper; focused `autonomy`, `autonomy-mode`, `brain`, `code` e2e pass; full
 `./scripts/e2e.sh all` = `all 30 suites passed in 372.1s`.
+**NX wave (2026-12-19, user direction "Use this context to create your modified tasklist with new work and tasks"):**
+new tasklist work from the PO audit gaps and open-board context: **NX-W1**
+remote-aware adaptive brain sleep (merged local + cached remote board state
+for gap/status, tested; `remote_tasks.json` parse now cached with `TextCache`),
+**NX-W2** direct `/ctl/task-board` HTTP route helper + unit test
+(project/build/history/combined/invalid types) and combined-filter +
+history-by-build CLI e2e, **NX-W3** VISUAL filter/history verification (seeded
+old report in `autonomy-mode`, `P · E2E` chip clicked before the 1280x720
+screenshot, viewed `FILTER` row with `ALL`, `P · A2A`, `P · E2E` selected,
+`B · OLD-SHIP`, `CLEAR FILTER`, and `OLDER REPORTS · 24H+` pill
+`OLD-SHIP · OLD SHIP · DONE`; chips `ALL` / `P · E2E` / `B · OLD-SHIP` /
+`CLEAR FILTER` pointer-clicked with log assertions; filter chip actions log
+`board filter: project=... build=...` with one-line sanitized values), and
+**NX-W4** documentation consistency sweep (stale board/tasklist status, counts,
+and limits updated). Unit tests: 576 passed + 5
+ignored (581 total) and 10 helper; focused `autonomy`, `autonomy-mode`, `brain`
+pass; full `./scripts/e2e.sh all` = `all 30 suites passed in 378.7s`.
 Open: WB8b (live provider CLI spikes), hover tooltips,
 LAN mesh/job sync, a real webview/HTTPS preview option, and the R5 release gate
 (user OK, tag, push, CI, real Windows/macOS build).
@@ -418,6 +435,10 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
 | PO-W1 | AM-B2 autonomy notifications | DONE | `EventKind::Autonomy` + `EventTarget::visual()`, `Settings.notify_autonomy` (default true), CONFIG `notify-autonomy` switch, generic `autonomy_notice` (no task titles) for cap stops and newly NEEDS YOU tasks, bell click opens VISUAL, lazily armed on the first active tick (autonomy or night) and cleared when both are off; unit + `autonomy` / `autonomy-mode` e2e (`[autonomy] notify:` log lines) |
 | PO-W2 | AM-B3 adaptive brain sleep | DONE | `BrainTickState` (verifying/active/quiet), `board_tick_state`, `adaptive_interval_ms` (quiet 4x base capped 4 h, verifying half base floor 100 ms), gap used when queueing away ticks and after user instructions, new active work pulls a quiet gap forward, `tick_state`/`tick_gap_ms` in brain status JSON and `tick gap: Ns (state)` in CLI; unit + `brain` e2e check; quota stop unchanged |
 | PO-W3 | AM-B4 board filters and history | DONE | `BoardFilter` + `filter_board_view`, filtered snapshot with filter echo, `/ctl/task-board` `project`/`build`/`history`, `task board [--json] [--project P] [--build ID] [--history]` with missing-value errors, `ReportSummary`/`report_history` from `<home>/builds/*.md` (head-only regular files, directory-mtime cache, finished statuses older than 24 h, newest first), VISUAL filter chips + `OLDER REPORTS · 24H+` row; unit + `autonomy` e2e `board-filter`; report cache test |
+| NX-W1 | Remote-aware adaptive brain sleep | DONE | `board_tick_state_merged(local, remote)` in `src/brain.rs` classifies local tasks + cached remote tasks (verifying wins, pending/claimed active, done/failed quiet); `brain_board_tick_state` feeds `brain_adaptive_gap`, quiet-gap pull-in, and brain status `tick_state`/`tick_gap_ms`; `autonomy::load_remote_file` now uses `TextCache` (skips JSON parse while bytes are unchanged, still re-reads file text); unit test covers remote pending/claimed/verifying and quiet; quota stop unchanged |
+| NX-W2 | `/ctl/task-board` route + combined filter coverage | DONE | `handle_task_board_http` helper used by the POST route (default/filter/history/invalid types/malformed JSON), control test `task_board_http_route_filters_projects_builds_and_old_history` checks project/build/combined/history and old reports; `autonomy` e2e adds combined `--project e2e --build b-none` and `--build old-build --history` checks |
+| NX-W3 | VISUAL filter/history UI verification | DONE | `autonomy-mode` seeds an old e2e report, clicks P · E2E, takes/views 1280x720 `visual.png` (FILTER chips + OLDER REPORTS pill), then pointer-clicks ALL, B · OLD-SHIP, ALL, P · E2E, CLEAR FILTER and checks `[autonomy] board filter:` log lines; `autonomy_board_filter_set` logs one-line sanitized filter state |
+| NX-W4 | Docs consistency sweep + tasklist update | DONE | TASKS.md new NX wave/rows/evidence, AUTONOMY-ROADMAP AM-B2–B4/NX notes, AUTONOMY.md remote-aware ticks and tested UI, PROJECT-CONTEXT current state/verified/unverified/source map, README/CHANGELOG/AGENTS counts and feature notes, ROADMAP-1.0 R5 gate, WORKBENCH-ROADMAP status, DESKTOP-PARITY footer; stale backlog links fixed |
 | WB-B1 | Future ChatGPT/Codex slot | BACKLOG | Blocked until user explicitly enables later |
 
 ## Decision log (locked 2026-12-18)
@@ -1093,6 +1114,46 @@ the repo so a future Astra 6.3 UI pass can start without rediscovering it.
     (an in-place edit does not move directory mtime); UI chips cap at 4
     options per kind (CLI has no cap); history needs a project/build chip
     value from the current board or old reports.
+  - **NX wave (2026-12-19): new work and tasks.** **NX-W1 remote-aware
+    adaptive brain sleep:** `board_tick_state` now shares
+    `tick_state_from_statuses` with `board_tick_state_merged(local, remote)`
+    in `src/brain.rs`; a cached remote pending/claimed task makes the gap
+    active, a remote verifying task makes it verifying, and done/failed-only
+    remote rows stay quiet. `AppView::brain_board_tick_state` feeds
+    `brain_adaptive_gap`, the quiet-gap pull-in and `brain_status_json`, so
+    `tick gap:` reflects the merged board; `load_remote_file` uses `TextCache`
+    so repeated remote board reads skip the JSON parse while bytes are
+    unchanged (the text is still re-read so peer events apply at once). Unit
+    test extended with remote cases. **NX-W2 `/ctl/task-board` HTTP coverage:** extracted
+    `handle_task_board_http(ctl, body)` (default pull true, project/build
+    strings, history bool, non-object JSON and wrong field types fall back
+    to defaults) and called it from the POST route; new control test
+    `task_board_http_route_filters_projects_builds_and_old_history` seeds two
+    projects and two old reports, then checks project filter + history,
+    combined project+build filter, build-only history lookup, unfiltered
+    history order/counts, default shape, wrong types, and malformed JSON.
+    `autonomy` e2e adds `--project e2e --build b-none` (empty counts) and
+    `--build old-build --history` (matches the old report). **NX-W3 VISUAL
+    verification:** `autonomy-mode` seeds an older saved report (`old-ship.md`,
+    project e2e, done, 3 days old); before the 1280x720 screenshot it clicks
+    the `P · E2E` chip at (278,510), waits for `[autonomy] board filter:
+    project=e2e build=`, and the viewed screenshot shows `FILTER` chips `ALL`,
+    `P · A2A`, selected `P · E2E`, `B · OLD-SHIP`, `CLEAR FILTER`, the filtered
+    board (one e2e waiting task) and `OLDER REPORTS · 24H+` pill `OLD-SHIP ·
+    OLD SHIP · DONE`. Then it pointer-clicks ALL (155,510), B · OLD-SHIP
+    (346,510), ALL, P · E2E, CLEAR FILTER (451,510) and checks the
+    `[autonomy] board filter:` log lines (three cleared states) so every chip
+    kind and the clear path use real clicks. `autonomy_board_filter_set` logs
+    one-line trimmed `project=... build=...` values (max 40 chars each) so
+    control characters never enter the log. Tiny 420x800 copy includes the
+    seeded reports. **NX-W4 docs sweep:** this TASKS wave/rows,
+    AUTONOMY-ROADMAP and AUTONOMY.md notes, PROJECT-CONTEXT state/verified/
+    source map, README/CHANGELOG/AGENTS counts, ROADMAP-1.0 R5 gate,
+    WORKBENCH-ROADMAP header, and DESKTOP-PARITY footer link (still said
+    AM-B2–AM-B4 were backlog). **Limits:** the bell panel `visual` target and
+    CONFIG `AUTONOMY` switch remain unclicked; report cache still assumes
+    temp+rename writes; live provider spikes (WB8b), LAN mesh/job sync,
+    webview/HTTPS preview and R5 release steps stay open human/external work.
 - **WB8b (next):** live provider spikes in temp homes (OpenCode, Kilo,
   Antigravity, Junie Lite offer, Hermes ACP) with dated notes in
   `docs/spikes/`; re-verify hosted endpoint pricing/logging with the ignored

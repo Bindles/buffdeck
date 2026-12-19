@@ -447,9 +447,14 @@ only, and the sibling paths it must not touch.
   The quota guard, failover, sleep/wake rules and night restart budget are
   unchanged. Evidence: `brain::tests::adaptive_tick_state_and_gap_follow_board_activity`;
   `brain` e2e asserts the `tick gap:` line format; `autonomy-mode` log shows
-  an adapted gap (`away tick queued; next gap ... ms`). **Limits:** adaptive
-  state is sampled from local tasks; remote-only work does not shorten the
-  gap, and the 4 h cap keeps quiet boards responsive.
+  an adapted gap (`away tick queued; next gap ... ms`). **NX hardening
+  (2026-12-19):** `board_tick_state_merged(local, remote)` now includes cached
+  remote tasks from paired PCs, so remote pending/claimed work uses the active
+  gap and remote verifying work uses the verifying gap (done/failed-only
+  remote rows stay quiet); `autonomy::load_remote_file` uses `TextCache` so
+  repeated reads skip the JSON parse while bytes are unchanged; unit coverage
+  extended. **Limits:** adaptive state reads local tasks + the cached remote
+  board; the 4 h cap keeps quiet boards responsive.
 - **AM-B4 — Board filters and history (DONE 2026-12-19, PO wave).**
   `BoardFilter { project, build }` (case-insensitive exact match, empty field
   = all), `filter_board_view`, and `board_snapshot_json_filtered` (adds
@@ -469,17 +474,25 @@ only, and the sibling paths it must not touch.
   `CLEAR FILTER`, plus an `OLDER REPORTS · 24H+` pill row filtered by the
   active filter. Evidence: `autonomy::tests::board_filter_matches_project_build_reports_and_snapshot`,
   `build::tests::report_history_lists_old_finished_builds_and_cache_sees_new_files`,
-  and `autonomy` e2e `board-filter` (project/build filters, `--history` JSON
-  and text, filtered history, missing-value errors). **Limits:** the VISUAL
-  chips and history row are rendered in the `autonomy-mode` screenshot path
-  but were not pointer-clicked or visually inspected in this wave; UI chips
-  show at most 4 options per kind (CLI has no option cap); history only shows
-  saved reports (no separate archive store).
+  and `autonomy` e2e `board-filter` (project/build filters, combined filter,
+  history by build, `--history` JSON and text, filtered history, missing-value
+  errors). **NX hardening (2026-12-19):** the `/ctl/task-board` POST route now
+  goes through `handle_task_board_http` with a control unit test
+  (  `task_board_http_route_filters_projects_builds_and_old_history`) covering
+  project/build/combined/history/default/invalid types/malformed JSON;
+  `autonomy-mode` seeds an old report, clicks `P · E2E` before the 1280x720
+  screenshot (viewed: FILTER chips + OLDER REPORTS pill), then pointer-clicks
+  `ALL`, `B · OLD-SHIP`, `ALL`, `P · E2E` and `CLEAR FILTER` with
+  `[autonomy] board filter:` log checks; filter chip actions log one-line
+  trimmed `project=... build=...` values. **Limits:** UI chips show at most 4
+  options per kind (CLI has no option cap); history only shows saved reports
+  (no separate archive store); report cache still assumes temp+rename report
+  writes; remote-tick wiring is unit-tested (no e2e seeds `remote_tasks.json`).
 
 ## BACKLOG (later)
 
 No open autonomy cards. Future ideas stay out of this board until the user
-names one (for example remote-only adaptive ticks or a report archive).
+names one (for example a saved-report archive or multi-hop remote boards).
 
 ## Links
 

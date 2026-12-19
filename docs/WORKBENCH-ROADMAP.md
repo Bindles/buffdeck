@@ -1,11 +1,15 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
 Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
-`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 559 + 10 unit
-tests green (PD2 wave added AM6 autonomy limits, DP-B2 safe CODE editing,
-DP-B3 shortcut remapping, and DP-B4 DECK launcher polish; PD3 wave adds DP6
-local-only CODE preview, DP7 per-turn snapshots and UNDO TURN, and AM10
-goal-to-project). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
+`e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 576 passed + 5
+ignored main unit tests (581 total) and 10 helper tests green (PD2 wave added
+AM6 autonomy limits, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
+DP-B4 DECK launcher polish; PD3 wave adds DP6 local-only CODE preview, DP7
+per-turn snapshots and UNDO TURN, and AM10 goal-to-project; GT wave added goal
+templates; PO wave added AM-B2–B4 autonomy notifications, adaptive brain
+ticks, board filters/history, and caches; NX wave added remote-aware adaptive
+ticks, `/ctl/task-board` HTTP coverage, and filter-chip/history UI click
+checks). **WB8a is DONE:** legacy e2e suites are migrated to the 1 CLI +
 1 Desktop hard cap and `./scripts/e2e.sh all` passes all 30 suites in headless
 sway (WSL Ubuntu 24.04). **WB10 is DONE:** hosted zero-price Studio, build
 queue, `ask-free` CLI, `phone` forced command, and the `hosted/` browser

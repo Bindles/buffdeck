@@ -8331,6 +8331,24 @@ pub(crate) fn brain_command_from_json(body: &str) -> Result<Option<Value>, Strin
     Ok(Some(cmd))
 }
 
+/// Handle one `POST /ctl/task-board` body: board columns with optional
+/// project/build filter and older saved-report history.
+fn handle_task_board_http(ctl: &Control, body: &str) -> Value {
+    let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let pull = body.get("pull").and_then(|x| x.as_bool()).unwrap_or(true);
+    let project = body.get("project").and_then(|x| x.as_str()).unwrap_or("");
+    let build = body.get("build").and_then(|x| x.as_str()).unwrap_or("");
+    let history = body
+        .get("history")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    if project.trim().is_empty() && build.trim().is_empty() && !history {
+        ctl.handle_task_board(pull)
+    } else {
+        ctl.handle_task_board_filtered(pull, project, build, history)
+    }
+}
+
 /// Handle one `POST /ctl/goal-templates` body: list, save/update, or remove.
 fn handle_goal_template_http(ctl: &Control, body: &str) -> Value {
     let Ok(v) = serde_json::from_str::<Value>(body) else {
@@ -10250,19 +10268,7 @@ fn handle_ctl_conn(ctl: Arc<Control>, mut stream: TcpStream) {
             write_http(&mut stream, status, "application/json", &out.to_string());
         }
         ("POST", "/ctl/task-board") => {
-            let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
-            let pull = body.get("pull").and_then(|x| x.as_bool()).unwrap_or(true);
-            let project = body.get("project").and_then(|x| x.as_str()).unwrap_or("");
-            let build = body.get("build").and_then(|x| x.as_str()).unwrap_or("");
-            let history = body
-                .get("history")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false);
-            let out = if project.trim().is_empty() && build.trim().is_empty() && !history {
-                ctl.handle_task_board(pull)
-            } else {
-                ctl.handle_task_board_filtered(pull, project, build, history)
-            };
+            let out = handle_task_board_http(&ctl, &req.body);
             write_http(&mut stream, 200, "application/json", &out.to_string());
         }
         ("POST", "/ctl/task-assign") => {
@@ -15706,6 +15712,98 @@ mod tests {
         assert!(tasks.iter().all(|t| t.account != "a1" && t.account != "a2"));
         let _ = crate::autopilot::finish(&tid, "done", true, crate::util::now_ms());
         let _ = crate::autopilot::finish(&tid2, "done", true, crate::util::now_ms());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn task_board_http_route_filters_projects_builds_and_old_history() {
+        let _guard = lock_env();
+        let home =
+            std::env::temp_dir().join(format!("bd_ctl_task_board_http_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let cfg = home.join("cfg");
+        let builds = cfg.join("builds");
+        fs::create_dir_all(&builds).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", &cfg) };
+        let ctl = Control::start();
+        let now = crate::util::now_ms();
+        let alpha = crate::autopilot::add("alpha task", "", "Alpha", "", now - 5_000).unwrap();
+        let beta = crate::autopilot::add("beta task", "", "beta", "", now - 4_000).unwrap();
+        assert_ne!(alpha.id, beta.id);
+        let old_stamp = (chrono::Utc::now() - chrono::Duration::days(3))
+            .format("%Y-%m-%d %H:%M UTC")
+            .to_string();
+        let write_report = |id: &str, project: &str, status: &str| {
+            let text = format!(
+                "# Build: {}\n\n- **ID:** {}\n- **Status:** {}\n- **Project:** {}\n- **Updated:** {}\n",
+                id, id, status, project, old_stamp
+            );
+            fs::write(builds.join(format!("{}.md", id)), text).unwrap();
+        };
+        write_report("old-alpha", "Alpha", "done");
+        write_report("old-beta", "beta", "failed");
+
+        // Project filter + history: only Alpha's task and Alpha's old report.
+        let out =
+            handle_task_board_http(&ctl, r#"{"pull":false,"project":"alpha","history":true}"#);
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["filter"]["project"], "alpha", "{out}");
+        assert_eq!(out["filter"]["build"], "", "{out}");
+        assert_eq!(out["counts"]["waiting"], 1, "{out}");
+        let rows: Vec<&Value> = out["columns"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|v| v.as_array().unwrap().iter())
+            .collect();
+        assert_eq!(rows.len(), 1, "{out}");
+        assert_eq!(rows[0]["project"], "Alpha", "{out}");
+        assert_eq!(out["history_total"], 1, "{out}");
+        assert_eq!(out["history"][0]["id"], "old-alpha", "{out}");
+        assert_eq!(out["history"][0]["project"], "Alpha", "{out}");
+
+        // Combined project + build filter: the build must match the task build
+        // id or the old report id; no beta leak.
+        let out = handle_task_board_http(
+            &ctl,
+            r#"{"pull":false,"project":"Alpha","build":"old-alpha","history":true}"#,
+        );
+        assert_eq!(out["filter"]["project"], "Alpha", "{out}");
+        assert_eq!(out["filter"]["build"], "old-alpha", "{out}");
+        assert_eq!(out["counts"]["waiting"], 0, "{out}");
+        assert_eq!(out["history_total"], 1, "{out}");
+        assert_eq!(out["history"][0]["id"], "old-alpha", "{out}");
+
+        let out =
+            handle_task_board_http(&ctl, r#"{"pull":false,"build":"old-beta","history":true}"#);
+        assert_eq!(out["filter"]["build"], "old-beta", "{out}");
+        assert_eq!(out["history_total"], 1, "{out}");
+        assert_eq!(out["history"][0]["id"], "old-beta", "{out}");
+
+        // History without a filter lists both old reports, newest first (tie
+        // on timestamp sorts by id), and the unfiltered board has both tasks.
+        let out = handle_task_board_http(&ctl, r#"{"pull":false,"history":true}"#);
+        assert!(out.get("filter").is_none(), "{out}");
+        assert_eq!(out["counts"]["waiting"], 2, "{out}");
+        assert_eq!(out["history_total"], 2, "{out}");
+        assert_eq!(out["history"][0]["id"], "old-alpha", "{out}");
+        assert_eq!(out["history"][1]["id"], "old-beta", "{out}");
+
+        // Default body keeps the old shape; wrong field types are ignored.
+        let out = handle_task_board_http(&ctl, r#"{"pull":false}"#);
+        assert!(out.get("filter").is_none(), "{out}");
+        assert!(out.get("history").is_none(), "{out}");
+        assert_eq!(out["counts"]["waiting"], 2, "{out}");
+        let out = handle_task_board_http(
+            &ctl,
+            r#"{"pull":false,"project":5,"build":null,"history":"yes"}"#,
+        );
+        assert!(out.get("filter").is_none(), "{out}");
+        assert!(out.get("history").is_none(), "{out}");
+        // Malformed JSON falls back to the default board request.
+        let out = handle_task_board_http(&ctl, "{bad");
+        assert_eq!(out["ok"], true, "{out}");
+        assert!(out.get("filter").is_none(), "{out}");
         let _ = fs::remove_dir_all(&home);
     }
 }

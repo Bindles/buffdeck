@@ -252,6 +252,13 @@ impl AppView {
                 self.autonomy_board_filter.build = v.to_string();
             }
         }
+        crate::log::bd_log!(
+            info,
+            "autonomy",
+            "board filter: project={} build={}",
+            one_line(&self.autonomy_board_filter.project, 40),
+            one_line(&self.autonomy_board_filter.build, 40)
+        );
         cx.notify();
     }
 

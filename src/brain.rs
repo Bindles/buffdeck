@@ -256,19 +256,44 @@ pub const BRAIN_VERIFY_MIN_MS: i64 = 100;
 /// Upper bound for one quiet gap (4 hours).
 pub const BRAIN_ADAPTIVE_MAX_MS: i64 = 4 * 60 * 60 * 1000;
 
-/// Classify the current task board for adaptive brain sleep. Verifying wins
-/// over active work; done/failed-only boards are quiet.
-pub fn board_tick_state(tasks: &[crate::autopilot::Task]) -> BrainTickState {
-    if tasks.iter().any(|t| t.status == "verifying") {
-        BrainTickState::Verifying
-    } else if tasks
-        .iter()
-        .any(|t| matches!(t.status.as_str(), "pending" | "claimed"))
-    {
-        BrainTickState::Active
-    } else {
-        BrainTickState::Quiet
+fn tick_state_from_statuses<'a>(mut statuses: impl Iterator<Item = &'a str>) -> BrainTickState {
+    let mut state = BrainTickState::Quiet;
+    for status in statuses.by_ref() {
+        if status == "verifying" {
+            return BrainTickState::Verifying;
+        }
+        if matches!(status, "pending" | "claimed") {
+            state = BrainTickState::Active;
+        }
     }
+    state
+}
+
+/// Classify local tasks for adaptive brain sleep. Verifying wins over active
+/// work; done/failed-only boards are quiet.
+pub fn board_tick_state(tasks: &[crate::autopilot::Task]) -> BrainTickState {
+    tick_state_from_statuses(tasks.iter().map(|t| t.status.as_str()))
+}
+
+/// Classify the merged board (local tasks + cached remote tasks), matching
+/// the kanban board. A remote pending, claimed, or verifying task counts.
+pub fn board_tick_state_merged(
+    local: &[crate::autopilot::Task],
+    remote: &[crate::autonomy::RemoteTask],
+) -> BrainTickState {
+    let mut state = board_tick_state(local);
+    if state == BrainTickState::Verifying {
+        return state;
+    }
+    for t in remote {
+        if t.status == "verifying" {
+            return BrainTickState::Verifying;
+        }
+        if matches!(t.status.as_str(), "pending" | "claimed") {
+            state = BrainTickState::Active;
+        }
+    }
+    state
 }
 
 /// AM-B3: adapt the away heartbeat gap to board activity while keeping the
@@ -638,7 +663,7 @@ impl AppView {
         } else {
             0
         };
-        let tick_state = board_tick_state(&crate::autopilot::list(None, None));
+        let tick_state = self.brain_board_tick_state();
         let tick_gap_ms = adaptive_interval_ms(interval_ms(&self.settings), tick_state);
         json!({
             "tick_state": tick_state.key(),
@@ -1787,11 +1812,18 @@ impl AppView {
 
     /// Tick work for the brain: away ticks and prompt delivery. Cheap when the
     /// brain is off (a few bool checks and a small status publish).
+    /// Merged board state for adaptive gaps: local tasks plus cached remote
+    /// tasks from paired PCs, so the gap matches what the board shows.
+    fn brain_board_tick_state(&self) -> BrainTickState {
+        let local = crate::autopilot::list(None, None);
+        let remote = crate::autonomy::remote_tasks();
+        board_tick_state_merged(&local, &remote)
+    }
+
     /// AM-B3: adapt the away-tick gap to board activity (quiet 4x, verifying
     /// half, active base). The quota guard and wake paths are unchanged.
     fn brain_adaptive_gap(&self, base_ms: i64) -> i64 {
-        let tasks = crate::autopilot::list(None, None);
-        adaptive_interval_ms(base_ms, board_tick_state(&tasks))
+        adaptive_interval_ms(base_ms, self.brain_board_tick_state())
     }
 
     pub fn tick_brain(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
@@ -1927,8 +1959,7 @@ impl AppView {
         // AM-B3: new active work pulls a long quiet gap forward to the active
         // or verifying gap, so a queued task is not left waiting hours.
         if self.brain_away && !self.brain_sleeping && self.brain_pending.is_empty() {
-            let tasks = crate::autopilot::list(None, None);
-            let state = board_tick_state(&tasks);
+            let state = self.brain_board_tick_state();
             if state != BrainTickState::Quiet {
                 let gap = adaptive_interval_ms(interval, state);
                 let target = now + gap;
@@ -2228,8 +2259,8 @@ pub fn quota_error_in(text: &str) -> Option<&'static str> {
 mod tests {
     use super::{
         BRAIN_ADAPTIVE_MAX_MS, BrainContext, BrainPrompt, BrainTickState, adaptive_interval_ms,
-        board_tick_state, brain_tab_for, build_prompt, ensure_office, interval_ms,
-        parse_account_token, pick_auto_account, playbook, quota_error_in, wake_reason,
+        board_tick_state, board_tick_state_merged, brain_tab_for, build_prompt, ensure_office,
+        interval_ms, parse_account_token, pick_auto_account, playbook, quota_error_in, wake_reason,
     };
     use crate::config::{EXTRA_CHAT_TABS, MAX_PROFILES, Settings};
 
@@ -2606,6 +2637,35 @@ mod tests {
         assert_eq!(adaptive_interval_ms(50, BrainTickState::Verifying), 50);
         // Tiny bases are clamped to 50 ms before adapting.
         assert_eq!(adaptive_interval_ms(10, BrainTickState::Active), 50);
+
+        // Merged board: cached remote tasks affect the state like local ones.
+        let remote = |status: &str| crate::autonomy::RemoteTask {
+            home: "PC-B".into(),
+            id: format!("r-{}", status),
+            status: status.into(),
+            ..Default::default()
+        };
+        let local_done = [mk("done")];
+        assert_eq!(
+            board_tick_state_merged(&local_done, &[]),
+            BrainTickState::Quiet
+        );
+        assert_eq!(
+            board_tick_state_merged(&local_done, &[remote("done"), remote("failed")]),
+            BrainTickState::Quiet
+        );
+        assert_eq!(
+            board_tick_state_merged(&local_done, &[remote("pending")]),
+            BrainTickState::Active
+        );
+        assert_eq!(
+            board_tick_state_merged(&[mk("pending")], &[remote("claimed"), remote("verifying")]),
+            BrainTickState::Verifying
+        );
+        assert_eq!(
+            board_tick_state_merged(&[], &[remote("claimed")]),
+            BrainTickState::Active
+        );
     }
 
     #[test]

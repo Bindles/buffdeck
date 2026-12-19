@@ -6,7 +6,7 @@ workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
 provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 [AGENTS.md](../AGENTS.md).
 
-## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, and the PO wave 2026-12-19)
+## Current state (commits e07a3a2, 5cb9204, audit fixes, WB9, WB10, WB11, WB12, the PD wave 2026-12-19, the RD wave 2026-12-19, the PF wave 2026-12-19, the PD2 wave 2026-12-19, the PD3 wave 2026-12-19, the AM9 wave 2026-12-19, the GT wave 2026-12-19, the PO wave 2026-12-19, and the NX wave 2026-12-19)
 
 - **AM9 wave (2026-12-19):** multi-PC task board. `src/autonomy.rs` adds
   `TaskBoardEvent`/`RemoteTask`, `apply_remote_task_event`, `board_entries`,
@@ -112,6 +112,19 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   [--build ID] [--history]` adds filters and history plus missing-value
   errors; VISUAL adds `FILTER` chips and an `OLDER REPORTS · 24H+` row.
   `goal_templates::load_from` caches parsed templates through `TextCache`.
+  **NX wave (2026-12-19):** `brain.rs` adds `board_tick_state_merged(local,
+  remote)` so cached remote tasks affect `BrainTickState` (verifying wins,
+  pending/claimed active, done/failed quiet); `AppView::brain_board_tick_state`
+  feeds `brain_adaptive_gap`, the quiet-gap pull-in, and `brain_status_json`;
+  `autonomy::load_remote_file` uses `TextCache` to skip the JSON parse when
+  bytes are unchanged (the file text is still re-read). `control.rs` extracts
+  `handle_task_board_http(ctl, body)` for the POST `/ctl/task-board` route and
+  adds a control test for project/build/combined/history/default/wrong-type/
+  malformed bodies. `views_autonomy.rs` logs one-line trimmed `[autonomy]
+  board filter: project=... build=...` when a chip changes the filter.
+  `autonomy-mode` seeds an old report, clicks `P · E2E` before the 1280x720
+  screenshot, views the filter/history UI, and pointer-clicks `ALL`,
+  `B · OLD-SHIP`, `ALL`, `P · E2E`, and `CLEAR FILTER`.
 - **PD2 wave (2026-12-19, parallel delivery):** four cards landed together.
   **AM6 autonomy limits:** `autonomy_max_parallel` (1–4, default 4) and
   `autonomy_daily_cap` (1–999, default 100) guard automatic dispatch and RUN
@@ -650,6 +663,26 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
   does not move directory mtime); UI filter chips cap at 4 options per kind;
   remote-only tasks do not shorten the adaptive brain gap; all GT/AM9/PD3
   unverified items above still apply.
+- **Verified (NX wave, 2026-12-19, WSL Ubuntu 24.04):** `cargo fmt --check`
+  clean; `cargo check` clean; `cargo test --quiet` = 576 passed + 5 ignored
+  (main) and 10 passed (helper); `bash -n scripts/e2e.sh` clean; focused
+  `autonomy` PASS 8.9s, `autonomy-mode` PASS 8.3s, `brain` PASS 15.4s; full
+  `./scripts/e2e.sh all` = `all 30 suites passed in 378.7s` (0 FAIL) in
+  headless sway. New/extended unit tests cover merged remote adaptive states
+  and the `/ctl/task-board` HTTP route (plus remote `TextCache`); `autonomy`
+  e2e checks combined project+build and history-by-build; `autonomy-mode`
+  clicks `P · E2E` at (278,510), takes a 1280x720 screenshot viewed to show
+  `FILTER` (`ALL`, `P · A2A`, selected `P · E2E`, `B · OLD-SHIP`, `CLEAR
+  FILTER`), the filtered board, and `OLDER REPORTS · 24H+` (`OLD-SHIP · OLD
+  SHIP · DONE`), then pointer-clicks `ALL`, `B · OLD-SHIP`, `ALL`, `P · E2E`,
+  and `CLEAR FILTER` with matching `[autonomy] board filter:` log lines.
+- **Not yet verified (NX wave, 2026-12-19):** `cargo clippy` (component not
+  installed); the bell panel `visual` target and CONFIG `AUTONOMY` switch were
+  not pointer-clicked; the report cache still assumes temp+rename writes; UI
+  filter chips cap at 4 options per kind; remote adaptive ticks are unit-tested
+  without an e2e `remote_tasks.json` fixture; WB8b live provider spikes, LAN
+  mesh/job sync, webview/HTTPS preview, and R5 tag/push/CI/real Windows/macOS
+  build remain open; all PO/GT/AM9/PD3 unverified items above still apply.
 
 ## Source map
 
@@ -664,7 +697,7 @@ provider guide is [USING-PROVIDERS.md](USING-PROVIDERS.md). Agent rules live in
 | Per-turn snapshots and UNDO TURN (DP7, PD3) | `src/snapshots.rs`, `src/views_chat.rs`, `src/app.rs` | Capped git-listed baseline under `<home>/turn_snapshots/` (200 files / 2 MiB per file / 20 MiB stored baseline+results / 20 snapshots / 10,000 paths / 200 changed / 400 skipped, 0600), all baseline paths recorded, size-checked result-match inverse restore, skip rules, mid-turn follow-ups keep the active baseline, TURN SNAPSHOT panel + `chat-undo-turn`, dev hook |
 | Goal → project (AM10, PD3) | `src/project.rs`, `src/autonomy.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `prepare_goal_project`/`rollback_created_project` (root parent/symlink checks), `/ctl/autonomy` `goal`, `autonomy goal <name> --idea`, single-flight goal lock, VISUAL `GOAL → PROJECT` row, build + pending plan task |
 | Goal templates (AM-B1, DP-B5, GT) | `src/goal_templates.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/autonomy.rs`, `src/views_autonomy.rs`, `src/views_code.rs`, `src/app.rs` | 0600 local `goal_templates.json` (50 templates, 12 tasks x 120 chars, redaction, atomic), `goal template list|save|rm` CLI, `/ctl/goal-templates`, `/ctl/autonomy` + `build create` `--template`, pending build tasks with `goal-template:<id>:<build>:<n>` source, VISUAL and CODE `GOAL TEMPLATES` rows, `BUFFDECK_DEV_CODE_GOAL_TEMPLATE` hook, parsed-list `TextCache` |
-| Autonomy polish (AM-B2, AM-B3, AM-B4, PO) | `src/notify.rs`, `src/config.rs`, `src/app.rs`, `src/views_settings.rs`, `src/autonomy.rs`, `src/brain.rs`, `src/build.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `EventKind::Autonomy` + `notify_autonomy` + generic cap-stop/NEEDS YOU notices with lazy arming and `visual` bell target; `BrainTickState`/`adaptive_interval_ms` gap (quiet 4x/4 h, verifying half/100 ms) + `tick_state`/`tick_gap_ms`; `BoardFilter` + filtered snapshot + `/ctl/task-board` + `task board --project/--build/--history`; head-only `ReportSummary`/`report_history` from `<home>/builds/*.md` with directory-mtime cache; VISUAL `FILTER` chips + `OLDER REPORTS · 24H+` row |
+| Autonomy polish (AM-B2, AM-B3, AM-B4, PO) | `src/notify.rs`, `src/config.rs`, `src/app.rs`, `src/views_settings.rs`, `src/autonomy.rs`, `src/brain.rs`, `src/build.rs`, `src/control.rs`, `src/msg_cli.rs`, `src/views_autonomy.rs` | `EventKind::Autonomy` + `notify_autonomy` + generic cap-stop/NEEDS YOU notices with lazy arming and `visual` bell target; `BrainTickState`/`adaptive_interval_ms` gap (quiet 4x/4 h, verifying half/100 ms) + `tick_state`/`tick_gap_ms`; `BoardFilter` + filtered snapshot + `/ctl/task-board` + `task board --project/--build/--history`; head-only `ReportSummary`/`report_history` from `<home>/builds/*.md` with directory-mtime cache; VISUAL `FILTER` chips + `OLDER REPORTS · 24H+` row; NX: merged local+remote adaptive state,   `handle_task_board_http` route + test, chip clicks + filter log, remote `TextCache` |
 | Safe CODE editing (DP-B2, PD2) | `src/code.rs`, `src/views_code.rs`, `src/views_common.rs`, `src/app.rs` | `EditSnapshot`, `load_edit`/`save_edit`/`create_file` (200 KiB UTF-8 regular files, snapshot refusal, atomic, safe paths), `multi_input_box` editor, FILES EDIT/SAVE/CANCEL/RELOAD/NEW FILE, dev hook |
 | Shortcut remapping (DP-B3, PD2) | `src/keymap.rs`, `src/actions.rs`, `src/app.rs`, `src/views_settings.rs` | 0600 `keymap.json`, canonical combos, sanitize/conflict checks, effective-key lookup and shortcut rows, CONFIG REMAP/RESET/RESET ALL capture UI, dev hooks |
 | Launcher polish (DP-B4, PD2) | `src/workbench.rs`, `src/views_deck.rs`, `src/views_overview.rs` | `ProjectBadge`/`recent_projects`/`chat_project_folder`, DECK RECENT PROJECTS with branch + WT pill + CODE, CODE buttons on chat rows and VISUAL cards |

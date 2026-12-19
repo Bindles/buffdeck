@@ -566,7 +566,7 @@ None. All DP cards (DP1–DP12 and DP-B1–DP-B5) are DONE.
 - [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md) — multi-provider slots, grouped left sidebar, Accounts manager, and provider adapters.
 - [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md) — checked provider terms, free tiers, Luna, ChatGPT, and Hermes analysis.
 - [ROADMAP-1.0.md](ROADMAP-1.0.md) — release gate R5 and delivered 1.0 cards.
-- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM10 and AM-B1 done; optional AM-B2–AM-B4 backlog).
+- [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md) — autonomous mode cards (AM1–AM10 and AM-B1–AM-B4 done; backlog closed).
 - [AUTONOMY.md](AUTONOMY.md) — mode guide, loop, task board, and safety.
 - [BUILD-LOOP.md](BUILD-LOOP.md) — build state machine, reports, and a2a builds.
 - [NIGHT-MODE.md](NIGHT-MODE.md) — night mode, keep-awake, and `MORNING.md`.
