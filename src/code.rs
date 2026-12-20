@@ -439,6 +439,14 @@ fn preview_line(line: &str, needle: &str) -> String {
     out
 }
 
+/// Canonicalize a path and strip the Windows extended-length prefix (`\\?\`)
+/// so the result can be stored and passed to git or other external tools.
+fn canon_clean(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path)
+        .ok()
+        .map(crate::platform::strip_win_prefix)
+}
+
 /// Read a text preview of `rel` under `root` (never outside `root`).
 pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
     let rel = rel.trim();
@@ -454,25 +462,19 @@ pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
         }
     };
     let root_canon = match fs::canonicalize(root) {
-        Ok(p) => p,
+        Ok(p) => crate::platform::strip_win_prefix(p),
         Err(e) => {
             out.error = format!("cannot open folder: {}", e);
             return out;
         }
     };
-    let target = match fs::canonicalize(root_canon.join(&clean)) {
-        Ok(p) => p,
-        Err(e) => {
-            out.error = format!("cannot read {}: {}", clean, e);
+    let candidate = root_canon.join(&clean);
+    let meta = match fs::metadata(&candidate) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            out.error = format!("cannot read {}: no such file or directory", clean);
             return out;
         }
-    };
-    if !target.starts_with(&root_canon) {
-        out.error = "path is outside the project".into();
-        return out;
-    }
-    let meta = match fs::metadata(&target) {
-        Ok(m) => m,
         Err(e) => {
             out.error = format!("cannot read {}: {}", clean, e);
             return out;
@@ -480,6 +482,17 @@ pub fn read_preview(root: &Path, rel: &str) -> FilePreview {
     };
     if meta.is_dir() {
         out.error = "is a directory".into();
+        return out;
+    }
+    let target = match fs::canonicalize(&candidate) {
+        Ok(p) => crate::platform::strip_win_prefix(p),
+        Err(e) => {
+            out.error = format!("cannot read {}: {}", clean, e);
+            return out;
+        }
+    };
+    if !target.starts_with(&root_canon) {
+        out.error = "path is outside the project".into();
         return out;
     }
     let mut file = match fs::File::open(&target) {
@@ -551,7 +564,9 @@ fn edit_rel(rel: &str) -> Result<String, String> {
 /// symbolic links in every path component so edits can never leave the root.
 fn edit_target(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, String), String> {
     let clean = edit_rel(rel)?;
-    let root_canon = fs::canonicalize(root).map_err(|e| format!("cannot open folder: {}", e))?;
+    let root_canon = fs::canonicalize(root)
+        .map(crate::platform::strip_win_prefix)
+        .map_err(|e| format!("cannot open folder: {}", e))?;
     if !root_canon.is_dir() {
         return Err("not a folder".into());
     }
@@ -713,7 +728,9 @@ pub fn save_edit(root: &Path, snap: &EditSnapshot, new_text: &str) -> Result<Edi
 pub fn create_file(root: &Path, rel: &str, text: &str) -> Result<EditSnapshot, String> {
     validate_new_text(text)?;
     let clean = edit_rel(rel)?;
-    let root_canon = fs::canonicalize(root).map_err(|e| format!("cannot open folder: {}", e))?;
+    let root_canon = fs::canonicalize(root)
+        .map(crate::platform::strip_win_prefix)
+        .map_err(|e| format!("cannot open folder: {}", e))?;
     if !root_canon.is_dir() {
         return Err("not a folder".into());
     }
@@ -799,8 +816,10 @@ impl GitCtx {
 fn git_ctx(root: &Path) -> Result<GitCtx, String> {
     let top = git_out(root, &["rev-parse", "--show-toplevel"])?;
     let top_path = PathBuf::from(top.trim());
-    let top_canon = fs::canonicalize(&top_path).unwrap_or(top_path);
-    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let top_canon =
+        canon_clean(&top_path).unwrap_or_else(|| crate::platform::strip_win_prefix(top_path));
+    let root_canon =
+        canon_clean(root).unwrap_or_else(|| crate::platform::strip_win_prefix(root.to_path_buf()));
     let prefix = root_canon
         .strip_prefix(&top_canon)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -1331,8 +1350,8 @@ pub fn worktree_list(root: &Path) -> Result<Vec<Worktree>, String> {
     let text = git_out(root, &["worktree", "list", "--porcelain"])?;
     let current = git_out(root, &["rev-parse", "--show-toplevel"])
         .ok()
-        .and_then(|s| fs::canonicalize(s.trim()).ok())
-        .or_else(|| fs::canonicalize(root).ok());
+        .and_then(|s| canon_clean(Path::new(s.trim())))
+        .or_else(|| canon_clean(root));
     Ok(parse_worktrees(&text, current.as_deref()))
 }
 
@@ -1355,9 +1374,11 @@ fn parse_worktrees(text: &str, root_canon: Option<&Path>) -> Vec<Worktree> {
             return;
         }
         let p = Path::new(path.as_str());
-        let current = match (root_canon, fs::canonicalize(p).ok().as_deref()) {
+        let root_clean = root_canon.map(|r| crate::platform::strip_win_prefix(r.to_path_buf()));
+        let here = crate::platform::strip_win_prefix(p.to_path_buf());
+        let current = match (root_clean.as_deref(), canon_clean(p)) {
             (Some(r), Some(w)) => r == w,
-            (Some(r), None) => r == p,
+            (Some(r), None) => r == here,
             _ => false,
         };
         let main = out.is_empty();
@@ -1430,9 +1451,11 @@ pub fn worktree_create(root: &Path, name: &str, base: &Path) -> Result<Worktree,
     }
     let top = git_out(root, &["rev-parse", "--show-toplevel"])?;
     let repo_root = PathBuf::from(top.trim());
-    let repo_root = fs::canonicalize(&repo_root).unwrap_or(repo_root);
+    let repo_root =
+        canon_clean(&repo_root).unwrap_or_else(|| crate::platform::strip_win_prefix(repo_root));
     fs::create_dir_all(base).map_err(|e| format!("cannot create worktree folder: {}", e))?;
-    let base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let base =
+        canon_clean(base).unwrap_or_else(|| crate::platform::strip_win_prefix(base.to_path_buf()));
     let raw_name = repo_root
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -1476,12 +1499,12 @@ pub fn worktree_create(root: &Path, name: &str, base: &Path) -> Result<Worktree,
         &["worktree", "add", "-b", &branch, &dest_s, "HEAD"],
     )
     .map_err(|e| format!("could not create worktree: {}", e))?;
-    let canon = fs::canonicalize(&dest).unwrap_or(dest.clone());
+    let canon = canon_clean(&dest).unwrap_or_else(|| dest.clone());
     if let Ok(list) = worktree_list(&repo_root)
         && let Some(found) = list.into_iter().find(|w| {
-            fs::canonicalize(&w.path)
+            canon_clean(Path::new(&w.path))
                 .map(|p| p == canon)
-                .unwrap_or_else(|_| Path::new(&w.path) == dest)
+                .unwrap_or_else(|| Path::new(&w.path) == dest)
         })
     {
         return Ok(found);
@@ -1508,11 +1531,11 @@ pub fn worktree_remove(root: &Path, path: &str) -> Result<(), String> {
         return Err("no worktree path given".into());
     }
     let list = worktree_list(root)?;
-    let want_canon = fs::canonicalize(path).ok();
+    let want_canon = canon_clean(Path::new(path));
     let found = list.into_iter().find(|w| {
         w.path == path
             || (want_canon.is_some()
-                && fs::canonicalize(&w.path)
+                && canon_clean(Path::new(&w.path))
                     .map(|p| Some(p) == want_canon)
                     .unwrap_or(false))
     });

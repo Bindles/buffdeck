@@ -273,7 +273,7 @@ impl AppView {
         let builds = crate::build::list(None);
         let local_home = self.control.local_pc_name();
         let remote = crate::autonomy::remote_tasks();
-        (&self.control).ensure_task_board_sync(now);
+        self.control.ensure_task_board_sync(now);
         let all_cols = board_entries(&tasks, &local_home, &remote, now);
         let board_filter = self.autonomy_board_filter.clone();
         let cols = crate::autonomy::filter_board_view(all_cols.clone(), &board_filter);

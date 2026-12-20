@@ -77,7 +77,7 @@ fn is_executable(path: &Path) -> bool {
             .map(|e| {
                 matches!(
                     e.to_ascii_lowercase().as_str(),
-                    "exe" | "cmd" | "bat" | "com"
+                    "exe" | "cmd" | "bat" | "com" | "ps1"
                 )
             })
             .unwrap_or(false);
@@ -105,7 +105,9 @@ pub fn cli_version(bin: &Path) -> Option<String> {
     if !is_executable(bin) {
         return None;
     }
-    let mut child = Command::new(bin)
+    let (program, prefix) = config::cli_invocation(bin);
+    let mut child = Command::new(&program)
+        .args(&prefix)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -132,25 +134,116 @@ pub fn cli_version(bin: &Path) -> Option<String> {
     Some(line.to_string())
 }
 
+/// Names under which the `buffdeck-msg` helper can live on PATH.
+#[cfg(windows)]
+const HELPER_NAMES: &[&str] = &[
+    "buffdeck-msg.cmd",
+    "buffdeck-msg.exe",
+    "buffdeck-msg.ps1",
+    "buffdeck-msg",
+];
+#[cfg(not(windows))]
+const HELPER_NAMES: &[&str] = &["buffdeck-msg"];
+
 fn helper_on_path() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path).any(|dir| is_executable(&dir.join("buffdeck-msg")))
+    std::env::split_paths(&path).any(|dir| {
+        HELPER_NAMES
+            .iter()
+            .any(|name| is_executable(&dir.join(name)))
+    })
 }
 
-fn os_name() -> String {
-    if let Ok(text) = fs::read_to_string("/etc/os-release") {
-        for line in text.lines() {
-            if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
-                let v = v.trim().trim_matches('"');
-                if !v.is_empty() {
-                    return v.to_string();
-                }
+/// Turn `cmd /C ver` output such as
+/// `Microsoft Windows [Version 10.0.26100.1234]` into `Windows 11 (10.0.26100)`.
+/// Works with localized text too: the version number is taken from the token
+/// that looks like `major.minor.build(.revision)`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn parse_windows_ver(text: &str) -> Option<String> {
+    let mut candidate: Option<&str> = None;
+    for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')')) {
+        let tok = raw.trim_matches(|c: char| !(c.is_ascii_digit() || c == '.'));
+        let parts: Vec<&str> = tok.split('.').collect();
+        if parts.len() >= 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            candidate = Some(tok);
+            break;
+        }
+    }
+    let tok = candidate?;
+    let parts: Vec<u32> = tok
+        .split('.')
+        .filter_map(|p| p.parse::<u32>().ok())
+        .collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let base = format!("{}.{}.{}", parts[0], parts[1], parts[2]);
+    let label = match (parts[0], parts[1]) {
+        (10, 0) if parts[2] >= 22000 => "Windows 11",
+        (10, 0) => "Windows 10",
+        _ => return Some(format!("Windows {base}")),
+    };
+    Some(format!("{label} ({base})"))
+}
+
+/// Output of `cmd /C ver`, hidden with a short timeout.
+#[cfg(windows)]
+fn windows_ver_output() -> Option<String> {
+    let mut child = crate::platform::hidden_command(std::ffi::OsStr::new("cmd.exe"))
+        .args(["/C", "ver"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
         }
     }
-    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+    let out = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn os_name() -> String {
+    #[cfg(windows)]
+    {
+        if let Some(out) = windows_ver_output()
+            && let Some(name) = parse_windows_ver(&out)
+        {
+            return name;
+        }
+        format!("Windows {}", std::env::consts::ARCH)
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(text) = fs::read_to_string("/etc/os-release") {
+            for line in text.lines() {
+                if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+                    let v = v.trim().trim_matches('"');
+                    if !v.is_empty() {
+                        return v.to_string();
+                    }
+                }
+            }
+        }
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+    }
 }
 
 /// Run every health check. The same rows feed `--doctor`, CHECKUP, and COPY DIAGNOSTICS.
@@ -375,7 +468,11 @@ pub fn run_checks() -> Vec<CheckRow> {
     }
 
     // buffdeck-msg helper in <home>/bin and on PATH.
-    let helper = home.join("bin").join("buffdeck-msg");
+    let helper_dir = crate::control::helper_dir();
+    #[cfg(windows)]
+    let helper = helper_dir.join("buffdeck-msg.cmd");
+    #[cfg(not(windows))]
+    let helper = helper_dir.join("buffdeck-msg");
     let on_path = helper_on_path();
     if is_executable(&helper) {
         if on_path {
@@ -385,13 +482,17 @@ pub fn run_checks() -> Vec<CheckRow> {
                 format!("{} · on PATH", helper.display()),
             ));
         } else {
+            #[cfg(windows)]
+            let hint = format!(
+                "add {} to PATH to use buffdeck-msg outside BuffDeck terminals",
+                helper_dir.display()
+            );
+            #[cfg(not(windows))]
+            let hint = "add it to PATH or run scripts/install.sh".to_string();
             rows.push(CheckRow::new(
                 "buffdeck-msg helper",
                 CheckState::Warn,
-                format!(
-                    "{} · not on PATH (add it to PATH or run scripts/install.sh)",
-                    helper.display()
-                ),
+                format!("{} · not on PATH ({})", helper.display(), hint),
             ));
         }
     } else if on_path {
@@ -401,13 +502,17 @@ pub fn run_checks() -> Vec<CheckRow> {
             format!("not in {} · found on PATH", helper.display()),
         ));
     } else {
+        #[cfg(windows)]
+        let detail = format!(
+            "missing at {} and not on PATH (created when BuffDeck starts; add {} to PATH)",
+            helper.display(),
+            helper_dir.display()
+        );
+        #[cfg(not(windows))]
+        let detail = format!("missing at {} and not on PATH", helper.display());
         rows.push(
-            CheckRow::new(
-                "buffdeck-msg helper",
-                CheckState::Fail,
-                format!("missing at {} and not on PATH", helper.display()),
-            )
-            .with_fix(FixKind::OpenConfig),
+            CheckRow::new("buffdeck-msg helper", CheckState::Fail, detail)
+                .with_fix(FixKind::OpenConfig),
         );
     }
 
@@ -648,5 +753,27 @@ mod tests {
     fn redact_replaces_every_secret() {
         let out = redact_with("key=abc and tok=xyz", &["abc".into(), "xyz".into()]);
         assert_eq!(out, "key=[redacted] and tok=[redacted]");
+    }
+
+    #[test]
+    fn windows_ver_is_parsed_into_friendly_name() {
+        assert_eq!(
+            parse_windows_ver("Microsoft Windows [Version 10.0.26100.1234]").as_deref(),
+            Some("Windows 11 (10.0.26100)")
+        );
+        assert_eq!(
+            parse_windows_ver("Microsoft Windows [Version 10.0.19045.3803]").as_deref(),
+            Some("Windows 10 (10.0.19045)")
+        );
+        assert_eq!(
+            parse_windows_ver("Microsoft Windows [Versión 10.0.22631.4317]").as_deref(),
+            Some("Windows 11 (10.0.22631)")
+        );
+        assert_eq!(
+            parse_windows_ver("Microsoft Windows [Version 6.3.9600]").as_deref(),
+            Some("Windows 6.3.9600")
+        );
+        assert_eq!(parse_windows_ver("no version here"), None);
+        assert_eq!(parse_windows_ver(""), None);
     }
 }

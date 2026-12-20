@@ -318,7 +318,7 @@ pub fn create_with_source(
         return Err(format!("build folder not found: {}", folder));
     }
     let folder = fs::canonicalize(&folder)
-        .map(|p| p.to_string_lossy().to_string())
+        .map(|p| crate::platform::strip_win_prefix_str(&p.to_string_lossy()))
         .unwrap_or(folder);
     let mut project: String = project.trim().chars().take(200).collect();
     if project.is_empty() {

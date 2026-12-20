@@ -4,7 +4,17 @@ use gpui_kit::*;
 
 use crate::theme::{hsa, hx, hxa, mix, pal};
 
+/// UI font family. Windows ships Segoe UI; Linux uses Adwaita Sans.
+#[cfg(windows)]
+pub const FONT_UI: &str = "Segoe UI";
+#[cfg(not(windows))]
 pub const FONT_UI: &str = "Adwaita Sans";
+
+/// Monospace font family. Windows ships Cascadia Mono (GPUI falls back to
+/// Consolas when it is missing); Linux uses JetBrainsMono Nerd Font.
+#[cfg(windows)]
+pub const FONT_MONO: &str = "Cascadia Mono";
+#[cfg(not(windows))]
 pub const FONT_MONO: &str = "JetBrainsMono Nerd Font";
 
 /// Two-stop accent gradient helper (slightly lighter to slightly deeper accent).
@@ -128,19 +138,26 @@ pub fn button_base(
         .border_1();
     let label: SharedString = label.into();
     if filled {
-        let hover_bg = mix(accent, 0xFFFFFF, 0.12);
+        let hover_accent = mix(accent, 0xFFFFFF, 0.10);
         base.bg(accent_gradient(accent))
             .text_color(hx(p.bg_deep))
             .border_color(hx(mix(accent, 0xFFFFFF, 0.25)))
-            .hover(move |s| s.bg(hx(hover_bg)))
+            .hover(move |s| {
+                s.bg(accent_gradient(hover_accent)).border_color(hx(mix(
+                    hover_accent,
+                    0xFFFFFF,
+                    0.35,
+                )))
+            })
             .child(label)
     } else {
-        let hover_from = 0.34;
-        let hover_to = 0.16;
         base.bg(tint_gradient(accent, 0.16, 0.05))
             .text_color(hx(accent))
             .border_color(hxa(accent, 0.55))
-            .hover(move |s| s.bg(tint_gradient(accent, hover_from, hover_to)))
+            .hover(move |s| {
+                s.bg(tint_gradient(accent, 0.34, 0.16))
+                    .border_color(hxa(accent, 0.85))
+            })
             .child(label)
     }
 }
@@ -329,4 +346,25 @@ pub fn empty_state(title: &str, sub: &str, accent: u32) -> Div {
                 .whitespace_normal()
                 .child(sub.to_string()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FONT_MONO, FONT_UI};
+
+    #[test]
+    fn font_families_match_platform() {
+        assert!(!FONT_UI.is_empty());
+        assert!(!FONT_MONO.is_empty());
+        #[cfg(windows)]
+        {
+            assert_eq!(FONT_UI, "Segoe UI");
+            assert_eq!(FONT_MONO, "Cascadia Mono");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(FONT_UI, "Adwaita Sans");
+            assert_eq!(FONT_MONO, "JetBrainsMono Nerd Font");
+        }
+    }
 }

@@ -27,12 +27,22 @@ let raw='';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) raw+=chunk;
 try{
- const {model,messages}=JSON.parse(raw);
- const content=await ask(model,messages,new AbortController().signal);
+ const {model,messages,max_tokens}=JSON.parse(raw);
+ const content=await ask(model,messages,new AbortController().signal,()=>{},{maxTokens:max_tokens});
  process.stdout.write(JSON.stringify({content}));
 }catch(e){process.stdout.write(JSON.stringify({error:e.message}));}
 "#
 );
+
+/// Default response cap for Studio replies.
+const MAX_TOKENS_CHAT: usize = 2048;
+/// Response cap for the review pass of a reviewed reply.
+const MAX_TOKENS_REVIEW: usize = 3072;
+/// Studio context budget: newest turns kept, per-turn cap, total cap.
+const MAX_HISTORY_TURNS: usize = 8;
+const MAX_CHARS_PER_TURN: usize = 4000;
+const MAX_TOTAL_CHARS: usize = 24000;
+const TRIM_MARKER: &str = "…[trimmed]";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Turn {
@@ -85,22 +95,109 @@ fn read(home: &Path, project: &str) -> Result<Vec<Turn>, String> {
     turns.reverse();
     Ok(turns)
 }
+/// Pick the Node executable: standard install folders on Windows, the WSL
+/// Windows path elsewhere when present, else `node` from PATH.
+fn pick_node(is_windows: bool, exists: impl Fn(&str) -> bool) -> String {
+    let candidates: &[&str] = if is_windows {
+        &[
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Program Files (x86)\nodejs\node.exe",
+        ]
+    } else {
+        &["/mnt/c/Program Files/nodejs/node.exe"]
+    };
+    for c in candidates {
+        if exists(c) {
+            return (*c).to_string();
+        }
+    }
+    "node".to_string()
+}
+
+fn node_command() -> String {
+    pick_node(cfg!(windows), |p| Path::new(p).is_file())
+}
+
+fn clip_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let marker_len = TRIM_MARKER.chars().count();
+    if limit <= marker_len {
+        return text.chars().take(limit).collect();
+    }
+    let mut out: String = text.chars().take(limit - marker_len).collect();
+    out.push_str(TRIM_MARKER);
+    out
+}
+
+/// Keep the newest Studio turns inside the context budget: at most
+/// `max_turns` turns, each clipped to `max_chars_per_turn`, newest first while
+/// the running total stays within `max_total_chars`. The newest (last user)
+/// turn is always kept, clipped to the total budget when it is the only one
+/// that fits. Returned in chronological order.
+fn trim_history(
+    history: &[Turn],
+    max_turns: usize,
+    max_chars_per_turn: usize,
+    max_total_chars: usize,
+) -> Vec<Turn> {
+    if max_turns == 0 || history.is_empty() {
+        return Vec::new();
+    }
+    let recent = &history[history.len().saturating_sub(max_turns)..];
+    let mut kept: Vec<Turn> = Vec::new();
+    let mut total = 0usize;
+    for turn in recent.iter().rev() {
+        let content = clip_chars(&turn.content, max_chars_per_turn);
+        let len = content.chars().count();
+        if total + len > max_total_chars {
+            if kept.is_empty() {
+                kept.push(Turn {
+                    label: turn.label.clone(),
+                    role: turn.role.clone(),
+                    content: clip_chars(&content, max_total_chars),
+                });
+            }
+            break;
+        }
+        total += len;
+        kept.push(Turn {
+            label: turn.label.clone(),
+            role: turn.role.clone(),
+            content,
+        });
+    }
+    kept.reverse();
+    kept
+}
+
 fn request(model: usize, history: &[Turn]) -> Result<String, String> {
+    request_capped(model, history, MAX_TOKENS_CHAT)
+}
+
+fn request_capped(model: usize, history: &[Turn], max_tokens: usize) -> Result<String, String> {
     if model >= MODELS.len() {
         return Err("Unknown model".into());
     }
-    let messages: Vec<_> = history
+    let trimmed = trim_history(
+        history,
+        MAX_HISTORY_TURNS,
+        MAX_CHARS_PER_TURN,
+        MAX_TOTAL_CHARS,
+    );
+    let messages: Vec<_> = trimmed
         .iter()
         .map(|t| serde_json::json!({"role":t.role,"content":t.content}))
         .collect();
-    let data = serde_json::to_vec(&serde_json::json!({"model":model,"messages":messages}))
-        .map_err(|e| e.to_string())?;
-    let node = if Path::new("/mnt/c/Program Files/nodejs/node.exe").is_file() {
-        "/mnt/c/Program Files/nodejs/node.exe"
-    } else {
-        "node"
-    };
-    let mut child = Command::new(node)
+    let data = serde_json::to_vec(&serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens
+    }))
+    .map_err(|e| e.to_string())?;
+    let node = node_command();
+    let mut child = Command::new(&node)
         .args(["--input-type=module", "-e", RUNNER])
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_USE_ENV_PROXY")
@@ -235,10 +332,15 @@ impl Studio {
                         let _ = tx.send(Event::Progress(format!("{label} is reviewing…")));
                         context.push(Turn{role:"user".into(),label:String::new(),content:"Review the draft for mistakes. Return a corrected, complete final answer to the original task.".into()});
                     }
+                    let cap = if i == 1 {
+                        MAX_TOKENS_REVIEW
+                    } else {
+                        MAX_TOKENS_CHAT
+                    };
                     let reply = Turn {
                         label: format!("{}{}", label, if i == 1 { " · Review" } else { "" }),
                         role: "assistant".into(),
-                        content: request(idx, &context)?,
+                        content: request_capped(idx, &context, cap)?,
                     };
                     let saved = record(&home, &project, &reply);
                     let _ = tx.send(Event::Reply(project.clone(), reply.clone()));
@@ -357,5 +459,90 @@ mod tests {
         for i in 0..MODELS.len() {
             assert_ne!(review_model(i), i)
         }
+    }
+
+    fn turn(role: &str, content: &str) -> Turn {
+        Turn {
+            label: "L".into(),
+            role: role.into(),
+            content: content.into(),
+        }
+    }
+
+    #[test]
+    fn token_caps_are_cost_bounded() {
+        assert_eq!(MAX_TOKENS_CHAT, 2048);
+        assert_eq!(MAX_TOKENS_REVIEW, 3072);
+        const { assert!(MAX_TOKENS_REVIEW <= 4096) };
+        assert_eq!(MAX_HISTORY_TURNS, 8);
+        assert_eq!(MAX_CHARS_PER_TURN, 4000);
+        assert_eq!(MAX_TOTAL_CHARS, 24000);
+    }
+
+    #[test]
+    fn trim_history_keeps_newest_turns_in_order() {
+        let history: Vec<Turn> = (0..10)
+            .map(|i| {
+                turn(
+                    if i % 2 == 0 { "user" } else { "assistant" },
+                    &format!("m{i}"),
+                )
+            })
+            .collect();
+        let kept = trim_history(&history, 8, 4000, 24000);
+        assert_eq!(kept.len(), 8);
+        assert_eq!(kept.first().unwrap().content, "m2");
+        assert_eq!(kept.last().unwrap().content, "m9");
+        assert!(trim_history(&[], 8, 4000, 24000).is_empty());
+        assert!(trim_history(&history, 0, 4000, 24000).is_empty());
+    }
+
+    #[test]
+    fn trim_history_clips_each_turn_and_total_but_keeps_last_user() {
+        let big = "x".repeat(5000);
+        let kept = trim_history(&[turn("user", &big)], 8, 4000, 24000);
+        assert_eq!(kept.len(), 1);
+        let n = kept[0].content.chars().count();
+        assert_eq!(n, 4000);
+        assert!(kept[0].content.ends_with(TRIM_MARKER));
+
+        // Four 4000-char turns do not fit 10,000 total: only the newest two stay.
+        let history: Vec<Turn> = (0..4)
+            .map(|i| turn("user", &format!("{i}{}", "y".repeat(3999))))
+            .collect();
+        let kept = trim_history(&history, 8, 4000, 10000);
+        assert_eq!(kept.len(), 2);
+        assert!(kept[0].content.starts_with('2'));
+        assert!(kept[1].content.starts_with('3'));
+        assert_eq!(
+            kept.iter()
+                .map(|t| t.content.chars().count())
+                .sum::<usize>(),
+            8000
+        );
+
+        // A single turn larger than the total budget is still kept, clipped to the budget.
+        let kept = trim_history(&[turn("user", &"z".repeat(500))], 8, 400, 100);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content.chars().count(), 100);
+    }
+
+    #[test]
+    fn pick_node_prefers_standard_install_and_falls_back_to_path() {
+        assert_eq!(
+            pick_node(true, |p| p == r"C:\Program Files\nodejs\node.exe"),
+            r"C:\Program Files\nodejs\node.exe"
+        );
+        assert_eq!(
+            pick_node(true, |p| p == r"C:\Program Files (x86)\nodejs\node.exe"),
+            r"C:\Program Files (x86)\nodejs\node.exe"
+        );
+        assert_eq!(pick_node(true, |_| false), "node");
+        assert_eq!(pick_node(false, |_| false), "node");
+        assert_eq!(
+            pick_node(false, |p| p == "/mnt/c/Program Files/nodejs/node.exe"),
+            "/mnt/c/Program Files/nodejs/node.exe"
+        );
+        assert!(!node_command().is_empty());
     }
 }

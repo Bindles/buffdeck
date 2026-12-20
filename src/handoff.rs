@@ -115,16 +115,9 @@ pub fn clean_from(raw: &str) -> String {
     if s.is_empty() { "agent".into() } else { s }
 }
 
-fn load_in(home: &Path) -> Vec<Handoff> {
-    fs::read_to_string(items_path_in(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<Handoff>>(&raw).ok())
-        .unwrap_or_default()
-}
-
 /// Load handoffs for a write operation. A corrupt main file is moved aside as
 /// `handoffs.json.corrupt-<ms>` (never silently overwritten) and the queue
-/// starts clean; read-only status calls use `load_in` and never move files.
+/// starts clean; read-only status calls use `items` and never move files.
 fn load_for_update(home: &Path) -> Vec<Handoff> {
     let path = items_path_in(home);
     match fs::read_to_string(&path) {
@@ -145,18 +138,36 @@ fn save_in(home: &Path, items: &[Handoff]) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
     let path = items_path_in(home);
-    let tmp = home.join(format!("handoffs.json.tmp.{}", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = home.join(format!("handoffs.json.tmp.{}.{}", std::process::id(), seq));
     {
         let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
         f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
     }
     set_private(&tmp);
-    fs::rename(&tmp, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })?;
-    Ok(())
+    // Windows: a reader (tick poll, another thread) can hold `path` open for a
+    // few milliseconds; `rename` then fails with access denied / sharing
+    // violation. Retry briefly instead of failing the write.
+    let mut last_err = None;
+    for _ in 0..40 {
+        match fs::rename(&tmp, &path) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32)) => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(last_err
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "save failed".into()))
 }
 
 /// A lock file older than this is treated as left over from a crash.
@@ -227,10 +238,15 @@ fn with_lock<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T,
                 guard = Some(Guard(lock.clone()));
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Windows: while another thread's delete is pending, `create_new`
+            // reports access denied (5) or sharing violation (32) instead of
+            // AlreadyExists. Treat both as contention and retry.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists
+                    || (cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32))) =>
+            {
                 if lock_is_stale(&lock) {
                     let _ = fs::remove_file(&lock);
-                    continue;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -301,9 +317,16 @@ pub fn enqueue(from: &str, text: &str, now: i64) -> Result<Handoff, String> {
     })
 }
 
+/// Parsed copy of `handoffs.json`; the WORKBENCH tick polls it every 700 ms,
+/// and `TextCache` re-parses only when the file text changes.
+static ITEMS_CACHE: crate::util::TextCache<Vec<Handoff>> = crate::util::TextCache::new();
+
 /// All kept handoffs (open and finished) in file order.
 pub fn items() -> Vec<Handoff> {
-    load_in(&crate::config::buffdeck_home())
+    ITEMS_CACHE.get(&items_path_in(&crate::config::buffdeck_home()), |raw| {
+        raw.and_then(|text| serde_json::from_str::<Vec<Handoff>>(text).ok())
+            .unwrap_or_default()
+    })
 }
 
 /// Open handoffs, oldest first, as shown in the Freebuff center.

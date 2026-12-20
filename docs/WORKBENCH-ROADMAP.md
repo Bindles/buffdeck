@@ -1,6 +1,6 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
-Status date: **2026-12-19**. **WB1–WB7 and WB9 core are implemented** (commits
+Status date: **2026-12-20**. **WB1–WB7 and WB9 core are implemented** (commits
 `e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 590 passed + 5
 ignored main unit tests (595 total) and 10 helper tests green (PD2 wave added
 AM6 autonomy limits, DP-B2 safe CODE editing, DP-B3 shortcut remapping, and
@@ -37,7 +37,17 @@ and 420x800 narrow project-chip hover cards landed; still open: WB8b live
 provider login/quota/terms verification, narrow session-row hover, and the R5
 release gate (user OK, tag, push, CI, real OS builds). **WB9-R (2026-12-19) is DONE:** away/night/autonomy
 auto-dispatch and task dispatch route to enabled non-Freebuff worker slots
-with Freebuff acks off while the Freebuff brain loop stays blocked. This board owns the
+with Freebuff acks off while the Freebuff brain loop stays blocked. **K wave
+(2026-12-20) is DONE:** native Windows port (all 20 gaps in
+[WINDOWS-PORT.md](WINDOWS-PORT.md) handled; ProjMap on Windows via `projmap-win`,
+headless `scripts/smoke-windows.ps1` 9/9, Windows unit suite 661 passed / 0
+failed / 7 ignored), native tool calling + opt-in computer-use bridge
+(`buffdeck-msg tool|computer`), workflow presets (`freebuff_center`,
+`desktop_models`, `desktop_cli_same_account`) with preset-aware worker routing
+and `buffdeck-msg workflow status|set`, Flowkit video completion (`flow-arch`,
+`improve-architecture`, `PR.md`, context hygiene), Studio/context/token cost
+caps and updated effort policy. Board: [KANBAN.md](KANBAN.md); evidence:
+TASKS.md K1–K12 and K0. This board owns the
 workbench pass; the master index, goals, guardrails, and decision log are in
 [TASKS.md](../TASKS.md). Architecture and Astra 6.3 handoff notes live in
 [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md) and [AGENTS.md](../AGENTS.md); the
@@ -174,6 +184,25 @@ Rules:
   custom model is set, the workbench does not silently switch it.
 - Do not call a provider API to discover models. Use local metadata, provider
   config hints, and the user's configured preference.
+- Cost-efficiency effort policy (`src/effort.rs`): medium reasoning by default
+  and for code exploration, high only for deep tasks, max/ultra reserved for
+  rare hardest work. Provider model hints and `/reasoning` hints show it;
+  never default to high or max/ultra.
+- Flowkit workflow: the standalone kit lives in `flowkit/` (the Matt Pocock
+  video loop: grill with docs → glossary + ADRs → spec → tickets → fresh-session
+  worktree implement → two-axis review → retro) and `src/flowkit.rs` embeds and
+  runs it. The WORKBENCH Freebuff center shows a `WORKFLOW · FLOWKIT` card with
+  the `wbflow` text box and INIT, GRILL, GLOSSARY, ADR, SPEC, TICKETS,
+  IMPLEMENT, REVIEW, RETRO buttons; the command palette has the same nine
+  `flow-*` actions (group Workflow, no default keys). Prompt steps load the
+  prompt into a fresh Freebuff chat composer (human presses Enter; never
+  auto-sent; clipboard fallback if Freebuff is not ready); the composer shows
+  one clipped line and the full prompt copy is saved under
+  `<home>/flow-prompts/<project>-<step>.md`; IMPLEMENT opens the fresh chat in
+  the ticket worktree; `buffdeck-msg flow` runs the kit locally with BuffDeck
+  closed. Evidence: the `flow` e2e suite (31st suite) passes on its own in WSL
+  with `flow-strip.png`, `flow-grill.png`, and `flow-implement.png` screenshots
+  reviewed in a headless Linux window. See [WORKFLOW.md](WORKFLOW.md).
 
 ## Milestones and dependency-free waves
 
@@ -866,6 +895,129 @@ Rules for waves:
   enabled: official Codex CLI login or SIWC with explicit plan scope, owner-only
   secret storage, disabled-by-default prompts, parked no-op sentinel tests, and
   a new slot-cap decision so the total stays ≤ 8.
+
+### K wave — Windows port, native tools, workflow presets, video workflow, cost (L) — DONE (2026-12-20)
+
+- **Owns:** two `/pd` waves of file-disjoint cards plus integration (see
+  [KANBAN.md](KANBAN.md); TASKS.md K1–K12, K0).
+- **Deliverable:** fully working Windows port (path prefix, test isolation,
+  CODE shell, CLI discovery, ProjMap discovery/launch/focus, notifications,
+  taskkill, worker liveness, external CLI detection, npm installer, doctor,
+  helper `.cmd`, fonts, smoke script); native tool loop + computer bridge
+  (`src/toolcall.rs`, `src/computer.rs`, `hosted/tool_agent.mjs`,
+  `buffdeck-msg tool|computer`); workflow presets (`WorkflowPreset`,
+  `ProviderCaps`, `role_order`, `target_for_role_for`,
+  `freebuff_account_warning_for`, CONFIG → PROVIDERS → WORKFLOW selector,
+  preset-aware worker routing, `buffdeck-msg workflow`); Flowkit video gaps
+  (`arch` step / `flow-arch`, `improve-architecture` skill,
+  `ARCH-REVIEW.md`, `PR.md`, automated checks first in review, context
+  hygiene, effort policy, video map); Studio Node lookup + history trim +
+  2048/3072 token caps; hosted `trimMessages`/`tokenCap`; `docs/COST.md`;
+  Windows handoff lock race fix; `open_projmap` Windows focus hardening
+  (exact `ProjMap` title first, console/untitled/tool/tiny windows skipped,
+  ~1 s wait for a starting window, PowerShell `AppActivate(<pid>)` fallback,
+  Ok note when focus fails).
+- **Evidence:** Windows 2026-12-20 — `cargo check --all-targets` exit 0 (2
+  pre-existing `snapshots.rs` warnings); `cargo test --bin buffdeck` 661
+  passed, 0 failed, 7 ignored; `cargo build --bin buffdeck` exit 0;
+  `scripts/smoke-windows.ps1` 9 passed, 0 failed; `projmap-win` tests 29
+  passed (launch arg builders included); `python flowkit/test_flow.py` 31 OK; `node --test
+  hosted/tool_agent.test.mjs` 7 pass; `node --test hosted/providers.test.mjs`
+  6 pass; CLI smoke with temp home for `workflow`, `tool list`, `computer
+  status`. WSL `./scripts/e2e.sh flow` PASS 8.4 s after W1; `./scripts/e2e.sh
+  all` (31 suites) re-run after W2 is recorded in TASKS.md (K0).
+- **Not verified:** Windows GUI not viewed by eye (WORKBENCH, CODE terminal
+  tab, CONFIG workflow pills, ARCH button, fonts); real ProjMap launch/focus;
+  real notification/taskkill/external CLI detection; real `npm install -g
+  freebuff`; real ConPTY shell; night sleep-inhibit power effect; live model
+  call or real computer input through the tool loop.
+- **VISION-1 (2026-12-20) follow-up, DONE:** multimodal screenshot reading
+  in the native tool loop. With `--allow-computer`, `computer_screenshot` saves
+  a PNG and `src/toolcall.rs` attaches it as an `image_url` part
+  (`screenshot_attachment`, PNG check, 2,000,000-byte limit, `fit_screenshot`
+  downscale loop on Windows via `computer::shrink_png` / hidden PowerShell
+  System.Drawing at scales 0.75, 0.5, 0.33, 0.25, 0.15, newest 2 images per
+  request via `trim_old_images`; images go after all tool results of a step;
+  `screenshot_extra_message` sends a short note when the file cannot be
+  attached). `hosted/tool_agent.mjs` adds `supportsVision`,
+  `pickFreeToolModel(catalog, needVision)`, `hasImageContent`, and
+  `limitImages` (newest 2; `null`/bad caps fall back to 2): an empty `--model`
+  with computer use prefers a zero-price vision+tool model (text tool fallback
+  only before a screenshot exists), an image in the conversation requires a
+  vision-capable free model, an explicit free model with no image input is
+  refused once a screenshot is attached, and BYOK endpoints pass images
+  through. `src/msg_cli.rs` `TOOL_HELP` and `tool run` usage state that
+  `--allow-computer` sends screenshots to the model provider. Evidence:
+  `toolcall::` 13 pass (+3, including a `node_transport` round trip through
+  the embedded Node runner against a local fake server), `computer::` 11 pass
+  on Windows (+2, including a synthetic 64x32 → 32x16 resize with real hidden
+  PowerShell), `node --test hosted/tool_agent.test.mjs` 9 pass (+2), `node
+  --check` pass, `cargo check` exit 0; full `cargo test --bin buffdeck` 667
+  passed, 1 failed (pre-existing timing-flaky `report_history` cache test,
+  passes alone), 7 ignored. Not verified: live vision model call, real
+  screen capture; image support is decided from catalog metadata; no
+  downscale step on Linux (oversized PNG not attached).
+- **PW wave (2026-12-20) follow-up, DONE:** five file-disjoint cards plus
+  integration. `src/notify.rs` tries a native Windows toast first (WinRT
+  `Windows.UI.Notifications`, `ToastText02` XML with escaped title/body,
+  PowerShell AppId, `BD_NOTIFY_DRY=1` prints `toast-ok`/`toast-fail:<reason>`
+  without calling `Show`) and falls back to the hidden WinForms balloon tip;
+  headless dry run on this PC: PowerShell 5.1 `toast-ok`, PowerShell 7
+  `toast-fail:Unable to find type ...` (normal runs then use the balloon
+  fallback).   `src/workbench.rs`/`src/views_workbench.rs` add the per-slot provider
+  hover card (`provider_hover_key`, `provider_hover_card` with
+  STATUS/ROLE/MODEL/CAPS lines, `wb_provider_row` shared by the wide
+  `PROVIDERS` rows and the narrow `wb-narrow-prov-<idx>` chips,
+  `wb_hover_provider`, `provider:<idx>` keys kept by the sidebar hover
+  validation; the narrow card is bottom-anchored via `wb_hover_card_bottom`
+  so it never covers the hovered chip) and the `workbench` e2e checks
+  `wb-hover-prov` + `wb-hover-prov-clear` (pointer at 185,567, Kilo Code row)
+  and `wb-hover-narrow-prov` + `wb-hover-narrow-prov-clear` (pointer at 266,290,
+  narrow KILO CODE chip; `hover-prov-420x800.png` viewed).
+  `src/toolcall.rs` is split into `src/toolcall/{mod,tools,tests}.rs` with the
+  same public API (`ToolTransport` alias added). `scripts/smoke-windows.ps1`
+  adds 4 checks (workflow set/status, `tool list` 9 tools, `tool help` privacy
+  + `tool run` usage, `computer status`) for 13 passed, 0 failed on PowerShell
+  5.1 and 7. `.github/workflows/ci.yml` adds Node 22 plus
+  `hosted/providers.test.mjs`, `hosted/tool_agent.test.mjs` and
+  `flowkit/test_flow.py` steps to the `ci` and `windows` jobs. Integrator:
+  `cargo fmt --check` clean, `cargo clippy --all-targets -- -D warnings` exit 0
+  on Windows and in WSL (clippy component added to the WSL toolchain; it
+  found one Linux-only `needless_return` in `computer.rs`), Linux `cargo check
+  --all-targets` zero warnings (cfg_attr allows for Windows-only helpers),
+  full Windows suite and WSL `./scripts/e2e.sh all` recorded in TASKS.md PW-0.
+  Audit fixes: narrow provider chips + bottom-anchored card, `wb_provider_row`
+  helper, `BD_NOTIFY_DRY` cleared for real notifications, hex-decode guard,
+  hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
+  toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
+  is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **RF wave (2026-12-20, after the PW wave):** deep-module refactors of four
+  large modules with the same public API and test counts: `src/msg_cli/` (17
+  files: `mod.rs`, `dispatch.rs`, `common.rs`, `help.rs`, `autonomy.rs`,
+  `bus.rs`, `queue.rs`, `task.rs`, `worker.rs`, `code.rs`, `build.rs`,
+  `tool.rs`, `mesh.rs`, `mail.rs`, `workflow.rs`, `flow.rs`, `team.rs`),
+  `src/views_deck/` (11 files: `mod.rs`, `banners.rs`, `topbar.rs`,
+  `dialogs.rs`, `terminal.rs`, `launcher.rs`, `sidebar.rs`,
+  `panels_queue.rs`, `panels_message.rs`, `panels_live.rs`, `actions.rs`),
+  `src/views_settings/` (11 files: `mod.rs`, `engine.rs`, `cards.rs`,
+  `fleet.rs`, `appearance.rs`, `about.rs`, `catalog.rs`, `templates.rs`,
+  `budgets.rs`, `rules.rs`, `backup.rs`), `src/autonomy/` (10 files: `mod.rs`,
+  `schedule.rs`, `limits.rs`, `runtime.rs`, `board.rs`, `remote.rs`,
+  `view.rs`, `digest.rs`, `recovery.rs`, `tests.rs`). `scripts/e2e.sh`: `ui`
+  PLAN/BUILD gate confirmed by refused/allowed `build create` probes (bounded
+  click retries; non-blank/diff screenshots; 20 s wrapped-prompt wait),
+  `clicks` MORE->STATS and LOG OUT clicks retry with state checks, `scale`
+  gives every screen a fresh sway and retries a dead/blank capture. Polish
+  pass: `clicks` MORE->STATS checks the rail capture each round (re-opens MORE
+  only when closed), `code` OPEN IN BROWSER HTTP/HTTPS clicks retry; clean WSL
+  `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Evidence in
+  TASKS.md RF-0.
+- **Still open (backlog):** visual Windows GUI check; tray icon in the system
+  tray; Open Interpreter slot; further architecture refactors (`src/control.rs`,
+  `src/app.rs`, `src/views_code.rs`, `src/views_workbench.rs`,
+  `src/desktop_pane.rs`, `src/views_history.rs`, `src/views_overview.rs` wait
+  for separate `flow-arch` tickets; `src/toolcall/`, `src/msg_cli/`,
+  `src/views_deck/`, `src/views_settings/`, and `src/autonomy/` are split).
 
 ## Risks and open questions
 

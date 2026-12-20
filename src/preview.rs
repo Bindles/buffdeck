@@ -43,6 +43,7 @@ pub enum PreviewKind {
 }
 
 impl PreviewKind {
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn as_str(self) -> &'static str {
         match self {
             PreviewKind::None => "none",
@@ -182,9 +183,7 @@ fn parse_loopback(raw: &str, allow_https: bool) -> Result<BrowserUrl, String> {
     {
         return Err("URL contains characters that are not allowed for browser handoff.".into());
     }
-    let cut = rest
-        .find(|c| c == '/' || c == '?' || c == '#')
-        .unwrap_or(rest.len());
+    let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..cut];
     let tail = &rest[cut..];
     if authority.is_empty() {
@@ -347,7 +346,7 @@ fn map_connect_err(e: std::io::Error, url: &LoopbackUrl) -> String {
             url.display()
         ),
         std::io::ErrorKind::TimedOut => format!(
-            "Server at {} did not answer within {} ms.",
+            "Server is not running at {} or did not answer within {} ms. Start the dev server, then press RELOAD.",
             url.display(),
             PREVIEW_TIMEOUT_MS
         ),
@@ -450,8 +449,8 @@ fn resolve_redirect(base: &LoopbackUrl, location: &str) -> Result<LoopbackUrl, S
     let base_path = base.path.split('?').next().unwrap_or("/");
     let joined = if loc.starts_with('/') {
         loc.to_string()
-    } else if loc.starts_with('?') {
-        format!("{}?{}", base_path, &loc[1..])
+    } else if let Some(rest) = loc.strip_prefix('?') {
+        format!("{}?{}", base_path, rest)
     } else if loc.starts_with('#') {
         format!(
             "{}?{}",
@@ -1384,28 +1383,27 @@ pub fn port_in_script(cmd: &str) -> Option<u16> {
     let toks: Vec<&str> = cmd.split_whitespace().collect();
     for (i, tok) in toks.iter().enumerate() {
         let t = tok.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | '(' | '"' | '\''));
-        if let Some(rest) = t.strip_prefix("--port=") {
-            if let Some(p) = parse_port_token(rest) {
-                return Some(p);
-            }
+        if let Some(rest) = t.strip_prefix("--port=")
+            && let Some(p) = parse_port_token(rest)
+        {
+            return Some(p);
         }
-        if t == "--port" || t == "-p" {
-            if let Some(next) = toks.get(i + 1) {
-                if let Some(p) = parse_port_token(next) {
-                    return Some(p);
-                }
-            }
+        if (t == "--port" || t == "-p")
+            && let Some(next) = toks.get(i + 1)
+            && let Some(p) = parse_port_token(next)
+        {
+            return Some(p);
         }
-        if let Some(rest) = t.strip_prefix("-p=") {
-            if let Some(p) = parse_port_token(rest) {
-                return Some(p);
-            }
+        if let Some(rest) = t.strip_prefix("-p=")
+            && let Some(p) = parse_port_token(rest)
+        {
+            return Some(p);
         }
         for prefix in ["PORT=", "port="] {
-            if let Some(rest) = t.strip_prefix(prefix) {
-                if let Some(p) = parse_port_token(rest) {
-                    return Some(p);
-                }
+            if let Some(rest) = t.strip_prefix(prefix)
+                && let Some(p) = parse_port_token(rest)
+            {
+                return Some(p);
             }
         }
         for prefix in ["127.0.0.1:", "localhost:"] {
@@ -1424,9 +1422,9 @@ fn default_port_for_script(name: &str, cmd: &str) -> Option<u16> {
     let c = cmd.to_ascii_lowercase();
     if c.contains("vite") && !c.contains("build") {
         Some(5173)
-    } else if c.contains("next") && (c.contains("dev") || c.contains("start")) {
-        Some(3000)
-    } else if c.contains("react-scripts") && c.contains("start") {
+    } else if (c.contains("next") && (c.contains("dev") || c.contains("start")))
+        || (c.contains("react-scripts") && c.contains("start"))
+    {
         Some(3000)
     } else if c.contains("astro") && (c.contains("dev") || c.contains("preview")) {
         Some(4321)
@@ -1933,7 +1931,9 @@ mod tests {
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 200\r\nConnection: close\r\n\r\n",
             );
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(100)));
-            for _ in 0..12 {
+            // Trickle longer than the fetch timeout so a stuck read can never
+            // pass the elapsed-time cap by finishing the response.
+            for _ in 0..30 {
                 if stream.write_all(b"x").is_err() {
                     break;
                 }
@@ -1946,8 +1946,10 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(!page.ok(), "trickled body should time out");
         assert!(page.error.contains("did not answer"), "err={}", page.error);
+        // The cap must hold with a wide margin for Windows timer granularity
+        // (the server keeps trickling for 6 s, so an uncapped read cannot pass).
         assert!(
-            elapsed < std::time::Duration::from_millis(PREVIEW_TIMEOUT_MS + 1200),
+            elapsed < std::time::Duration::from_millis(PREVIEW_TIMEOUT_MS + 2500),
             "elapsed={:?}",
             elapsed
         );

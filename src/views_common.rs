@@ -148,12 +148,15 @@ impl AppView {
             None => (String::new(), self.focus_root.clone()),
         };
         let focused = focus.is_focused(window);
-        let text_for_value = text.clone();
+        // Single-line box: show one flattened line clipped to the box, so long
+        // drafts and pasted prompts never overflow over the rest of the screen.
+        let text_for_value = text.replace(['\n', '\r'], " ");
         let sc = crate::scale::current();
         div()
             .id(format!("input-{}", id))
             .track_focus(&focus)
             .h(px(crate::scale::hit_height(crate::scale::scale(30., sc))))
+            .overflow_hidden()
             .px(px(crate::scale::scale(10., sc)))
             .rounded(px(9.))
             .flex()
@@ -185,6 +188,8 @@ impl AppView {
                     .items_center()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .font_family(FONT_MONO)
                     .text_size(px(crate::scale::font(11.5, sc)))
                     .when(text.is_empty(), |el| {

@@ -88,7 +88,13 @@ struct CachedChat {
     slot: usize,
     project: String,
     sig: ChatSig,
-    summary: Option<ChatSummary>,
+}
+
+/// A live-tab summary with its graphical CHAT transcript. Kept separately from
+/// the full-list snapshot so old chats do not hold every message body.
+struct CachedLive {
+    sig: ChatSig,
+    summary: ChatSummary,
 }
 
 /// Last full-scan listing and its sorted result, so an unchanged scan can hand
@@ -97,11 +103,17 @@ type ChatSnapshot = (Vec<(PathBuf, ChatSig)>, Arc<Vec<ChatSummary>>);
 
 /// Incremental cache of parsed CLI chats. A scan walks the chat folders (cheap
 /// directory reads and `stat`s), re-parses only folders whose signature changed,
-/// and returns the same `Arc<Vec<ChatSummary>>` when nothing changed.
+/// and returns the same `Arc<Vec<ChatSummary>>` when nothing changed. The full
+/// snapshot holds one brief copy of each chat (no transcript); live-tab
+/// summaries with transcripts are kept in `live` for the open tabs only.
 pub struct ChatCache {
     entries: HashMap<PathBuf, CachedChat>,
+    /// Live-tab summaries (with transcript), only for chats that are live.
+    live: HashMap<PathBuf, CachedLive>,
     snapshot: Option<ChatSnapshot>,
-    /// Set when a live refresh reparsed a chat, so the full snapshot is stale.
+    /// Directory -> (signature, index) for the last full snapshot.
+    snapshot_index: HashMap<PathBuf, (ChatSig, usize)>,
+    /// Set when a live lookup parsed a chat that is not in the snapshot yet.
     dirty: bool,
     /// Incremented whenever the chat list or any summary changed.
     pub revision: u64,
@@ -119,7 +131,9 @@ impl ChatCache {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            live: HashMap::new(),
             snapshot: None,
+            snapshot_index: HashMap::new(),
             dirty: false,
             revision: 0,
             parses: 0,
@@ -148,6 +162,7 @@ impl ChatCache {
         found.sort_by(|a, b| a.0.cmp(&b.0));
         let mut sigs: Vec<(PathBuf, ChatSig)> = Vec::with_capacity(found.len());
         let mut present: HashSet<PathBuf> = HashSet::with_capacity(found.len());
+        let mut fresh: HashMap<PathBuf, Option<ChatSummary>> = HashMap::new();
         let mut changed = false;
         for (dir, slot, project) in &found {
             let sig = ChatSig::of(dir);
@@ -157,15 +172,16 @@ impl ChatCache {
                 .map(|e| e.slot == *slot && e.project == *project && e.sig == sig)
                 .unwrap_or(false);
             if !cached_ok {
-                let summary = history::parse_chat_dir(*slot, project, dir);
+                let summary = history::parse_chat_dir_brief(*slot, project, dir);
                 self.parses += 1;
+                fresh.insert(dir.clone(), summary);
+                self.live.remove(dir);
                 self.entries.insert(
                     dir.clone(),
                     CachedChat {
                         slot: *slot,
                         project: project.clone(),
                         sig,
-                        summary,
                     },
                 );
                 changed = true;
@@ -175,6 +191,7 @@ impl ChatCache {
         }
         let before = self.entries.len();
         self.entries.retain(|k, _| present.contains(k));
+        self.live.retain(|k, _| present.contains(k));
         if self.entries.len() != before {
             changed = true;
         }
@@ -185,18 +202,50 @@ impl ChatCache {
         {
             return arc.clone();
         }
+        // Rebuild the snapshot from fresh brief parses, live summaries (with
+        // the transcript dropped), or the old snapshot for unchanged chats.
+        let old_arc = self.snapshot.as_ref().map(|(_, arc)| arc.clone());
         let mut out: Vec<ChatSummary> = Vec::with_capacity(self.entries.len());
-        for e in self.entries.values() {
-            if let Some(s) = &e.summary {
-                out.push(s.clone());
-            }
+        for (dir, e) in &self.entries {
+            let summary = if let Some(fresh_summary) = fresh.remove(dir) {
+                match fresh_summary {
+                    Some(s) => s,
+                    None => continue,
+                }
+            } else if let Some(live) = self.live.get(dir).filter(|l| l.sig == e.sig) {
+                let mut s = live.summary.clone();
+                s.transcript.clear();
+                s.transcript.shrink_to_fit();
+                s
+            } else if let Some((sig, idx)) = self.snapshot_index.get(dir)
+                && *sig == e.sig
+                && let Some(old) = old_arc.as_ref().and_then(|a| a.get(*idx))
+            {
+                old.clone()
+            } else {
+                let summary = history::parse_chat_dir_brief(e.slot, &e.project, dir);
+                self.parses += 1;
+                match summary {
+                    Some(s) => s,
+                    None => continue,
+                }
+            };
+            out.push(summary);
         }
         out.sort_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
                 .then(b.created_at.cmp(&a.created_at))
         });
+        let mut sorted_index: HashMap<PathBuf, (ChatSig, usize)> =
+            HashMap::with_capacity(out.len());
+        for (i, c) in out.iter().enumerate() {
+            if let Some(e) = self.entries.get(&c.dir) {
+                sorted_index.insert(c.dir.clone(), (e.sig, i));
+            }
+        }
         let arc = Arc::new(out);
+        self.snapshot_index = sorted_index;
         self.revision += 1;
         self.dirty = false;
         self.snapshot = Some((sigs, arc.clone()));
@@ -216,9 +265,25 @@ impl ChatCache {
             .map(|e| e.slot == slot && e.project == project && e.sig == sig)
             .unwrap_or(false);
         if cached_ok {
-            return self.entries.get(dir).and_then(|e| e.summary.clone());
+            if let Some(live) = self.live.get(dir)
+                && live.sig == sig
+            {
+                return Some(live.summary.clone());
+            }
+            // The full-list snapshot has no transcript; parse once with it
+            // for the live CHAT view and keep it out of the snapshot.
+            let summary = history::parse_chat_dir(slot, project, dir)?;
+            self.parses += 1;
+            self.live.insert(
+                dir.to_path_buf(),
+                CachedLive {
+                    sig,
+                    summary: summary.clone(),
+                },
+            );
+            return Some(summary);
         }
-        let summary = history::parse_chat_dir(slot, project, dir);
+        let summary = history::parse_chat_dir(slot, project, dir)?;
         self.parses += 1;
         self.entries.insert(
             dir.to_path_buf(),
@@ -226,13 +291,19 @@ impl ChatCache {
                 slot,
                 project: project.to_string(),
                 sig,
+            },
+        );
+        self.live.insert(
+            dir.to_path_buf(),
+            CachedLive {
+                sig,
                 summary: summary.clone(),
             },
         );
-        // The in-memory full-list snapshot still holds the old copy; rebuild it
-        // on the next full scan.
+        // The in-memory full-list snapshot does not have this chat yet; rebuild
+        // it on the next full scan.
         self.dirty = true;
-        summary
+        Some(summary)
     }
 
     /// Most recently updated chat of `profile` at or after `since_ms`. With
@@ -470,8 +541,14 @@ fn worker_loop(
             if cli_changed || desktop_changed {
                 // Desktop threads live in the desktop app's SQLite files, not in
                 // the CLI chat folders, so merge them here. History, STATS and
-                // Visual read the merged list.
-                base_chats = Arc::new(desktop::merge_chats(new_chats.as_ref().clone(), &desktop));
+                // Visual read the merged list. With no desktop threads the CLI
+                // snapshot already has this order, so share the Arc instead of
+                // cloning every chat.
+                base_chats = if desktop.threads.is_empty() {
+                    new_chats.clone()
+                } else {
+                    Arc::new(desktop::merge_chats(new_chats.as_ref().clone(), &desktop))
+                };
                 base_changed = true;
             }
         }
@@ -544,6 +621,41 @@ mod tests {
         }
     }
 
+    /// Restores process env vars when dropped. Hold `TEST_ENV_LOCK` around it.
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvRestore {
+        fn apply(pairs: &[(&'static str, PathBuf)]) -> Self {
+            let mut saved = Vec::with_capacity(pairs.len());
+            for (key, value) in pairs {
+                saved.push((*key, std::env::var_os(key)));
+                unsafe { std::env::set_var(key, value) };
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, old) in self.0.drain(..) {
+                match old {
+                    Some(v) => unsafe { std::env::set_var(key, v) },
+                    None => unsafe { std::env::remove_var(key) },
+                }
+            }
+        }
+    }
+
+    /// Point the scan engine's home and desktop-home at temp folders so it
+    /// never reads the user's real Freebuff config or desktop database.
+    fn isolate_scan_env(base: &Path) -> EnvRestore {
+        let home = base.join("buffdeck_home");
+        let desktop = base.join("desktop_home");
+        let _ = fs::create_dir_all(&home);
+        let _ = fs::create_dir_all(&desktop);
+        EnvRestore::apply(&[("BUFFDECK_HOME", home), ("BUFFDECK_DESKTOP_HOME", desktop)])
+    }
+
     fn write_chat(cfg: &Path, name: &str, prompt: &str) -> PathBuf {
         let dir = cfg.join("projects").join("Work").join("chats").join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -579,6 +691,10 @@ mod tests {
         let a = cache.scan_arc(&profiles);
         assert_eq!(a.len(), 3);
         assert_eq!(cache.parses, 3);
+        assert!(
+            a.iter().all(|c| c.transcript.is_empty()),
+            "the full-list snapshot keeps no chat transcripts"
+        );
         assert_eq!(a[0].last_prompt, "three");
         assert_eq!(a[0].project_root, "Work");
         assert_eq!(
@@ -628,11 +744,26 @@ mod tests {
             .live_chat(&profiles[0], Some(123), 0)
             .expect("live chat");
         assert_eq!(c.last_prompt, "newer");
-        assert_eq!(cache.parses, parses, "live lookup must reuse cached parses");
+        assert!(
+            !c.transcript.is_empty(),
+            "the live summary carries the CHAT transcript"
+        );
+        assert_eq!(
+            cache.parses,
+            parses + 1,
+            "first live lookup adds the transcript once"
+        );
+        let parses_live = cache.parses;
+        let c = cache
+            .live_chat(&profiles[0], Some(123), 0)
+            .expect("live chat again");
+        assert_eq!(c.last_prompt, "newer");
+        assert_eq!(cache.parses, parses_live, "live summary is reused");
         let c = cache
             .live_chat(&profiles[0], Some(999), 0)
             .expect("old chat");
         assert_eq!(c.last_prompt, "old");
+        assert_eq!(cache.parses, parses_live + 1);
         assert!(cache.live_chat(&profiles[0], Some(4242), 0).is_none());
         assert!(cache.live_chat(&profiles[0], Some(123), i64::MAX).is_none());
         // A change to the newest chat is picked up by the next live lookup.
@@ -646,10 +777,14 @@ mod tests {
         assert_eq!(c.last_prompt, "newest");
         assert_eq!(c.last_ai, "latest answer");
         assert!(c.last_ai_done);
-        assert_eq!(cache.parses, parses + 1);
+        assert_eq!(cache.parses, parses_live + 2);
         // The next full scan rebuilds the snapshot from the updated cache.
         let b = cache.scan_arc(&profiles);
         assert_eq!(b[0].last_prompt, "newest");
+        assert!(
+            b[0].transcript.is_empty(),
+            "the rebuilt snapshot drops the transcript again"
+        );
         assert_eq!(cache.revision, 2);
         let _ = fs::remove_dir_all(&base);
     }
@@ -698,8 +833,12 @@ mod tests {
 
     #[test]
     fn engine_answers_live_requests() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join(format!("bd_scan_eng_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
+        let _env = isolate_scan_env(&base);
         let cfg = base.join("freebuff");
         write_chat(&cfg, "2026-12-17T06-01-00.000Z", "hello");
         let profiles = vec![profile_at(cfg.clone())];
@@ -747,8 +886,12 @@ mod tests {
 
     #[test]
     fn engine_hides_incognito_chat_and_restores_it_when_cleared() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join(format!("bd_scan_hidden_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
+        let _env = isolate_scan_env(&base);
         let cfg = base.join("freebuff");
         // write_chat logs pid 123 for the first chat; give the second pid 999.
         write_chat(&cfg, "2026-12-17T06-01-00.000Z", "secret");

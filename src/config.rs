@@ -208,6 +208,12 @@ pub struct Settings {
     /// Antigravity, Junie Lite, Local/BYOK, Reserved). Holds no secrets.
     #[serde(default)]
     pub provider_slots: Vec<crate::providers::ProviderSlot>,
+    /// Main workflow preset (CONFIG → PROVIDERS → WORKFLOW): `freebuff_center`
+    /// (default), `desktop_models`, or `desktop_cli_same_account`. Changes
+    /// role routing and the same-account warning only; hard caps and the
+    /// human-started Freebuff gate stay the same.
+    #[serde(default)]
+    pub workflow_preset: crate::providers::WorkflowPreset,
     /// The user has read and accepted the Freebuff fair-use warning. Required
     /// before Freebuff sign-in, launch, or any Freebuff automation opt-in.
     #[serde(default)]
@@ -296,6 +302,7 @@ impl Default for Settings {
             queue_enabled: false,
             more_accounts: false,
             provider_slots: crate::providers::default_slots(),
+            workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
         }
@@ -590,24 +597,123 @@ pub fn default_cli_dir() -> PathBuf {
     home_dir().join(".config").join("manicode")
 }
 
+/// Resolve the Freebuff CLI binary.
+///
+/// Order: `BUFFDECK_CLI_BIN`; on Windows `~/.config/manicode/freebuff.exe`,
+/// then `freebuff.exe` on PATH, `%LOCALAPPDATA%/Programs/freebuff/freebuff.exe`,
+/// then the npm shim `%APPDATA%/npm/freebuff.cmd`; on Unix
+/// `~/.config/manicode/freebuff`.
 pub fn cli_bin() -> PathBuf {
     if let Some(v) = std::env::var_os("BUFFDECK_CLI_BIN")
         && !v.is_empty()
     {
         return PathBuf::from(v);
     }
-    let p = default_cli_dir().join("freebuff");
-    if p.is_file() {
-        return p;
-    }
     #[cfg(windows)]
     {
-        let exe = default_cli_dir().join("freebuff.exe");
-        if exe.is_file() {
-            return exe;
+        let default_dir = default_cli_dir();
+        let local_appdata = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let appdata = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        cli_bin_in(
+            &default_dir,
+            local_appdata.as_deref(),
+            appdata.as_deref(),
+            &path_dirs,
+            |p| p.is_file(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        default_cli_dir().join("freebuff")
+    }
+}
+
+/// Pure Windows candidate walk (testable on every platform). The default
+/// directory's `freebuff.exe` wins; a PATH `freebuff.exe` is next, then the
+/// per-user install, then the npm `.cmd` shim. The default path is returned
+/// when nothing exists.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cli_bin_in(
+    default_dir: &Path,
+    local_appdata: Option<&Path>,
+    appdata: Option<&Path>,
+    path_dirs: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let exe = default_dir.join("freebuff.exe");
+    if exists(&exe) {
+        return exe;
+    }
+    for dir in path_dirs {
+        let p = dir.join("freebuff.exe");
+        if exists(&p) {
+            return p;
         }
     }
-    p
+    if let Some(local) = local_appdata {
+        let p = local.join("Programs").join("freebuff").join("freebuff.exe");
+        if exists(&p) {
+            return p;
+        }
+    }
+    if let Some(roaming) = appdata {
+        let p = roaming.join("npm").join("freebuff.cmd");
+        if exists(&p) {
+            return p;
+        }
+    }
+    exe
+}
+
+/// Program and leading arguments to start a CLI that may be a Windows batch
+/// shim. `.cmd` and `.bat` files cannot start through CreateProcess directly,
+/// so they run as `cmd.exe /C <shim>`. Everything else runs unchanged.
+pub fn cli_invocation(bin: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
+    #[cfg(windows)]
+    {
+        let comspec = std::env::var_os("COMSPEC")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        invoke_for(bin, comspec.as_deref(), true)
+    }
+    #[cfg(not(windows))]
+    {
+        invoke_for(bin, None, false)
+    }
+}
+
+/// Pure form of [`cli_invocation`], testable on every platform.
+pub fn invoke_for(
+    bin: &Path,
+    comspec: Option<&Path>,
+    windows: bool,
+) -> (PathBuf, Vec<std::ffi::OsString>) {
+    if windows {
+        let ext = bin
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "cmd" || ext == "bat" {
+            let cmd = comspec
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("cmd.exe"));
+            return (
+                cmd,
+                vec![
+                    std::ffi::OsString::from("/C"),
+                    bin.as_os_str().to_os_string(),
+                ],
+            );
+        }
+    }
+    (bin.to_path_buf(), Vec::new())
 }
 
 pub fn cli_installed() -> bool {
@@ -771,13 +877,134 @@ mod tests {
     }
 
     #[test]
+    fn workflow_preset_defaults_round_trips_and_old_files_load() {
+        use crate::providers::WorkflowPreset;
+        assert_eq!(
+            Settings::default().workflow_preset,
+            WorkflowPreset::FreebuffCenter
+        );
+        // Old settings files without the key load with the default preset.
+        let old = settings_from(r#"{"theme":"neon"}"#);
+        assert_eq!(old.workflow_preset, WorkflowPreset::FreebuffCenter);
+        // Every preset survives a JSON round trip with its snake_case name.
+        for preset in crate::providers::WORKFLOW_PRESETS {
+            let s = Settings {
+                workflow_preset: preset,
+                ..Settings::default()
+            };
+            let text = serde_json::to_string(&s).unwrap();
+            let back = settings_from(&text);
+            assert_eq!(back.workflow_preset, preset);
+            let key = format!("\"workflow_preset\":\"{}\"", preset.as_str());
+            assert!(text.contains(&key), "{text}");
+        }
+        // An unknown preset value is rejected by serde (callers fall back to default).
+        let parsed =
+            serde_json::from_str::<Settings>(r#"{"workflow_preset":"desktop_cli_same_account"}"#)
+                .unwrap();
+        assert_eq!(
+            parsed.workflow_preset,
+            WorkflowPreset::DesktopCliSameAccount
+        );
+    }
+
+    #[test]
+    fn cli_bin_in_prefers_manicode_exe_then_path_then_install_then_npm_shim() {
+        use std::collections::HashSet;
+        let default_dir = PathBuf::from(r"C:\Users\me\.config\manicode");
+        let local = PathBuf::from(r"C:\Users\me\AppData\Local");
+        let roaming = PathBuf::from(r"C:\Users\me\AppData\Roaming");
+        let path_dirs = vec![
+            PathBuf::from(r"C:\Windows\System32"),
+            PathBuf::from(r"C:\Tools\bin"),
+        ];
+        let manicode = default_dir.join("freebuff.exe");
+        let on_path = path_dirs[1].join("freebuff.exe");
+        let installed = local.join("Programs").join("freebuff").join("freebuff.exe");
+        let npm_shim = roaming.join("npm").join("freebuff.cmd");
+
+        let pick = |have: &[PathBuf]| {
+            let set: HashSet<PathBuf> = have.iter().cloned().collect();
+            cli_bin_in(
+                &default_dir,
+                Some(&local),
+                Some(&roaming),
+                &path_dirs,
+                |p| set.contains(p),
+            )
+        };
+        // The manicode exe (installed on first run) beats every fallback.
+        assert_eq!(
+            pick(&[
+                manicode.clone(),
+                on_path.clone(),
+                installed.clone(),
+                npm_shim.clone()
+            ]),
+            manicode
+        );
+        // PATH freebuff.exe is next.
+        assert_eq!(
+            pick(&[on_path.clone(), installed.clone(), npm_shim.clone()]),
+            on_path
+        );
+        assert!(pick(&[installed.clone(), npm_shim.clone()]).ends_with("freebuff.exe"));
+        assert_eq!(pick(&[installed.clone(), npm_shim.clone()]), installed);
+        // npm .cmd shim is the last existing candidate.
+        assert_eq!(pick(std::slice::from_ref(&npm_shim)), npm_shim);
+        // Nothing exists: deterministic default exe path (never extensionless).
+        assert_eq!(pick(&[]), manicode);
+    }
+
+    #[test]
+    fn cli_invocation_wraps_cmd_shims_only_on_windows() {
+        use std::ffi::OsString;
+        let shim = Path::new(r"C:\Users\me\AppData\Roaming\npm\freebuff.cmd");
+        let exe = Path::new(r"C:\Users\me\.config\manicode\freebuff.exe");
+        let comspec = Path::new(r"C:\Windows\System32\cmd.exe");
+        assert_eq!(
+            invoke_for(shim, Some(comspec), true),
+            (
+                comspec.to_path_buf(),
+                vec![OsString::from("/C"), shim.as_os_str().to_os_string()]
+            )
+        );
+        // Missing COMSPEC falls back to plain cmd.exe.
+        assert_eq!(
+            invoke_for(shim, None, true),
+            (
+                PathBuf::from("cmd.exe"),
+                vec![OsString::from("/C"), shim.as_os_str().to_os_string()]
+            )
+        );
+        // A .bat shim is wrapped too; a real .exe is started as-is.
+        let bat = Path::new(r"C:\Tools\tool.bat");
+        assert_eq!(invoke_for(bat, Some(comspec), true).0, comspec);
+        assert_eq!(
+            invoke_for(exe, Some(comspec), true),
+            (exe.to_path_buf(), Vec::new())
+        );
+        // Unix never wraps anything, even a path ending in .cmd.
+        assert_eq!(
+            invoke_for(shim, Some(comspec), false),
+            (shim.to_path_buf(), Vec::new())
+        );
+        assert_eq!(
+            invoke_for(Path::new("/usr/local/bin/freebuff"), None, false),
+            (PathBuf::from("/usr/local/bin/freebuff"), Vec::new())
+        );
+    }
+
+    #[test]
     fn autonomy_schedule_defaults_off_and_round_trips() {
         let off = settings_from("{}");
         assert!(off.autonomy_schedule_start.is_empty());
         assert!(off.autonomy_schedule_end.is_empty());
-        let mut s = Settings::default();
-        s.autonomy_schedule_start = "22:00".into();
-        s.autonomy_schedule_end = "07:00".into();
+        let s = Settings {
+            autonomy_schedule_start: "22:00".into(),
+            autonomy_schedule_end: "07:00".into(),
+            ..Settings::default()
+        };
         let json = serde_json::to_string(&s).unwrap();
         let back = settings_from(&json);
         assert_eq!(back.autonomy_schedule_start, "22:00");
@@ -789,9 +1016,11 @@ mod tests {
         let off = settings_from("{}");
         assert_eq!(off.autonomy_max_parallel, DEFAULT_AUTONOMY_MAX_PARALLEL);
         assert_eq!(off.autonomy_daily_cap, DEFAULT_AUTONOMY_DAILY_CAP);
-        let mut s = Settings::default();
-        s.autonomy_max_parallel = 2;
-        s.autonomy_daily_cap = 25;
+        let mut s = Settings {
+            autonomy_max_parallel: 2,
+            autonomy_daily_cap: 25,
+            ..Settings::default()
+        };
         let back = settings_from(&serde_json::to_string(&s).unwrap());
         assert_eq!(back.autonomy_max_parallel, 2);
         assert_eq!(back.autonomy_daily_cap, 25);

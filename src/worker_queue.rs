@@ -148,6 +148,43 @@ pub fn resolve_target(target: &str, slots: &[providers::ProviderSlot]) -> Result
     })
 }
 
+/// Resolve a worker target under the active workflow preset. Alias targets
+/// behave the same in every preset; role targets (`heavy`/`support`) follow
+/// the preset's preference order so the Desktop presets prefer native-tool
+/// providers instead of slot order.
+pub fn resolve_target_for(
+    preset: providers::WorkflowPreset,
+    target: &str,
+    slots: &[providers::ProviderSlot],
+) -> Result<usize, String> {
+    let canonical = canonical_target(target)?;
+    if preset == providers::WorkflowPreset::FreebuffCenter
+        || !matches!(canonical.as_str(), "heavy" | "support")
+    {
+        return resolve_target(&canonical, slots);
+    }
+    let role = if canonical == "heavy" {
+        SlotRole::Heavy
+    } else {
+        SlotRole::Support
+    };
+    for want in providers::role_order(preset, role) {
+        if matches!(
+            want,
+            ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
+        ) {
+            continue;
+        }
+        if let Some(idx) = slots.iter().position(|s| s.enabled && s.provider == *want) {
+            return Ok(idx);
+        }
+    }
+    Err(format!(
+        "no enabled non-Freebuff provider for the {} role. Turn one on in CONFIG → PROVIDERS & FAIR USE.",
+        canonical
+    ))
+}
+
 /// Pick one idle enabled non-Freebuff worker slot for away/night auto-dispatch.
 /// Freebuff CLI/Desktop, Reserved, Monitor, and disabled slots are skipped.
 /// Slots whose alias already holds a claimed/verifying task are busy. Heavy
@@ -185,16 +222,46 @@ pub fn pick_auto_worker(
     None
 }
 
-fn load_in(home: &Path) -> Vec<WorkerJob> {
-    fs::read_to_string(jobs_path_in(home))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<WorkerJob>>(&raw).ok())
-        .unwrap_or_default()
+/// Preset-aware auto worker pick. Non-default presets try `heavy` then
+/// `support` in the preset's provider preference order (Kilo first for both,
+/// then the other native-tool providers); `freebuff_center` keeps the
+/// original slot-order pick. Freebuff CLI/Desktop and monitor slots are never
+/// returned.
+pub fn pick_auto_worker_for(
+    preset: providers::WorkflowPreset,
+    slots: &[providers::ProviderSlot],
+    busy_accounts: &[String],
+) -> Option<(usize, String)> {
+    if preset == providers::WorkflowPreset::FreebuffCenter {
+        return pick_auto_worker(slots, busy_accounts);
+    }
+    let busy = |alias: &str| {
+        busy_accounts
+            .iter()
+            .any(|a| a.trim().eq_ignore_ascii_case(alias))
+    };
+    for role in [SlotRole::Heavy, SlotRole::Support] {
+        for want in providers::role_order(preset, role) {
+            if matches!(
+                want,
+                ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
+            ) {
+                continue;
+            }
+            let found = slots.iter().position(|s| {
+                s.enabled && s.role == role && s.provider == *want && !busy(s.provider.alias())
+            });
+            if let Some(idx) = found {
+                return Some((idx, want.alias().to_string()));
+            }
+        }
+    }
+    None
 }
 
 /// Load jobs for a write operation. A corrupt main file is moved aside as
 /// `worker_jobs.json.corrupt-<ms>` (never silently overwritten) and the queue
-/// starts clean; normal read-only status calls use `load_in` and never move
+/// starts clean; normal read-only status calls use `jobs_in` and never move
 /// files.
 fn load_for_update(home: &Path) -> Vec<WorkerJob> {
     let path = jobs_path_in(home);
@@ -244,8 +311,8 @@ fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        true
+        // Windows: ask the instance helper whether the process is still alive.
+        crate::instance::pid_running(pid)
     }
 }
 
@@ -390,8 +457,15 @@ pub fn jobs() -> Vec<WorkerJob> {
     jobs_in(&crate::config::buffdeck_home())
 }
 
+/// Parsed copy of `worker_jobs.json`; the idle delivery tick calls `pending()`
+/// often, and `TextCache` re-parses only when the file text changes.
+static JOBS_CACHE: crate::util::TextCache<Vec<WorkerJob>> = crate::util::TextCache::new();
+
 pub fn jobs_in(home: &Path) -> Vec<WorkerJob> {
-    load_in(home)
+    JOBS_CACHE.get(&jobs_path_in(home), |raw| {
+        raw.and_then(|text| serde_json::from_str::<Vec<WorkerJob>>(text).ok())
+            .unwrap_or_default()
+    })
 }
 
 pub fn pending() -> Vec<WorkerJob> {
@@ -791,5 +865,17 @@ mod tests {
             let err = enqueue("kilo", "one too many", 999).unwrap_err();
             assert!(err.contains("queue is full"), "err is {}", err);
         });
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn pid_alive_uses_real_process_liveness() {
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(1));
+        assert!(!pid_alive(u32::MAX));
+        // A pid inside the accepted range that does not exist is dead, so a
+        // stale lock is reclaimed at once instead of waiting 15 s.
+        assert!(!pid_alive(0x7FFF_FFF0));
     }
 }

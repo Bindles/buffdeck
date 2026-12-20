@@ -2,7 +2,6 @@
 //! the Chat/Code switch. No UI; the only file read is `<project>/.git/HEAD` for
 //! the sidebar project details. Easy to test and to reuse in Astra 6.3.
 
-#[cfg(test)]
 use crate::providers::{ProviderId, ProviderSlot, SlotRole};
 use crate::util::one_line;
 
@@ -85,13 +84,13 @@ fn push_session(
     }
 }
 
+/// One project input for `group_projects`: `(name, path, [(label, working)])`.
+pub type WbGroupInput = (String, String, Vec<(String, bool)>);
+
 /// Build project groups from named inputs. Duplicate names merge and keep the
 /// first non-empty path. Each item is `(label, working)`. Order is preserved:
 /// the caller puts the active project first, then the most recent ones.
-pub fn group_projects(
-    entries: &[(String, String, Vec<(String, bool)>)],
-    max_groups: usize,
-) -> Vec<WbGroup> {
+pub fn group_projects(entries: &[WbGroupInput], max_groups: usize) -> Vec<WbGroup> {
     let cap = max_groups.max(1);
     let mut out: Vec<WbGroup> = Vec::new();
     for (name, path, items) in entries {
@@ -255,7 +254,7 @@ pub const HOVER_LINE_MAX: usize = 160;
 /// overflow the narrow sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HoverCard {
-    /// `project`, `working`, or `settled`.
+    /// `project`, `working`, `settled`, or `provider`.
     pub kind: &'static str,
     pub title: String,
     pub subtitle: String,
@@ -378,6 +377,82 @@ pub fn session_hover_card(
         kind,
         title: one_line(label, HOVER_TITLE_MAX),
         subtitle: one_line(&project, HOVER_SUB_MAX),
+        lines,
+    })
+}
+
+/// Stable identity for one PROVIDERS row in the WORKBENCH sidebar.
+pub fn provider_hover_key(idx: usize) -> String {
+    format!("provider:{}", idx)
+}
+
+fn slot_role_label(role: SlotRole) -> &'static str {
+    match role {
+        SlotRole::Heavy => "HEAVY",
+        SlotRole::Support => "SUPPORT",
+        SlotRole::Monitor => "MONITOR",
+    }
+}
+
+/// What a provider can do in BuffDeck's own bridges, as one hover-card line.
+fn provider_caps_line(caps: crate::providers::ProviderCaps) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if caps.native_tool_loop {
+        parts.push("native tool loop");
+    }
+    if caps.computer_use {
+        parts.push("computer-use (opt-in, default off)");
+    }
+    if caps.interactive_only {
+        parts.push("interactive only");
+    }
+    if caps.freebuff {
+        parts.push("human-started only");
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("CAPS · {}", parts.join(" · "))
+    }
+}
+
+/// Hover card for a PROVIDERS row in the wide WORKBENCH sidebar: the full
+/// label (the row clips it at 14 characters), provider alias and slot index,
+/// state, role, model hint, and what the provider can do in BuffDeck's own
+/// bridges. Returns None for the Reserved slot, which never gets a row.
+pub fn provider_hover_card(idx: usize, slot: &ProviderSlot, state: &str) -> Option<HoverCard> {
+    if slot.provider == ProviderId::Reserved {
+        return None;
+    }
+    let label = if slot.label.trim().is_empty() {
+        slot.provider.alias()
+    } else {
+        slot.label.trim()
+    };
+    let state = state.trim();
+    let state = if state.is_empty() { "off" } else { state };
+    let mut lines = vec![
+        format!(
+            "STATUS · {}",
+            one_line(state, HOVER_LINE_MAX).to_ascii_uppercase()
+        ),
+        format!("ROLE · {}", slot_role_label(slot.role)),
+    ];
+    let pref = slot.model_preference.trim();
+    if !pref.is_empty() {
+        lines.push(one_line(&format!("MODEL · {}", pref), HOVER_LINE_MAX));
+    }
+    let caps = provider_caps_line(crate::providers::capabilities(slot.provider));
+    if !caps.is_empty() {
+        lines.push(caps);
+    }
+    Some(HoverCard {
+        kind: "provider",
+        title: one_line(label, HOVER_TITLE_MAX),
+        subtitle: one_line(
+            &format!("{} · slot {}", slot.provider.alias(), idx),
+            HOVER_SUB_MAX,
+        ),
         lines,
     })
 }
@@ -855,6 +930,60 @@ mod tests {
             "settled:/home/me/work/buffdeck:a2"
         );
         assert_eq!(project_hover_key(&no_path), "project:name:NoPath");
+    }
+
+    #[test]
+    fn provider_hover_cards_show_state_role_model_and_caps() {
+        let kilo = crate::providers::default_slot(ProviderId::Kilo);
+        let card = provider_hover_card(3, &kilo, "showing").unwrap();
+        assert_eq!(card.kind, "provider");
+        assert_eq!(card.title, "Kilo Code");
+        assert_eq!(card.subtitle, "kilo · slot 3");
+        assert_eq!(card.lines[0], "STATUS · SHOWING");
+        assert_eq!(card.lines[1], "ROLE · HEAVY");
+        assert!(card.lines[2].starts_with("MODEL · "));
+        assert_eq!(
+            card.lines[3],
+            "CAPS · native tool loop · computer-use (opt-in, default off)"
+        );
+        assert_eq!(card.log_summary(), "provider · Kilo Code");
+        assert_eq!(provider_hover_key(3), "provider:3");
+        // Interactive-only provider; an empty label falls back to the alias and
+        // an empty model hint is left out.
+        let mut oc = crate::providers::default_slot(ProviderId::OpenCode);
+        oc.label = "  ".into();
+        oc.model_preference = "  ".into();
+        let c = provider_hover_card(2, &oc, "launch").unwrap();
+        assert_eq!(c.title, "opencode");
+        assert_eq!(c.subtitle, "opencode · slot 2");
+        assert_eq!(c.lines[0], "STATUS · LAUNCH");
+        assert_eq!(c.lines[1], "ROLE · SUPPORT");
+        assert_eq!(c.lines.len(), 3);
+        assert_eq!(c.lines[2], "CAPS · interactive only");
+        // Reserved never gets a row; an empty state reads OFF.
+        let res = crate::providers::default_slot(ProviderId::Reserved);
+        assert!(provider_hover_card(7, &res, "off").is_none());
+        let mut byok = crate::providers::default_slot(ProviderId::LocalByok);
+        byok.label = "line one\nline two\t".into();
+        let off = provider_hover_card(6, &byok, " ").unwrap();
+        assert_eq!(off.title, "line one line two");
+        assert_eq!(off.lines[0], "STATUS · OFF");
+        // Long and multiline text is collapsed and capped safely for every part.
+        let long = format!("line one\nline two\t{}", "é".repeat(400));
+        let mut big = crate::providers::default_slot(ProviderId::LocalByok);
+        big.label = long.clone();
+        big.model_preference = long.clone();
+        let c = provider_hover_card(6, &big, "running").unwrap();
+        assert!(!c.title.contains('\n'));
+        assert_eq!(c.subtitle, "local · slot 6");
+        assert!(c.title.chars().count() <= HOVER_TITLE_MAX);
+        for line in &c.lines {
+            assert!(!line.contains('\n'));
+            assert!(!line.contains('\t'));
+            assert!(line.chars().count() <= HOVER_LINE_MAX, "{line}");
+        }
+        // `provider` is longer than the project/session kinds: kind + 3 + 80.
+        assert!(c.log_summary().chars().count() <= "provider".len() + 3 + 80);
     }
 
     #[test]

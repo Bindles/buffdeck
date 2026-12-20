@@ -459,7 +459,7 @@ mod tests {
         let err = normalize_name(heavy_name, "id").unwrap_err();
         assert!(err.contains("too long"), "{err}");
 
-        let heavy_task = vec!["password: x"; 6].join(" ");
+        let heavy_task = ["password: x"; 6].join(" ");
         assert!(heavy_task.chars().count() <= TEMPLATE_TASK_MAX_CHARS);
         let err = normalize_tasks(&[heavy_task]).unwrap_err();
         assert!(err.contains("too long"), "{err}");

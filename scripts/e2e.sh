@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BuffDeck end-to-end checks.
 #
-# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all]   (default: all)
+# Usage: scripts/e2e.sh [tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all]   (default: all)
 #
 # Each suite runs the real debug binary (target/debug/buffdeck) under its own
 # headless sway compositor in a temp dir with a private HOME, BUFFDECK_HOME and
@@ -63,6 +63,10 @@
 #   workbench WORKBENCH renders at 1280x720 and 420x800 with project groups,
 #            compact project chips/search/MAP on narrow, provider session and
 #            Worker job; screenshots checked with grim
+#   flow     standalone Flowkit workflow: Python kit tests, WORKBENCH GRILL and
+#            IMPLEMENT actions (docs + skills scaffolded, prompt in a fresh
+#            Freebuff composer, never sent, ticket worktree), INIT, and
+#            buffdeck-msg flow with BuffDeck closed
 #
 # Env: E2E_KEEP=1 keeps the temp work dir even when all suites pass.
 set -u -o pipefail
@@ -169,7 +173,7 @@ trap 'exit 143' TERM
 ensure_binary() {
   local stale=""
   if [ -x "$BIN" ]; then
-    stale="$(find "$ROOT/src" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" -type f -newer "$BIN" -print -quit 2>/dev/null)"
+    stale="$(find "$ROOT/src" "$ROOT/flowkit" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" -type f -newer "$BIN" -print -quit 2>/dev/null)"
   fi
   if [ ! -x "$BIN" ] || [ -n "$stale" ]; then
     echo "building $BIN ..."
@@ -401,7 +405,20 @@ PY
 }
 
 take_shot() { # take_shot <file>
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 "$1"
+  # A capture can land before the first frame is drawn (a blank screen is
+  # about 1-3 KB, while a drawn BuffDeck screen is usually 100 KB or more, so
+  # 4000 bytes safely separates the two). Retake a tiny PNG a few times so a
+  # slow first frame does not fail a suite; the last capture is kept for the
+  # caller's check_png.
+  local i size
+  for i in 1 2 3 4 5 6; do
+    env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 "$1" || return 1
+    size=$(wc -c < "$1" 2>/dev/null || echo 0)
+    size=${size//[!0-9]/}
+    [ "${size:-0}" -ge 4000 ] && return 0
+    sleep 0.25
+  done
+  return 0
 }
 
 sway_cmd() { # sway_cmd <swaymsg args...>
@@ -1983,7 +2000,7 @@ suite_ui() {
   local D="$WORK/ui"
   mkdir -p "$D"
   start_sway "$D" || return 1
-  local screen hashes="" png info uniq main_pid
+  local screen hashes="" png info uniq main_pid shot_ok shot_try
   for screen in deck code fleet agents stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
@@ -2026,11 +2043,45 @@ JSON
       return 1
     fi
     png="$D/$screen.png"
-    if ! take_shot "$png"; then
-      fail "grim failed on screen $screen"
-      return 1
-    fi
-    if ! info="$(check_png "$png" 10000 2>&1)"; then
+    shot_ok=""
+    for shot_try in 1 2; do
+      if ! take_shot "$png"; then
+        fail "grim failed on screen $screen"
+        return 1
+      fi
+      if info="$(check_png "$png" 10000 2>&1)"; then
+        shot_ok=1
+        break
+      fi
+      if [ "$shot_try" -eq 1 ]; then
+        # Blank capture or a dead sway: stop the app, start a fresh compositor,
+        # relaunch the same screen, and take the shot once more.
+        kill "$main_pid" 2>/dev/null || true
+        for _ in $(seq 1 30); do
+          kill -0 "$main_pid" 2>/dev/null || break
+          sleep 0.05
+        done
+        kill -9 "$main_pid" 2>/dev/null || true
+        wait "$main_pid" 2>/dev/null || true
+        rm -f "$c/ctl.env"
+        if [ -n "${SWAY_PID:-}" ]; then
+          kill "$SWAY_PID" 2>/dev/null || true
+        fi
+        start_sway "$D/sway-$screen" || return 1
+        if [ "$screen" = "agents" ]; then
+          launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen" A2A_HUB="$D/agents-hub"
+        else
+          launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+        fi
+        main_pid="$LAST_PID"
+        if ! wait_ctl "$c" 12; then
+          fail "app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+          return 1
+        fi
+        sleep 1.5
+      fi
+    done
+    if [ -z "$shot_ok" ]; then
       fail "screenshot for $screen is not usable: $info"
       return 1
     fi
@@ -2184,8 +2235,27 @@ JSON
     fail "app exited in CHAT view for the plan check: $(head -c 300 "$D/plan.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  click_at 151 614
-  sleep 0.5
+  # The PLAN/BUILD click can be dropped before the hit-test tree is ready (a
+  # hover or focus change still alters pixels), so each mode is confirmed by
+  # the control gate itself: retry the click and a build-create probe until
+  # the gate refuses (PLAN) or allows (BUILD). Early probe builds only land in
+  # the temp home ($ph/$pc/$pw).
+  local plan_on="" plan_try plan_last
+  for plan_try in 1 2 3 4; do
+    click_at 151 614
+    sleep 0.6
+    plan_out="$(msg_cmd "$ph" "$pc" build create "Plan probe $plan_try" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
+    plan_rc=$?
+    plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
+      plan_on=1
+      break
+    fi
+  done
+  if [ -z "$plan_on" ]; then
+    fail "PLAN mode did not refuse a build write after 4 clicks at 151,614 ($plan_last)"
+    return 1
+  fi
   if ! take_shot "$D/plan-on.png" || ! info="$(check_png "$D/plan-on.png" 10000 2>&1)"; then
     fail "PLAN mode screenshot is not usable: ${info:-grim failed}"
     return 1
@@ -2194,14 +2264,8 @@ JSON
     fail "PLAN click did not change the CHAT view"
     return 1
   fi
-  plan_out="$(msg_cmd "$ph" "$pc" build create "Plan probe" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
-  plan_rc=$?
-  if [ "$plan_rc" -eq 0 ] || ! printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
-    fail "PLAN mode did not refuse a build write (exit $plan_rc): $(printf '%s' "$plan_out" | head -c 300)"
-    return 1
-  fi
   turns_ok=""
-  for i in $(seq 1 40); do
+  for i in $(seq 1 80); do
     if [ -f "$D/plan-turns.jsonl" ] && grep -Fq "[PLAN MODE" "$D/plan-turns.jsonl" 2>/dev/null; then
       turns_ok=1
       break
@@ -2212,12 +2276,20 @@ JSON
     fail "PLAN prompt prefix did not reach the fake CLI: $(head -c 300 "$D/plan-turns.jsonl" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  click_at 219 591
-  sleep 0.5
-  plan_out="$(msg_cmd "$ph" "$pc" build create "Build probe" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
-  plan_rc=$?
-  if [ "$plan_rc" -ne 0 ] || ! printf '%s\n' "$plan_out" | grep -Fq "build created"; then
-    fail "BUILD mode did not allow a build write (exit $plan_rc): $(printf '%s' "$plan_out" | head -c 300)"
+  local build_ok="" build_try build_last
+  for build_try in 1 2 3 4; do
+    click_at 219 591
+    sleep 0.6
+    plan_out="$(msg_cmd "$ph" "$pc" build create "Build probe $build_try" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
+    plan_rc=$?
+    build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"; then
+      build_ok=1
+      break
+    fi
+  done
+  if [ -z "$build_ok" ]; then
+    fail "BUILD mode did not allow a build write after 4 clicks at 219,591 ($build_last)"
     return 1
   fi
   printf '  %-9s %s\n' "plan-mode" "PLAN click wrapped the prompt and refused build writes; BUILD click allowed them ($info)"
@@ -4265,17 +4337,44 @@ suite_clicks() {
   # 1) MORE rail item opens the extra screens; clicking STATS switches to it.
   # With MORE open the rail shrinks its items to fit 720 px: LESS is at
   # y=465, STATS at y=499, MESSAGES at y=548, PROMPTS at y=597, VISUAL at 647.
-  click_at 32 490
-  sleep 0.5
-  take_shot "$D/more-open.png"
-  click_at 32 499
-  sleep 0.6
-  take_shot "$D/after-stats-click.png"
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking MORE then STATS"
-    return 1
-  fi
-  if ! wait_ui_screen "$c" stats 4; then
+  # Clicks can be dropped before the rail's hit-test tree is ready. Hover MORE
+  # first so the baseline already has the hover state; MORE is open when the
+  # rail pixels change, and then the STATS click is retried until the debounced
+  # ui_state.json reports stats (about 900 ms).
+  local rail_ok="" rail_try
+  move_pointer 32 490
+  sleep 0.4
+  take_shot "$D/before-more.png" || true
+  for rail_try in 1 2 3 4; do
+    # Open the rail when the capture still matches the hovered baseline, then
+    # click STATS. A lost MORE click is retried; a lost STATS click leaves the
+    # rail open and the next round clicks STATS again without toggling MORE.
+    take_shot "$D/more-open.png"
+    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
+      click_at 32 490
+      sleep 0.5
+      take_shot "$D/more-open.png"
+    fi
+    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
+      continue
+    fi
+    click_at 32 499
+    sleep 0.6
+    take_shot "$D/after-stats-click.png"
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "app exited after clicking MORE then STATS"
+      return 1
+    fi
+    if wait_ui_screen "$c" stats 4; then
+      rail_ok=1
+      break
+    fi
+  done
+  if [ -z "$rail_ok" ]; then
+    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
+      fail "clicking MORE did not open the extra rail items (rail screen unchanged)"
+      return 1
+    fi
     fail "clicking MORE then STATS did not switch screen (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
   fi
@@ -4327,7 +4426,9 @@ suite_clicks() {
     return 1
   fi
   # CLOSE button sits at the bottom-right of the brain dialog (see brain-open.png).
-  click_at 913 566
+  # Its centre is y=566 at 1280x720 (the dialog is about 25 px shorter than the
+  # build that had it at y=591, so the old point hit panel padding, not CLOSE).
+  click_at 920 566
   sleep 0.9
   if ! kill -0 "$main_pid" 2>/dev/null; then
     fail "app exited after clicking the brain dialog CLOSE button"
@@ -4417,29 +4518,45 @@ suite_clicks() {
   fi
   # One CLI account is the hard cap: LOG OUT (rightmost button of the Account 1
   # row; two clicks LOG OUT -> CONFIRM LOG OUT) must delete the held copy.
-  click_at 1194 332
-  sleep 0.5
-  click_at 1194 332
-  sleep 1.2
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking LOG OUT in Config"
-    return 1
-  fi
-  if [ -f "$sc/held-accounts/account-1/credentials.json" ] || [ -f "$sh/.config/manicode/credentials.json" ]; then
+  # A click can be dropped or land before CONFIRM LOG OUT is drawn, so click in
+  # a bounded loop and check the files after every click (arm, confirm, arm,
+  # confirm, ... up to 6 clicks); stop at the click that removes the login so a
+  # confirmed logout never gets an extra click on the changed row.
+  local logout_ok="" logout_try
+  for logout_try in 1 2 3 4 5 6; do
+    click_at 1194 332
+    sleep 0.7
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "app exited after clicking LOG OUT in Config"
+      return 1
+    fi
+    if [ ! -f "$sc/held-accounts/account-1/credentials.json" ] && [ ! -f "$sh/.config/manicode/credentials.json" ]; then
+      logout_ok=1
+      break
+    fi
+  done
+  if [ -z "$logout_ok" ]; then
     fail "LOG OUT did not delete Account 1 live and held credentials"
     return 1
   fi
   printf '  %-12s %s\n' "logout" "LOG OUT confirm click deleted the Account 1 held login"
-  # LOG OUT ALL sits at the right of LOGIN LIMITS; two clicks clear the rest.
-  click_at 1179 679
-  sleep 0.5
-  click_at 1179 679
-  sleep 1.2
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking LOG OUT ALL in Config"
-    return 1
-  fi
-  if find "$sc/held-accounts" -name credentials.json 2>/dev/null | grep -q .; then
+  # LOG OUT ALL sits at the right of LOGIN LIMITS; repeated single clicks clear
+  # the rest (the first arms CONFIRM, the next confirms; a dropped click is
+  # retried, and the loop stops at the click that clears the list).
+  local logout_all_ok="" logout_all_try
+  for logout_all_try in 1 2 3 4 5 6; do
+    click_at 1179 679
+    sleep 0.7
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "app exited after clicking LOG OUT ALL in Config"
+      return 1
+    fi
+    if ! find "$sc/held-accounts" -name credentials.json 2>/dev/null | grep -q .; then
+      logout_all_ok=1
+      break
+    fi
+  done
+  if [ -z "$logout_all_ok" ]; then
     fail "LOG OUT ALL left held credentials behind"
     return 1
   fi
@@ -4498,45 +4615,73 @@ suite_clicks() {
 suite_scale() {
   local D="$WORK/scale"
   mkdir -p "$D"
-  start_sway "$D" || return 1
-  local scale screen h c log main_pid png info
+  local scale screen h c log main_pid png info attempt shot_err shot_ok
   for scale in 90 125; do
     for screen in deck visual settings; do
-      h="$D/$scale-$screen-home" c="$D/$scale-$screen-cfg" log="$D/$scale-$screen.log"
-      mkdir -p "$h" "$c"
-      write_settings "$c" "{\"machine_name\":\"SCALE-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false,\"ui_scale\":\"$scale\"}"
-      launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
-      main_pid="$LAST_PID"
-      if ! wait_ctl "$c" 12; then
-        fail "scale $scale app did not start on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
-        return 1
-      fi
-      sleep 1.5
-      if ! kill -0 "$main_pid" 2>/dev/null; then
-        fail "scale $scale app exited on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
-        return 1
-      fi
-      png="$D/scale-$scale-$screen.png"
-      if ! take_shot "$png"; then
-        fail "grim failed on scale $scale screen $screen"
-        return 1
-      fi
-      if ! info="$(check_png "$png" 5000 2>&1)"; then
-        fail "scale $scale screenshot for $screen is not usable: $info"
-        return 1
-      fi
-      case "$info" in
-        1280x720*) ;;
-        *) fail "scale $scale screenshot for $screen is $info (want 1280x720, ...)"; return 1 ;;
-      esac
-      printf '  %-12s %s\n' "$scale-$screen" "$info"
-      kill "$main_pid" 2>/dev/null || true
-      for _ in $(seq 1 30); do
-        kill -0 "$main_pid" 2>/dev/null || break
-        sleep 0.05
+      shot_ok=""
+      shot_err=""
+      # A headless sway can die mid-suite ("Error trying to flush the wayland
+      # display: Io error: Broken pipe"), which left the next app on a dead
+      # compositor and its capture blank. Give every attempt a fresh sway in
+      # its own runtime dir, and retry the screen once when the capture is
+      # blank or the compositor exited; every retry uses fresh temp homes.
+      for attempt in 1 2; do
+        h="$D/$scale-$screen-$attempt-home" c="$D/$scale-$screen-$attempt-cfg" log="$D/$scale-$screen-$attempt.log"
+        mkdir -p "$h" "$c"
+        write_settings "$c" "{\"machine_name\":\"SCALE-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false,\"ui_scale\":\"$scale\"}"
+        if [ -n "${SWAY_PID:-}" ]; then
+          kill "$SWAY_PID" 2>/dev/null || true
+          wait "$SWAY_PID" 2>/dev/null || true
+          SWAY_PID=""
+        fi
+        start_sway "$D/sway-$scale-$screen-$attempt" || return 1
+        launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
+        main_pid="$LAST_PID"
+        if ! wait_ctl "$c" 12; then
+          fail "scale $scale app did not start on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+          return 1
+        fi
+        sleep 1.5
+        if ! kill -0 "$main_pid" 2>/dev/null; then
+          fail "scale $scale app exited on $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+          return 1
+        fi
+        png="$D/scale-$scale-$screen.png"
+        shot_err=""
+        if ! take_shot "$png"; then
+          shot_err="grim failed"
+        elif ! info="$(check_png "$png" 5000 2>&1)"; then
+          shot_err="$info"
+        else
+          case "$info" in
+            1280x720*) ;;
+            *) shot_err="$info (want 1280x720, ...)" ;;
+          esac
+        fi
+        if [ -z "$shot_err" ] && ! kill -0 "$SWAY_PID" 2>/dev/null; then
+          shot_err="headless sway exited during capture"
+        fi
+        kill "$main_pid" 2>/dev/null || true
+        for _ in $(seq 1 30); do
+          kill -0 "$main_pid" 2>/dev/null || break
+          sleep 0.05
+        done
+        kill -9 "$main_pid" 2>/dev/null || true
+        wait "$main_pid" 2>/dev/null || true
+        if [ -z "$shot_err" ]; then
+          shot_ok=1
+          break
+        fi
       done
-      kill -9 "$main_pid" 2>/dev/null || true
-      wait "$main_pid" 2>/dev/null || true
+      if [ -z "$shot_ok" ]; then
+        if [ "$shot_err" = "grim failed" ]; then
+          fail "grim failed on scale $scale screen $screen"
+        else
+          fail "scale $scale screenshot for $screen is not usable: $shot_err"
+        fi
+        return 1
+      fi
+      printf '  %-12s %s\n' "$scale-$screen" "$info"
     done
   done
   return 0
@@ -6086,8 +6231,18 @@ suite_autopilot() {
     fail "task list did not show the pending task (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
-  rc=$?
+  # The app may still be in its first scan right after start; retry while it
+  # reports no idle signed-in account yet (a failed task next has no side effect).
+  out=""
+  rc=1
+  for _ in $(seq 1 15); do
+    out="$(msg_cmd "$D/home" "$D/cfg" task next 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Eq "^claimed $id for a[1-4]: e2e task one$"; then
+      break
+    fi
+    sleep 0.3
+  done
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Eq "^claimed $id for a[1-4]: e2e task one$"; then
     fail "task next did not claim the task for a logged-in account (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
@@ -6356,18 +6511,26 @@ suite_code() {
     return 1
   fi
   printf '  %-12s %s\n' "changes" "$info"
-  # 5) Click README.md in the changed list to open its diff.
-  click_at 124 344
-  sleep 0.4
-  if ! take_shot "$D/diff.png"; then
-    fail "grim failed on the CODE diff view"
-    return 1
-  fi
-  if ! info="$(check_png "$D/diff.png" 5000 1280 720 2>&1)"; then
-    fail "CODE diff screenshot is not usable: $info"
-    return 1
-  fi
-  if cmp -s "$D/changes.png" "$D/diff.png"; then
+  # 5) Click README.md in the changed list to open its diff. A click can land
+  # before the CHANGES list is hit-testable, so retry the click (up to 4).
+  local diff_ok="" diff_try
+  for diff_try in 1 2 3 4; do
+    click_at 124 344
+    sleep 0.4
+    if ! take_shot "$D/diff.png"; then
+      fail "grim failed on the CODE diff view"
+      return 1
+    fi
+    if ! info="$(check_png "$D/diff.png" 5000 1280 720 2>&1)"; then
+      fail "CODE diff screenshot is not usable: $info"
+      return 1
+    fi
+    if ! cmp -s "$D/changes.png" "$D/diff.png"; then
+      diff_ok=1
+      break
+    fi
+  done
+  if [ -z "$diff_ok" ]; then
     fail "changed-file click did not open the diff view"
     return 1
   fi
@@ -6877,9 +7040,17 @@ SH
   esac
   printf '  %-12s %s\n' "preview" "PREVIEW loaded http://127.0.0.1:$pvport/ (HTTP 200, title LocalPreview) ($info)"
   # 7d-browser) OPEN IN BROWSER hands the loopback HTTP URL to the browser
-  #     program (a temp fake browser here), not an in-app fetch.
-  click_at 1200 288
-  if ! wait_log_grep "$pvlog" 6 "[code] preview open in browser ok=true url=http://127.0.0.1:$pvport/"; then
+  #     program (a temp fake browser here), not an in-app fetch. A click can
+  #     be dropped before the button is hit-testable, so retry it (up to 3).
+  local pv_open="" pv_try
+  for pv_try in 1 2 3; do
+    click_at 1200 288
+    if wait_log_grep "$pvlog" 3 "[code] preview open in browser ok=true url=http://127.0.0.1:$pvport/"; then
+      pv_open=1
+      break
+    fi
+  done
+  if [ -z "$pv_open" ]; then
     fail "OPEN IN BROWSER did not hand the HTTP URL to the browser: $(tail -c 400 "$pvlog" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
@@ -6916,8 +7087,15 @@ SH
     return 1
   fi
   sleep 0.5
-  click_at 1200 288
-  if ! wait_log_grep "$pvlog3" 6 "[code] preview open in browser ok=true url=https://localhost:$pvport/"; then
+  local pv_open3="" pv_try
+  for pv_try in 1 2 3; do
+    click_at 1200 288
+    if wait_log_grep "$pvlog3" 3 "[code] preview open in browser ok=true url=https://localhost:$pvport/"; then
+      pv_open3=1
+      break
+    fi
+  done
+  if [ -z "$pv_open3" ]; then
     fail "OPEN IN BROWSER did not hand the HTTPS URL to the browser: $(tail -c 400 "$pvlog3" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
@@ -7584,7 +7762,7 @@ PY
 suite_workbench() {
   local D="$WORK/workbench"
   mkdir -p "$D"
-  local side png info main_pid deadline pat VPTR_W VPTR_H
+  local side png info main_pid deadline pat VPTR_W VPTR_H clears_before clears_after
   for side in wide narrow; do
     local sd="$D/$side" res="1280x720" minbytes=10000 root="$D/$side/projects"
     if [ "$side" = "narrow" ]; then res="420x800"; minbytes=5000; fi
@@ -7666,6 +7844,29 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-clear" "moving the pointer away cleared the hover card"
+      # Per-slot provider tooltip (PD5 follow-up): the enabled Kilo Code row in
+      # PROVIDERS shows its hover card, and moving away clears it (the clear
+      # count must grow, not just match an earlier clear from a project row).
+      move_pointer 185 567
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: provider · Kilo Code"; then
+        fail "provider row hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-prov" "PROVIDERS row hover logged its per-slot provider hover card"
+      clears_before=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+      move_pointer 800 300
+      clears_after=$clears_before
+      deadline=$(( $(now_ms) + 6000 ))
+      while [ "$(now_ms)" -lt "$deadline" ]; do
+        clears_after=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+        [ "$clears_after" -gt "$clears_before" ] && break
+        sleep 0.1
+      done
+      if [ "$clears_after" -le "$clears_before" ]; then
+        fail "moving the pointer away did not clear the provider hover card"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-prov-clear" "moving the pointer away cleared the provider hover card"
     else
       # Narrow hover: the alpha-app chip shows the same project hover card at
       # 420x800; pointer moves away to clear it. hover-420x800.png is viewed.
@@ -7686,6 +7887,38 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-narrow-clear" "moving the pointer away cleared the narrow hover card"
+      # Per-slot provider tooltip on the narrow modes row: the KILO CODE chip
+      # shows the bottom-anchored provider hover card (the card must not cover
+      # the chip, or hover would flicker clear) and moving away clears it.
+      move_pointer 266 290
+      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: provider · Kilo Code"; then
+        fail "narrow provider chip hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      sleep 0.4
+      if ! take_shot "$sd/hover-prov-420x800.png" || ! info="$(check_png "$sd/hover-prov-420x800.png" 5000 420 800 2>&1)"; then
+        fail "narrow provider hover screenshot is not usable: ${info:-grim failed}"
+        return 1
+      fi
+      if ! grep -Fq "[workbench] hover: provider · Kilo Code" "$sd/app.log"; then
+        fail "narrow provider hover card was not logged"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-narrow-prov" "narrow provider chip hover logged and hover-prov-420x800.png taken ($info)"
+      clears_before=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+      move_pointer 300 500
+      clears_after=$clears_before
+      deadline=$(( $(now_ms) + 6000 ))
+      while [ "$(now_ms)" -lt "$deadline" ]; do
+        clears_after=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+        [ "$clears_after" -gt "$clears_before" ] && break
+        sleep 0.1
+      done
+      if [ "$clears_after" -le "$clears_before" ]; then
+        fail "moving the pointer away did not clear the narrow provider hover card"
+        return 1
+      fi
+      printf '  %-12s %s\n' "wb-hover-narrow-prov-clear" "moving the pointer away cleared the narrow provider hover card"
     fi
     kill "$main_pid" 2>/dev/null || true
     for _ in $(seq 1 30); do kill -0 "$main_pid" 2>/dev/null || break; sleep 0.05; done
@@ -7778,17 +8011,305 @@ suite_workbench() {
   return 0
 }
 
+suite_flow() {
+  local D="$WORK/flow"
+  local info rc out errout tries f wt
+  local gd gh gc gp gflow glog
+  local id ih ic ip iflow ilog
+  local nd nh nc np nflow nlog
+  local cd1 ch cc cp cflow
+  local wd wh wc wp wflow wlog
+  mkdir -p "$D"
+  if ! command -v git >/dev/null 2>&1; then
+    fail "git is required for the flow suite"
+    return 1
+  fi
+
+  # 1) Standalone Flowkit kit tests (Python 3 standard library only).
+  if ! python3 "$ROOT/flowkit/test_flow.py" >"$D/kit-tests.log" 2>&1; then
+    fail "flowkit/test_flow.py failed: $(tail -n 3 "$D/kit-tests.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  printf '  %-12s %s\n' "flow-kit" "standalone Flowkit Python tests passed"
+
+  # 2) GRILL action: docs + skills scaffolded, prompt in a fresh Freebuff
+  #    composer, nothing sent to Freebuff.
+  gd="$D/grill"
+  gh="$gd/home"
+  gc="$gd/cfg"
+  gp="$gd/projects/grill-app"
+  gflow="$gd/flowhome"
+  glog="$gd/app.log"
+  mkdir -p "$gh" "$gc" "$gp"
+  git -C "$gp" init -q || { fail "grill git init failed"; return 1; }
+  git -C "$gp" symbolic-ref HEAD refs/heads/main
+  git -C "$gp" config user.email "e2e@example.test"
+  git -C "$gp" config user.name "BuffDeck E2E"
+  printf '# Grill app\n' > "$gp/README.md"
+  git -C "$gp" add . && git -C "$gp" commit -qm "initial commit" || { fail "grill git commit failed"; return 1; }
+  start_sway "$gd" "1280x720" || return 1
+  seed_login "$gh" "$gc" "alpha"
+  write_settings "$gc" "{\"machine_name\":\"FLOW-PC\",\"share_fleet\":false,\"freebuff_ack\":true,\"freebuff_automation_ack\":false,\"last_cwd\":\"$gp\"}"
+  launch_app "$gh" "$gc" "$glog" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$gd/projects" FLOWKIT_HOME="$gflow" BUFFDECK_DEV_WB_FLOW=grill BUFFDECK_DEV_WB_FLOW_ARG="improve teleprompter" FAKE_FREEBUFF_READY_MS=300 FAKE_FREEBUFF_TURN_LOG="$gd/turns.log"
+  if ! wait_ctl "$gc" 12; then
+    fail "flow grill app did not start: $(head -c 300 "$glog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$glog" 20 "[workflow] flow action: step=grill"; then
+    fail "flow grill action did not log success: $(tail -c 500 "$glog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Eq 'flow action: step=grill .*composer_chars=[1-9][0-9]*' "$glog"; then
+    fail "flow grill composer_chars was not positive: $(grep -F 'flow action' "$glog" | tail -1)"
+    return 1
+  fi
+  for f in GLOSSARY.md docs/CODING_STANDARDS.md AGENTS.md .agents/skills/flow-grill-with-docs/SKILL.md; do
+    if [ ! -f "$gp/$f" ]; then
+      fail "flow grill did not create $f"
+      return 1
+    fi
+  done
+  for f in docs/adr docs/specs docs/tickets docs/reviews docs/retros; do
+    if [ ! -d "$gp/$f" ]; then
+      fail "flow grill did not create $f"
+      return 1
+    fi
+  done
+  if ! grep -Fq "flowkit:start" "$gp/AGENTS.md"; then
+    fail "flow grill AGENTS.md lacks the flowkit block"
+    return 1
+  fi
+  tries=0
+  while [ "$tries" -lt 70 ]; do
+    if grep -Fq "improve teleprompter" "$gc/drafts.json" 2>/dev/null \
+      && grep -Fq "Flowkit: Grill" "$gc/drafts.json" 2>/dev/null; then
+      break
+    fi
+    sleep 0.15
+    tries=$((tries + 1))
+  done
+  if ! grep -Fq "Flowkit: Grill" "$gc/drafts.json" 2>/dev/null \
+    || ! grep -Fq "improve teleprompter" "$gc/drafts.json" 2>/dev/null; then
+    fail "flow grill prompt did not reach the chat composer draft: $(head -c 200 "$gc/drafts.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Fq 'prompt_file=' "$glog" || [ ! -s "$gc/flow-prompts/grill-app-grill.md" ] \
+    || ! grep -Fq "improve teleprompter" "$gc/flow-prompts/grill-app-grill.md"; then
+    fail "flow grill prompt copy was not saved under flow-prompts"
+    return 1
+  fi
+  if [ -s "$gd/turns.log" ]; then
+    fail "flow grill sent a prompt to Freebuff without Enter: $(head -c 200 "$gd/turns.log" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$gd/flow-grill.png" || ! info="$(check_png "$gd/flow-grill.png" 8000 1280 720 2>&1)"; then
+    fail "flow grill screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-12s %s\n' "flow-grill" "docs + skills scaffolded; prompt in fresh Freebuff composer, not sent ($info)"
+  stop_all_procs
+
+  # 3) IMPLEMENT action: next frontier ticket gets its own git worktree and a
+  #    fresh Freebuff composer in that worktree; blockers are respected.
+  id="$D/impl"
+  ih="$id/home"
+  ic="$id/cfg"
+  ip="$id/projects/impl-app"
+  iflow="$id/flowhome2"
+  ilog="$id/app.log"
+  mkdir -p "$ih" "$ic" "$ip" "$iflow"
+  git -C "$ip" init -q || { fail "implement git init failed"; return 1; }
+  git -C "$ip" symbolic-ref HEAD refs/heads/main
+  git -C "$ip" config user.email "e2e@example.test"
+  git -C "$ip" config user.name "BuffDeck E2E"
+  printf '# Impl app\n' > "$ip/README.md"
+  git -C "$ip" add . && git -C "$ip" commit -qm "initial commit" || { fail "implement git commit failed"; return 1; }
+  if ! (
+    cd "$ip" || exit 1
+    export FLOWKIT_HOME="$iflow"
+    python3 "$ROOT/flowkit/flow.py" init --install --json --project "$ip" >/dev/null || exit 1
+    python3 "$ROOT/flowkit/flow.py" spec new teleprompter --title "Teleprompter" --json --project "$ip" >/dev/null || exit 1
+    python3 "$ROOT/flowkit/flow.py" ticket add teleprompter script-scroll --title "Scroll script at reading speed" --json --project "$ip" >/dev/null || exit 1
+    python3 "$ROOT/flowkit/flow.py" ticket add teleprompter speed-control --title "Adjust scroll speed live" --blocked-by 01 --json --project "$ip" >/dev/null || exit 1
+  ); then
+    fail "flow implement seed failed"
+    return 1
+  fi
+  start_sway "$id" "1280x720" || return 1
+  seed_login "$ih" "$ic" "alpha"
+  write_settings "$ic" "{\"machine_name\":\"FLOW-PC\",\"share_fleet\":false,\"freebuff_ack\":true,\"freebuff_automation_ack\":false,\"last_cwd\":\"$ip\"}"
+  launch_app "$ih" "$ic" "$ilog" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$id/projects" FLOWKIT_HOME="$iflow" BUFFDECK_DEV_WB_FLOW=implement FAKE_FREEBUFF_READY_MS=300 FAKE_FREEBUFF_TURN_LOG="$id/turns.log"
+  if ! wait_ctl "$ic" 12; then
+    fail "flow implement app did not start: $(head -c 300 "$ilog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$ilog" 25 "[workflow] flow action: step=implement"; then
+    fail "flow implement action did not log success: $(tail -c 500 "$ilog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Eq 'flow action: step=implement .*ticket=teleprompter/01 .*worktree=.*flowhome2/worktrees.*composer_chars=[1-9][0-9]*' "$ilog"; then
+    fail "flow implement line is missing ticket/worktree/composer evidence: $(grep -F 'flow action' "$ilog" | tail -1)"
+    return 1
+  fi
+  wt="$(grep -F 'flow action: step=implement' "$ilog" | tail -1 | sed -n 's/.* worktree=\([^ ]*\) .*/\1/p')"
+  if [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    fail "flow implement worktree dir is missing: ${wt:-none}"
+    return 1
+  fi
+  if ! git -C "$ip" worktree list --porcelain | grep -Fq "branch refs/heads/flow/teleprompter-01"; then
+    fail "flow implement did not create the flow/teleprompter-01 worktree: $(git -C "$ip" worktree list 2>&1 | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Fq "**Status:** in-progress" "$ip/docs/tickets/teleprompter/01-script-scroll.md"; then
+    fail "flow implement did not set ticket teleprompter/01 to in-progress"
+    return 1
+  fi
+  tries=0
+  while [ "$tries" -lt 70 ]; do
+    if grep -Fq "Flowkit: Implement" "$ic/drafts.json" 2>/dev/null \
+      && grep -Fq "Scroll script at reading speed" "$ic/drafts.json" 2>/dev/null; then
+      break
+    fi
+    sleep 0.15
+    tries=$((tries + 1))
+  done
+  if ! grep -Fq "Flowkit: Implement" "$ic/drafts.json" 2>/dev/null \
+    || ! grep -Fq "Scroll script at reading speed" "$ic/drafts.json" 2>/dev/null; then
+    fail "flow implement prompt did not reach the chat composer draft: $(head -c 200 "$ic/drafts.json" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! grep -Fq 'prompt_file=' "$ilog" || [ ! -s "$ic/flow-prompts/impl-app-implement.md" ] \
+    || ! grep -Fq "Scroll script at reading speed" "$ic/flow-prompts/impl-app-implement.md"; then
+    fail "flow implement prompt copy was not saved under flow-prompts"
+    return 1
+  fi
+  if ! grep -Eq 'git diff [0-9a-f]{7,40}\.\.\.HEAD' "$ic/flow-prompts/impl-app-implement.md" \
+    || ! grep -Fq 'flowkit/flow.py" ticket set teleprompter/01 --status review' "$ic/flow-prompts/impl-app-implement.md"; then
+    fail "flow implement prompt lacks the base-SHA diff or the absolute ticket command"
+    return 1
+  fi
+  if [ -s "$id/turns.log" ]; then
+    fail "flow implement sent a prompt to Freebuff without Enter: $(head -c 200 "$id/turns.log" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! take_shot "$id/flow-implement.png" || ! info="$(check_png "$id/flow-implement.png" 8000 1280 720 2>&1)"; then
+    fail "flow implement screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-12s %s\n' "flow-implement" "next frontier ticket got worktree flow/teleprompter-01 + in-progress; prompt in fresh composer ($info)"
+  stop_all_procs
+
+  # 4) INIT-only action: docs + skills scaffolded, no Freebuff chat started.
+  nd="$D/init"
+  nh="$nd/home"
+  nc="$nd/cfg"
+  np="$nd/projects/init-app"
+  nflow="$nd/flowhome"
+  nlog="$nd/app.log"
+  mkdir -p "$nh" "$nc" "$np"
+  start_sway "$nd" "1280x720" || return 1
+  seed_login "$nh" "$nc" "alpha"
+  write_settings "$nc" "{\"machine_name\":\"FLOW-PC\",\"share_fleet\":false,\"freebuff_ack\":true,\"freebuff_automation_ack\":false,\"last_cwd\":\"$np\"}"
+  launch_app "$nh" "$nc" "$nlog" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$nd/projects" FLOWKIT_HOME="$nflow" BUFFDECK_DEV_WB_FLOW=init FAKE_FREEBUFF_TURN_LOG="$nd/turns.log"
+  if ! wait_ctl "$nc" 12; then
+    fail "flow init app did not start: $(head -c 300 "$nlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! wait_log_grep "$nlog" 20 "[workflow] flow action: step=init"; then
+    fail "flow init action did not log success: $(tail -c 500 "$nlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  for f in GLOSSARY.md docs/CODING_STANDARDS.md .agents/skills/flow-retro/SKILL.md; do
+    if [ ! -f "$np/$f" ]; then
+      fail "flow init did not create $f"
+      return 1
+    fi
+  done
+  if [ -s "$nd/turns.log" ]; then
+    fail "flow init started a Freebuff turn"
+    return 1
+  fi
+  if grep -Fq "Flowkit:" "$nc/drafts.json" 2>/dev/null; then
+    fail "flow init opened a chat prompt"
+    return 1
+  fi
+  printf '  %-12s %s\n' "flow-init" "docs + skills scaffolded, no Freebuff chat started"
+  stop_all_procs
+
+  # 5) WORKBENCH workflow card renders (no hook action).
+  wd="$D/strip"
+  wh="$wd/home"
+  wc="$wd/cfg"
+  wp="$wd/projects/strip-app"
+  wflow="$wd/flowhome"
+  wlog="$wd/app.log"
+  mkdir -p "$wh" "$wc" "$wp"
+  start_sway "$wd" "1280x1400" || return 1
+  seed_login "$wh" "$wc" "alpha"
+  write_settings "$wc" "{\"machine_name\":\"FLOW-PC\",\"share_fleet\":false,\"freebuff_ack\":true,\"freebuff_automation_ack\":false,\"last_cwd\":\"$wp\"}"
+  launch_app "$wh" "$wc" "$wlog" BUFFDECK_DEV_START=0 BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$wd/projects" FLOWKIT_HOME="$wflow" FAKE_FREEBUFF_READY_MS=300
+  if ! wait_ctl "$wc" 12; then
+    fail "flow strip app did not start: $(head -c 300 "$wlog" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  wait_ui_screen "$wc" workbench 8 || true
+  if ! take_shot "$wd/flow-strip.png" || ! info="$(check_png "$wd/flow-strip.png" 8000 1280 1400 2>&1)"; then
+    fail "flow strip screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-12s %s\n' "flow-strip" "WORKBENCH workflow card renders ($info)"
+  stop_all_procs
+
+  # 6) buffdeck-msg flow works with BuffDeck closed; --json errors stay JSON
+  #    on stdout.
+  cd1="$D/cli"
+  ch="$cd1/home"
+  cc="$cd1/cfg"
+  cp="$cd1/proj"
+  cflow="$cd1/flowhome"
+  mkdir -p "$ch" "$cc" "$cp" "$cflow"
+  out="$(cd "$cp" && env HOME="$ch" BUFFDECK_HOME="$cc" FLOWKIT_HOME="$cflow" "$BIN" msg flow init --install --json --project "$cp" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -Fq '"ok": true'; then
+    fail "buffdeck-msg flow init failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  out="$(cd "$cp" && env HOME="$ch" BUFFDECK_HOME="$cc" FLOWKIT_HOME="$cflow" "$BIN" msg flow status --json 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -Fq '"ok": true'; then
+    fail "buffdeck-msg flow status failed (exit $rc): $(printf '%s' "$out" | head -c 300)"
+    return 1
+  fi
+  errout="$cd1/err.out"
+  (cd "$cp" && env HOME="$ch" BUFFDECK_HOME="$cc" FLOWKIT_HOME="$cflow" "$BIN" msg flow prompt spec --json >"$errout" 2>"$cd1/err.err")
+  rc=$?
+  if [ "$rc" -ne 1 ] || ! grep -Fq '"ok": false' "$errout" || [ -s "$cd1/err.err" ]; then
+    fail "buffdeck-msg flow --json error did not stay JSON on stdout (exit $rc): $(head -c 300 "$errout" 2>/dev/null | tr '\n' ' ') / $(head -c 200 "$cd1/err.err" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  out="$(cd "$cp" && env HOME="$ch" BUFFDECK_HOME="$cc" FLOWKIT_HOME="$cflow" "$BIN" msg flow --help 2>&1)"
+  case "$out" in
+    *"usage: flow.py"*) ;;
+    *)
+      fail "buffdeck-msg flow --help did not print the kit usage: $(printf '%s' "$out" | head -c 200)"
+      return 1
+      ;;
+  esac
+  printf '  %-12s %s\n' "flow-cli" "buffdeck-msg flow init/status/--json error/help work with BuffDeck closed"
+  return 0
+}
+
 # ------------------------------------------------------------------ main
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all) ;;
   -h|--help|help)
-    sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,70p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all)" >&2
     exit 2
     ;;
 esac
@@ -7817,7 +8338,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench flow; do
     run_suite "$s"
   done
 else

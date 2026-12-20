@@ -12,7 +12,6 @@ use crate::code::{
     self, CODE_CMD_TIMEOUT_MS, CommandResult, FilePreview, GitDiff, GitFile, GitStatus, TreeEntry,
     Worktree,
 };
-#[cfg(debug_assertions)]
 use crate::log::bd_log;
 use crate::theme::{Palette, hx, hxa, pal};
 use crate::util::one_line;
@@ -104,6 +103,7 @@ pub struct CodeUi {
     /// Project folder the preview candidate list was built for.
     pub preview_folder: String,
     /// True after the debug goal-template hook ran once (e2e only).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub dev_goal_template_done: bool,
 }
 
@@ -3072,7 +3072,7 @@ impl AppView {
     /// not checked.
     pub fn code_preview_open_browser(&mut self, cx: &mut Context<Self>) -> bool {
         let target = self.input_text("codepreview").trim().to_string();
-        let (ok, note, err_for_log) = match crate::preview::open_in_browser(&target) {
+        let (ok, note, _err_for_log) = match crate::preview::open_in_browser(&target) {
             Ok(url) => (
                 true,
                 format!("Sent to your browser: {}", one_line(&url, 120)),
@@ -3092,7 +3092,7 @@ impl AppView {
             "preview open in browser ok={} url={} err={}",
             ok,
             one_line(&target, 120),
-            err_for_log
+            _err_for_log
         );
         ok
     }

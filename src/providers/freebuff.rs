@@ -47,6 +47,7 @@ pub fn launch_decision_cli(slot: &ProviderSlot, cwd: &str, ctx: &LaunchContext) 
         warnings: vec![
             FAIR_USE_WARNING.to_string(),
             "Freebuff CLI is interactive only. Type prompts yourself; away/night/auto-dispatch never send to Freebuff.".to_string(),
+            super::model_hint_line(slot),
         ],
     })
 }

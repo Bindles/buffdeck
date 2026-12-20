@@ -468,6 +468,22 @@ fn parse_log_line(line: &str) -> Option<LogRec> {
 }
 
 pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSummary> {
+    parse_chat_dir_with(slot, project, dir, true)
+}
+
+/// Parse a chat for the full history scan without its graphical CHAT
+/// transcript. The transcript holds every message body and is only needed for
+/// live tabs, so old chats keep much less text in memory.
+pub(crate) fn parse_chat_dir_brief(slot: usize, project: &str, dir: &Path) -> Option<ChatSummary> {
+    parse_chat_dir_with(slot, project, dir, false)
+}
+
+fn parse_chat_dir_with(
+    slot: usize,
+    project: &str,
+    dir: &Path,
+    include_transcript: bool,
+) -> Option<ChatSummary> {
     let chat_id = dir.file_name()?.to_string_lossy().to_string();
     let messages_path = dir.join("chat-messages.json");
     let log_path = dir.join("log.jsonl");
@@ -531,12 +547,14 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                             .and_then(|id| id_ms(id, "user-"))
                             .or_else(|| parse_iso_str(&m.timestamp))
                             .unwrap_or(0);
-                    chat.transcript.push(TranscriptEntry {
-                        role: TranscriptRole::User,
-                        timestamp_ms: ts,
-                        text: content.to_string(),
-                        ..Default::default()
-                    });
+                    if include_transcript {
+                        chat.transcript.push(TranscriptEntry {
+                            role: TranscriptRole::User,
+                            timestamp_ms: ts,
+                            text: content.to_string(),
+                            ..Default::default()
+                        });
+                    }
                     user_turns.push((mi, ts, content.to_string()));
                 }
                 continue;
@@ -611,45 +629,48 @@ pub fn parse_chat_dir(slot: usize, project: &str, dir: &Path) -> Option<ChatSumm
                     .and_then(|id| id_ms(id, "ai-"))
                     .or_else(|| parse_iso_str(&m.timestamp))
                     .unwrap_or(0);
-            // Build the ordered CHAT transcript entry: final text, reasoning,
-            // and tool chips. Content is a fallback when no text block exists.
-            let mut reasoning_parts: Vec<String> = Vec::new();
-            let mut tool_names: Vec<String> = Vec::new();
-            for b in &m.blocks {
-                if b.kind == "tool" {
-                    let tool = b.tool_name.as_deref().unwrap_or("tool").trim();
-                    if !tool.is_empty() {
-                        tool_names.push(tool.to_string());
-                    }
-                } else if b.kind == "text"
-                    && b.text_type.as_deref().unwrap_or("text") == "reasoning"
-                {
-                    let c = b.content.trim();
-                    if !c.is_empty() {
-                        reasoning_parts.push(c.to_string());
-                    }
-                }
-            }
-            let mut transcript_text = segments.last().cloned().unwrap_or_default();
-            if transcript_text.trim().is_empty() {
-                let fallback = m.content.trim();
-                if !fallback.is_empty() {
-                    transcript_text = fallback.to_string();
-                }
-            }
             // The CLI flushes a running chat every few seconds with no
             // `isComplete` field, and writes `isComplete: true` when the
             // message is finished. Missing means not finished yet.
             let complete = m.complete;
-            chat.transcript.push(TranscriptEntry {
-                role: TranscriptRole::Assistant,
-                timestamp_ms: start_ts,
-                text: transcript_text,
-                reasoning: reasoning_parts.join("\n\n"),
-                tools: tool_names,
-                complete,
-                credits: m.credits.unwrap_or(0.0),
-            });
+            if include_transcript {
+                // Build the ordered CHAT transcript entry: final text,
+                // reasoning, and tool chips. Content is a fallback when no
+                // text block exists.
+                let mut reasoning_parts: Vec<String> = Vec::new();
+                let mut tool_names: Vec<String> = Vec::new();
+                for b in &m.blocks {
+                    if b.kind == "tool" {
+                        let tool = b.tool_name.as_deref().unwrap_or("tool").trim();
+                        if !tool.is_empty() {
+                            tool_names.push(tool.to_string());
+                        }
+                    } else if b.kind == "text"
+                        && b.text_type.as_deref().unwrap_or("text") == "reasoning"
+                    {
+                        let c = b.content.trim();
+                        if !c.is_empty() {
+                            reasoning_parts.push(c.to_string());
+                        }
+                    }
+                }
+                let mut transcript_text = segments.last().cloned().unwrap_or_default();
+                if transcript_text.trim().is_empty() {
+                    let fallback = m.content.trim();
+                    if !fallback.is_empty() {
+                        transcript_text = fallback.to_string();
+                    }
+                }
+                chat.transcript.push(TranscriptEntry {
+                    role: TranscriptRole::Assistant,
+                    timestamp_ms: start_ts,
+                    text: transcript_text,
+                    reasoning: reasoning_parts.join("\n\n"),
+                    tools: tool_names,
+                    complete,
+                    credits: m.credits.unwrap_or(0.0),
+                });
+            }
             ai_turns.push((mi, start_ts, complete, segments));
         }
         chat.last_ai_done = ai_turns.last().map(|a| a.2).unwrap_or(false);
@@ -1131,6 +1152,7 @@ fn log_owner_pid(path: &Path) -> Option<u32> {
         })
 }
 
+#[cfg(not(windows))]
 fn arg_is_cli_name(arg: &[u8]) -> bool {
     let s = String::from_utf8_lossy(arg).to_ascii_lowercase();
     let base = s.rsplit('/').next().unwrap_or(&s);
@@ -1142,6 +1164,7 @@ fn arg_is_cli_name(arg: &[u8]) -> bool {
 /// `node /path/freebuff`, the script argument (argv[1]). Arguments after that
 /// (prompts, file names) never count, so a reused pid cannot be mistaken for
 /// the CLI just because it mentions "freebuff".
+#[cfg(not(windows))]
 fn pid_is_freebuff_cli(pid: u32) -> bool {
     let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
@@ -1151,6 +1174,219 @@ fn pid_is_freebuff_cli(pid: u32) -> bool {
         return false;
     };
     arg_is_cli_name(first) || parts.get(1).is_some_and(|arg| arg_is_cli_name(arg))
+}
+
+/// Lowercased file name of a Windows path (splits on both `\` and `/`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn win_basename_lower(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('"');
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// True when a Windows image path/name is the Freebuff/Codebuff CLI itself.
+/// `node.exe` and `cmd.exe` are interpreters and are not matched here; see
+/// [`win_cmdline_is_cli`]. `buffdeck.exe` never matches.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn win_image_is_cli(image: &str) -> bool {
+    matches!(
+        win_basename_lower(image).as_str(),
+        "freebuff.exe" | "freebuff" | "codebuff.exe" | "codebuff"
+    )
+}
+
+/// True when one Windows command-line argument names the CLI: its base name
+/// contains freebuff/codebuff, or it is a path with a `freebuff`/`codebuff`
+/// directory component (for example `node ...\freebuff\bin.js`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win_arg_is_cli_name(arg: &str) -> bool {
+    let lower = arg.trim().trim_matches('"').to_ascii_lowercase();
+    let base = win_basename_lower(&lower);
+    if base.contains("freebuff") || base.contains("codebuff") {
+        return true;
+    }
+    lower.contains("\\freebuff\\")
+        || lower.contains("/freebuff/")
+        || lower.contains("\\codebuff\\")
+        || lower.contains("/codebuff/")
+}
+
+/// Split a Windows command line into arguments (double quotes group, `\"`
+/// escapes a quote inside quotes). Enough for process command lines.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn split_windows_args(cmdline: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_arg = false;
+    let mut chars = cmdline.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                has_arg = true;
+            }
+            '\\' if in_quotes && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if has_arg {
+                    out.push(std::mem::take(&mut cur));
+                    has_arg = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has_arg = true;
+            }
+        }
+    }
+    if has_arg {
+        out.push(cur);
+    }
+    out
+}
+
+/// True when a Windows process command line is a Freebuff/Codebuff CLI: the
+/// image is `freebuff.exe`, or an interpreter (`node`, `bun`, `cmd /c`) runs a
+/// freebuff/codebuff script or shim as its first argument. Later arguments
+/// never count, and `buffdeck.exe` never matches.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn win_cmdline_is_cli(cmdline: &str) -> bool {
+    let args = split_windows_args(cmdline);
+    let Some(first) = args.first() else {
+        return false;
+    };
+    let base = win_basename_lower(first);
+    if base == "buffdeck.exe" || base == "buffdeck" {
+        return false;
+    }
+    if win_image_is_cli(first) {
+        return true;
+    }
+    match base.as_str() {
+        "node.exe" | "node" | "bun.exe" | "bun" | "npx.exe" | "npx" => {
+            args.get(1).is_some_and(|a| win_arg_is_cli_name(a))
+        }
+        "cmd.exe" | "cmd" => {
+            let mut it = args.iter().skip(1).filter(|a| {
+                let l = a.to_ascii_lowercase();
+                !matches!(l.as_str(), "/c" | "/k" | "/q" | "/d" | "/s")
+            });
+            it.next().is_some_and(|a| win_arg_is_cli_name(a))
+        }
+        _ => false,
+    }
+}
+
+/// Windows: full image path of `pid` through `QueryFullProcessImageNameW`.
+#[cfg(windows)]
+fn win_process_image(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// Windows: command line of `pid` from CIM through hidden PowerShell.
+/// Results are cached per pid because a process command line does not change
+/// and `wait_pid_gone` polls `pid_is_freebuff_cli` every 40 ms.
+#[cfg(windows)]
+fn win_process_cmdline(pid: u32) -> Option<String> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Vec<(u32, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some((_, cmd)) = guard.iter().find(|(p, _)| *p == pid)
+    {
+        return Some(cmd.clone());
+    }
+    let ps = crate::platform::powershell_program()?;
+    let script = format!(
+        "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' -ErrorAction SilentlyContinue).CommandLine"
+    );
+    let mut child = crate::platform::hidden_command(ps.as_os_str())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.push((pid, text.clone()));
+    }
+    Some(text)
+}
+
+/// True when `pid` on Windows looks like a Freebuff/Codebuff CLI. The image
+/// name settles `freebuff.exe` directly; interpreters (`node.exe`, `cmd.exe`)
+/// need their command line from CIM.
+#[cfg(windows)]
+fn pid_is_freebuff_cli(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Some(image) = win_process_image(pid) else {
+        return false;
+    };
+    if win_image_is_cli(&image) {
+        return true;
+    }
+    let base = win_basename_lower(&image);
+    if matches!(
+        base.as_str(),
+        "node.exe" | "bun.exe" | "npx.exe" | "cmd.exe"
+    ) {
+        return win_process_cmdline(pid).is_some_and(|c| win_cmdline_is_cli(&c));
+    }
+    false
 }
 
 /// Process id of another running Freebuff CLI that still owns this chat's log
@@ -2017,7 +2253,7 @@ mod tests {
         // A prompt-like decoy line must not match the hidden pid.
         fs::write(
             other.dir.join("log.jsonl"),
-            format!("{{\"level\":\"INFO\",\"pid\":222,\"msg\":\"say \\\"pid\\\":111\"}}\n"),
+            "{\"level\":\"INFO\",\"pid\":222,\"msg\":\"say \\\"pid\\\":111\"}\n",
         )
         .unwrap();
         let mut other_account = mk("acct2", 111);
@@ -2053,5 +2289,60 @@ mod tests {
         // An empty hidden list keeps order and all chats.
         assert_eq!(filter_hidden_chats(&chats, &[]).len(), 3);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn windows_image_and_cmdline_matching() {
+        assert!(win_image_is_cli(
+            r"C:\Users\me\.config\manicode\freebuff.exe"
+        ));
+        assert!(win_image_is_cli("FREEBUFF.EXE"));
+        assert!(!win_image_is_cli(r"C:\Program Files\nodejs\node.exe"));
+        assert!(!win_image_is_cli(
+            r"C:\Users\me\Projects\buffdeck\target\debug\buffdeck.exe"
+        ));
+        assert!(!win_image_is_cli(r"C:\tools\freebuff-notes.txt"));
+
+        assert_eq!(
+            split_windows_args(r#"node.exe "C:\Program Files\x\freebuff\bin.js" --continue"#),
+            vec![
+                "node.exe".to_string(),
+                r"C:\Program Files\x\freebuff\bin.js".to_string(),
+                "--continue".to_string()
+            ]
+        );
+        assert!(win_cmdline_is_cli(
+            r#""C:\Users\me\.config\manicode\freebuff.exe" --continue"#
+        ));
+        assert!(win_cmdline_is_cli(
+            r#""C:\Program Files\nodejs\node.exe" C:\Users\me\AppData\Roaming\npm\node_modules\freebuff\bin.js"#
+        ));
+        assert!(win_cmdline_is_cli(
+            r#"cmd.exe /C "C:\Users\me\AppData\Roaming\npm\freebuff.cmd" chat"#
+        ));
+        assert!(win_cmdline_is_cli(
+            r#""C:\Program Files\nodejs\node.exe" C:\Users\me\codebuff\dist\main.js"#
+        ));
+        // Later arguments (prompt text, file names) never count.
+        assert!(!win_cmdline_is_cli(
+            r#""C:\Program Files\nodejs\node.exe" C:\tools\other.js talk about freebuff"#
+        ));
+        assert!(!win_cmdline_is_cli(r"cmd.exe /c echo freebuff"));
+        // BuffDeck never matches, even when its arguments mention freebuff.
+        assert!(!win_cmdline_is_cli(
+            r#"C:\Users\me\Projects\buffdeck\target\debug\buffdeck.exe --project freebuff"#
+        ));
+        assert!(!win_cmdline_is_cli(r"notepad.exe C:\notes\freebuff.txt"));
+        assert!(!win_cmdline_is_cli(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pid_check_rejects_self_and_bogus_pids() {
+        // The test binary is buffdeck-<hash>.exe, not a Freebuff CLI.
+        assert!(!pid_is_freebuff_cli(std::process::id()));
+        assert!(!pid_is_freebuff_cli(0));
+        assert!(!pid_is_freebuff_cli(1));
+        assert!(!pid_is_freebuff_cli(0x7FFF_FFF0));
     }
 }

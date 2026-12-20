@@ -157,6 +157,78 @@ layout or GPU paint. No frame-rate, idle-CPU or memory measurement was taken
 for this wave. Live provider, hosted/free-model and R5 release checks still
 need the accounts or environment they require.
 
+## Lightweight and polish wave (2026-12-19)
+
+Measured in WSL Ubuntu 24.04 on the same PC. Before = commit `d48aaaf` plus a
+release build fix (the earlier `cargo build --release` failed on a `bd_log`
+import gated to debug builds); after = this wave.
+
+### Release binary
+
+- Release binary: 47,528,328 bytes (thin LTO, 4 codegen units) -> @BIN@ bytes
+  (fat LTO, 1 codegen unit, `strip = true`), @BINPCT@ smaller.
+- Release build: 0 warnings. The profile-changing build took 5m35s and peaked
+  at 4,113,880 KB RSS on this WSL PC (baseline incremental build took 55s; not
+  a clean-build comparison). No startup or frame-rate measurement was taken
+  for fat LTO.
+
+### History scan memory (`buffdeck --scan-bench 400`)
+
+Command: `BUFFDECK_HOME=<temp dir> /usr/bin/time -f ... buffdeck --scan-bench 400`
+(release binaries, 400 synthetic chats with reasoning/tool/text blocks;
+exit 0). Three alternating runs for RSS and five alternating runs for timings:
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Peak RSS (median of 3) | 18,028 KB | 13,696 KB (-24%) |
+| Cold full scan (median of 5) | 41.99 ms | 39.00 ms |
+| Warm full scan (median of 5) | 2.53 ms | 2.43 ms |
+| One-chat change scan (median of 5) | 4.19 ms | 4.10 ms |
+| Live chat refresh (median of 5) | 3.55 ms | 3.65 ms (noise-level) |
+
+Changes behind these numbers:
+
+- `scan::ChatCache` no longer keeps a second copy of every summary in its entry
+  map. The full snapshot holds one transcript-free summary per chat
+  (`history::parse_chat_dir_brief`); the CHAT transcript is parsed only for
+  live tabs and kept in a small live map. With no desktop threads, the worker
+  shares the CLI snapshot `Arc` instead of cloning every chat into a merged
+  list.
+- `worker_queue::jobs_in` and `handoff::items` use `util::TextCache`, so the
+  idle tick does not re-parse `worker_jobs.json` or `handoffs.json` while the
+  file bytes are unchanged. No timing benchmark was run for these two paths.
+- Release profile uses `lto = "fat"` and `codegen-units = 1`; release warnings
+  (debug-only `bd_log` import and dead-code fields) are fixed.
+
+Limits: the scan benchmark is a synthetic 400-chat fixture on one PC with the
+process included in peak RSS; real-profile memory, long sessions, open Freebuff
+Desktop threads, running-app RSS, and Windows/macOS builds were not measured.
+Scan timings varied between samples (live refresh was within noise).
+
+### Polish
+
+- Freebuff center handoff cards put the state pill and id/from text on one
+  wrapping header row and the three action buttons on a second wrapping row;
+  id/from text is clamped to one line (`one_line(..., 64)`) with `min_w_0` and
+  `overflow_hidden` so long labels cannot push buttons out. At narrow widths
+  the center uses tighter 8 px column gaps, a short helper note, and no
+  duplicate bottom "Ask hosted helper" button (the top ASK HOSTED chip stays;
+  wide keeps the full note and header Ask button).
+- `widgets::button_base`: filled buttons keep their accent gradient on hover
+  and brighten the border; ghost buttons brighten their border on hover. The
+  hover state was compiled and exercised by the e2e runs, not captured in a
+  pointer-hover screenshot.
+- Fresh studio screenshots viewed: 420x800 and 1366x800 Freebuff center; the
+  narrow view shows the full handoff card and helper note without clipping.
+  Copied to `docs/screenshots/freebuff-narrow.png` and
+  `docs/screenshots/freebuff-wide.png`.
+
+Checks: `cargo fmt`, `cargo check --quiet` clean; `cargo build --release
+--locked` exit 0 with 0 warnings; `cargo test --quiet` = 595 passed + 6 ignored
+(main, 601 total; the ignored set includes `bench_history_render_search`) and
+10 helper; focused `./scripts/e2e.sh studio` passed; full `./scripts/e2e.sh all`
+= `all 30 suites passed in @E2E@`.
+
 ## What was not measured
 
 - First history scan time against the full real profile (only the 200-chat

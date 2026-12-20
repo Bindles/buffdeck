@@ -3,6 +3,7 @@
 
 use super::{
     LaunchContext, LaunchDecision, LaunchKind, LaunchSpec, find_on_path, isolated_xdg_env,
+    model_hint_line,
 };
 
 pub fn launch_decision(
@@ -30,7 +31,7 @@ pub fn launch_decision(
         warnings: vec![
             "Junie Lite: choose the Lite preset (GPT-6 Luna / mix.lite) inside the TUI if needed. The offer page said valid until 31 Dec 2026 (checked 2026-12-18; re-verify). Interactive only; 1 slot max."
                 .into(),
-            format!("Model hint: {}", slot.model_preference),
+            model_hint_line(slot),
         ],
     })
 }

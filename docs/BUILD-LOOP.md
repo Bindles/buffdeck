@@ -92,7 +92,7 @@ Dispatch and claim skip tasks of non-active builds.
   dependencies are not ready and cannot be claimed.
 - `src/control.rs` — `/ctl/build-*`, `/ctl/a2a-*` endpoints, extended
   `/ctl/task-add`, build step, report writing, and a2a auto-import.
-- `src/msg_cli.rs` — `buffdeck-msg build ...`, `build report`,
+- `src/msg_cli/build.rs` (RF wave split) — `buffdeck-msg build ...`, `build report`,
   `build from-a2a`, `buffdeck-msg a2a import|publish`, and task flags.
 - `src/brain.rs` — playbook, work line, away tick, and auto-import trigger.
 - `src/views_overview.rs` — **BUILD LOOP** card in VISUAL OVERVIEW, with

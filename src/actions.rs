@@ -92,7 +92,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 40] = [
+static ACTIONS: [Action; 50] = [
     Action {
         id: "go-workbench",
         title: "Go to Workbench (all agents, grouped projects, Chat/Code)",
@@ -360,6 +360,76 @@ static ACTIONS: [Action; 40] = [
         screen: None,
     },
     Action {
+        id: "flow-init",
+        title: "Workflow: set up Flowkit docs and skills in this project",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-grill",
+        title: "Workflow: grill the idea (fresh Freebuff chat)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-glossary",
+        title: "Workflow: sharpen the glossary (GLOSSARY.md)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-adr",
+        title: "Workflow: write an ADR (docs/adr)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-spec",
+        title: "Workflow: write a spec (docs/specs)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-tickets",
+        title: "Workflow: split the spec into tickets (docs/tickets)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-implement",
+        title: "Workflow: implement the next ready ticket in a fresh worktree chat",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-review",
+        title: "Workflow: two-axis review (Standards + Spec)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-retro",
+        title: "Workflow: retro and improve the agent environment",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
+        id: "flow-arch",
+        title: "Workflow: improve architecture (deep modules, one PR)",
+        group: "Workflow",
+        key: None,
+        screen: Some(Screen::Workbench),
+    },
+    Action {
         id: "open-palette",
         title: "Open command palette",
         group: "Help",
@@ -582,7 +652,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 40);
+        assert_eq!(actions().len(), 50);
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");
@@ -595,6 +665,29 @@ mod tests {
         assert_eq!(queue.key, None);
         assert_eq!(queue.group, "Queue");
         assert_eq!(queue.screen, None);
+    }
+
+    #[test]
+    fn workflow_actions_cover_every_flowkit_step() {
+        for step in crate::flowkit::FLOW_STEPS {
+            let id = format!("flow-{step}");
+            let action = actions()
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| panic!("missing workflow action {id}"));
+            assert_eq!(action.group, "Workflow");
+            assert_eq!(action.screen, Some(Screen::Workbench));
+            assert!(action.key.is_none());
+            assert!(ids_for("workflow").contains(&action.id));
+        }
+        assert_eq!(
+            actions().iter().filter(|a| a.group == "Workflow").count(),
+            crate::flowkit::FLOW_STEPS.len()
+        );
+    }
+
+    fn ids_for(q: &str) -> Vec<&'static str> {
+        search(q).into_iter().map(|a| a.id).collect()
     }
 
     #[test]

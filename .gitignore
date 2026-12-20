@@ -1,3 +1,6 @@
 /target
 .freebuff
 /dist/
+
+# ProjMap Windows build output
+projmap-win/target/

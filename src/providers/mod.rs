@@ -140,6 +140,143 @@ pub enum SlotRole {
     Monitor,
 }
 
+/// Main workflow preset selected in CONFIG → PROVIDERS → WORKFLOW.
+///
+/// Every preset keeps the hard caps (1 Freebuff CLI + 1 Freebuff Desktop,
+/// never 2 Desktop), the human-started Freebuff gate, and the automation
+/// opt-ins unchanged. A preset changes only role routing, the
+/// same-account warning, and which models the docs/UI point at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowPreset {
+    /// Default: the human-started Freebuff CLI is the heavy center; automatic
+    /// and support work goes to other providers.
+    #[default]
+    FreebuffCenter,
+    /// Freebuff Desktop is the human-driven main app; other models (Kilo,
+    /// Local BYOK, provider CLIs) do heavy and support work. Freebuff CLI
+    /// stays human-started only and is never auto-targeted.
+    DesktopModels,
+    /// Freebuff Desktop main + Freebuff CLI on the SAME account (the user
+    /// attests this). 1 Desktop + 1 CLI max; automatic heavy/support work
+    /// still goes to other models first with native tools.
+    DesktopCliSameAccount,
+}
+
+/// All presets in display order (CONFIG selector, docs, CLI).
+pub const WORKFLOW_PRESETS: [WorkflowPreset; 3] = [
+    WorkflowPreset::FreebuffCenter,
+    WorkflowPreset::DesktopModels,
+    WorkflowPreset::DesktopCliSameAccount,
+];
+
+impl WorkflowPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkflowPreset::FreebuffCenter => "freebuff_center",
+            WorkflowPreset::DesktopModels => "desktop_models",
+            WorkflowPreset::DesktopCliSameAccount => "desktop_cli_same_account",
+        }
+    }
+
+    /// Parse a preset name (case-insensitive; hyphens, spaces and `+` are
+    /// accepted as `_`). Short aliases are accepted for the CLI.
+    #[allow(dead_code)] // wired by `buffdeck-msg workflow set` and future UI help
+    pub fn parse(raw: &str) -> Option<Self> {
+        let key = raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['-', ' ', '+'], "_");
+        match key.as_str() {
+            "freebuff_center" | "center" | "freebuff" => Some(WorkflowPreset::FreebuffCenter),
+            "desktop_models" | "desktop" | "desktop_main" | "desktop_and_models" => {
+                Some(WorkflowPreset::DesktopModels)
+            }
+            "desktop_cli_same_account" | "desktop_cli" | "same_account" | "same_account_cli" => {
+                Some(WorkflowPreset::DesktopCliSameAccount)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkflowPreset::FreebuffCenter => "FREEBUFF CENTER",
+            WorkflowPreset::DesktopModels => "DESKTOP + MODELS",
+            WorkflowPreset::DesktopCliSameAccount => "DESKTOP + CLI (SAME ACCOUNT)",
+        }
+    }
+
+    #[allow(dead_code)] // full description for CLI/docs; CONFIG shows label + summary
+    pub fn description(self) -> &'static str {
+        match self {
+            WorkflowPreset::FreebuffCenter => {
+                "Human-started Freebuff CLI is the heavy center; automatic and support work uses other providers."
+            }
+            WorkflowPreset::DesktopModels => {
+                "Freebuff Desktop is the human-driven main app; other models do heavy and support work (Kilo/Local BYOK first, native tools)."
+            }
+            WorkflowPreset::DesktopCliSameAccount => {
+                "Freebuff Desktop + Freebuff CLI on the same account (1 Desktop + 1 CLI max); other models still do automatic heavy and support work."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for WorkflowPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a provider can do inside BuffDeck's own tool loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderCaps {
+    /// Can be driven by BuffDeck's native tool loop (`buffdeck-msg tool run`)
+    /// over an OpenAI-compatible API (Kilo gateway, Local BYOK endpoint).
+    pub native_tool_loop: bool,
+    /// Can use BuffDeck's computer-use bridge with explicit opt-in flags
+    /// (`--allow-computer`). Never enabled automatically.
+    pub computer_use: bool,
+    /// Runs as an interactive CLI/GUI that the human drives. BuffDeck never
+    /// sends tool calls into it.
+    pub interactive_only: bool,
+    /// Official Freebuff app: human-started only, never auto-targeted.
+    pub freebuff: bool,
+}
+
+/// Capability flags per provider. These describe BuffDeck's own bridges, not
+/// what the provider's own app can do.
+pub fn capabilities(id: ProviderId) -> ProviderCaps {
+    let none = ProviderCaps {
+        native_tool_loop: false,
+        computer_use: false,
+        interactive_only: false,
+        freebuff: false,
+    };
+    match id {
+        ProviderId::Kilo | ProviderId::LocalByok => ProviderCaps {
+            native_tool_loop: true,
+            computer_use: true,
+            interactive_only: false,
+            freebuff: false,
+        },
+        ProviderId::FreebuffCli | ProviderId::FreebuffDesktop => ProviderCaps {
+            native_tool_loop: false,
+            computer_use: false,
+            interactive_only: true,
+            freebuff: true,
+        },
+        ProviderId::OpenCode | ProviderId::Antigravity | ProviderId::JunieLite => ProviderCaps {
+            native_tool_loop: false,
+            computer_use: false,
+            interactive_only: true,
+            freebuff: false,
+        },
+        ProviderId::Reserved => none,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchKind {
@@ -374,9 +511,81 @@ pub fn freebuff_account_warning(cli_signed: usize, desktop_signed: usize) -> Opt
     }
 }
 
-/// First eligible slot for a role. `human_present` allows the human-started
-/// Freebuff CLI; automatic pickers pass false and never get a Freebuff slot.
-pub fn target_for_role(
+/// Preset-aware same-account warning. Two Desktop accounts always warn (never
+/// allowed). In `desktop_cli_same_account` the user attested that 1 CLI + 1
+/// Desktop use the same account, so that pair does not warn; more than one CLI
+/// still warns. Other presets keep the classic warning.
+pub fn freebuff_account_warning_for(
+    preset: WorkflowPreset,
+    cli_signed: usize,
+    desktop_signed: usize,
+) -> Option<String> {
+    if desktop_signed > MAX_FREEBUFF_DESKTOP {
+        return Some(TWO_DESKTOP_WARNING.into());
+    }
+    if preset == WorkflowPreset::DesktopCliSameAccount {
+        if cli_signed > MAX_FREEBUFF_CLI {
+            return Some(SIMULTANEOUS_WARNING.into());
+        }
+        return None;
+    }
+    freebuff_account_warning(cli_signed, desktop_signed)
+}
+
+// Role preference orders per preset. Freebuff Desktop is never in these lists:
+// it is a human-driven GUI and never an automatic target.
+const HEAVY_FREEBUFF_CENTER: [ProviderId; 6] = [
+    ProviderId::FreebuffCli,
+    ProviderId::Kilo,
+    ProviderId::Antigravity,
+    ProviderId::OpenCode,
+    ProviderId::JunieLite,
+    ProviderId::LocalByok,
+];
+const SUPPORT_FREEBUFF_CENTER: [ProviderId; 6] = [
+    ProviderId::OpenCode,
+    ProviderId::JunieLite,
+    ProviderId::LocalByok,
+    ProviderId::Kilo,
+    ProviderId::Antigravity,
+    ProviderId::FreebuffCli,
+];
+// Desktop presets: other models do more than support. Heavy and support both
+// start with Kilo (native tool loop + computer-use) and can use every other
+// provider; Freebuff CLI is the last resort and still needs `human_present`.
+const HEAVY_DESKTOP: [ProviderId; 6] = [
+    ProviderId::Kilo,
+    ProviderId::Antigravity,
+    ProviderId::OpenCode,
+    ProviderId::JunieLite,
+    ProviderId::LocalByok,
+    ProviderId::FreebuffCli,
+];
+const SUPPORT_DESKTOP: [ProviderId; 6] = [
+    ProviderId::Kilo,
+    ProviderId::OpenCode,
+    ProviderId::JunieLite,
+    ProviderId::LocalByok,
+    ProviderId::Antigravity,
+    ProviderId::FreebuffCli,
+];
+
+/// Preference order for a preset and role. Monitor returns an empty slice.
+pub fn role_order(preset: WorkflowPreset, role: SlotRole) -> &'static [ProviderId] {
+    match (preset, role) {
+        (_, SlotRole::Monitor) => &[],
+        (WorkflowPreset::FreebuffCenter, SlotRole::Heavy) => &HEAVY_FREEBUFF_CENTER,
+        (WorkflowPreset::FreebuffCenter, SlotRole::Support) => &SUPPORT_FREEBUFF_CENTER,
+        (_, SlotRole::Heavy) => &HEAVY_DESKTOP,
+        (_, SlotRole::Support) => &SUPPORT_DESKTOP,
+    }
+}
+
+/// First eligible slot for a role under a preset. `human_present` allows the
+/// human-started Freebuff CLI; automatic pickers pass false and never get a
+/// Freebuff slot in any preset. Freebuff Desktop is never returned.
+pub fn target_for_role_for(
+    preset: WorkflowPreset,
     role: SlotRole,
     slots: &[ProviderSlot],
     human_present: bool,
@@ -390,35 +599,56 @@ pub fn target_for_role(
             && s.provider != ProviderId::FreebuffDesktop
             && (human_present || s.provider.automation_allowed())
     };
-    // Heavy preference order: Freebuff top model (human only), Kilo, Antigravity,
-    // then support backends.
-    let heavy_order = [
-        ProviderId::FreebuffCli,
-        ProviderId::Kilo,
-        ProviderId::Antigravity,
-        ProviderId::OpenCode,
-        ProviderId::JunieLite,
-        ProviderId::LocalByok,
-    ];
-    let support_order = [
-        ProviderId::OpenCode,
-        ProviderId::JunieLite,
-        ProviderId::LocalByok,
-        ProviderId::Kilo,
-        ProviderId::Antigravity,
-        ProviderId::FreebuffCli,
-    ];
-    let order: &[ProviderId] = if role == SlotRole::Heavy {
-        &heavy_order
-    } else {
-        &support_order
-    };
-    for want in order {
+    for want in role_order(preset, role) {
         if let Some(i) = slots.iter().position(|s| s.provider == *want && ok(s)) {
             return Some(i);
         }
     }
     None
+}
+
+/// First eligible slot for a role under the default `freebuff_center` preset.
+/// `human_present` allows the human-started Freebuff CLI; automatic pickers
+/// pass false and never get a Freebuff slot.
+pub fn target_for_role(
+    role: SlotRole,
+    slots: &[ProviderSlot],
+    human_present: bool,
+) -> Option<usize> {
+    target_for_role_for(WorkflowPreset::FreebuffCenter, role, slots, human_present)
+}
+
+/// One-line CONFIG summary for the active preset.
+pub fn preset_summary(preset: WorkflowPreset) -> String {
+    match preset {
+        WorkflowPreset::FreebuffCenter => {
+            "Main: human-started Freebuff CLI · automatic heavy/support: other providers · caps 1 CLI + 1 Desktop, Freebuff human-started only."
+        }
+        WorkflowPreset::DesktopModels => {
+            "Main: Freebuff Desktop (human-driven, 1 max) + other models · heavy/support: Kilo/Local BYOK first with native tools · Freebuff CLI human-started only."
+        }
+        WorkflowPreset::DesktopCliSameAccount => {
+            "Main: Freebuff Desktop + Freebuff CLI on the same account (1 Desktop + 1 CLI max) · automatic heavy/support: Kilo/Local BYOK first with native tools · human-started only."
+        }
+    }
+    .to_string()
+}
+
+/// One-line capability legend shown under the preset selector.
+pub fn capabilities_line() -> String {
+    let native: Vec<&str> = ProviderId::ALL
+        .iter()
+        .filter(|p| capabilities(**p).native_tool_loop)
+        .map(|p| match p {
+            ProviderId::Kilo => "Kilo",
+            ProviderId::LocalByok => "Local BYOK",
+            other => other.alias(),
+        })
+        .collect();
+    format!(
+        "Native tool loop + computer-use (opt-in, default off): {} · Provider CLIs: interactive only · Freebuff Desktop: 1 max, human-started only",
+        native.join(", ")
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -511,34 +741,42 @@ fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
+    meta.is_file()
+}
+
+/// Pure builder for per-provider isolated config/data env vars under
+/// `<buffdeck_home>/providers/<alias>/`. On Windows it also points APPDATA,
+/// LOCALAPPDATA, and USERPROFILE at private folders (`win/roaming`, `win/local`,
+/// `win/home`). Isolation is best-effort: a provider that ignores these vars
+/// still shares the real profile (see docs/WORKFLOW-PRESETS.md).
+pub fn isolated_env_vars(base: &Path, alias: &str, is_windows: bool) -> Vec<(String, String)> {
+    let root = base.join("providers").join(alias);
+    let mut out: Vec<(String, String)> = [
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_DATA_HOME", root.join("data")),
+        ("XDG_CACHE_HOME", root.join("cache")),
+        ("XDG_STATE_HOME", root.join("state")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string_lossy().to_string()))
+    .collect();
+    if is_windows {
+        let win = root.join("win");
+        for (k, sub) in [
+            ("APPDATA", "roaming"),
+            ("LOCALAPPDATA", "local"),
+            ("USERPROFILE", "home"),
+        ] {
+            out.push((k.to_string(), win.join(sub).to_string_lossy().to_string()));
+        }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    out
 }
 
 /// Build the per-provider isolated config/data env vars under
 /// `<buffdeck_home>/providers/<alias>/`.
 pub fn isolated_xdg_env(provider: ProviderId, buffdeck_home: &Path) -> Vec<(String, String)> {
-    let root = buffdeck_home.join("providers").join(provider.alias());
-    let pairs = [
-        ("XDG_CONFIG_HOME", root.join("config")),
-        ("XDG_DATA_HOME", root.join("data")),
-        ("XDG_CACHE_HOME", root.join("cache")),
-        ("XDG_STATE_HOME", root.join("state")),
-    ];
-    pairs
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string_lossy().to_string()))
-        .collect()
+    isolated_env_vars(buffdeck_home, provider.alias(), cfg!(windows))
 }
 
 /// Resolve the launch decision for a slot using the configured adapters.
@@ -562,6 +800,32 @@ pub fn launch_decision(slot: &ProviderSlot, cwd: &str, ctx: &LaunchContext) -> L
         ProviderId::LocalByok => byok::launch_decision(slot, cwd, ctx),
         ProviderId::Reserved => unreachable!(),
     }
+}
+
+/// Provider model hint line: the slot's model preference plus the
+/// cost-efficiency effort policy (medium default/explore, high deep only,
+/// max/ultra reserved).
+pub fn model_hint_line(slot: &ProviderSlot) -> String {
+    crate::effort::model_hint(&slot.model_preference)
+}
+
+/// Short per-slot model hint for the CONFIG card (policy shown once above).
+pub fn model_hint_short_line(slot: &ProviderSlot) -> String {
+    crate::effort::model_hint_short(&slot.model_preference)
+}
+
+/// True for slots with a model preference the user can edit and a CLI that
+/// may offer `/reasoning`: Freebuff CLI, OpenCode, Kilo, Antigravity, Junie.
+/// The Desktop monitor, Local/BYOK command slot, and Reserved slot have none.
+pub fn shows_model_hint(slot: &ProviderSlot) -> bool {
+    matches!(
+        slot.provider,
+        ProviderId::FreebuffCli
+            | ProviderId::OpenCode
+            | ProviderId::Kilo
+            | ProviderId::Antigravity
+            | ProviderId::JunieLite
+    )
 }
 
 /// Split a user command line into program + args without invoking a shell.
@@ -701,14 +965,30 @@ mod tests {
     }
 
     #[test]
+    fn model_hints_apply_only_to_model_preference_slots() {
+        let slots = default_slots();
+        for i in [0, 2, 3, 4, 5] {
+            assert!(shows_model_hint(&slots[i]), "slot {i}");
+            let short = model_hint_short_line(&slots[i]);
+            assert!(short.starts_with("Model hint: "));
+            assert!(short.contains(crate::effort::DEFAULT_HINT));
+            let full = model_hint_line(&slots[i]);
+            assert!(full.contains(crate::effort::POLICY), "{full}");
+        }
+        for i in [1, 6, 7] {
+            assert!(!shows_model_hint(&slots[i]), "slot {i}");
+        }
+    }
+
+    #[test]
     fn role_targets_never_pick_freebuff_for_automatic_work() {
         let mut slots = default_slots();
         assert!(
             target_for_role(SlotRole::Heavy, &slots, false).is_none(),
             "fresh defaults have no automatic provider enabled"
         );
-        for i in 2..=6 {
-            slots[i].enabled = true;
+        for slot in slots.iter_mut().take(7).skip(2) {
+            slot.enabled = true;
         }
         assert_eq!(
             target_for_role(SlotRole::Heavy, &slots, true),
@@ -740,6 +1020,12 @@ mod tests {
             LaunchDecision::Launch(spec) => {
                 assert_eq!(spec.program, base.join("bin").join("freebuff"));
                 assert!(spec.env.iter().any(|(k, _)| k == "BUFFDECK_AGENT"));
+                let model_hint = spec
+                    .warnings
+                    .iter()
+                    .find(|w| w.starts_with("Model hint:"))
+                    .expect("freebuff spec carries a model hint");
+                assert!(model_hint.contains(crate::effort::POLICY), "{model_hint}");
             }
             other => panic!("expected launch, got {:?}", other),
         }
@@ -760,8 +1046,8 @@ mod tests {
     fn provider_adapters_detect_binaries_and_build_isolated_launch_specs() {
         let (base, c) = ctx("providers", &["opencode", "kilo", "antigravity", "junie"]);
         let mut slots = default_slots();
-        for i in 2..=6 {
-            slots[i].enabled = true;
+        for slot in slots.iter_mut().take(7).skip(2) {
+            slot.enabled = true;
         }
         for (idx, target) in [
             (2, "opencode"),
@@ -778,6 +1064,13 @@ mod tests {
                     assert!(spec.env.iter().any(|(k, v)| k == "BUFFDECK_AGENT"
                         && v == slots[idx].provider.alias()));
                     assert!(!spec.warnings.is_empty());
+                    let model_hint = spec
+                        .warnings
+                        .iter()
+                        .find(|w| w.starts_with("Model hint:"))
+                        .expect("provider spec carries a model hint");
+                    assert!(model_hint.contains("effort:"), "{model_hint}");
+                    assert!(model_hint.contains(crate::effort::POLICY), "{model_hint}");
                 }
                 other => panic!("{} expected Launch, got {:?}", target, other),
             }
@@ -812,7 +1105,7 @@ mod tests {
             }
             other => panic!("expected local launch, got {:?}", other),
         }
-        assert_eq!(split_command("echo 'unterminated").is_none(), true);
+        assert!(split_command("echo 'unterminated").is_none());
         assert!(matches!(
             launch_decision(&default_slots()[7], "/work", &c),
             LaunchDecision::Parked(_)
@@ -842,5 +1135,266 @@ mod tests {
             LaunchDecision::Refused(_)
         ));
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn workflow_presets_default_parse_and_display() {
+        assert_eq!(WorkflowPreset::default(), WorkflowPreset::FreebuffCenter);
+        assert_eq!(WORKFLOW_PRESETS.len(), 3);
+        for p in WORKFLOW_PRESETS {
+            assert_eq!(WorkflowPreset::parse(p.as_str()), Some(p));
+            assert_eq!(
+                WorkflowPreset::parse(&p.as_str().replace('_', "-")),
+                Some(p)
+            );
+            assert!(!p.label().is_empty());
+            assert!(!p.description().is_empty());
+            assert!(!preset_summary(p).is_empty());
+            assert_eq!(p.to_string(), p.as_str());
+        }
+        assert_eq!(
+            WorkflowPreset::parse("DESKTOP+MODELS"),
+            Some(WorkflowPreset::DesktopModels)
+        );
+        assert_eq!(
+            WorkflowPreset::parse("same account"),
+            Some(WorkflowPreset::DesktopCliSameAccount)
+        );
+        assert_eq!(WorkflowPreset::parse("bogus"), None);
+        let json = serde_json::to_string(&WorkflowPreset::DesktopCliSameAccount).unwrap();
+        assert_eq!(json, "\"desktop_cli_same_account\"");
+        let back: WorkflowPreset = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, WorkflowPreset::DesktopCliSameAccount);
+    }
+
+    #[test]
+    fn preset_orders_keep_freebuff_gated_and_never_pick_desktop() {
+        let mut slots = default_slots();
+        for slot in slots.iter_mut().take(7).skip(2) {
+            slot.enabled = true;
+        }
+        slots[1].enabled = true;
+        for preset in WORKFLOW_PRESETS {
+            let heavy = target_for_role_for(preset, SlotRole::Heavy, &slots, false).unwrap();
+            let support = target_for_role_for(preset, SlotRole::Support, &slots, false).unwrap();
+            assert_ne!(heavy, 0, "{preset}: automatic heavy must skip Freebuff CLI");
+            assert_ne!(heavy, 1, "{preset}: Desktop is never auto-targeted");
+            assert_ne!(
+                support, 0,
+                "{preset}: automatic support must skip Freebuff CLI"
+            );
+            assert_ne!(support, 1, "{preset}: Desktop is never auto-targeted");
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Monitor, &slots, true),
+                None
+            );
+            assert!(
+                role_order(preset, SlotRole::Heavy)
+                    .iter()
+                    .all(|p| *p != ProviderId::FreebuffDesktop)
+            );
+            assert!(
+                role_order(preset, SlotRole::Support)
+                    .iter()
+                    .all(|p| *p != ProviderId::FreebuffDesktop)
+            );
+        }
+        assert_eq!(
+            target_for_role_for(
+                WorkflowPreset::FreebuffCenter,
+                SlotRole::Heavy,
+                &slots,
+                true
+            ),
+            Some(0),
+            "freebuff_center human heavy prefers Freebuff CLI"
+        );
+        assert_eq!(
+            target_for_role_for(
+                WorkflowPreset::FreebuffCenter,
+                SlotRole::Heavy,
+                &slots,
+                false
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            target_for_role_for(
+                WorkflowPreset::FreebuffCenter,
+                SlotRole::Support,
+                &slots,
+                false
+            ),
+            Some(2)
+        );
+        for preset in [
+            WorkflowPreset::DesktopModels,
+            WorkflowPreset::DesktopCliSameAccount,
+        ] {
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Heavy, &slots, true),
+                Some(3),
+                "{preset}: Kilo is first heavy even with a human present"
+            );
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Heavy, &slots, false),
+                Some(3)
+            );
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Support, &slots, true),
+                Some(3),
+                "{preset}: other models do more than support"
+            );
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Support, &slots, false),
+                Some(3)
+            );
+            let mut only_cli = default_slots();
+            only_cli[0].enabled = true;
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Heavy, &only_cli, false),
+                None
+            );
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Heavy, &only_cli, true),
+                Some(0)
+            );
+            assert_eq!(
+                role_order(preset, SlotRole::Heavy).last(),
+                Some(&ProviderId::FreebuffCli)
+            );
+            assert_eq!(
+                role_order(preset, SlotRole::Support).last(),
+                Some(&ProviderId::FreebuffCli)
+            );
+            let mut local_only = default_slots();
+            local_only[0].enabled = false;
+            local_only[6].enabled = true;
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Heavy, &local_only, false),
+                Some(6)
+            );
+            assert_eq!(
+                target_for_role_for(preset, SlotRole::Support, &local_only, false),
+                Some(6)
+            );
+        }
+        let mut all_auto = default_slots();
+        for slot in all_auto.iter_mut().take(7).skip(2) {
+            slot.enabled = true;
+        }
+        assert_eq!(target_for_role(SlotRole::Heavy, &all_auto, false), Some(3));
+        assert_eq!(
+            target_for_role(SlotRole::Support, &all_auto, false),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn preset_warnings_and_capabilities() {
+        for preset in WORKFLOW_PRESETS {
+            assert!(
+                freebuff_account_warning_for(preset, 1, 2)
+                    .unwrap()
+                    .contains("CAP EXCEEDED")
+            );
+            assert!(
+                freebuff_account_warning_for(preset, 0, 2)
+                    .unwrap()
+                    .contains("CAP EXCEEDED")
+            );
+        }
+        for preset in [
+            WorkflowPreset::FreebuffCenter,
+            WorkflowPreset::DesktopModels,
+        ] {
+            assert!(freebuff_account_warning_for(preset, 1, 1).is_some());
+        }
+        assert!(
+            freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 1, 1).is_none()
+        );
+        assert!(
+            freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 1, 0).is_none()
+        );
+        assert!(
+            freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 2, 1).is_some()
+        );
+        assert!(freebuff_account_warning(1, 1).is_some());
+        assert!(freebuff_account_warning(1, 0).is_none());
+        for p in [ProviderId::Kilo, ProviderId::LocalByok] {
+            let c = capabilities(p);
+            assert!(
+                c.native_tool_loop && c.computer_use && !c.interactive_only && !c.freebuff,
+                "{p:?}"
+            );
+        }
+        for p in [
+            ProviderId::OpenCode,
+            ProviderId::Antigravity,
+            ProviderId::JunieLite,
+        ] {
+            let c = capabilities(p);
+            assert!(
+                !c.native_tool_loop && !c.computer_use && c.interactive_only && !c.freebuff,
+                "{p:?}"
+            );
+        }
+        for p in [ProviderId::FreebuffCli, ProviderId::FreebuffDesktop] {
+            let c = capabilities(p);
+            assert!(
+                c.interactive_only && c.freebuff && !c.native_tool_loop && !c.computer_use,
+                "{p:?}"
+            );
+        }
+        let r = capabilities(ProviderId::Reserved);
+        assert!(!r.native_tool_loop && !r.computer_use && !r.interactive_only && !r.freebuff);
+        let line = capabilities_line();
+        assert!(
+            line.contains("Kilo") && line.contains("Local BYOK"),
+            "{line}"
+        );
+        assert!(line.contains("human-started only"), "{line}");
+    }
+
+    #[test]
+    fn isolated_env_vars_cover_xdg_and_windows_profile_vars() {
+        let base = Path::new("/tmp/deck");
+        let posix = isolated_env_vars(base, "kilo", false);
+        let keys: Vec<&str> = posix.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME"
+            ]
+        );
+        let cfg = posix.iter().find(|(k, _)| k == "XDG_CONFIG_HOME").unwrap();
+        assert!(
+            cfg.1.ends_with("providers/kilo/config") || cfg.1.ends_with("providers\\kilo\\config"),
+            "{}",
+            cfg.1
+        );
+        let win = isolated_env_vars(base, "byok", true);
+        for key in ["XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
+            assert!(win.iter().any(|(k, _)| k == key), "missing {key}");
+        }
+        let appdata = win.iter().find(|(k, _)| k == "APPDATA").unwrap();
+        assert!(
+            appdata.1.contains("providers")
+                && appdata.1.contains("byok")
+                && appdata.1.contains("win"),
+            "{}",
+            appdata.1
+        );
+        let userprofile = win.iter().find(|(k, _)| k == "USERPROFILE").unwrap();
+        assert!(userprofile.1.ends_with("home"), "{}", userprofile.1);
+        let real = isolated_xdg_env(ProviderId::Kilo, base);
+        assert!(real.iter().any(|(k, _)| k == "XDG_CONFIG_HOME"));
+        assert_eq!(
+            real.iter().filter(|(k, _)| k == "APPDATA").count(),
+            usize::from(cfg!(windows))
+        );
     }
 }

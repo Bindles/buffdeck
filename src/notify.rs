@@ -2,13 +2,21 @@
 //! Desktop notifications and the in-app notification event list.
 //!
 //! Desktop notifications use one seam: when `BUFFDECK_NOTIFY_CMD` is set, that
-//! command runs with the title and body as two arguments; otherwise `gdbus`
-//! calls `org.freedesktop.Notifications.Notify`. `notify-send` is not used.
-//! The bell list always collects events; desktop notifications obey the quiet
-//! rule (`should_notify`: only when the window is not focused).
+//! command runs with the title and body as two arguments; otherwise Linux uses
+//! `gdbus` (`org.freedesktop.Notifications.Notify`) and Windows uses a hidden
+//! PowerShell helper that first tries a native Windows toast (WinRT
+//! `Windows.UI.Notifications`) and falls back to a WinForms balloon tip when
+//! the toast path fails (for example under PowerShell 7, which cannot load
+//! WinRT types). `BD_NOTIFY_DRY=1` is a test-only switch that prints
+//! `toast-ok`/`toast-fail:<reason>` without calling `Show`; real
+//! notifications clear it. `notify-send` is not used. The bell list
+//! always collects events; desktop notifications obey the quiet rule
+//! (`should_notify`: only when the window is not focused).
 
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 
 /// The bell list keeps the last 50 events.
 pub const MAX_EVENTS: usize = 50;
@@ -217,6 +225,11 @@ pub fn notify(title: &str, body: &str) {
             return;
         }
     }
+    #[cfg(windows)]
+    {
+        notify_windows(title, body);
+    }
+    #[cfg(not(windows))]
     let _ = Command::new("gdbus")
         .args([
             "call",
@@ -237,6 +250,150 @@ pub fn notify(title: &str, body: &str) {
             "5000",
         ])
         .spawn();
+}
+
+/// UTF-8 bytes as lowercase hex. Used to pass notification text to PowerShell
+/// through environment variables with no quoting or escaping risk.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn hex_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for b in text.as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Base64 of a UTF-16LE string for `powershell -EncodedCommand`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn powershell_encoded(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// PowerShell script for a hidden desktop notification. Title and body arrive in
+/// `BD_NOTIFY_TITLE_HEX` and `BD_NOTIFY_BODY_HEX` (UTF-8 hex). The script first
+/// tries a native Windows toast (WinRT `Windows.UI.Notifications`, AppId of
+/// Windows PowerShell 5.1) and falls back to a hidden WinForms balloon tip when
+/// any toast step fails. With `BD_NOTIFY_DRY=1` it builds the toast XML and
+/// notifier but never calls `Show`: it prints `toast-ok` or
+/// `toast-fail:<reason>` and exits (headless checks, no visible notification).
+/// `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it for real notices.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_notify_script() -> &'static str {
+    r#"$ErrorActionPreference='Stop'
+function BD-Dec([string]$h){
+  if(-not $h){ return '' }
+  $b=New-Object byte[] ([int]($h.Length/2))
+  for($i=0;$i -lt $b.Length;$i++){ $b[$i]=[Convert]::ToByte($h.Substring($i*2,2),16) }
+  [Text.Encoding]::UTF8.GetString($b)
+}
+function BD-Esc([string]$s){
+  if(-not $s){ return '' }
+  $s.Replace('&','&amp;').Replace('<','&lt;').Replace('>','&gt;').Replace('"','&quot;').Replace("'",'&apos;')
+}
+try { $title=BD-Dec $env:BD_NOTIFY_TITLE_HEX; $body=BD-Dec $env:BD_NOTIFY_BODY_HEX } catch { $title=''; $body='' }
+$dry=($env:BD_NOTIFY_DRY -eq '1')
+try {
+  [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+  $xml=New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">' + (BD-Esc $title) + '</text><text id="2">' + (BD-Esc $body) + '</text></binding></visual></toast>')
+  $toast=New-Object Windows.UI.Notifications.ToastNotification $xml
+  $appId='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+  $notifier=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
+  if($dry){
+    [Console]::Out.WriteLine('toast-ok')
+    exit 0
+  }
+  $notifier.Show($toast)
+  Start-Sleep -Milliseconds 250
+  exit 0
+} catch {
+  if($dry){
+    [Console]::Out.WriteLine('toast-fail:' + ($_.Exception.Message -replace '[\r\n]+',' '))
+    exit 1
+  }
+}
+$ErrorActionPreference='SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$ni=New-Object System.Windows.Forms.NotifyIcon
+$ni.Icon=[System.Drawing.SystemIcons]::Information
+$ni.BalloonTipTitle=$title
+$ni.BalloonTipText=$body
+$ni.Visible=$true
+$ni.ShowBalloonTip(5000)
+Start-Sleep -Milliseconds 5000
+$ni.Dispose()
+"#
+}
+
+/// Windows desktop notification: spawn a hidden PowerShell helper (native
+/// toast first, WinForms balloon fallback), then reap it on a background thread
+/// so a stuck process cannot linger. Returns at once; failures are ignored.
+#[cfg(windows)]
+fn notify_windows(title: &str, body: &str) {
+    let Some(ps) = crate::platform::powershell_program() else {
+        return;
+    };
+    let encoded = powershell_encoded(windows_notify_script());
+    let spawned = crate::platform::hidden_command(ps.as_os_str())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env_remove("BD_NOTIFY_DRY")
+        .env("BD_NOTIFY_TITLE_HEX", hex_encode(title))
+        .env("BD_NOTIFY_BODY_HEX", hex_encode(body))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(9);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+    });
 }
 
 fn now_ms() -> i64 {
@@ -340,6 +497,97 @@ mod tests {
         assert!(!should_notify(true, true));
         assert!(!should_notify(false, false));
         assert!(!should_notify(true, false));
+    }
+
+    #[test]
+    fn windows_notify_payload_is_encoded_safely() {
+        // Hex carries quotes, backticks and non-ASCII with no escaping needed.
+        assert_eq!(hex_encode("A'b`c"), "4127626063");
+        assert_eq!(hex_encode("·ok"), "c2b76f6b");
+        // Base64 of UTF-16LE "hi" (68 00 69 00) is aABpAA==.
+        assert_eq!(powershell_encoded("hi"), "aABpAA==");
+        let script = windows_notify_script();
+        assert!(script.contains("NotifyIcon"));
+        assert!(script.contains("ShowBalloonTip"));
+        assert!(script.contains("BD_NOTIFY_TITLE_HEX"));
+        assert!(script.contains("BD_NOTIFY_BODY_HEX"));
+        // The title and body are never interpolated into the script text.
+        let enc = powershell_encoded(script);
+        assert!(
+            enc.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))
+        );
+    }
+
+    #[test]
+    fn windows_notify_script_tries_toast_then_balloon_fallback() {
+        let script = windows_notify_script();
+        // Native WinRT toast first, WinForms balloon fallback later in the script.
+        let toast_at = script
+            .find("Windows.UI.Notifications")
+            .expect("toast WinRT type");
+        let balloon_at = script.find("ShowBalloonTip").expect("balloon fallback");
+        assert!(toast_at < balloon_at, "toast is tried before the fallback");
+        assert!(script.contains("ToastNotificationManager"));
+        assert!(script.contains("CreateToastNotifier"));
+        assert!(script.contains("ToastText02"));
+        assert!(script.contains("WindowsPowerShell\\v1.0\\powershell.exe"));
+        // Title and body are XML-escaped before LoadXml.
+        assert!(script.contains("$xml.LoadXml("));
+        assert!(script.contains(".Replace('&','&amp;')"));
+        assert!(script.contains(".Replace('<','&lt;')"));
+        assert!(script.contains(".Replace('>','&gt;')"));
+        assert!(script.contains(".Replace('\"','&quot;')"));
+        assert!(script.contains(".Replace(\"'\",'&apos;')"));
+        // Dry-run switch: checked before Show; Show exists only after it.
+        let dry_at = script.find("BD_NOTIFY_DRY").expect("dry-run switch");
+        let show_at = script.find("$notifier.Show($toast)").expect("toast Show");
+        assert!(dry_at < show_at, "dry-run check comes before Show");
+        assert!(script.contains("toast-ok"));
+        assert!(script.contains("toast-fail:"));
+        assert_eq!(
+            script.matches("$notifier.Show($toast)").count(),
+            1,
+            "Show is called in the toast path only"
+        );
+        // Malformed hex cannot abort the script before the fallback.
+        assert!(script.contains("catch { $title=''; $body='' }"));
+        // Only the hex env vars carry model-free text into the script.
+        assert!(script.contains("BD_NOTIFY_TITLE_HEX"));
+        assert!(script.contains("BD_NOTIFY_BODY_HEX"));
+    }
+
+    /// Real hidden PowerShell dry run: builds the WinRT toast and notifier
+    /// without calling `Show` (no visible notification), then prints the marker.
+    #[cfg(windows)]
+    #[test]
+    fn windows_toast_dry_run_reaches_winrt_without_showing() {
+        let Some(ps) = crate::platform::powershell_program() else {
+            return;
+        };
+        let encoded = powershell_encoded(windows_notify_script());
+        let out = crate::platform::hidden_command(ps.as_os_str())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .env("BD_NOTIFY_DRY", "1")
+            .env("BD_NOTIFY_TITLE_HEX", hex_encode("Dry & <run> \"ok\""))
+            .env("BD_NOTIFY_BODY_HEX", hex_encode("No toast is shown"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run hidden PowerShell dry run");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("toast-ok"),
+            "toast dry run failed: status={:?} stdout={stdout:?} stderr={stderr:?}",
+            out.status
+        );
     }
 
     #[cfg(unix)]

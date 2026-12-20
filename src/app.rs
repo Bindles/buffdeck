@@ -33,7 +33,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 74] = [
+pub const INPUT_IDS: [&str; 75] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -90,6 +90,7 @@ pub const INPUT_IDS: [&str; 74] = [
     "a2areply",
     "wbsearch",
     "wbprompt",
+    "wbflow",
     "slot0",
     "slot1",
     "slot2",
@@ -547,6 +548,7 @@ pub struct AppView {
     /// Manual RUN NOW triggers in this session.
     pub autonomy_runs: u32,
     /// True once the debug incognito evidence line was logged (e2e only).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub incognito_dev_logged: bool,
     /// Last time the night schedule tried to start or stop night mode.
     pub night_sched_try_ms: i64,
@@ -1350,6 +1352,23 @@ impl AppView {
                     app.wb_handoff_use(&id, window, cx);
                 }
             }
+            // BUFFDECK_DEV_WB_FLOW=<step> runs one WORKFLOW action at startup
+            // (e2e: the Flowkit prompt loads into a fresh Freebuff composer).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_WB_FLOW") {
+                let step = v.trim().to_string();
+                if !step.is_empty() {
+                    if let Ok(arg) = std::env::var("BUFFDECK_DEV_WB_FLOW_ARG") {
+                        let arg = arg.trim().to_string();
+                        if !arg.is_empty() {
+                            app.set_input_text("wbflow", arg);
+                        }
+                    }
+                    // Go through the action registry so the e2e run covers
+                    // the same dispatch path as a palette or strip click.
+                    let id = format!("flow-{}", step.to_ascii_lowercase());
+                    app.run_action(&id, window, cx);
+                }
+            }
             // BUFFDECK_DEV_PICK=desktop is applied when the first scan result lands.
             // "target|text": send one message from the INSPECT message box at startup.
             if let Ok(v) = std::env::var("BUFFDECK_DEV_MSG")
@@ -1441,7 +1460,8 @@ impl AppView {
         {
             app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok()
                 || std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1")
-                || std::env::var("BUFFDECK_DEV_WB_ASK").is_ok();
+                || std::env::var("BUFFDECK_DEV_WB_ASK").is_ok()
+                || std::env::var("BUFFDECK_DEV_WB_FLOW").is_ok();
         }
 
         // Background tick loop: event-driven redraws, faster only while a session is working.
@@ -2478,7 +2498,7 @@ impl AppView {
         {
             return;
         }
-        let ids: Vec<&'static str> = self.draft_pending.drain(..).collect();
+        let ids: Vec<&'static str> = std::mem::take(&mut self.draft_pending);
         self.draft_flush_at = None;
         let now = now_ms();
         for id in ids {
@@ -2513,7 +2533,12 @@ impl AppView {
     /// True when at least one enabled non-Freebuff worker slot can take
     /// automatic away/night tasks. Freebuff slots never count.
     pub fn provider_auto_available(&self) -> bool {
-        crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &[]).is_some()
+        crate::worker_queue::pick_auto_worker_for(
+            self.settings.workflow_preset,
+            &self.settings.provider_slots,
+            &[],
+        )
+        .is_some()
     }
 
     pub fn freebuff_auto_block_message(&self) -> &'static str {
@@ -6268,7 +6293,12 @@ impl AppView {
         }
         self.cli_installing.store(true, Ordering::Relaxed);
         if let Ok(mut g) = self.cli_install_msg.lock() {
-            *g = Some("Downloading the official Freebuff CLI v0.2.39 (about 52 MB) and checking its checksum…".into());
+            #[cfg(windows)]
+            let initial =
+                "Installing the official Freebuff CLI with npm (npm install -g freebuff)…";
+            #[cfg(not(windows))]
+            let initial = "Downloading the official Freebuff CLI v0.2.39 (about 52 MB) and checking its checksum…";
+            *g = Some(initial.into());
         }
         let msg = self.cli_install_msg.clone();
         let flag = self.cli_installing.clone();
@@ -7516,6 +7546,10 @@ impl AppView {
             "send-to-pc" => self.send_to_pc_action(cx),
             "open-palette" => self.open_palette(window, cx),
             "show-shortcuts" => self.open_shortcuts(window, cx),
+            id if id.starts_with("flow-") => {
+                let step = id.strip_prefix("flow-").unwrap_or("").to_string();
+                self.wb_flow_action(&step, window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -9660,8 +9694,164 @@ impl AppView {
     }
 }
 
+/// How the Freebuff CLI gets installed on this OS. Windows uses the npm
+/// package; other systems use the signed tarball.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InstallPlan {
+    /// Run `npm install -g freebuff` with npm found on PATH.
+    WindowsNpm { npm: std::path::PathBuf },
+    /// npm is missing; show the manual command and run nothing.
+    WindowsNpmMissing,
+    /// Signed release tarball unpacked into the CLI config dir.
+    UnixTarball,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn install_plan(windows: bool, npm: Option<std::path::PathBuf>) -> InstallPlan {
+    if windows {
+        match npm {
+            Some(npm) => InstallPlan::WindowsNpm { npm },
+            None => InstallPlan::WindowsNpmMissing,
+        }
+    } else {
+        InstallPlan::UnixTarball
+    }
+}
+
+/// First `npm` launcher found on PATH (`npm.cmd` is the usual Windows shim;
+/// `.exe`/`.bat` cover other installs). Pure so tests can check the walk.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn find_npm_in_path(
+    dirs: &[std::path::PathBuf],
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    for dir in dirs {
+        for name in ["npm.cmd", "npm.exe", "npm.bat"] {
+            let p = dir.join(name);
+            if exists(&p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_npm_on_path() -> Option<std::path::PathBuf> {
+    let dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    find_npm_in_path(&dirs, |p| p.is_file())
+}
+
+/// Windows installer: run `npm install -g freebuff` hidden with a timeout, then
+/// re-resolve the CLI binary. Returns a short status line for the installer UI.
+#[cfg(windows)]
+fn do_install_cli_windows() -> String {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+    let npm = find_npm_on_path();
+    match install_plan(true, npm) {
+        InstallPlan::WindowsNpmMissing => {
+            "err: npm was not found. Install Freebuff CLI with npm: npm install -g freebuff (Node 22+ required), then check again.".into()
+        }
+        InstallPlan::WindowsNpm { npm } => {
+            // Run through cmd.exe so the .cmd shim starts without CreateProcess
+            // errors. Put npm's own folder first on PATH so that exact npm is used.
+            let mut cmd = crate::platform::hidden_command(std::ffi::OsStr::new("cmd.exe"));
+            cmd.args(["/C", "npm", "install", "-g", "freebuff"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(dir) = npm.parent()
+                && let Some(path) = std::env::var_os("PATH")
+            {
+                let mut parts = vec![dir.to_path_buf()];
+                parts.extend(std::env::split_paths(&path));
+                if let Ok(joined) = std::env::join_paths(parts) {
+                    cmd.env("PATH", joined);
+                }
+            }
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => return format!("err: could not run npm: {}", e),
+            };
+            let out_pipe = child.stdout.take();
+            let err_pipe = child.stderr.take();
+            let out_thread = std::thread::spawn(move || {
+                let mut s = String::new();
+                if let Some(mut p) = out_pipe {
+                    use std::io::Read;
+                    let _ = p.read_to_string(&mut s);
+                }
+                s
+            });
+            let err_thread = std::thread::spawn(move || {
+                let mut s = String::new();
+                if let Some(mut p) = err_pipe {
+                    use std::io::Read;
+                    let _ = p.read_to_string(&mut s);
+                }
+                s
+            });
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Some(st),
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    _ => {
+                        crate::platform::kill_pid(child.id());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                }
+            };
+            let stdout = out_thread.join().unwrap_or_default();
+            let stderr = err_thread.join().unwrap_or_default();
+            let Some(status) = status else {
+                return "err: npm install timed out after 180 s. Try again in a terminal: npm install -g freebuff".into();
+            };
+            if !status.success() {
+                let detail = if stderr.trim().is_empty() {
+                    &stdout
+                } else {
+                    &stderr
+                };
+                return format!(
+                    "err: npm install failed: {} (install manually with: npm install -g freebuff)",
+                    one_line(detail.trim(), 220)
+                );
+            }
+            let bin = config::cli_bin();
+            if bin.is_file() {
+                format!("ok: Freebuff CLI installed with npm ({}).", bin.display())
+            } else {
+                "ok: npm install finished; Freebuff CLI was not found yet. Run it once in a terminal or restart BuffDeck.".into()
+            }
+        }
+        InstallPlan::UnixTarball => "err: internal installer plan mismatch".into(),
+    }
+}
+
 /// Download, checksum-verify and install the official Freebuff CLI into the standard config dir.
 fn do_install_cli(dir: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        do_install_cli_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        do_install_cli_unix(dir)
+    }
+}
+
+/// Unix installer: signed tarball unpacked into the CLI config dir.
+#[cfg(not(windows))]
+fn do_install_cli_unix(dir: &std::path::Path) -> String {
     let cfg = dir.to_string_lossy().to_string();
     let script = format!(
         r#"set -e
@@ -10240,5 +10430,49 @@ mod tests {
             Some("Incognito tabs have no prompt queue. Type in the terminal instead.")
         );
         assert_eq!(incognito_queue_error(false), None);
+    }
+}
+
+#[cfg(test)]
+mod installer_tests {
+    use super::{InstallPlan, find_npm_in_path, install_plan};
+    use std::path::PathBuf;
+
+    #[test]
+    fn install_plan_uses_npm_on_windows_and_tarball_elsewhere() {
+        assert_eq!(install_plan(false, None), InstallPlan::UnixTarball);
+        assert_eq!(
+            install_plan(false, Some(PathBuf::from("C:/npm/npm.cmd"))),
+            InstallPlan::UnixTarball
+        );
+        assert_eq!(install_plan(true, None), InstallPlan::WindowsNpmMissing);
+        let npm = PathBuf::from(r"C:\Program Files\nodejs\npm.cmd");
+        assert_eq!(
+            install_plan(true, Some(npm.clone())),
+            InstallPlan::WindowsNpm { npm }
+        );
+    }
+
+    #[test]
+    fn find_npm_in_path_prefers_cmd_then_exe() {
+        let base = std::env::temp_dir().join(format!("bd_npm_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let d1 = base.join("empty");
+        let d2 = base.join("npm");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("npm.exe"), "").unwrap();
+        let dirs = vec![d1.clone(), d2.clone()];
+        assert_eq!(
+            find_npm_in_path(&dirs, |p| p.is_file()),
+            Some(d2.join("npm.exe"))
+        );
+        std::fs::write(d2.join("npm.cmd"), "").unwrap();
+        assert_eq!(
+            find_npm_in_path(&dirs, |p| p.is_file()),
+            Some(d2.join("npm.cmd"))
+        );
+        assert_eq!(find_npm_in_path(&[d1], |p| p.is_file()), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

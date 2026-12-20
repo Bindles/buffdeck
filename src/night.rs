@@ -315,7 +315,81 @@ pub(crate) fn spawn_inhibit() -> Option<std::process::Child> {
         .ok()
 }
 
-#[cfg(not(unix))]
+/// PowerShell script that keeps Windows awake while `buffdeck_pid` is alive.
+/// `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` is re-armed
+/// every 25 s; the flag clears when the helper exits or the thread ends.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn inhibit_script(buffdeck_pid: u32) -> String {
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; \
+         Add-Type -Namespace BuffDeck -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\", SetLastError = true)] public static extern uint SetThreadExecutionState(uint esFlags);'; \
+         while (Get-Process -Id {buffdeck_pid} -ErrorAction SilentlyContinue) {{ \
+         [void][BuffDeck.Power]::SetThreadExecutionState(0x80000001); \
+         Start-Sleep -Seconds 25 }}; \
+         [void][BuffDeck.Power]::SetThreadExecutionState(0x80000000);"
+    )
+}
+
+/// Base64 of UTF-16LE text, the encoding `powershell -EncodedCommand` expects.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encode_utf16le_base64(text: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_inhibit() -> Option<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // No console window may flash when night mode starts.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let encoded = encode_utf16le_base64(&inhibit_script(std::process::id()));
+    for exe in ["powershell.exe", "pwsh.exe"] {
+        let child = Command::new(exe)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if let Ok(child) = child {
+            return Some(child);
+        }
+    }
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn spawn_inhibit() -> Option<std::process::Child> {
     None
 }
@@ -628,14 +702,21 @@ mod tests {
         let p = night_instruction();
         assert!(p.starts_with("[BuffDeck night mode]"));
         assert!(p.contains("NIGHT-TASKS.md"));
-        assert!(p.contains("brain/NIGHT-TASKS.md"));
+        // Windows paths use `\`; compare with forward slashes on every OS.
+        let normalized = p.replace('\\', "/");
+        assert!(
+            normalized.contains("brain/NIGHT-TASKS.md"),
+            "instruction must point at the brain office: {p}"
+        );
         assert!(p.contains("MORNING.md"));
         assert!(p.contains("lead agent"));
         assert!(p.contains("no secrets"));
         assert!(p.contains("buffdeck-msg brain idle"));
         assert!(!p.contains('\n'));
+        // Windows home paths are longer than Linux ones; keep a small margin
+        // so the one-line prompt still fits one brain prompt on every OS.
         assert!(
-            p.len() < 900,
+            p.len() < 1000,
             "night instruction must fit one brain prompt: {}",
             p.len()
         );
@@ -674,6 +755,19 @@ mod tests {
         assert!(text.contains("BuffDeck night tasks"));
         assert!(p.contains(&path.display().to_string()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn windows_inhibit_script_keeps_awake_while_parent_is_alive() {
+        let script = inhibit_script(4321);
+        assert!(script.contains("Get-Process -Id 4321"), "{script}");
+        assert!(script.contains("SetThreadExecutionState(0x80000001)"));
+        assert!(script.contains("0x80000000"), "clears the request on exit");
+        assert!(script.contains("Start-Sleep -Seconds 25"));
+        // UTF-16LE base64 for powershell -EncodedCommand.
+        assert_eq!(encode_utf16le_base64("A"), "QQA=");
+        assert_eq!(encode_utf16le_base64("AB"), "QQBCAA==");
+        assert_eq!(encode_utf16le_base64(""), "");
     }
 
     #[test]

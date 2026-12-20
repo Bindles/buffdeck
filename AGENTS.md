@@ -4,9 +4,9 @@ Read this first, then [TASKS.md](TASKS.md), [docs/PROJECT-CONTEXT.md](docs/PROJE
 and [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
 updated after every wave.
 
-## What BuffDeck is now (2026-12-19)
+## What BuffDeck is now (2026-12-20)
 
-BuffDeck is a native Linux workbench and control deck. **Freebuff is the center
+BuffDeck is a native Linux and Windows workbench and control deck. **Freebuff is the center
 workflow** (user direction 2026-12-19, D20 in TASKS.md): the hosted zero-price
 Studio is a text-only helper (no computer use) that opens only under ASK.
 Revisit this only when the user names another AI that can really use the
@@ -52,14 +52,150 @@ computer.
   Freebuff center lists them (`HANDOFFS · FOR FREEBUFF`); **Use in Freebuff**
   opens VISUAL → CHAT for a live Freebuff tab and loads the text into the chat
   composer. It never types into a Freebuff terminal: the human presses Enter.
-  `docs/COMPUTER-USE.md` records the workflow and the alternatives (Open
-  Interpreter is the best next candidate; none is wired).
+  `docs/COMPUTER-USE.md` records the workflow, the opt-in native computer
+  bridge, and the alternatives (Open Interpreter is the best next third-party
+  candidate; BuffDeck's own bridge is wired).
+- **Flowkit workflow (2026-12-20):** the AI coding workflow from the video
+  *How to Actually Code with AI (ft. Matt Pocock)* lives in `flowkit/` as a
+  standalone kit separate from BuffDeck: `flow.py` (Python 3 stdlib CLI),
+  `flow`/`flow.cmd` launchers, nine skills and ten templates, 31 kit tests,
+  and its own README. The loop is grill with docs → glossary + ADRs → spec →
+  tickets → implement each ticket in a fresh session in its own git worktree
+  → two-axis review (Standards + Spec) → retro. BuffDeck embeds the kit
+  (`src/flowkit.rs`) and launches it from a **WORKFLOW · FLOWKIT** card in the
+  WORKBENCH Freebuff center (  `wbflow` input; buttons INIT, GRILL, GLOSSARY,
+  ADR, SPEC, TICKETS, IMPLEMENT, REVIEW, RETRO, ARCH) and from ten
+  command-palette actions in group **Workflow** (`flow-init` … `flow-retro`,
+  `flow-arch`, no default keys).
+  Every step except INIT first runs `init --install`, which writes
+  `GLOSSARY.md`, `docs/CODING_STANDARDS.md`, `docs/{adr,specs,tickets,reviews,
+  retros}/`, the `AGENTS.md` Flowkit block, and `.agents/skills/flow-*/`.
+  Prompt steps load a complete prompt into a **fresh Freebuff chat** composer
+  (VISUAL → CHAT) in the project folder; because the composer is one line high
+  and clips long text, the full prompt is also saved at
+  `<home>/flow-prompts/<project>-<step>.md` (log field `prompt_file=`);
+  IMPLEMENT first creates or reuses the
+  ticket worktree (`flow/<feature>-<NN>` under
+  `<FLOWKIT_HOME>/worktrees`), marks the ticket `in-progress`, and opens the
+  fresh chat in that worktree. BuffDeck NEVER auto-sends: the human checks the
+  prompt and presses Enter; if Freebuff is off, gated, or has no free normal
+  tab, the prompt is copied to the clipboard. `buffdeck-msg flow <command>
+  [args...]` runs the kit locally and works with BuffDeck closed (`--json`
+  errors stay JSON on stdout).   `flow-arch` runs the deep-modules `improve-architecture` pass (`ARCH-REVIEW.md`,
+  `PR.md`); the review step requires automated checks first, a PR-ready body
+  with execution evidence, merge danger, and rollback, and the implement
+  prompts enforce context hygiene (smart zone ~150k, subagent exploration, new
+  session when full). Full guide and video map: [docs/WORKFLOW.md](docs/WORKFLOW.md).
+- **Windows port (K wave, 2026-12-20):** BuffDeck runs natively on Windows and
+  all 20 gaps in `docs/WINDOWS-PORT.md` are handled. Key pieces: `\?\` prefix
+  stripped from canonical paths (`platform::strip_win_prefix`); CODE shell
+  picker `BUFFDECK_SHELL` > `%COMSPEC%` > `pwsh.exe` > `powershell.exe` >
+  `cmd.exe` with no `-l`; `config::cli_bin` Windows candidates plus
+  `cli_invocation` for `.cmd/.bat` through `cmd.exe /C`; `desktop_home` also
+  reads `%APPDATA%\freebuff-desktop`; ProjMap Windows discovery/launch/focus
+  (`src/project.rs`, `projmap-win/`); hidden `taskkill /PID`, native Windows
+  toast (WinRT `ToastText02`) with WinForms balloon fallback, Windows
+  `pid_is_freebuff_cli`, worker
+  `pid_alive` via `instance::pid_running`; Windows CLI install via
+  `npm install -g freebuff`; doctor `.cmd`/`os_name` checks; helper
+  `buffdeck-msg.cmd` in `<buffdeck_home>/bin`; Windows fonts (`Segoe UI`,
+  `Cascadia Mono`); night sleep inhibit via hidden PowerShell
+  `SetThreadExecutionState`. Headless smoke test: `scripts/smoke-windows.ps1`
+  (13 checks, temp homes). The Windows GUI was not viewed by eye; the WSL e2e
+  suites remain the UI gate. See [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8.
+- **Native tool calling + computer-use (K7, 2026-12-20):** `src/toolcall/`
+  (OpenAI-compatible `tools`/`tool_calls` loop, 9 project tools: `read_file`,
+  `list_dir`, `search_files`, `git_status`, `git_diff`; gated `write_file`,
+  `run_command`, `computer_screenshot`, `computer_action`; project path sandbox;
+  caps: `max_steps` 6, `max_output` 8000 chars, 2048 tokens, 60 s tool / 120 s
+  model timeout), `src/computer.rs` (Windows hidden PowerShell, Linux
+  `grim`/`scrot`/`gnome-screenshot` + `ydotool`/`wtype`; `BUFFDECK_SCREENSHOT_CMD`
+  and `BUFFDECK_INPUT_CMD` test overrides), `hosted/tool_agent.mjs` (standalone
+  Node 22: mirrors the zero-price rule, picks the first tool-capable free
+  model, 2 retries, BYOK `--base-url` + inherited `BUFFDECK_TOOL_API_KEY`).
+  CLI: `buffdeck-msg tool list|run [--project DIR] [--model M] [--base-url
+  URL] [--max-steps N] [--allow-write] [--allow-shell] [--allow-computer]
+  [--json] <task...>` and `buffdeck-msg computer status|screenshot|click X Y|
+  doubleclick X Y|move X Y|scroll X Y DY|type TEXT|key COMBO` (works with
+  BuffDeck closed). Read-only by default; safety flags gate write/shell/
+  computer. With `--allow-computer`, a `computer_screenshot` PNG is attached as
+  an `image_url` part for vision-capable models (newest 2 per request, 2 MB
+  attach limit, older ones become a text note); the helper prefers a free
+  vision+tool model when computer use is on and refuses an explicit free model
+  with no image input once a screenshot is attached, so text-only models get no
+  pixels on the free gateway; BYOK endpoints receive the image parts. On
+  Windows an oversized screenshot is downscaled with hidden PowerShell
+  (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
+  states that screenshots go to the model provider.
+  Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **PW wave (2026-12-20):** native Windows toast first with WinForms balloon
+  fallback (`src/notify.rs`, `BD_NOTIFY_DRY=1` headless dry run cleared for
+  real notices, hex-decode guard, hidden PowerShell dry-run unit test, no real
+  toast shown); per-slot WORKBENCH provider hover card on the wide `PROVIDERS`
+  rows and the narrow `wb-narrow-prov-<idx>` chips (bottom-anchored narrow
+  card so it never covers the chip, one `wb_provider_row` helper;
+  `workbench::provider_hover_card`, `provider:<idx>` keys kept across renders,
+  `workbench` e2e `wb-hover-prov`/`wb-hover-prov-clear` and
+  `wb-hover-narrow-prov`/`wb-hover-narrow-prov-clear`); `src/toolcall/` split
+  into `mod.rs`/`tools.rs`/`tests.rs` (same public API, `ToolTransport` alias);
+  `scripts/smoke-windows.ps1` 13 checks (workflow, tool list, tool
+  help/usage, computer status); CI Node 22 + Node/Flowkit test steps in `ci`
+  and `windows` jobs; `cargo fmt --check` and `cargo clippy --all-targets -- -D
+  warnings` clean on Windows and in WSL, WSL `cargo check --all-targets` zero
+  warnings. The `clicks` e2e brain-dialog CLOSE click is at (920, 566).
+- **RF wave (2026-12-20):** deep-module splits of four large modules with the
+  same public API and test counts: `src/msg_cli/` (17 files: `mod.rs`,
+  `dispatch.rs`, `common.rs`, `help.rs`, `autonomy.rs`, `bus.rs`, `queue.rs`,
+  `task.rs`, `worker.rs`, `code.rs`, `build.rs`, `tool.rs`, `mesh.rs`,
+  `mail.rs`, `workflow.rs`, `flow.rs`, `team.rs`), `src/views_deck/` (11 files:
+  `mod.rs`, `banners.rs`, `topbar.rs`, `dialogs.rs`, `terminal.rs`,
+  `launcher.rs`, `sidebar.rs`, `panels_queue.rs`, `panels_message.rs`,
+  `panels_live.rs`, `actions.rs`), `src/views_settings/` (11 files: `mod.rs`,
+  `engine.rs`, `cards.rs`, `fleet.rs`, `appearance.rs`, `about.rs`,
+  `catalog.rs`, `templates.rs`, `budgets.rs`, `rules.rs`, `backup.rs`), and
+  `src/autonomy/` (10 files: `mod.rs`, `schedule.rs`, `limits.rs`,
+  `runtime.rs`, `board.rs`, `remote.rs`, `view.rs`, `digest.rs`,
+  `recovery.rs`, `tests.rs`). `scripts/e2e.sh` hardening: `ui` PLAN/BUILD gate
+  confirmed by refused/allowed `build create` probes with bounded click
+  retries (pixels only as a non-blank/diff check), `clicks` MORE→STATS and
+  LOG OUT clicks retry with state checks, `scale` gives every screen a fresh
+  sway and retries a dead/blank capture (the integrator added the same `ui`
+  blank-capture retry, a bounded retry for the `code` changed-file diff click,
+  and   single-click retries for `clicks` LOG OUT ALL). Polish pass: `clicks`
+  MORE->STATS checks the rail capture each round (re-opens MORE only when
+  closed), `code` OPEN IN BROWSER HTTP/HTTPS clicks retry; clean WSL
+  `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Also fixed a
+  pre-existing test: `src/control.rs::tests::autonomy_commands_queue_and_status_round_trip`
+  now takes `lock_env()` + a temp `BUFFDECK_HOME` (it wrote `ctl.env` into the
+  real home and flaked `agent_mesh`/`report_history`); `cargo test --bin
+  buffdeck` then passed 3 times in a row (671/0/7 each).
+- **Workflow presets (K8, 2026-12-20):** `providers::WorkflowPreset`
+  (`freebuff_center` default, `desktop_models`, `desktop_cli_same_account`),
+  `Settings.workflow_preset` in `src/config.rs`, `capabilities(id)` /
+  `ProviderCaps`, `role_order(preset, role)`, `target_for_role_for`,
+  `freebuff_account_warning_for` (same-account preset: 1 CLI + 1 Desktop no
+  warning; 2 Desktop always warns), `preset_summary`, `capabilities_line`,
+  `isolated_env_vars` (Windows `APPDATA`/`LOCALAPPDATA`/`USERPROFILE`). CONFIG →
+  PROVIDERS → WORKFLOW pills (`src/views_accounts.rs`). Routing honors the
+  preset in `worker_queue::resolve_target_for` and `pick_auto_worker_for`
+  (used by autonomy, brain, control, app, phone, views_workbench). CLI:
+  `buffdeck-msg workflow status [--json]` / `set <preset>`. Guide:
+  [docs/WORKFLOW-PRESETS.md](docs/WORKFLOW-PRESETS.md). Hard caps and the
+  human-started Freebuff rule never change.
+- **Cost efficiency (K11, 2026-12-20):** `docs/COST.md` is the app-wide policy:
+  effort medium default + code exploration, high only for deep tasks
+  (research, debugging, performance, verification), max/ultra reserved; Studio
+  caps (`max_tokens` 2048 chat / 3072 review, hard ceiling 4096; history 8
+  turns x 4000 chars / 24,000 total via `studio::trim_history` and
+  `hosted/providers.mjs` `trimMessages`/`tokenCap`); tool-loop caps; zero-price
+  first; Freebuff never driven by automatic loops.
 - **MCP server manager (DP10):** CODE has an **MCP** tab (`code-tab-mcp`,
   `src/mcp.rs`): it lists project `.agents/mcp.json` (`mcpServers` or
   `servers`) and read-only user `<home>/mcp.json` servers (env names only,
   never values), and adds or removes one project server after a CONFIRM click
   with symlink/path-scope guards and atomic writes. It never starts a server
-  and never changes the user file. `INPUT_IDS` is 66 (`mcpname`, `mcpcmd`).
+  and never changes the user file. `INPUT_IDS` is 75 now (`mcpname`, `mcpcmd`,
+  and `wbflow` for the Flowkit workflow box).
   The `code` e2e clicks the MCP tab, ADD SERVER twice, and REMOVE twice (one
   click only arms) and checks `.agents/mcp.json`; `BUFFDECK_DEV_CODE_MCP`
   prefills the add row for that run.
@@ -69,7 +205,7 @@ computer.
   card shows `DIGEST: <path>`.
 - **Multi-PC task board (AM9):** paired PCs share the WAITING / RUNNING /
   NEEDS YOU / DONE board over signed `agent`/`control` trust (`messages` is
-  passive). `src/autonomy.rs` defines `TaskBoardEvent`/`RemoteTask` on bus
+  passive). `src/autonomy/` (`remote.rs`, `board.rs`) defines `TaskBoardEvent`/`RemoteTask` on bus
   topic `task-board` and the 0600 `<home>/remote_tasks.json` cache (200 rows,
   400 seen event ids); events must come from the task's home PC, one home per
   task id, newest `updated_at` wins, stale/duplicate events are no-ops,
@@ -268,6 +404,9 @@ computer.
 - No wrappers/proxies/headless automation/account rotation/credential import
   for providers whose rules forbid them. Freebuff stays a passive,
   human-started official PTY by default; state the host-as-wrapper caveat.
+- Never auto-send Flowkit prompts to Freebuff: load them into a chat composer
+  and let the human press Enter (same rule as computer-use handoffs). Save the
+  readable copy under `flow-prompts/` too; the composer shows one line only.
 - No ChatGPT slot yet; only [docs/CONNECT-CHATGPT.md](docs/CONNECT-CHATGPT.md)
   (plan only). No consumer Gemini CLI, Qwen Code, or OmniRush free slots.
 - Hermes ACP trial: non-Freebuff ACP providers only (OpenCode/Kilo), disabled
@@ -278,27 +417,55 @@ computer.
   for this cycle is to commit and push fully and often.
 - Use the repo's existing libraries; no new dependencies without a reason.
 
+- Native tool loop and computer bridge stay opt-in: read-only by default;
+  `--allow-write`, `--allow-shell`, `--allow-computer` are required for the
+  rest; never point them at Freebuff. Screenshot pixels go only to a
+  vision-capable model (verified free catalog entry or the user's BYOK
+  endpoint); text-only models never receive pixels (the free gateway refuses
+  the step once a screenshot is attached).
+- Windows support is real (K wave): keep new code portable with `cfg(unix)` /
+  `cfg(windows)` guards, use `platform::strip_win_prefix` after
+  `fs::canonicalize`, and launch `.cmd/.bat` shims through
+  `config::cli_invocation`.
+
 ## Build, test, and checks
 
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 590 passed, 5 ignored (bin, 595 total) + 10 passed (helper)
-node --test hosted/providers.test.mjs   # 2 passed
+cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; report_history cache test and once concurrent_reads_stay_consistent flaked in earlier full runs and pass alone) + 10 passed (helper) on Windows 2026-12-20 after the audit fixes
+node --test hosted/providers.test.mjs   # 6 passed
+node --test hosted/tool_agent.test.mjs  # 9 passed
+python flowkit/test_flow.py             # 31 tests OK
 cargo build
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
 `python3`, `cargo`). On this Windows machine run it in WSL Ubuntu with
-`CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; it passes
-all 30 suites (about 6 minutes; last run 387.3s). PD4/PD5 hooks and checks:
+`CARGO_TARGET_DIR=$HOME/.cache/buffdeck-target ./scripts/e2e.sh all`; 30 suites
+passed on the last recorded full run before `flow` (about 6 minutes; `all 30
+suites passed in 387.3s`).
+The 31st suite `flow` covers the Flowkit kit CLI and the WORKBENCH workflow
+actions (`./scripts/e2e.sh flow`, six checks including the WORKBENCH workflow
+card screenshot `flow-strip.png`; it passes on its own in WSL). The full
+`all` (31 suites) result after the K and PW waves is recorded in TASKS.md
+(PW-0): the pre-audit run passed 31/31 in 403.7s; the clean run after the PW
+audit fixes passed 30/31 in 412.8s, only the timing-flaky `ui` PLAN-mode
+check failed and `ui` passed alone right after (53.9s) on 2026-12-20. The RF
+wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0). Windows headless smoke
+(never touches real config folders): `powershell.exe -NoProfile
+-ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
 `code` e2e fake browser; the virtual pointer helper has a `move` mode for
 `workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
 1280x720; 420x800 for the narrow hover check). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
-CODE FILES search (`dev search evidence:` log line), and
+CODE FILES search (`dev search evidence:` log line),
+`BUFFDECK_DEV_WB_FLOW=<step>` (with optional `BUFFDECK_DEV_WB_FLOW_ARG=<text>`)
+runs one Flowkit WORKBENCH workflow action at startup (`[workflow] flow action:`
+log line), and
 `buffdeck-msg autonomy schedule HH:MM HH:MM|off` sets a window around the
 current local minute to force schedule boundaries, and
 `buffdeck-msg autonomy limits [--parallel 1..4] [--daily 1..999]` sets the
@@ -331,8 +498,8 @@ the brain holds the only signed-in CLI account, so Freebuff auto-dispatch
 cannot claim worker tasks (the suites assert this). With Freebuff acks off and
 an enabled provider, the `providers` suite asserts `worker-away` and
 `worker-night` route tasks to Kilo/OpenCode and no Freebuff brain starts.
-`cargo clippy` is not
-installed in the WSL toolchain; `scripts/provider-spikes.sh` checks local
+`cargo clippy --all-targets -- -D warnings` passes on Windows and in WSL
+(clippy component added to the WSL toolchain); `scripts/provider-spikes.sh` checks local
 provider binaries/versions in temp homes (OpenCode/Kilo found; Antigravity,
 Junie, and Hermes missing; Freebuff WSL binary lacks `node`), while live
 logins, quotas, terms, hosted inference, and R5 release steps are not run.
@@ -354,7 +521,42 @@ or control trust; the remote queue itself is not replicated.
   (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`,
   `src/worker_queue.rs`, `src/handoff.rs`.
 - Do not hard-code model IDs; slots carry `model_preference`, and roles choose
-  eligible enabled slots via `target_for_role`.
+  eligible enabled slots via `target_for_role` / `target_for_role_for` with
+  `role_order(preset, role)`. `settings.workflow_preset` drives worker routing
+  (`worker_queue::resolve_target_for`, `pick_auto_worker_for`).
+- Cost-efficiency effort policy lives in `src/effort.rs`: medium reasoning by
+  default and for code exploration, high only for deep tasks (research,
+  debugging, performance, verification), max/ultra reserved. Keep provider
+  model hints and `/reasoning` hints on it. Full policy: [docs/COST.md](docs/COST.md).
+- Flowkit workflow: the standalone kit is `flowkit/` (9 skills, 10 templates,
+  `flow.py`, tests); `src/flowkit.rs` embeds 23 kit files (`FLOW_STEPS` has 10
+  steps, `arch` last) and finds or unpacks a runnable copy (`FLOWKIT_DIR`,
+  source `flowkit/`, installed `flowkit/` or `../share/buffdeck/flowkit`, else
+  `<home>/flowkit`). WORKBENCH actions are `wb_flow_action` /
+  `wb_flow_open_session` in `src/views_workbench.rs` (the `WORKFLOW · FLOWKIT`
+  card with ten buttons and `wbflow` input), the ten `flow-*` registry entries
+  are in `src/actions.rs` (ACTIONS is 50), `run_action` dispatches them in
+  `src/app.rs`, and `buffdeck-msg flow` lives in `src/msg_cli/flow.rs`.
+- Native tools: `src/toolcall/` (`mod.rs`: loop + Node transport, `tools.rs`: tools + sandbox, `tests.rs`: tests),
+  `src/computer.rs` (screenshot + input bridge), `hosted/tool_agent.mjs`,
+  CLI `tool` / `computer` in `src/msg_cli/tool.rs`. Keep the safety flags off by
+  default and the caps in `docs/COST.md`. See [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- Workflow presets: `src/providers/mod.rs` (`WorkflowPreset`, `ProviderCaps`,
+  `role_order`, `target_for_role_for`, `freebuff_account_warning_for`),
+  `src/config.rs` (`Settings.workflow_preset`), `src/views_accounts.rs`
+  (WORKFLOW pills), `src/msg_cli/workflow.rs` (`workflow` CLI). See
+  [docs/WORKFLOW-PRESETS.md](docs/WORKFLOW-PRESETS.md).
+- Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists
+  what shipped for each gap and what is still unobserved; `scripts/smoke-windows.ps1`
+  is the headless Windows smoke test; `projmap-win/README.md` covers ProjMap.
+  State stays under `%USERPROFILE%\.config\buffdeck`; helper is
+  `%USERPROFILE%\.config\buffdeck\bin\buffdeck-msg.cmd`; Windows fonts are
+  `Segoe UI` / `Cascadia Mono`. Prompts only load into a
+  fresh Freebuff composer; the human presses Enter. `save_prompt_copy` in
+  `src/flowkit.rs` writes the readable copy `<home>/flow-prompts/<project>-
+  <step>.md` (the log line has `prompt_file=`), and the single-line `input_box`
+  in `src/views_common.rs` flattens and clips long text so big prompts do not
+  overflow. See [docs/WORKFLOW.md](docs/WORKFLOW.md).
 - Keep input ids stable (`wbsearch`, `wbprompt`, `slot0..slot7`, etc. in
   `INPUT_IDS`) and
   the `Nav`/action names so e2e and keybindings survive a UI rewrite.

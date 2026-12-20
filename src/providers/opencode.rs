@@ -2,6 +2,7 @@
 
 use super::{
     LaunchContext, LaunchDecision, LaunchKind, LaunchSpec, find_on_path, isolated_xdg_env,
+    model_hint_line,
 };
 
 pub fn launch_decision(
@@ -30,7 +31,7 @@ pub fn launch_decision(
         warnings: vec![
             "OpenCode free models are promotional and change weekly. Free access needs an OpenCode client; do not call the free API directly. Confirm the third-party PTY-host rule before enabling free Zen, otherwise use BYOK/local."
                 .into(),
-            format!("Model hint: {}", slot.model_preference),
+            model_hint_line(slot),
         ],
     })
 }

@@ -82,10 +82,10 @@ pub fn canonical_key(raw: &str) -> Result<String, String> {
     if last.is_empty() || matches!(last, "ctrl" | "alt" | "shift" | "control") {
         return Err("Add a key after the modifier, such as Ctrl+K.".into());
     }
-    let is_fkey = match last.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
-        Some(n) if (1..=12).contains(&n) && last.len() <= 3 => true,
-        _ => false,
-    };
+    let is_fkey = matches!(
+        last.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()),
+        Some(n) if (1..=12).contains(&n) && last.len() <= 3
+    );
     if !is_fkey {
         if !ctrl && !alt {
             return Err("Use Ctrl or Alt plus a key, or F1–F12.".into());

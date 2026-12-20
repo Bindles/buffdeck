@@ -152,7 +152,7 @@ the other is off.
 
 What is on disk now:
 
-- **Home PC and events.** `src/autonomy.rs` defines `TaskBoardEvent` and
+- **Home PC and events.** `src/autonomy/` (`remote.rs`) defines `TaskBoardEvent` and
   `RemoteTask`. The home PC is the only writer of its tasks: it publishes a
   compact JSON event on bus topic `task-board` (`home`, `id`, `title`,
   `project`, `status`, `account`, `priority`, `tries`, `build_id`, `stage`,

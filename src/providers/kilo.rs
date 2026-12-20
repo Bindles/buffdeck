@@ -2,6 +2,7 @@
 
 use super::{
     LaunchContext, LaunchDecision, LaunchKind, LaunchSpec, find_on_path, isolated_xdg_env,
+    model_hint_line,
 };
 
 pub fn launch_decision(
@@ -32,7 +33,7 @@ pub fn launch_decision(
         warnings: vec![
             "Kilo Auto Free: some free models log data for training. Do not paste secrets into free-routed chats. One account per person; 1 Kilo slot max."
                 .into(),
-            format!("Model hint: {}", slot.model_preference),
+            model_hint_line(slot),
         ],
     })
 }

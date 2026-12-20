@@ -68,7 +68,8 @@ fn handle(raw: &str) -> Result<String, String> {
             }
         }
         Request::Send(target, text) => {
-            queue::resolve_target(&target, &crate::config::load_settings().provider_slots)?;
+            let settings = crate::config::load_settings();
+            queue::resolve_target_for(settings.workflow_preset, &target, &settings.provider_slots)?;
             let job = queue::enqueue(&target, text, now)?;
             Ok(format!(
                 "Queued {} for {}. Delivery requires BuffDeck running.",

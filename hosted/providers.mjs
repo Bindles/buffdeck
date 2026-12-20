@@ -17,6 +17,40 @@ export function zeroPrice(m,id){
  return m?.id===id && (id.endsWith(':free')||id==='upstage/solar-mini-4-5-free'||id==='stealth/glyph-cluster') && p?.prompt==='0' && p.completion==='0'
    && Object.values(p).every(v=>v===0 || /^0(\.0+)?$/.test(v));
 }
+// Cost caps shared with src/studio.rs: newest turns only, clipped per turn and in total.
+export const MAX_TOKENS_DEFAULT=2048;
+export const MAX_TOKENS_CEILING=4096;
+export const TRIM_MARKER='…[trimmed]';
+const chars=s=>[...String(s??'')];
+function clip(text,limit){
+ const cs=chars(text);
+ if(cs.length<=limit)return cs.join('');
+ const m=chars(TRIM_MARKER).length;
+ if(limit<=m)return cs.slice(0,limit).join('');
+ return cs.slice(0,limit-m).join('')+TRIM_MARKER;
+}
+export function trimMessages(messages,{maxTurns=8,maxCharsPerTurn=4000,maxTotalChars=24000}={}){
+ if(!Array.isArray(messages)||messages.length===0||!(maxTurns>0))return [];
+ const recent=messages.slice(-maxTurns).map(m=>{
+   const content=clip(m?.content,maxCharsPerTurn);
+   return {message:{...m,content},len:chars(content).length};
+ });
+ const kept=[];let total=0;
+ for(let i=recent.length-1;i>=0;i--){
+   const {message,len}=recent[i];
+   if(total+len>maxTotalChars){
+     if(kept.length===0){const content=clip(message.content,maxTotalChars);kept.push({...message,content});}
+     break;
+   }
+   total+=len;kept.push(message);
+ }
+ return kept.reverse();
+}
+export function tokenCap(value){
+ const n=Number(value);
+ if(value===undefined||value===null||!Number.isFinite(n))return MAX_TOKENS_DEFAULT;
+ return Math.min(Math.max(Math.trunc(n),256),MAX_TOKENS_CEILING);
+}
 async function request(url,signal,body,anonymous=false,method=body?'POST':'GET'){
  const headers={Accept:'application/json'};
  if(body)headers['Content-Type']='application/json';
@@ -26,8 +60,9 @@ async function request(url,signal,body,anonymous=false,method=body?'POST':'GET')
  if(!res.ok)throw Error(res.status===429?'Free service is busy. Try another agent.':'Provider returned '+res.status+'. Try another free agent.');
  return res.json();
 }
-export async function ask(index,messages,stop,progress=()=>{}){
+export async function ask(index,messages,stop,progress=()=>{},opts={}){
  if(!Number.isInteger(index)||!roster[index])throw Error('Unknown agent');
+ messages=trimMessages(messages,opts);
  const model=roster[index][2],signal=AbortSignal.any([stop,AbortSignal.timeout(150000)]);
  if(index===4){
    const prompt=messages.map(m=>m.role+': '+m.content).join('\n')+'\nassistant:';
@@ -53,7 +88,7 @@ export async function ask(index,messages,stop,progress=()=>{}){
  }
  const catalog=await request(kilo+'models',signal);
  if(!zeroPrice(catalog.data?.find(m=>m.id===model),model))throw Error('Free pricing could not be verified. Request blocked.');
- const answer=await request(kilo+'chat/completions',signal,{model,messages,max_tokens:4096,stream:false});
+ const answer=await request(kilo+'chat/completions',signal,{model,messages,max_tokens:tokenCap(opts.maxTokens),stream:false});
  if(answer.model!==model)throw Error('Unexpected model response. Stopped.');
  const text=answer.choices?.[0]?.message?.content;
  if(typeof text!=='string'||!text.trim())throw Error('No reply. Try a shorter request or another agent.');

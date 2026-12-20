@@ -22,6 +22,32 @@ Open **CONFIG → PROVIDERS & FAIR USE** to see and toggle the slots.
 Every non-Freebuff provider is limited to **1 slot per PC**. Total ceiling is
 8 slots. There is no consumer Gemini CLI, Qwen Code, or OmniRush free slot.
 
+## Reasoning effort and cost
+
+Cost-efficiency effort policy (`src/effort.rs`):
+
+- **Medium by default, and for code exploration.** Normal tasks and reading
+  or searching code (locating files, tracing calls, small fixes, docs) use
+  `/reasoning medium`.
+- **High only for deep tasks: research, debugging, performance work, and
+  verification.** Use `/reasoning high` for hard bugs, architecture and
+  multi-file design, performance investigations, verification, and deep
+  reviews. Not for routine edits.
+- **Max/Ultra reserved.** `/reasoning max` (or the `ultra` alias) is for rare,
+  hardest work only. It is never the default.
+
+The Freebuff CLI accepts `/reasoning <level>` (aliases `/effort`, `/think`)
+inside a chat; the levels offered depend on the model and the server clamps
+the request. Other provider CLIs may use their own effort setting. BuffDeck
+shows this policy in every provider model hint (`Model hint: <model> · effort:
+medium by default and for code exploration; high only for deep tasks
+(research, debugging, performance, verification); max/ultra reserved`), in
+the `/reasoning` hints on the CONFIG → PROVIDERS & FAIR USE card, in a running
+non-Desktop provider's WORKBENCH header, and beside the live MODEL readout in
+DECK NOW (which adds a reserved-level reminder when max/ultra is active).
+BuffDeck never changes the level for you; check the effort shown in the status
+bar. Full cost policy: [`docs/COST.md`](COST.md).
+
 ## Freebuff rules (strict, by design)
 
 - **Hard caps on every plan:** 1 Freebuff CLI login + 1 Freebuff Desktop

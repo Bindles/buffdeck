@@ -321,8 +321,18 @@ It is **planning only** and waits on answers to Q1–Q7 before code starts.
   tagging `v1.0.0`: user OK, tag and push, CI (never ran on GitHub), a real
   Windows/macOS build, live provider login/quota/terms verification (WB8b
   harness DONE, live checks NOT RUN), and installing the release archive on a
-  clean home. `cargo clippy` could not run (component not
-  installed in the WSL toolchain).
+  clean home. `cargo clippy` could not run at PD5 time (component not
+  installed in the WSL toolchain). **After the PW and RF waves (2026-12-20):**
+  the WSL toolchain has the clippy component and `cargo clippy --all-targets
+  -- -D warnings` passes on Windows and in WSL; `cargo fmt --check` clean;
+  `cargo check --all-targets` zero warnings; `cargo test --bin buffdeck` 671
+  passed, 0 failed, 7 ignored (678 total) + 10 helper; `node --test
+  hosted/providers.test.mjs` 6 pass; `node --test hosted/tool_agent.test.mjs`
+  9 pass; `python flowkit/test_flow.py` 31 OK; `scripts/smoke-windows.ps1` 13
+  passed; WSL `./scripts/e2e.sh all` results are recorded in TASKS.md (PW-0,
+  RF-0). Left before tagging is unchanged: user OK, tag and push, CI (never
+  ran on GitHub), a real Windows/macOS build, live provider checks, and a
+  clean-home install of the archive.
 
 ## Release order
 

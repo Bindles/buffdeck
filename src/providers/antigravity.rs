@@ -3,6 +3,7 @@
 
 use super::{
     LaunchContext, LaunchDecision, LaunchKind, LaunchSpec, find_on_path, isolated_xdg_env,
+    model_hint_line,
 };
 
 pub fn launch_decision(
@@ -34,7 +35,7 @@ pub fn launch_decision(
         warnings: vec![
             "Antigravity personal quota is unpublished and refreshed weekly. Verify login, live quota, and terms in a temporary home before relying on it; 1 slot max."
                 .into(),
-            format!("Model hint: {}", slot.model_preference),
+            model_hint_line(slot),
         ],
     })
 }

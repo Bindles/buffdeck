@@ -268,21 +268,41 @@ impl DesktopData {
 /// Data folder of the Freebuff desktop app.
 ///
 /// Order: `BUFFDECK_DESKTOP_HOME`; else `~/Work/desktop` when it already holds
-/// `state.json` (the visible folder ProjMap also reads); else the app default
-/// `~/.config/freebuff-desktop`.
+/// `state.json` (the visible folder ProjMap also reads); on Windows
+/// `%APPDATA%/freebuff-desktop` when it holds `state.json`; else the app
+/// default `~/.config/freebuff-desktop`.
 pub fn desktop_home() -> PathBuf {
     if let Some(v) = std::env::var_os("BUFFDECK_DESKTOP_HOME")
         && !v.is_empty()
     {
         return PathBuf::from(v);
     }
-    desktop_home_in(&crate::config::home_dir())
+    #[cfg(windows)]
+    let appdata = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    #[cfg(not(windows))]
+    let appdata: Option<PathBuf> = None;
+    desktop_home_in_with(&crate::config::home_dir(), appdata.as_deref())
 }
 
+#[cfg(test)]
 fn desktop_home_in(home: &std::path::Path) -> PathBuf {
+    desktop_home_in_with(home, None)
+}
+
+/// Pure home resolution with the Windows `%APPDATA%` folder injected so the
+/// precedence is testable on every platform.
+fn desktop_home_in_with(home: &std::path::Path, appdata: Option<&std::path::Path>) -> PathBuf {
     let visible = home.join("Work").join("desktop");
     if visible.join("state.json").is_file() {
         return visible;
+    }
+    if let Some(roaming) = appdata {
+        let app = roaming.join("freebuff-desktop");
+        if app.join("state.json").is_file() {
+            return app;
+        }
     }
     home.join(".config").join("freebuff-desktop")
 }
@@ -766,6 +786,29 @@ mod tests {
         let visible = base.join("Work").join("desktop");
         fs::write(visible.join("state.json"), "{}").unwrap();
         assert_eq!(desktop_home_in(&base), visible);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_home_uses_appdata_folder_on_windows_when_it_has_state() {
+        let base = std::env::temp_dir().join(format!("bd_desktop_appdata_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let appdata = base.join("AppData").join("Roaming");
+        fs::create_dir_all(&home).unwrap();
+        let app = appdata.join("freebuff-desktop");
+        fs::create_dir_all(&app).unwrap();
+        let legacy = home.join(".config").join("freebuff-desktop");
+        // Without state.json in APPDATA, the legacy .config folder stays.
+        assert_eq!(desktop_home_in_with(&home, Some(&appdata)), legacy);
+        // With state.json in APPDATA, it wins over the legacy folder.
+        fs::write(app.join("state.json"), "{}").unwrap();
+        assert_eq!(desktop_home_in_with(&home, Some(&appdata)), app);
+        // A visible Work/desktop index still wins over APPDATA.
+        let visible = home.join("Work").join("desktop");
+        fs::create_dir_all(&visible).unwrap();
+        fs::write(visible.join("state.json"), "{}").unwrap();
+        assert_eq!(desktop_home_in_with(&home, Some(&appdata)), visible);
         let _ = fs::remove_dir_all(&base);
     }
 

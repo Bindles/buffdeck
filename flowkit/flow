@@ -1,0 +1,4 @@
+#!/bin/sh
+# Flowkit launcher: run flow.py from this folder with Python 3.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec python3 "$DIR/flow.py" "$@"

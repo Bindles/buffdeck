@@ -1474,6 +1474,9 @@ mod win {
     /// Max pixel difference between a window edge and its target slot.
     const TOLERANCE: i32 = 32;
 
+    /// Screen rectangle `(x, y, width, height)`.
+    type Rect = (i32, i32, i32, i32);
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Kind {
         Deck,
@@ -1516,10 +1519,7 @@ mod win {
     }
 
     /// BuffDeck left (ratio share) and Freebuff Desktop right.
-    fn split_panes(
-        work: (i32, i32, i32, i32),
-        ratio: f64,
-    ) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    fn split_panes(work: Rect, ratio: f64) -> (Rect, Rect) {
         let (x, y, w, h) = work;
         let frac = (ratio / (1.0 + ratio)).clamp(0.05, 0.95);
         let deck_w = ((w as f64) * frac).round() as i32;
@@ -1527,10 +1527,7 @@ mod win {
     }
 
     /// Desk layout: BuffDeck 64% left; desktops stacked in the 36% right column.
-    fn desk_panes(
-        work: (i32, i32, i32, i32),
-        desktops: usize,
-    ) -> ((i32, i32, i32, i32), Vec<(i32, i32, i32, i32)>) {
+    fn desk_panes(work: Rect, desktops: usize) -> (Rect, Vec<Rect>) {
         let (x, y, w, h) = work;
         let deck_w = ((w as f64) * (1.0 - DESK_COLUMN_SHARE)).round() as i32;
         let n = desktops.clamp(1, MAX_DESK_DESKTOPS) as i32;

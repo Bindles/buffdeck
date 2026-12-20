@@ -136,9 +136,14 @@ impl AppView {
                             if desktop_signed > 1 { desktop_signed } else { cli_signed.min(1) + desktop_signed }
                         )),
                 )
-                .when_some(providers::freebuff_account_warning(cli_signed, desktop_signed), |el, w| {
-                    el.child(msg_row(w, p.rose))
-                })
+                .when_some(
+                    providers::freebuff_account_warning_for(
+                        self.settings.workflow_preset,
+                        cli_signed,
+                        desktop_signed,
+                    ),
+                    |el, w| el.child(msg_row(w, p.rose)),
+                )
                 .child(
                     div()
                         .flex()
@@ -172,6 +177,76 @@ impl AppView {
                 ),
         );
 
+        // Main workflow preset: Freebuff Desktop + other models, or Desktop +
+        // CLI on the same account. Switching never enables Freebuff automation
+        // or starts a Freebuff app.
+        let preset = self.settings.workflow_preset;
+        let mut preset_buttons = div().flex().items_center().gap_2().w_full().flex_wrap();
+        for mode in providers::WORKFLOW_PRESETS {
+            let active = mode == preset;
+            preset_buttons = preset_buttons.child(
+                button_base(
+                    format!("workflow-preset-{}", mode.as_str()),
+                    mode.label(),
+                    if active { p.cyan } else { p.muted },
+                    active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_workflow_preset(mode, cx))),
+            );
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(hxa(p.cyan, 0.05))
+                .border_1()
+                .border_color(hxa(p.cyan, 0.28))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .child(section_label("WORKFLOW", p.cyan))
+                        .child(pill(
+                            format!("PRESET · {}", preset.as_str().to_ascii_uppercase()),
+                            p.cyan,
+                            0.10,
+                            p.cyan,
+                        )),
+                )
+                .child(preset_buttons)
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(providers::preset_summary(preset)),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.cyan))
+                        .whitespace_normal()
+                        .child(providers::capabilities_line()),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child("Switching presets never turns on Freebuff automation or starts a Freebuff app. Hard caps stay 1 CLI + 1 Desktop, never 2 Desktop. Docs: docs/WORKFLOW-PRESETS.md"),
+                ),
+        );
+
         // 8-slot map.
         body = body.child(
             div()
@@ -183,6 +258,16 @@ impl AppView {
                 .child(section_label("AGENT SLOTS · 1 SLOT PER PROVIDER", p.muted))
                 .child(pill("MAX 8 SLOTS", p.cyan, 0.10, p.cyan))
                 .child(pill("HERMES ACP TRIAL · OFF", p.muted, 0.10, p.muted)),
+        );
+        // Cost-efficiency effort policy: medium default/explore, high deep
+        // only, max/ultra reserved. Shown once above the slot rows.
+        body = body.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(9.))
+                .text_color(hx(p.cyan))
+                .whitespace_normal()
+                .child(crate::effort::reasoning_hints_line()),
         );
         for (i, slot) in self
             .settings
@@ -256,23 +341,35 @@ impl AppView {
                     .whitespace_normal()
                     .child(note),
             );
+            if providers::shows_model_hint(slot) {
+                row = row.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.cyan))
+                        .whitespace_normal()
+                        .child(providers::model_hint_short_line(slot)),
+                );
+            }
             if slot.provider == ProviderId::FreebuffCli
                 || slot.provider == ProviderId::FreebuffDesktop
             {
-                row = row.child(msg_row(
-                    if slot.provider == ProviderId::FreebuffCli {
-                        providers::SIMULTANEOUS_WARNING.to_string()
+                let slot_warning = if slot.provider == ProviderId::FreebuffCli {
+                    if preset == providers::WorkflowPreset::DesktopCliSameAccount {
+                        "Same-account preset: 1 Freebuff CLI + 1 Freebuff Desktop on the same account, human-started only. Never 2 CLI or 2 Desktop.".to_string()
                     } else {
-                        providers::TWO_DESKTOP_WARNING.to_string()
-                    },
-                    p.amber,
-                ));
+                        providers::SIMULTANEOUS_WARNING.to_string()
+                    }
+                } else {
+                    providers::TWO_DESKTOP_WARNING.to_string()
+                };
+                row = row.child(msg_row(slot_warning, p.amber));
             }
             if slot.provider != ProviderId::Reserved && slot.enabled {
                 let placeholder = if slot.provider == ProviderId::LocalByok {
                     "command: ollama run llama3.2"
                 } else {
-                    "model hint / note (e.g. Kilo Auto Free)"
+                    "model hint / note (e.g. Kilo Auto Free · default /reasoning medium)"
                 };
                 let id = SLOT_INPUT_IDS[i];
                 row = row.child(
@@ -298,11 +395,12 @@ impl AppView {
                         .text_color(hx(p.faint))
                         .whitespace_normal()
                         .child(format!(
-                            "Roles: heavy → {} · support → {} · provider CLIs use isolated config folders under buffdeck-home/providers/. Docs: docs/USING-PROVIDERS.md",
-                            providers::target_for_role(SlotRole::Heavy, &self.settings.provider_slots, false)
+                            "Roles ({}): heavy → {} · support → {} · provider CLIs use isolated config folders under buffdeck-home/providers/. Docs: docs/USING-PROVIDERS.md",
+                            self.settings.workflow_preset.as_str(),
+                            providers::target_for_role_for(self.settings.workflow_preset, SlotRole::Heavy, &self.settings.provider_slots, false)
                                 .map(|i| self.settings.provider_slots[i].provider.alias())
                                 .unwrap_or("none"),
-                            providers::target_for_role(SlotRole::Support, &self.settings.provider_slots, false)
+                            providers::target_for_role_for(self.settings.workflow_preset, SlotRole::Support, &self.settings.provider_slots, false)
                                 .map(|i| self.settings.provider_slots[i].provider.alias())
                                 .unwrap_or("none"),
                         )),
@@ -401,6 +499,24 @@ impl AppView {
             format!("{} {}", slot.label, if on { "on" } else { "off" }),
             if on { pal().cyan } else { pal().muted },
         );
+        cx.notify();
+    }
+
+    /// Select the main workflow preset (CONFIG → PROVIDERS → WORKFLOW).
+    /// Changes role routing and the same-account warning only; hard caps, the
+    /// human-started Freebuff gate, and automation opt-ins stay unchanged.
+    pub fn set_workflow_preset(
+        &mut self,
+        preset: providers::WorkflowPreset,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.workflow_preset == preset {
+            cx.notify();
+            return;
+        }
+        self.settings.workflow_preset = preset;
+        self.save_settings();
+        self.toast(format!("Workflow preset: {}", preset.label()), pal().cyan);
         cx.notify();
     }
 }

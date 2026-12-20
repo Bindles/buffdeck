@@ -40,6 +40,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
@@ -51,6 +56,15 @@ jobs:
 
       - name: Unit tests
         run: cargo test
+
+      - name: Node helper tests (providers)
+        run: node --test hosted/providers.test.mjs
+
+      - name: Node helper tests (tool agent)
+        run: node --test hosted/tool_agent.test.mjs
+
+      - name: Flowkit kit tests
+        run: python3 flowkit/test_flow.py
 
       - name: Release build
         run: cargo build --release
@@ -88,6 +102,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
@@ -96,6 +115,15 @@ jobs:
 
       - name: Unit tests
         run: cargo test
+
+      - name: Node helper tests (providers)
+        run: node --test hosted/providers.test.mjs
+
+      - name: Node helper tests (tool agent)
+        run: node --test hosted/tool_agent.test.mjs
+
+      - name: Flowkit kit tests
+        run: python flowkit/test_flow.py
 
       - name: Build for packaging check
         run: cargo build

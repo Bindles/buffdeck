@@ -1,8 +1,9 @@
 //! Embedded shell terminal tabs for the CODE workspace (DP11).
 //!
-//! A TERMINAL tab opens a real `$SHELL` login shell (`$SHELL -l`, else
-//! `/bin/sh -l`) in the project folder. Shells run as the user, not in a
-//! sandbox, and stay separate from the Freebuff CLI tabs. At most 4 stay live;
+//! A TERMINAL tab opens a real interactive shell in the project folder (`$SHELL
+//! -l` on Unix; `%COMSPEC%`, PowerShell, or `cmd.exe` on Windows). Shells run
+//! as the user, not in a sandbox, and stay separate from the Freebuff CLI tabs.
+//! The tab label shows the chosen shell name. At most 4 stay live;
 //! opening another closes the least recently used unattached shell first.
 //! Scrollback uses the session history, COPY / Ctrl+Shift+C copies the visible
 //! shell screen, and the PTY is resized to the painted grid.
@@ -204,7 +205,8 @@ impl ShellTabs {
         let id = self.next_id.max(1);
         self.next_id = id.saturating_add(1);
         let used = self.tick();
-        let title = format!("shell {}", id);
+        let shell_name = crate::pty_session::shell_basename(&crate::pty_session::user_shell());
+        let title = format!("shell {} ({})", id, shell_name);
         self.tabs.push(ShellTab {
             id,
             title,
@@ -836,7 +838,8 @@ impl AppView {
                 }
                 // Group cells with the same style into runs so a row needs a
                 // few elements, not one per character.
-                let mut groups: Vec<(String, Option<u32>, Option<u32>, bool, bool)> = Vec::new();
+                type StyleRun = (String, Option<u32>, Option<u32>, bool, bool);
+                let mut groups: Vec<StyleRun> = Vec::new();
                 for (ch, st) in row.cells.iter().take(grid_cols) {
                     if let Some(last) = groups.last_mut()
                         && last.1 == st.fg

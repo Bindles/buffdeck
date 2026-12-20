@@ -130,9 +130,41 @@ Linux first, then replicate on Windows:
    (`cargo build --release`, then restart the app). There is no hot patch yet.
 4. Run `cargo test` on both PCs. A change is done only when both pass.
 
+Windows setup (supported since the K wave, 2026-12-20):
+
+1. Install Rust (MSVC toolchain), Node 22+, Python 3, and the Freebuff CLI
+   with `npm install -g freebuff` (the built-in CLI installer also runs this
+   when `npm` is on PATH). BuffDeck finds the CLI at
+   `%USERPROFILE%\.config\manicode\freebuff.exe` first, then `freebuff.exe` on
+   PATH, `%LOCALAPPDATA%\Programs\freebuff\freebuff.exe`, and
+   `%APPDATA%\npm\freebuff.cmd` (a `.cmd` shim is launched through
+   `cmd.exe /C`).
+2. Build with `cargo build --bin buffdeck` and run `target\debug\buffdeck.exe`.
+   State stays under `%USERPROFILE%\.config\buffdeck` (same layout as Linux).
+3. Agent helper: BuffDeck writes `buffdeck-msg.cmd` to
+   `%USERPROFILE%\.config\buffdeck\bin`. Add that folder to PATH to use
+   `buffdeck-msg` outside BuffDeck tabs; the CLI also works as
+   `buffdeck.exe msg ...` (for example `buffdeck.exe msg workflow status`).
+4. ProjMap on Windows: build the separate app with
+   `cargo build --release --manifest-path projmap-win\Cargo.toml`, or put
+   `projmap.exe` on PATH / next to `buffdeck.exe`. BuffDeck searches
+   `BUFFDECK_PROJMAP_BIN`, PATH, next to `buffdeck.exe`, the repo layout, and
+   `Projects\projmap{,-win}\target\{release,debug}\projmap.exe`; focus uses
+   Win32 window search with a PowerShell `AppActivate` fallback.
+5. Snapshots and undo are supported on Windows; path helpers strip the
+   `\\?\` prefix that `fs::canonicalize` adds. Provider isolation is best
+   effort on Windows (XDG vars plus `APPDATA`/`LOCALAPPDATA`/`USERPROFILE`
+   under `<buffdeck_home>\providers\<alias>\win\`).
+6. Run the headless Windows smoke test with
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1`
+   (temp homes; never touches real config folders). The visible GUI, CODE
+   terminal tabs and ProjMap window still need a manual check on Windows; the
+   Linux e2e suites run in WSL as the regression gate.
+
 Windows port notes: the Windows tree carries `cfg(unix)`/`cfg(windows)` shims
 for file permissions, signals, and notifications. Keep new code portable:
-avoid Unix-only calls without a `cfg` guard.
+avoid Unix-only calls without a `cfg` guard. See
+[WINDOWS-PORT.md](WINDOWS-PORT.md) §8 for per-gap status and limits.
 
 ## Related docs
 

@@ -153,7 +153,9 @@ pub fn detect_version(cli_bin: &Path) -> Option<String> {
     if !cli_bin.is_file() {
         return None;
     }
-    let child = std::process::Command::new(cli_bin)
+    let (program, prefix_args) = crate::config::cli_invocation(cli_bin);
+    let child = std::process::Command::new(&program)
+        .args(&prefix_args)
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

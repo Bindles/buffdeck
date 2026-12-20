@@ -1180,9 +1180,24 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-/// Folder that holds the `buffdeck-msg` helper command.
-pub fn helper_dir() -> std::path::PathBuf {
+/// Folder that holds the `buffdeck-msg` helper command. On Windows it holds
+/// `buffdeck-msg.cmd`; add this folder to PATH to use `buffdeck-msg` in
+/// cmd/PowerShell outside BuffDeck terminals (BuffDeck tabs add it already).
+pub(crate) fn helper_dir() -> std::path::PathBuf {
     config::buffdeck_home().join("bin")
+}
+
+/// Contents of the Windows `buffdeck-msg.cmd` wrapper. Uses labels instead of
+/// parenthesized blocks so `%errorlevel%` expands at run time and the BuffDeck
+/// `msg` exit code reaches the caller. Paths with spaces stay quoted and `%`
+/// is doubled so cmd does not treat it as a variable.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn cmd_wrapper_script(exe: &Path) -> String {
+    let exe_win = exe.to_string_lossy().replace('%', "%%");
+    format!(
+        "@echo off\r\nrem BuffDeck agent message helper (installed by BuffDeck).\r\nif not defined BUFFDECK_BIN goto :own\r\nif not exist \"%BUFFDECK_BIN%\" goto :own\r\n\"%BUFFDECK_BIN%\" msg %*\r\nexit /b %errorlevel%\r\n:own\r\n\"{}\" msg %*\r\nexit /b %errorlevel%\r\n",
+        exe_win
+    )
 }
 
 fn write_executable(path: &Path, text: &str) {
@@ -1210,12 +1225,7 @@ pub fn install_helper() {
     // Windows shells (cmd, PowerShell) look for .cmd/.exe, not the extensionless sh script.
     #[cfg(windows)]
     {
-        let exe_win = exe.to_string_lossy().replace('%', "%%");
-        let cmd_script = format!(
-            "@echo off\r\nrem BuffDeck agent message helper (installed by BuffDeck).\r\nif defined BUFFDECK_BIN if exist \"%BUFFDECK_BIN%\" (\r\n  \"%BUFFDECK_BIN%\" msg %*\r\n  exit /b %errorlevel%\r\n)\r\n\"{}\" msg %*\r\n",
-            exe_win
-        );
-        write_executable(&dir.join("buffdeck-msg.cmd"), &cmd_script);
+        write_executable(&dir.join("buffdeck-msg.cmd"), &cmd_wrapper_script(&exe));
     }
     // Also expose it in ~/.local/bin (usually on PATH) for shells outside BuffDeck tabs.
     // Skipped for test homes (BUFFDECK_HOME set) so tests never touch the user's home.
@@ -1230,6 +1240,31 @@ pub fn install_helper() {
                 write_executable(&target, &script);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cmd_wrapper_tests {
+    use super::cmd_wrapper_script;
+    use std::path::Path;
+
+    #[test]
+    fn cmd_wrapper_quotes_paths_and_keeps_exit_code() {
+        let s = cmd_wrapper_script(Path::new(r"C:\Program Files\Buff Deck\buffdeck.exe"));
+        assert!(s.starts_with("@echo off\r\n"));
+        assert!(s.contains("if not defined BUFFDECK_BIN goto :own"));
+        assert!(s.contains("\"C:\\Program Files\\Buff Deck\\buffdeck.exe\" msg %*"));
+        assert!(s.contains("%BUFFDECK_BIN%\" msg %*"));
+        assert!(s.contains("exit /b %errorlevel%"));
+        // No parenthesized blocks that would freeze errorlevel at parse time.
+        assert!(!s.contains("(\r\n"));
+        assert!(!s.lines().any(|l| l.trim_start().starts_with(')')));
+        // Every line ends with CRLF.
+        assert!(s.ends_with("\r\n"));
+        assert!(!s.replace("\r\n", "").contains('\n'));
+        // Percent signs in paths are doubled for cmd.
+        let p = cmd_wrapper_script(Path::new(r"C:\100%Done\buffdeck.exe"));
+        assert!(p.contains(r"C:\100%%Done\buffdeck.exe"));
     }
 }
 
@@ -3933,9 +3968,11 @@ impl Control {
                 let Ok(root) = std::fs::canonicalize(&build.folder) else {
                     return err_json("build folder is missing");
                 };
+                let root = crate::platform::strip_win_prefix(root);
                 let Ok(dir) = std::fs::canonicalize(&folder) else {
                     return err_json(&format!("task folder not found: {}", folder));
                 };
+                let dir = crate::platform::strip_win_prefix(dir);
                 if !dir.starts_with(&root) {
                     return err_json("task folder must be inside the build folder");
                 }
@@ -4134,7 +4171,11 @@ impl Control {
         if let Some(raw) = raw_to
             && crate::mail::parse_slot(raw).is_none()
         {
-            return match crate::worker_queue::resolve_target(raw, &settings.provider_slots) {
+            return match crate::worker_queue::resolve_target_for(
+                settings.workflow_preset,
+                raw,
+                &settings.provider_slots,
+            ) {
                 Ok(idx) => {
                     let target = settings.provider_slots[idx].provider.alias().to_string();
                     let busy = crate::autopilot::list(None, None).into_iter().any(|t| {
@@ -4256,9 +4297,11 @@ impl Control {
             .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
             .map(|t| t.account)
             .collect();
-        if let Some((_idx, target)) =
-            crate::worker_queue::pick_auto_worker(&settings.provider_slots, &busy)
-        {
+        if let Some((_idx, target)) = crate::worker_queue::pick_auto_worker_for(
+            settings.workflow_preset,
+            &settings.provider_slots,
+            &busy,
+        ) {
             return self.dispatch_task_to_worker(
                 task,
                 &target,
@@ -14123,8 +14166,11 @@ mod tests {
         assert!(path.is_dir());
         assert!(fs::read_dir(&path).unwrap().next().is_none());
         let map = fs::read_to_string(root.join(".projmap.json")).unwrap();
-        assert!(map.contains("\"name\": \"goal-demo\""), "{map}");
-        assert!(map.contains(&folder), "{map}");
+        // Parse the JSON so Windows backslashes in the path are compared as
+        // decoded strings (the raw file escapes them as `\\`).
+        let map_json: serde_json::Value = serde_json::from_str(&map).unwrap();
+        assert_eq!(map_json["projects"][0]["name"], "goal-demo", "{map}");
+        assert_eq!(map_json["projects"][0]["path"], folder.as_str(), "{map}");
         let bid = out["build"]["id"].as_str().unwrap().to_string();
         let tid = out["task"]["id"].as_str().unwrap().to_string();
         assert_eq!(out["build"]["phase"], "plan");
@@ -14542,6 +14588,13 @@ mod tests {
 
     #[test]
     fn autonomy_commands_queue_and_status_round_trip() {
+        // Control::start() writes ctl.env and the helper under buffdeck_home(),
+        // so bind a temp home under lock_env() like the sibling tests.
+        let _guard = lock_env();
+        let home = std::env::temp_dir().join(format!("bd_ctl_autonomy_cmd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("cfg")).unwrap();
+        unsafe { std::env::set_var("BUFFDECK_HOME", home.join("cfg")) };
         let ctl = Control::start();
         assert_eq!(ctl.autonomy_status(), Value::Null);
         let out = ctl.request_autonomy_command(json!({"action": "on"}));
@@ -14569,6 +14622,8 @@ mod tests {
             over
         );
         assert_eq!(ctl.take_autonomy_commands().len(), 32);
+        drop(ctl);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

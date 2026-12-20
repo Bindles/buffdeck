@@ -395,6 +395,10 @@ fn set_private(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 fn set_private_dir(path: &Path) {
@@ -402,6 +406,10 @@ fn set_private_dir(path: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 
@@ -515,10 +523,10 @@ fn prune_store_in(store: &Path, max_keep: usize, keep_id: Option<&str>) {
             .then_with(|| b.1.id.cmp(&a.1.id))
     });
     let mut kept: Vec<String> = Vec::new();
-    if let Some(k) = keep_id {
-        if all.iter().any(|(_, m)| m.id == k) {
-            kept.push(k.to_string());
-        }
+    if let Some(k) = keep_id
+        && all.iter().any(|(_, m)| m.id == k)
+    {
+        kept.push(k.to_string());
     }
     for (_, m) in &all {
         if kept.len() >= max_keep {

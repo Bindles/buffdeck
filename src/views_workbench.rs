@@ -49,6 +49,8 @@ pub struct WorkbenchUi {
     pub active_slot: Option<usize>,
     pub errors: Vec<Option<String>>,
     pub warnings: Vec<Option<String>>,
+    /// Effort policy and model hint shown in a running provider's header.
+    pub hints: Vec<Option<String>>,
     pub focus: FocusHandle,
     pub selected_path: String,
     pub projects_loaded_ms: i64,
@@ -92,6 +94,7 @@ impl WorkbenchUi {
             active_slot: None,
             errors: (0..providers::MAX_SLOTS).map(|_| None).collect(),
             warnings: (0..providers::MAX_SLOTS).map(|_| None).collect(),
+            hints: (0..providers::MAX_SLOTS).map(|_| None).collect(),
             focus,
             selected_path: String::new(),
             projects_loaded_ms: 0,
@@ -135,6 +138,16 @@ fn dir_mtime(path: &Path) -> SystemTime {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// One provider row or chip in WORKBENCH: the live slot, its display label,
+/// running/showing state, and the hover-card state string.
+struct WbProviderRow {
+    slot: ProviderSlot,
+    label: String,
+    running: bool,
+    active: bool,
+    state: &'static str,
 }
 
 impl AppView {
@@ -206,7 +219,7 @@ impl AppView {
                     }
                 }
             }
-            let entries: Vec<(String, String, Vec<(String, bool)>)> = paths
+            let entries: Vec<crate::workbench::WbGroupInput> = paths
                 .into_iter()
                 .map(|(name, path)| {
                     let mut items: Vec<(String, bool)> = Vec::new();
@@ -302,6 +315,65 @@ impl AppView {
         self.wb_apply_hover(key, card, cx);
     }
 
+    /// Row model for provider slot `idx`, shared by the wide sidebar PROVIDERS
+    /// list, the narrow provider chips, and the per-slot hover card. Returns
+    /// None for the Reserved and Freebuff CLI slots, a missing slot, and a
+    /// slot that is off and not running.
+    fn wb_provider_row(&self, idx: usize) -> Option<WbProviderRow> {
+        let slot = self.settings.provider_slots.get(idx)?.clone();
+        if matches!(
+            slot.provider,
+            ProviderId::Reserved | ProviderId::FreebuffCli
+        ) {
+            return None;
+        }
+        let running = self
+            .wb_ui
+            .sessions
+            .get(idx)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|r| r.session.alive());
+        if !slot.enabled && !running {
+            return None;
+        }
+        let label = if slot.label.trim().is_empty() {
+            slot.provider.alias().to_string()
+        } else {
+            slot.label.clone()
+        };
+        let active = self.wb_ui.active_slot == Some(idx) && running;
+        let state = if running {
+            if active { "showing" } else { "running" }
+        } else {
+            "launch"
+        };
+        Some(WbProviderRow {
+            slot,
+            label,
+            running,
+            active,
+            state,
+        })
+    }
+
+    /// True when slot `idx` has a row in the wide sidebar PROVIDERS list or a
+    /// chip in the narrow modes row.
+    fn wb_provider_row_visible(&self, idx: usize) -> bool {
+        self.wb_provider_row(idx).is_some()
+    }
+
+    /// Provider-row hover card: reads the live slot and session state so the
+    /// card always matches the row that is on screen.
+    fn wb_hover_provider(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let key = crate::workbench::provider_hover_key(idx);
+        let Some(prow) = self.wb_provider_row(idx) else {
+            self.wb_hover_leave(&key, cx);
+            return;
+        };
+        let card = crate::workbench::provider_hover_card(idx, &prow.slot, prow.state);
+        self.wb_apply_hover(key, card, cx);
+    }
+
     fn wb_hover_leave(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.wb_ui.hover_key == key {
             self.wb_ui.hover_key.clear();
@@ -316,11 +388,29 @@ impl AppView {
     /// project strip. The caller supplies the placement inside a relative
     /// parent; the card never takes part in layout.
     fn wb_hover_card_el(&self, card: HoverCard, top: f32, left: f32, right: f32) -> AnyElement {
+        self.wb_hover_card_placed(card, Some(top), left, right)
+    }
+
+    /// Bottom-anchored hover card for the narrow modes row: provider chips sit
+    /// below the top strip, so a top-anchored card would cover the hovered chip.
+    fn wb_hover_card_bottom(&self, card: HoverCard, left: f32, right: f32) -> AnyElement {
+        self.wb_hover_card_placed(card, None, left, right)
+    }
+
+    fn wb_hover_card_placed(
+        &self,
+        card: HoverCard,
+        top: Option<f32>,
+        left: f32,
+        right: f32,
+    ) -> AnyElement {
         let p = pal();
-        let mut tip = div()
-            .id("wb-hover-card")
-            .absolute()
-            .top(px(top))
+        let mut tip = div().id("wb-hover-card").absolute();
+        tip = match top {
+            Some(t) => tip.top(px(t)),
+            None => tip.bottom(px(8.)),
+        };
+        let mut tip = tip
             .left(px(left))
             .right(px(right))
             .p(px(8.))
@@ -464,6 +554,8 @@ impl AppView {
                         });
                         self.wb_ui.errors[slot_idx] = None;
                         self.wb_ui.warnings[slot_idx] = spec.warnings.first().cloned();
+                        self.wb_ui.hints[slot_idx] = providers::shows_model_hint(slot)
+                            .then(|| crate::effort::provider_hint(&slot.model_preference));
                         // Refresh the sidebar cache so the new provider session
                         // shows under its project as Working.
                         self.wb_ui.projects_loaded_ms = 0;
@@ -513,14 +605,14 @@ impl AppView {
                 slot.label
             ));
         }
-        if let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) {
-            if run.session.alive() {
-                return Ok(if slot.label.trim().is_empty() {
-                    slot.provider.alias().to_string()
-                } else {
-                    slot.label.clone()
-                });
-            }
+        if let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref())
+            && run.session.alive()
+        {
+            return Ok(if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            });
         }
         let cwd = self.wb_provider_cwd();
         let ctx = self.wb_launch_context();
@@ -559,7 +651,8 @@ impl AppView {
         let mut launched = [false; providers::MAX_SLOTS];
         let mut ready = [false; providers::MAX_SLOTS];
         for job in &jobs {
-            let slot_idx = match crate::worker_queue::resolve_target(
+            let slot_idx = match crate::worker_queue::resolve_target_for(
+                self.settings.workflow_preset,
                 &job.target,
                 &self.settings.provider_slots,
             ) {
@@ -652,9 +745,10 @@ impl AppView {
         // Second pass: type at most one job per ready slot, across all ready
         // slots in the same tick.
         let slots = &self.settings.provider_slots;
+        let preset = self.settings.workflow_preset;
         let plan = crate::worker_queue::plan_tick(
             &jobs,
-            &|target| crate::worker_queue::resolve_target(target, slots),
+            &|target| crate::worker_queue::resolve_target_for(preset, target, slots),
             &|slot| slot < providers::MAX_SLOTS && ready[slot],
         );
         for (slot_idx, job) in plan {
@@ -941,7 +1035,16 @@ impl AppView {
         if !self.wb_ui.hover_key.is_empty() {
             let key = self.wb_ui.hover_key.clone();
             let mut valid = false;
+            if let Some(idx) = key
+                .strip_prefix("provider:")
+                .and_then(|rest| rest.parse::<usize>().ok())
+            {
+                valid = self.wb_provider_row_visible(idx);
+            }
             'rows: for g in &visible {
+                if valid {
+                    break;
+                }
                 if key == crate::workbench::project_hover_key(g) {
                     valid = true;
                     break;
@@ -1432,45 +1535,18 @@ impl AppView {
         let mut provs = div().flex().flex_col().gap_1().w_full();
         let mut has_provs = false;
         for idx in 0..providers::MAX_SLOTS {
-            let Some(slot) = self.settings.provider_slots.get(idx).cloned() else {
+            let Some(prow) = self.wb_provider_row(idx) else {
                 continue;
             };
-            if matches!(
-                slot.provider,
-                ProviderId::Reserved | ProviderId::FreebuffCli
-            ) {
-                continue;
-            }
-            let running = self
-                .wb_ui
-                .sessions
-                .get(idx)
-                .and_then(|s| s.as_ref())
-                .is_some_and(|r| r.session.alive());
-            if !slot.enabled && !running {
-                continue;
-            }
             has_provs = true;
-            let active = self.wb_ui.active_slot == Some(idx) && running;
-            let color = if running {
+            let color = if prow.running {
                 p.lime
-            } else if slot.enabled {
+            } else if prow.slot.enabled {
                 p.cyan
             } else {
                 p.faint
             };
-            let label = if slot.label.trim().is_empty() {
-                slot.provider.alias().to_string()
-            } else {
-                slot.label.clone()
-            };
-            let state = if running {
-                if active { "showing" } else { "running" }
-            } else if slot.enabled {
-                "launch"
-            } else {
-                "off"
-            };
+            let hover_key = crate::workbench::provider_hover_key(idx);
             provs = provs.child(
                 div()
                     .id(format!("wb-provider-{}", idx))
@@ -1482,38 +1558,45 @@ impl AppView {
                     .px(px(7.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .when(active || running, |el| {
+                    .when(prow.active || prow.running, |el| {
                         el.bg(hxa(p.lime, 0.10))
                             .border_1()
                             .border_color(hxa(p.lime, 0.38))
                     })
-                    .when(!(active || running), |el| {
+                    .when(!(prow.active || prow.running), |el| {
                         el.hover(|s| s.bg(hxa(p.text, 0.05)))
                     })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            this.wb_hover_provider(idx, cx);
+                        } else {
+                            this.wb_hover_leave(&hover_key, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.wb_launch_provider(idx, window, cx);
                     }))
-                    .child(dot(color, running))
+                    .child(dot(color, prow.running))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .font_family(FONT_MONO)
                             .text_size(px(9.5))
-                            .text_color(hx(if active || running {
+                            .text_color(hx(if prow.active || prow.running {
                                 p.text
                             } else {
                                 p.text_soft
                             }))
                             .overflow_hidden()
-                            .child(one_line(&label, 14)),
+                            .child(one_line(&prow.label, 14)),
                     )
                     .child(
                         div()
                             .font_family(FONT_MONO)
                             .text_size(px(8.))
-                            .text_color(hx(if running { p.lime } else { p.faint }))
-                            .child(state),
+                            .text_color(hx(if prow.running { p.lime } else { p.faint }))
+                            .child(prow.state),
                     ),
             );
         }
@@ -1815,7 +1898,7 @@ impl AppView {
             }
             // Never reuse an incognito tab: start a normal chat in a free tab.
             let free = (0..crate::config::MAX_CHAT_TABS).find(|t| {
-                self.sessions.get(*t).map_or(true, |s| s.is_none()) && !self.is_incognito(*t)
+                self.sessions.get(*t).is_none_or(|s| s.is_none()) && !self.is_incognito(*t)
             });
             let Some(free) = free else {
                 self.toast(
@@ -1900,6 +1983,225 @@ impl AppView {
         cx.notify();
     }
 
+    /// Open a fresh Freebuff chat in `cwd`, load `prompt` into its composer, and
+    /// open VISUAL → CHAT. Never sends: the human checks the prompt and presses
+    /// Enter (the same rule as computer-use handoffs).
+    fn wb_flow_open_session(
+        &mut self,
+        cwd: &str,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let slot_on = self
+            .settings
+            .provider_slots
+            .first()
+            .is_some_and(|s| s.enabled);
+        if !slot_on {
+            return Err(
+                "Freebuff CLI slot is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.".into(),
+            );
+        }
+        let desktop = crate::account_limits::desktop_signed_in();
+        crate::workbench::freebuff_gate(self.settings.freebuff_ack, desktop)?;
+        // Never reuse an incognito tab: start a normal chat in a free tab.
+        let free = (0..crate::config::MAX_CHAT_TABS)
+            .find(|t| self.sessions.get(*t).is_none_or(|s| s.is_none()) && !self.is_incognito(*t));
+        if free.is_none() {
+            return Err(
+                "No normal Freebuff tab is free. Close a tab or start a chat in DECK.".into(),
+            );
+        }
+        if !self.new_chat_in_active_account(Some(cwd), window, cx) {
+            return Err("Could not open a fresh Freebuff chat.".into());
+        }
+        let Some(tab) = self
+            .active_tab
+            .filter(|t| self.exposed_live_tab(*t).is_some())
+        else {
+            return Err("Could not open a fresh Freebuff chat.".into());
+        };
+        self.open_chat_view(tab, window, cx);
+        let current = self.input_text("chat").trim().to_string();
+        if current.is_empty() {
+            self.set_input_text("chat", prompt.to_string());
+        } else if !current.contains(prompt) {
+            self.set_input_text("chat", format!("{current}\n\n{prompt}"));
+        }
+        self.focus_input("chat", window, cx);
+        Ok(tab)
+    }
+
+    /// Run one Flowkit workflow step in the current WORKBENCH project folder.
+    /// `init` creates docs and installs skills; every other step first makes sure
+    /// the project docs exist, then loads the step prompt into a fresh Freebuff
+    /// chat in the project (or in the new ticket worktree for `implement`).
+    pub fn wb_flow_action(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let p = pal();
+        let step = step.trim().to_ascii_lowercase();
+        if !crate::flowkit::FLOW_STEPS.contains(&step.as_str()) {
+            self.toast(
+                format!("Unknown workflow step: {}", one_line(&step, 32)),
+                p.amber,
+            );
+            cx.notify();
+            return;
+        }
+        let project = self.wb_current_path().trim().to_string();
+        if project.is_empty() || !Path::new(&project).is_dir() {
+            self.toast("Pick a project folder first.", p.amber);
+            cx.notify();
+            return;
+        }
+        let raw = self.input_text("wbflow").trim().to_string();
+        let args = match flow_action_args(&step, &raw) {
+            Ok(a) => a,
+            Err(e) => {
+                self.toast(e, p.amber);
+                cx.notify();
+                return;
+            }
+        };
+        let root = Path::new(&project);
+        if step != "init"
+            && let Err(e) = crate::flowkit::run_flow(root, &["init", "--install"])
+        {
+            crate::log::log_line(
+                crate::log::Level::Error,
+                "workflow",
+                &format!(
+                    "flow action failed: step=init project={} err={}",
+                    one_line(&project, 120),
+                    one_line(&e, 160)
+                ),
+            );
+            self.toast(one_line(&e, 180), p.rose);
+            cx.notify();
+            return;
+        }
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out = match crate::flowkit::run_flow(root, &arg_refs) {
+            Ok(o) => o,
+            Err(e) => {
+                crate::log::log_line(
+                    crate::log::Level::Error,
+                    "workflow",
+                    &format!(
+                        "flow action failed: step={} project={} err={}",
+                        step,
+                        one_line(&project, 120),
+                        one_line(&e, 160)
+                    ),
+                );
+                self.toast(one_line(&e, 180), p.rose);
+                cx.notify();
+                return;
+            }
+        };
+        if step == "init" {
+            let summary = if out.summary.trim().is_empty() {
+                "Flowkit docs ready.".to_string()
+            } else {
+                out.summary.clone()
+            };
+            crate::log::log_line(
+                crate::log::Level::Info,
+                "workflow",
+                &format!(
+                    "flow action: step=init project={} summary={}",
+                    one_line(&project, 120),
+                    one_line(&summary, 160)
+                ),
+            );
+            self.toast(one_line(&summary, 180), p.lime);
+            cx.notify();
+            return;
+        }
+        let prompt = out.prompt.clone();
+        if prompt.trim().is_empty() {
+            self.toast("Flowkit returned no prompt for this step.", p.amber);
+            cx.notify();
+            return;
+        }
+        let cwd = if step == "implement" {
+            out.worktree
+                .clone()
+                .filter(|w| Path::new(w).is_dir())
+                .unwrap_or_else(|| project.clone())
+        } else {
+            project.clone()
+        };
+        let ticket = out.ticket.clone().unwrap_or_default();
+        let summary = if out.summary.trim().is_empty() {
+            format!("Flowkit {} ready.", step)
+        } else {
+            out.summary.clone()
+        };
+        match self.wb_flow_open_session(&cwd, &prompt, window, cx) {
+            Ok(tab) => {
+                // The chat composer is one line high, so keep a readable copy of
+                // the full prompt for the human to check before pressing Enter.
+                let copy = crate::flowkit::save_prompt_copy(Path::new(&project), &step, &prompt);
+                crate::log::log_line(
+                    crate::log::Level::Info,
+                    "workflow",
+                    &format!(
+                        "flow action: step={} project={} ticket={} worktree={} tab={} composer_chars={} prompt_file={}",
+                        step,
+                        one_line(&project, 120),
+                        if ticket.is_empty() {
+                            "-"
+                        } else {
+                            ticket.as_str()
+                        },
+                        one_line(&cwd, 120),
+                        tab,
+                        prompt.chars().count(),
+                        copy.as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default()
+                    ),
+                );
+                let msg = if step == "implement" && !ticket.is_empty() {
+                    format!(
+                        "Worktree ready for {}. Check the composer, then press Enter.",
+                        ticket
+                    )
+                } else if step == "implement" {
+                    format!(
+                        "Worktree ready in {}. Check the composer, then press Enter.",
+                        folder_name(&cwd)
+                    )
+                } else {
+                    format!(
+                        "{}. Check the composer, then press Enter.",
+                        one_line(summary.trim_end_matches(['.', ' ']), 90)
+                    )
+                };
+                self.toast(msg, p.lime);
+            }
+            Err(e) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(prompt.clone()));
+                crate::log::log_line(
+                    crate::log::Level::Error,
+                    "workflow",
+                    &format!(
+                        "flow action failed: step={} project={} err={} (prompt copied)",
+                        step,
+                        one_line(&project, 120),
+                        one_line(&e, 160)
+                    ),
+                );
+                self.toast(
+                    format!("{} Prompt copied to clipboard.", one_line(&e, 140)),
+                    p.amber,
+                );
+            }
+        }
+        cx.notify();
+    }
+
     /// Narrow-window switch: Freebuff center, hosted helper, and live provider
     /// terminals (so a running provider PTY stays reachable when the sidebar
     /// is hidden).
@@ -1966,37 +2268,24 @@ impl AppView {
                 )),
             );
         for idx in 0..providers::MAX_SLOTS {
-            let Some(slot) = self.settings.provider_slots.get(idx).cloned() else {
+            let Some(prow) = self.wb_provider_row(idx) else {
                 continue;
             };
-            if matches!(
-                slot.provider,
-                ProviderId::Reserved | ProviderId::FreebuffCli
-            ) {
-                continue;
-            }
-            let running = self
-                .wb_ui
-                .sessions
-                .get(idx)
-                .and_then(|s| s.as_ref())
-                .is_some_and(|r| r.session.alive());
-            if !running && !slot.enabled {
-                continue;
-            }
-            let label = if slot.label.trim().is_empty() {
-                slot.provider.alias().to_string()
-            } else {
-                slot.label.clone()
-            };
-            let showing = self.wb_ui.active_slot == Some(idx) && running;
+            let hover_key = crate::workbench::provider_hover_key(idx);
             row = row.child(
                 chip(
                     format!("wb-narrow-prov-{idx}"),
-                    &label.to_uppercase(),
-                    showing,
-                    if running { p.lime } else { p.cyan },
+                    &prow.label.to_uppercase(),
+                    prow.active,
+                    if prow.running { p.lime } else { p.cyan },
                 )
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    if *hovered {
+                        this.wb_hover_provider(idx, cx);
+                    } else {
+                        this.wb_hover_leave(&hover_key, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.wb_launch_provider(idx, window, cx);
                 })),
@@ -2021,7 +2310,9 @@ impl AppView {
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .gap_3()
+                // Tighter gaps on narrow keep the helper note readable at
+                // 420x800 without scrolling.
+                .gap(if narrow { px(8.) } else { px(12.) })
                 .px_2()
                 .py_1()
                 .overflow_y_scroll()
@@ -2119,6 +2410,70 @@ impl AppView {
                                 }),
                         ),
                 );
+        // Flowkit workflow strip: one click loads the step prompt into a
+        // fresh Freebuff chat (human presses Enter) or creates a ticket worktree.
+        let mut flow_buttons = div().flex().items_center().gap_1().flex_wrap().w_full();
+        for (step, label, color) in [
+            ("init", "INIT", p.cyan),
+            ("grill", "GRILL", p.lime),
+            ("glossary", "GLOSSARY", p.cyan),
+            ("adr", "ADR", p.cyan),
+            ("spec", "SPEC", p.cyan),
+            ("tickets", "TICKETS", p.cyan),
+            ("implement", "IMPLEMENT", p.lime),
+            ("review", "REVIEW", p.amber),
+            ("retro", "RETRO", p.violet),
+            ("arch", "ARCH", p.cyan),
+        ] {
+            let id = format!("flow-{step}");
+            flow_buttons =
+                flow_buttons.child(button_base(id.clone(), label, color, false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_action(&id, window, cx);
+                    }),
+                ));
+        }
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .flex_none()
+                .p_3()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(hx(p.border))
+                .bg(hx(p.panel))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .w_full()
+                        .child(section_label("WORKFLOW · FLOWKIT", p.muted))
+                        .child(pill("STANDALONE KIT", p.violet, 0.10, p.violet)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(
+                            "Grill with docs → spec → tickets → fresh worktree session → two-axis review → retro → architecture pass. Actions load a prompt into a fresh Freebuff chat; you press Enter.",
+                        ),
+                )
+                .child(
+                    div().w_full().child(self.input_box(
+                        "wbflow",
+                        "idea · feature slug · feature/01 (optional)",
+                        window,
+                        cx,
+                    )),
+                )
+                .child(flow_buttons),
+        );
         let live_tabs: Vec<usize> = (0..crate::config::MAX_CHAT_TABS)
             .filter(|t| self.exposed_live_tab(*t).is_some())
             .collect();
@@ -2257,92 +2612,124 @@ impl AppView {
                 let id_cancel = h.id.clone();
                 let loaded = h.status == "loaded";
                 let tone = if loaded { p.cyan } else { p.amber };
-                rows = rows.child(
-                    div()
-                        .id(format!("ho-{}", h.id))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w_full()
-                        .p_2()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(hxa(tone, 0.3))
-                        .bg(hx(p.bg_deep))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .flex_wrap()
-                                .w_full()
-                                .child(pill(
-                                    if loaded { "IN COMPOSER" } else { "WAITING" },
-                                    tone,
-                                    0.10,
-                                    tone,
-                                ))
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(9.))
-                                        .text_color(hx(p.muted))
-                                        .child(format!("{} · from {}", h.id, h.from)),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    button_base(
-                                        format!("ho-use-{}", h.id),
-                                        "Use in Freebuff",
-                                        if loaded { p.cyan } else { p.lime },
-                                        false,
+                rows =
+                    rows.child(
+                        div()
+                            .id(format!("ho-{}", h.id))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .w_full()
+                            .p_2()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(hxa(tone, 0.3))
+                            .bg(hx(p.bg_deep))
+                            .min_w_0()
+                            // Header (state, id) and actions stack on separate rows
+                            // so narrow layouts wrap the buttons cleanly and long
+                            // sender labels clip instead of pushing buttons out.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .w_full()
+                                            .min_w_0()
+                                            .child(pill(
+                                                if loaded { "IN COMPOSER" } else { "WAITING" },
+                                                tone,
+                                                0.10,
+                                                tone,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(9.))
+                                                    .text_color(hx(p.muted))
+                                                    .whitespace_nowrap()
+                                                    .child(one_line(
+                                                        &format!("{} · from {}", h.id, h.from),
+                                                        64,
+                                                    )),
+                                            ),
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.wb_handoff_use(&id_use, window, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button_base(
-                                        format!("ho-done-{}", h.id),
-                                        "Done",
-                                        p.muted,
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.wb_handoff_done(&id_done, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button_base(
-                                        format!("ho-cancel-{}", h.id),
-                                        "Cancel",
-                                        p.rose,
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.wb_handoff_cancel(&id_cancel, cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(hx(p.text_soft))
-                                .whitespace_normal()
-                                .child(one_line(&h.text, 220)),
-                        ),
-                );
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_wrap()
+                                            .w_full()
+                                            .min_w_0()
+                                            .child(
+                                                button_base(
+                                                    format!("ho-use-{}", h.id),
+                                                    "Use in Freebuff",
+                                                    if loaded { p.cyan } else { p.lime },
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.wb_handoff_use(&id_use, window, cx);
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                button_base(
+                                                    format!("ho-done-{}", h.id),
+                                                    "Done",
+                                                    p.muted,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.wb_handoff_done(&id_done, cx);
+                                                })),
+                                            )
+                                            .child(
+                                                button_base(
+                                                    format!("ho-cancel-{}", h.id),
+                                                    "Cancel",
+                                                    p.rose,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.wb_handoff_cancel(&id_cancel, cx);
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(hx(p.text_soft))
+                                    .whitespace_normal()
+                                    .child(one_line(&h.text, 220)),
+                            ),
+                    );
             }
             col = col.child(rows);
         }
         col = col.child(div().flex_1());
-        let mut note = div()
+        // Narrow already has the ASK HOSTED chip in the strip above and needs a
+        // short note to fit 420x800 without clipping; wide keeps the full text.
+        let note_text = if narrow {
+            "Other agents cannot use this PC. Use ASK → Hand to Freebuff, buffdeck-msg handoff send, or phone handoff. Check the chat and press Enter."
+        } else {
+            "Hosted agents and providers cannot use this computer. Hand them to Freebuff: press Hand to Freebuff on an ASK reply, run buffdeck-msg handoff send, or send handoff from the iPhone. You check the text in the Freebuff chat and press Enter."
+        };
+        let note = div()
             .flex()
             .items_center()
             .gap_2()
@@ -2356,19 +2743,8 @@ impl AppView {
                     .text_size(px(11.))
                     .text_color(hx(p.muted))
                     .whitespace_normal()
-                    .child(
-                        "Hosted agents and providers cannot use this computer. Hand them to Freebuff: press Hand to Freebuff on an ASK reply, run buffdeck-msg handoff send, or send handoff from the iPhone. You check the text in the Freebuff chat and press Enter.",
-                    ),
+                    .child(note_text),
             );
-        if narrow {
-            note = note.child(
-                button_base("fb-ask-narrow", "Ask hosted helper", p.violet, false).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.wb_open_hosted(window, cx);
-                    }),
-                ),
-            );
-        }
         col.child(note).into_any_element()
     }
 
@@ -2398,6 +2774,12 @@ impl AppView {
             .warnings
             .get(slot_idx)
             .and_then(|w| w.clone())
+            .unwrap_or_default();
+        let hint = self
+            .wb_ui
+            .hints
+            .get(slot_idx)
+            .and_then(|h| h.clone())
             .unwrap_or_default();
         let err = self
             .wb_ui
@@ -2556,6 +2938,16 @@ impl AppView {
             .child(head);
         if !warning.is_empty() {
             col = col.child(msg_row(one_line(&warning, 220), p.amber));
+        }
+        if !hint.is_empty() {
+            col = col.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.))
+                    .text_color(hx(p.cyan))
+                    .whitespace_normal()
+                    .child(hint),
+            );
         }
         if !err.is_empty() && !alive {
             col = col.child(msg_row(err, p.rose));
@@ -2773,9 +3165,15 @@ impl AppView {
                 .child(main),
         );
         if narrow && let Some(card) = self.wb_ui.hover_card.clone() {
-            // Below the narrow project strip so the overlay never covers the
-            // hovered project chip and cannot flicker the hover state.
-            main_col = main_col.child(self.wb_hover_card_el(card, 96., 8., 8.));
+            // Project chips sit in the top strip: place the card just below it
+            // so it never covers the hovered chip. Provider chips sit in the
+            // modes row below the strip, so their card is anchored to the
+            // bottom of the column instead.
+            main_col = if card.kind == "provider" {
+                main_col.child(self.wb_hover_card_bottom(card, 8., 8.))
+            } else {
+                main_col.child(self.wb_hover_card_el(card, 96., 8., 8.))
+            };
         }
         body = body.child(main_col);
 
@@ -2803,4 +3201,146 @@ fn _wb_helpers(slot: &ProviderSlot) -> String {
         slot.model_preference,
         slot.role
     )
+}
+
+/// Map a WORKFLOW step and the WORKFLOW box text to Flowkit CLI arguments.
+/// `run_flow` appends `--project <dir> --json`.
+fn flow_action_args(step: &str, raw: &str) -> Result<Vec<String>, String> {
+    let step = step.trim().to_ascii_lowercase();
+    let raw = raw.trim();
+    let mut out: Vec<String> = Vec::new();
+    match step.as_str() {
+        "init" => {
+            out.push("init".into());
+            out.push("--install".into());
+        }
+        "grill" | "glossary" | "adr" | "arch" => {
+            out.push("prompt".into());
+            out.push(step.clone());
+            if !raw.is_empty() {
+                out.push("--idea".into());
+                out.push(raw.to_string());
+            }
+        }
+        "spec" => {
+            if raw.is_empty() {
+                return Err("Type the spec idea or feature slug in the WORKFLOW box first.".into());
+            }
+            out.push("prompt".into());
+            out.push("spec".into());
+            out.push("--idea".into());
+            out.push(raw.to_string());
+        }
+        "tickets" => {
+            out.push("prompt".into());
+            out.push("tickets".into());
+            if !raw.is_empty() {
+                out.push("--feature".into());
+                out.push(raw.to_string());
+            }
+        }
+        "implement" => {
+            out.push("implement".into());
+            if !raw.is_empty() {
+                out.push(raw.to_string());
+            }
+        }
+        "review" | "retro" => {
+            out.push("prompt".into());
+            out.push(step.clone());
+            if !raw.is_empty() {
+                out.push(raw.to_string());
+            }
+        }
+        other => return Err(format!("Unknown workflow step: {}", other)),
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod flow_action_tests {
+    use super::flow_action_args;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn flow_action_args_maps_every_step() {
+        assert_eq!(
+            flow_action_args("init", "").unwrap(),
+            args(&["init", "--install"])
+        );
+        assert_eq!(
+            flow_action_args("grill", " improve teleprompter ").unwrap(),
+            args(&["prompt", "grill", "--idea", "improve teleprompter"])
+        );
+        assert_eq!(
+            flow_action_args("grill", "").unwrap(),
+            args(&["prompt", "grill"])
+        );
+        assert_eq!(
+            flow_action_args("glossary", "prompt").unwrap(),
+            args(&["prompt", "glossary", "--idea", "prompt"])
+        );
+        assert_eq!(
+            flow_action_args("adr", "use sqlite").unwrap(),
+            args(&["prompt", "adr", "--idea", "use sqlite"])
+        );
+        assert_eq!(
+            flow_action_args("spec", "teleprompter").unwrap(),
+            args(&["prompt", "spec", "--idea", "teleprompter"])
+        );
+        assert_eq!(
+            flow_action_args("tickets", "teleprompter").unwrap(),
+            args(&["prompt", "tickets", "--feature", "teleprompter"])
+        );
+        assert_eq!(
+            flow_action_args("tickets", "").unwrap(),
+            args(&["prompt", "tickets"])
+        );
+        assert_eq!(
+            flow_action_args("implement", "teleprompter/01").unwrap(),
+            args(&["implement", "teleprompter/01"])
+        );
+        assert_eq!(
+            flow_action_args("implement", "").unwrap(),
+            args(&["implement"])
+        );
+        assert_eq!(
+            flow_action_args("review", "teleprompter/01").unwrap(),
+            args(&["prompt", "review", "teleprompter/01"])
+        );
+        assert_eq!(
+            flow_action_args("retro", "teleprompter").unwrap(),
+            args(&["prompt", "retro", "teleprompter"])
+        );
+        assert_eq!(
+            flow_action_args("retro", "").unwrap(),
+            args(&["prompt", "retro"])
+        );
+        assert_eq!(
+            flow_action_args("arch", " workbench module ").unwrap(),
+            args(&["prompt", "arch", "--idea", "workbench module"])
+        );
+        assert_eq!(
+            flow_action_args("arch", "").unwrap(),
+            args(&["prompt", "arch"])
+        );
+    }
+
+    #[test]
+    fn flow_action_args_rejects_missing_spec_input_and_unknown_steps() {
+        let e = flow_action_args("spec", "  ").unwrap_err();
+        assert!(e.contains("WORKFLOW box"), "{e}");
+        let e = flow_action_args("bogus", "").unwrap_err();
+        assert!(e.contains("Unknown workflow step"), "{e}");
+    }
+
+    #[test]
+    fn every_flow_step_has_a_launch_mapping() {
+        for step in crate::flowkit::FLOW_STEPS {
+            assert!(flow_action_args(step, "demo").is_ok(), "{step}");
+        }
+    }
 }

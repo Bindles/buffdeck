@@ -1,14 +1,21 @@
 # Computer use: one place to manage everything
 
-Status date: **2026-12-19**.
+Status date: **2026-12-20**.
 
 The user wants one workflow to manage all work in one place, and a good
-computer-use agent. Today **Freebuff CLI is the only agent wired to BuffDeck
-that can use the computer**. Hosted helpers (ASK) are text only. Provider
-slots (OpenCode, Kilo, Antigravity, Luna, Local/BYOK) are coding terminals
-without mouse or screen control. This page records the workflow that makes
-that usable now, and the alternatives that could replace or join Freebuff
-later.
+computer-use agent. There are two paths now:
+
+1. **Freebuff handoffs** (D20, D22): Freebuff CLI is the human-started
+   computer-use driver; other agents queue tasks for the human to load into
+   the Freebuff composer.
+2. **Native computer-use bridge** (K7, 2026-12-20): an opt-in bridge for
+   models with native tool calling (Kilo, Local BYOK). It captures the screen
+   and sends mouse/keyboard actions only when the user allows it
+   (`--allow-computer` or direct `buffdeck-msg computer ...`).
+
+Hosted helpers (ASK) stay text only, and provider CLIs are interactive
+terminals without mouse or screen control from BuffDeck. This page records
+both workflows and the alternatives that could replace or join them later.
 
 ## What works now: hand off computer-use work to Freebuff
 
@@ -50,15 +57,56 @@ redacted, the file is `0600` with a short cross-process lock, a corrupt file
 is moved aside as `handoffs.json.corrupt-<ms>`, and the phone reply never
 echoes the task text.
 
+## Native computer-use bridge (opt-in, K7 2026-12-20)
+
+`src/computer.rs` is BuffDeck's own computer bridge. It is used two ways:
+
+- **Through the native tool loop:** `buffdeck-msg tool run --allow-computer ...`
+  exposes `computer_screenshot` (saves a PNG under `<buffdeck-home>/computer/`
+  and returns path, width, height, bytes) and `computer_action` (one
+  `click`, `doubleclick`, `move`, `scroll`, `type`, or `key` action). Without
+  `--allow-computer` the tools are hidden and refused with an error naming the
+  flag. Read-only tools need no flag; `--allow-write` and `--allow-shell` gate
+  edits and commands.
+- **Directly from the CLI:** `buffdeck-msg computer status | screenshot |
+  click 640 400 | doubleclick 100 80 | move 200 200 | scroll 640 400 -3 | type
+  "text" | key ctrl+s`. `status` prints the OS, backend, and whether screenshot
+  and input are available.
+
+Backends:
+
+- **Windows:** hidden PowerShell (`powershell.exe`, then `pwsh.exe`;
+  `BUFFDECK_POWERSHELL` overrides) with WinForms `CopyFromScreen`/`SendKeys`
+  and user32 `SetCursorPos`/`mouse_event`/`keybd_event`; text and coordinates
+  reach the script through hex environment variables and `-EncodedCommand`,
+  never raw interpolation. Coordinates are primary-screen pixels.
+- **Linux (Omarchy/Hyprland):** screenshots use `grim` (fallback `scrot`,
+  `gnome-screenshot`); mouse input uses `ydotool`; typing and key combos use
+  `wtype` (typing falls back to `ydotool type`). Missing tools return a clear
+  error naming what to install.
+- **Tests:** `BUFFDECK_SCREENSHOT_CMD` and `BUFFDECK_INPUT_CMD` replace the
+  backend with a fake command; unit tests never take a real screenshot or send
+  real input.
+
+Limits: the zero-price Studio/text models are **text only** — a screenshot
+returns the file path and dimensions, not pixels, so a text model cannot read
+an image. Input is one action per tool call, opt-in per run, and looped only
+within the tool loop's caps (`max_steps` 6, 60 s tool timeout; see
+[`COST.md`](COST.md)). Nothing types into Freebuff: Freebuff stays
+human-started, and handoffs remain the way to ask Freebuff for computer work.
+Full reference: [`NATIVE-TOOLS.md`](NATIVE-TOOLS.md).
+
 ## Alternatives that can really use a computer
 
-Researched on 2026-12-19 from vendor docs and current comparison pages. None
-is wired in BuffDeck yet; each needs a live test before it could take slot 7
-(the reserved slot).
+Researched on 2026-12-19 from vendor docs and current comparison pages.
+BuffDeck's own opt-in bridge (above) is wired; the third-party tools below are
+not wired, and each needs a live test before it could take slot 7 (the
+reserved slot).
 
 | Option | Cost / license | What it controls | What it needs | Fit for BuffDeck |
 | --- | --- | --- | --- | --- |
-| **Open Interpreter** | Free, open source | Native apps (Windows, macOS, Linux X11 + AT-SPI) through a QA skill powered by TryCUA, and browsers through agent-browser; also runs code and edits files | Bring any OpenAI-compatible model (paid API key or local model); commands run with your user rights | **Best next candidate.** It is a CLI/workspace like the other provider slots, so it can be added as slot 7 and asked through the worker queue once a live test passes |
+| **BuffDeck native bridge** (`src/computer.rs`) | Built in, free (uses the model you already run) | Screenshot + mouse/keyboard on Windows (PowerShell); screenshot (`grim`/`scrot`/`gnome-screenshot`) + input (`ydotool`/`wtype`) on Linux | `--allow-computer` on `tool run`, or `buffdeck-msg computer ...`; screenshots go to vision-capable models as attached images (newest 2 per request, 2 MB limit with Windows PowerShell downscale for larger PNGs); on the free gateway an explicit text-only model is refused once a screenshot is attached | **Wired (opt-in, 2026-12-20):** one action per tool call, capped, off by default; the loop attaches the screenshot PNG when the model supports images |
+| **Open Interpreter** | Free, open source | Native apps (Windows, macOS, Linux X11 + AT-SPI) through a QA skill powered by TryCUA, and browsers through agent-browser; also runs code and edits files | Bring any OpenAI-compatible model (paid API key or local model); commands run with your user rights | **Best next third-party candidate.** It is a CLI/workspace like the other provider slots, so it can be added as slot 7 and asked through the worker queue once a live test passes |
 | **UI-TARS Desktop** (ByteDance) | Apache-2.0 app and UI-TARS-1.5-7B open weights | Mouse and keyboard on Windows/macOS desktop and browser, from screenshots only | A local GPU server for the 7B vision model, or a paid hosted endpoint; community reports say the desktop repository was archived on 2026-10-09 (check GitHub for current status) | Poor: archived app, heavy model, no Linux desktop app |
 | **Agent S3** (Simular) | Open source | Desktop apps on Windows, macOS, Linux | A vision model (local or API) | Weak: a Python framework to build agents, not a ready CLI slot |
 | **Browser Use** | MIT (cloud plan paid) | Web pages only (Chrome/Chromium), any LLM | Python and a model API key; no desktop apps | Good for web-only tasks; not a full computer-use agent |
@@ -79,14 +127,18 @@ Notes:
 
 ## Recommendation
 
-1. Keep **Freebuff as the center** and use **handoffs** for every other agent
-   today (D20, D22). This needs no new account, key, or bill.
-2. To get one real alternative, try **Open Interpreter** next: install it in a
-   temp profile, sign in with a model the user already pays for, run a small
-   real task (open a browser and read a page) under supervision, and only then
-   wire it as slot 7 with a live e2e check. Do not mark it as a computer-use
-   slot before that test passes.
-3. Paid hosted computer-use APIs stay out of scope unless the user asks for
+1. Keep **Freebuff as the center** and use **handoffs** for Freebuff
+   computer-use requests (D20, D22). This needs no new account, key, or bill.
+2. For models with native tool calling (Kilo, Local BYOK), use the opt-in
+   **native bridge** (`buffdeck-msg computer ...` or `buffdeck-msg tool run
+   --allow-computer ...`) for one supervised action at a time. It is capped
+   and off by default; do not pass `--allow-computer` to unattended runs.
+3. To get one real third-party alternative, try **Open Interpreter** next:
+   install it in a temp profile, sign in with a model the user already pays
+   for, run a small real task (open a browser and read a page) under
+   supervision, and only then wire it as slot 7 with a live e2e check. Do not
+   mark it as a computer-use slot before that test passes.
+4. Paid hosted computer-use APIs stay out of scope unless the user asks for
    one and accepts the per-step cost and cloud screenshots.
 
 ## Sources (read 2026-12-19)

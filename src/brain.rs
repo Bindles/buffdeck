@@ -1227,8 +1227,12 @@ impl AppView {
             .filter(|t| matches!(t.status.as_str(), "claimed" | "verifying"))
             .map(|t| t.account.clone())
             .collect();
-        let provider_ready =
-            crate::worker_queue::pick_auto_worker(&self.settings.provider_slots, &busy).is_some();
+        let provider_ready = crate::worker_queue::pick_auto_worker_for(
+            self.settings.workflow_preset,
+            &self.settings.provider_slots,
+            &busy,
+        )
+        .is_some();
         let idle = idle_fb + usize::from(provider_ready);
         if !crate::autopilot::auto_dispatch_due(
             now,

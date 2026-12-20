@@ -1,7 +1,7 @@
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -220,28 +220,135 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
-/// Pick the interactive shell for a CODE shell tab: `$SHELL` when it is an
-/// absolute path that exists, else `/bin/sh`.
-pub fn pick_shell(env_shell: Option<&str>, exists: impl Fn(&Path) -> bool) -> std::path::PathBuf {
-    if let Some(s) = env_shell.map(str::trim)
-        && !s.is_empty()
-        && Path::new(s).is_absolute()
-        && exists(Path::new(s))
+/// Pick the interactive shell for a CODE shell tab.
+///
+/// Unix: `$SHELL` when it is an absolute path that exists, else `/bin/sh`.
+/// Windows: `BUFFDECK_SHELL` (absolute, exists), else `%COMSPEC%` (exists),
+/// else `pwsh.exe`, else `powershell.exe` on PATH, else `cmd.exe`.
+pub fn pick_shell(env_shell: Option<&str>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    #[cfg(windows)]
     {
-        return std::path::PathBuf::from(s);
+        let comspec = std::env::var("COMSPEC").ok();
+        pick_windows_shell(env_shell, comspec.as_deref(), find_on_path, exists)
     }
-    std::path::PathBuf::from("/bin/sh")
+    #[cfg(not(windows))]
+    {
+        if let Some(s) = env_shell.map(str::trim)
+            && !s.is_empty()
+            && Path::new(s).is_absolute()
+            && exists(Path::new(s))
+        {
+            return PathBuf::from(s);
+        }
+        PathBuf::from("/bin/sh")
+    }
 }
 
-/// The user's shell for a login shell tab (`$SHELL`, else `/bin/sh`).
-pub fn user_shell() -> std::path::PathBuf {
-    let env_shell = std::env::var("SHELL").ok();
-    pick_shell(env_shell.as_deref(), |p| p.is_file())
+/// Pure Windows shell choice, testable on every platform. `find_on_path`
+/// resolves a bare program name (for example `pwsh.exe`) through PATH.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pick_windows_shell(
+    env_shell: Option<&str>,
+    comspec: Option<&str>,
+    find_on_path: impl Fn(&str) -> Option<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let usable = |s: Option<&str>| -> Option<PathBuf> {
+        let s = s?.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let p = Path::new(s);
+        if p.is_absolute() && exists(p) {
+            Some(p.to_path_buf())
+        } else {
+            None
+        }
+    };
+    if let Some(p) = usable(env_shell) {
+        return p;
+    }
+    if let Some(p) = usable(comspec) {
+        return p;
+    }
+    for name in ["pwsh.exe", "powershell.exe"] {
+        if let Some(p) = find_on_path(name) {
+            return p;
+        }
+    }
+    PathBuf::from("cmd.exe")
 }
 
-/// Arguments for a login shell so it reads the user's profile files.
+/// First file called `name` in a PATH directory.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Arguments for a chosen interactive shell. Unix gets `-l` (login profile).
+/// Windows: no arguments for `cmd.exe`; `-NoLogo` for PowerShell; never `-l`.
+pub fn shell_args_for(shell: &Path) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        windows_shell_args(shell)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shell;
+        vec!["-l".to_string()]
+    }
+}
+
+/// Pure Windows shell arguments, testable on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_shell_args(shell: &Path) -> Vec<String> {
+    let name = shell
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "pwsh.exe" | "pwsh" | "powershell.exe" | "powershell" => vec!["-NoLogo".to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// Short display name for a shell path (`pwsh.exe` -> `pwsh`, `/bin/bash` ->
+/// `bash`). Used in the TERMINAL tab label so it is not Linux-only.
+pub fn shell_basename(shell: &Path) -> String {
+    let name = shell
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let trimmed = name.strip_suffix(".exe").unwrap_or(&name);
+    if trimmed.is_empty() {
+        "shell".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The user's shell for a shell tab (`$SHELL` on Unix; `BUFFDECK_SHELL`,
+/// `%COMSPEC%`, PowerShell, or `cmd.exe` on Windows).
+pub fn user_shell() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let env_shell = std::env::var("BUFFDECK_SHELL").ok();
+        pick_shell(env_shell.as_deref(), |p| p.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        let env_shell = std::env::var("SHELL").ok();
+        pick_shell(env_shell.as_deref(), |p| p.is_file())
+    }
+}
+
+/// Arguments for the active shell (tests and callers that need the pair).
+#[cfg(test)]
 pub fn shell_args() -> Vec<String> {
-    vec!["-l".to_string()]
+    shell_args_for(&user_shell())
 }
 
 /// Map vt100 colors into RGB values tuned for the deck's dark terminal.
@@ -355,7 +462,13 @@ impl PtySession {
         slot: usize,
         tab: usize,
     ) -> Result<Arc<PtySession>, String> {
-        let mut cmd = CommandBuilder::new(cli_bin);
+        // npm-installed CLIs are `.cmd` shims on Windows; CreateProcess cannot
+        // start them directly, so launch them through `cmd.exe /C`.
+        let (program, prefix) = crate::config::cli_invocation(cli_bin);
+        let mut cmd = CommandBuilder::new(program);
+        for a in prefix {
+            cmd.arg(a);
+        }
         if login_command {
             cmd.arg("login");
         } else if let Some(chat) = continue_chat {
@@ -413,7 +526,11 @@ impl PtySession {
         rows: u16,
         cols: u16,
     ) -> Result<Arc<PtySession>, String> {
+        let (program, prefix) = crate::config::cli_invocation(program);
         let mut cmd = CommandBuilder::new(program);
+        for a in prefix {
+            cmd.arg(a);
+        }
         for a in args {
             cmd.arg(a);
         }
@@ -442,12 +559,13 @@ impl PtySession {
         Self::spawn_with_cmd(cmd, cwd, rows, cols)
     }
 
-    /// Start the user's login shell (`$SHELL -l`, else `/bin/sh -l`) in `cwd`
-    /// for a CODE → TERMINAL tab. Separate from Freebuff and provider PTYs.
+    /// Start the user's shell in `cwd` for a CODE → TERMINAL tab (`$SHELL -l`
+    /// on Unix; `%COMSPEC%`/PowerShell/`cmd.exe` on Windows). Separate from
+    /// Freebuff and provider PTYs.
     pub fn spawn_shell(cwd: &str, rows: u16, cols: u16) -> Result<Arc<PtySession>, String> {
         let program = user_shell();
         let mut cmd = CommandBuilder::new(&program);
-        for a in shell_args() {
+        for a in shell_args_for(&program) {
             cmd.arg(a);
         }
         cmd.env("TERM", "xterm-256color");
@@ -550,11 +668,11 @@ impl PtySession {
                             let mut scan = Vec::with_capacity(tail.len() + n);
                             scan.extend_from_slice(&tail);
                             scan.extend_from_slice(&buf[..n]);
-                            if scan.windows(4).any(|w| w == b"\x1b[6n") {
-                                if let Ok(mut w) = s_reader.writer.lock() {
-                                    let _ = w.write_all(b"\x1b[1;1R");
-                                    let _ = w.flush();
-                                }
+                            if scan.windows(4).any(|w| w == b"\x1b[6n")
+                                && let Ok(mut w) = s_reader.writer.lock()
+                            {
+                                let _ = w.write_all(b"\x1b[1;1R");
+                                let _ = w.flush();
                             }
                             tail = scan[scan.len().saturating_sub(3)..].to_vec();
                         }
@@ -932,6 +1050,220 @@ pub fn encode_key(
     }
 }
 
+// Cross-platform tests: pure shell choice, basename, and key encoding. These
+// run on Windows too (the PTY spawn tests below need `/bin/sh`).
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    fn pb(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn windows_shell_prefers_override_then_comspec_then_pwsh_then_powershell_then_cmd() {
+        let exists = |p: &Path| {
+            p == Path::new(r"C:\Tools\bash.exe") || p == Path::new(r"C:\Windows\System32\cmd.exe")
+        };
+        let no_path = |_: &str| None;
+        // BUFFDECK_SHELL wins when absolute and present.
+        assert_eq!(
+            pick_windows_shell(
+                Some(r"C:\Tools\bash.exe"),
+                Some(r"C:\Windows\System32\cmd.exe"),
+                no_path,
+                exists
+            ),
+            pb(r"C:\Tools\bash.exe")
+        );
+        // Relative or missing override is ignored; COMSPEC is next.
+        assert_eq!(
+            pick_windows_shell(
+                Some("bash.exe"),
+                Some(r"C:\Windows\System32\cmd.exe"),
+                no_path,
+                exists
+            ),
+            pb(r"C:\Windows\System32\cmd.exe")
+        );
+        assert_eq!(
+            pick_windows_shell(
+                Some(r"C:\no\such.exe"),
+                Some(r"C:\Windows\System32\cmd.exe"),
+                no_path,
+                exists
+            ),
+            pb(r"C:\Windows\System32\cmd.exe")
+        );
+        // No usable COMSPEC: pwsh.exe on PATH wins over powershell.exe.
+        let find_both = |name: &str| match name {
+            "pwsh.exe" => Some(pb(r"C:\Program Files\PowerShell\7\pwsh.exe")),
+            "powershell.exe" => Some(pb(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            pick_windows_shell(None, None, find_both, |_| false),
+            pb(r"C:\Program Files\PowerShell\7\pwsh.exe")
+        );
+        let only_ps = |name: &str| match name {
+            "powershell.exe" => Some(pb(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            pick_windows_shell(None, None, only_ps, |_| false),
+            pb(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+        );
+        // Nothing found: plain cmd.exe.
+        assert_eq!(
+            pick_windows_shell(None, None, no_path, |_| false),
+            pb("cmd.exe")
+        );
+        // A COMSPEC that does not exist falls through to PATH lookup.
+        assert_eq!(
+            pick_windows_shell(None, Some(r"C:\missing\cmd.exe"), find_both, |_| false),
+            pb(r"C:\Program Files\PowerShell\7\pwsh.exe")
+        );
+    }
+
+    #[test]
+    fn windows_shell_args_never_use_login_flag() {
+        assert!(windows_shell_args(Path::new(r"C:\Windows\System32\cmd.exe")).is_empty());
+        assert!(windows_shell_args(Path::new("cmd.exe")).is_empty());
+        assert_eq!(
+            windows_shell_args(Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe")),
+            vec!["-NoLogo".to_string()]
+        );
+        assert_eq!(
+            windows_shell_args(Path::new(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            )),
+            vec!["-NoLogo".to_string()]
+        );
+        assert!(windows_shell_args(Path::new(r"C:\Program Files\Git\bin\bash.exe")).is_empty());
+    }
+
+    #[test]
+    fn shell_basename_strips_dirs_and_exe() {
+        assert_eq!(
+            shell_basename(Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe")),
+            "pwsh"
+        );
+        assert_eq!(shell_basename(Path::new("/bin/bash")), "bash");
+        assert_eq!(shell_basename(Path::new("cmd.exe")), "cmd");
+        assert_eq!(shell_basename(Path::new("")), "shell");
+    }
+
+    #[test]
+    fn encode_key_maps_control_navigation_modifiers_and_text() {
+        let key = |k: &str, ch: Option<&str>, ctrl: bool, alt: bool, shift: bool, app: bool| {
+            encode_key(k, ch, ctrl, alt, shift, app)
+        };
+        // Enter, Escape, Tab, Backspace, Ctrl+C (same bytes a ConPTY shell expects).
+        assert_eq!(
+            key("enter", None, false, false, false, false),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            key("escape", None, false, false, false, false),
+            Some(b"\x1b".to_vec())
+        );
+        assert_eq!(
+            key("tab", None, false, false, false, false),
+            Some(b"\t".to_vec())
+        );
+        assert_eq!(
+            key("tab", None, false, false, true, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            key("backspace", None, false, false, false, false),
+            Some(vec![0x7f])
+        );
+        assert_eq!(
+            key("backspace", None, true, false, false, false),
+            Some(vec![0x08])
+        );
+        assert_eq!(
+            key("c", Some("C"), true, false, false, false),
+            Some(vec![0x03])
+        );
+        // Arrows: CSI, application-cursor SS3, and modified CSI.
+        assert_eq!(
+            key("up", None, false, false, false, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key("up", None, false, false, false, true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            key("right", None, false, false, true, false),
+            Some(b"\x1b[1;2C".to_vec())
+        );
+        assert_eq!(
+            key("left", None, false, false, false, false),
+            Some(b"\x1b[D".to_vec())
+        );
+        assert_eq!(
+            key("down", None, false, false, false, false),
+            Some(b"\x1b[B".to_vec())
+        );
+        assert_eq!(
+            key("home", None, false, false, false, false),
+            Some(b"\x1b[H".to_vec())
+        );
+        assert_eq!(
+            key("end", None, false, false, false, false),
+            Some(b"\x1b[F".to_vec())
+        );
+        // Tilde sequences.
+        assert_eq!(
+            key("pageup", None, false, false, false, false),
+            Some(b"\x1b[5~".to_vec())
+        );
+        assert_eq!(
+            key("delete", None, true, false, false, false),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            key("f1", None, false, false, false, false),
+            Some(b"\x1bOP".to_vec())
+        );
+        // Alt prefixes ESC; UTF-8 text passes through unchanged.
+        assert_eq!(
+            key("x", Some("x"), false, true, false, false),
+            Some(vec![0x1b, b'x'])
+        );
+        assert_eq!(
+            key("e", Some("é"), false, false, false, false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(
+            key("space", None, false, false, false, false),
+            Some(b" ".to_vec())
+        );
+        assert_eq!(key("", None, false, false, false, false), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_active_shell_args_are_not_login_flags() {
+        let shell = user_shell();
+        let args = shell_args();
+        assert!(!shell.as_os_str().is_empty());
+        assert!(
+            !args.iter().any(|a| a == "-l" || a == "--login"),
+            "Windows shell must not get a Unix login flag: {args:?}"
+        );
+        assert_eq!(args, windows_shell_args(&shell));
+        assert!(!shell_basename(&shell).is_empty());
+    }
+}
+
 // The tests spawn `/bin/sh` and drive it with POSIX shell commands.
 /// Live probe for the Windows login screen: `cargo test probe_login_screen_on_windows -- --ignored --nocapture`.
 /// Spawns the real CLI in a fresh profile, prints the screen and what the login matcher sees.
@@ -1118,6 +1450,7 @@ impl IncognitoTabs {
         slot < MAX_CHAT_TABS && (self.mask & (1 << slot)) != 0
     }
 
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn any(&self) -> bool {
         self.mask != 0
     }
