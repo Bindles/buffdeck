@@ -1161,7 +1161,9 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   buffdeck` exit 0; `scripts/smoke-windows.ps1 -Exe` 13 passed, 0 failed, 0
   skipped; WSL `./scripts/e2e.sh all`: **all 31 suites passed in 429.9 s**
   (RC=0). Test names and counts kept: `control::tests` 54,
-  `desktop_pane::tests` 32, `app` 9, `views_workbench::flow_action_tests` 3.
+  `desktop_pane::tests` 32, `app` 9, `views_workbench::flow_action_tests` 3. Audit fix: restored 25
+  doc-comment blocks (59 lines) in `src/views_workbench/` dropped by its
+  split; stale README flake notes fixed; full suite 671/0/7 again after.
 - **Not verified (AR wave):** Windows GUI visual check, real desktop input,
   live model calls, a real shown toast, a real GitHub Actions run.
 
@@ -1183,7 +1185,7 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   MORE only when closed, otherwise clicks STATS; `wait_ui_screen stats 4`),
   `suite_code` OPEN IN BROWSER HTTP/HTTPS clicks retry up to 3 times,
   `suite_ui` kills the old sway before a retry. One pre-existing test fixed:
-  `src/control.rs::tests::autonomy_commands_queue_and_status_round_trip`
+  `src/control/tests.rs` (`control::tests::autonomy_commands_queue_and_status_round_trip`)
   takes `lock_env()` + a temp `BUFFDECK_HOME` (before, `Control::start()`
   wrote `ctl.env`/`bin/buffdeck-msg` into the real home or another test's
   temp home and flaked `agent_mesh`/`report_history`); after the fix `cargo

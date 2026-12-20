@@ -184,7 +184,7 @@ computer.
   MORE->STATS checks the rail capture each round (re-opens MORE only when
   closed), `code` OPEN IN BROWSER HTTP/HTTPS clicks retry; clean WSL
   `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Also fixed a
-  pre-existing test: `src/control.rs::tests::autonomy_commands_queue_and_status_round_trip`
+  pre-existing test: `src/control/tests.rs` (`control::tests::autonomy_commands_queue_and_status_round_trip`)
   now takes `lock_env()` + a temp `BUFFDECK_HOME` (it wrote `ctl.env` into the
   real home and flaked `agent_mesh`/`report_history`); `cargo test --bin
   buffdeck` then passed 3 times in a row (671/0/7 each).

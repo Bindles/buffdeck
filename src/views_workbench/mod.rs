@@ -168,6 +168,7 @@ impl AppView {
         cx.notify();
     }
 
+    /// Render the default WORKBENCH screen.
     pub fn render_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Refresh snapshots in place so a redraw triggered by the tick never
         // shows an older frame than what was polled.

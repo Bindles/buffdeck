@@ -3,6 +3,8 @@
 use super::*;
 
 impl AppView {
+    /// Center workflow panel: Freebuff CLI is the lead agent on this PC. The
+    /// hosted Studio (ASK) is a text-only helper and opens only on request.
     pub(super) fn wb_freebuff_panel(
         &mut self,
         window: &mut Window,

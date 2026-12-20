@@ -17,6 +17,9 @@ impl AppView {
         self.input_text("codepath").trim().to_string()
     }
 
+    /// Grouped projects: active project first, then recent folders under
+    /// `~/Projects` (or PROJMAP_ROOT), folders of live tabs, and provider
+    /// session folders. Each project splits its sessions into Working/Settled.
     pub(super) fn wb_projects(&mut self) -> Arc<Vec<WbGroup>> {
         let now = now_ms();
         if now.saturating_sub(self.wb_ui.projects_loaded_ms) > 4_000
@@ -106,6 +109,7 @@ impl AppView {
         self.wb_ui.project_cache.clone()
     }
 
+    /// Details for a hovered project folder; empty paths skip all disk reads.
     pub(super) fn wb_hover_details(&self, path: &str) -> Option<crate::workbench::ProjectDetails> {
         let path = path.trim();
         if path.is_empty() {
@@ -168,6 +172,10 @@ impl AppView {
         self.wb_apply_hover(key, card, cx);
     }
 
+    /// Row model for provider slot `idx`, shared by the wide sidebar PROVIDERS
+    /// list, the narrow provider chips, and the per-slot hover card. Returns
+    /// None for the Reserved and Freebuff CLI slots, a missing slot, and a
+    /// slot that is off and not running.
     pub(super) fn wb_provider_row(&self, idx: usize) -> Option<WbProviderRow> {
         let slot = self.settings.provider_slots.get(idx)?.clone();
         if matches!(
@@ -205,10 +213,14 @@ impl AppView {
         })
     }
 
+    /// True when slot `idx` has a row in the wide sidebar PROVIDERS list or a
+    /// chip in the narrow modes row.
     pub(super) fn wb_provider_row_visible(&self, idx: usize) -> bool {
         self.wb_provider_row(idx).is_some()
     }
 
+    /// Provider-row hover card: reads the live slot and session state so the
+    /// card always matches the row that is on screen.
     pub(super) fn wb_hover_provider(&mut self, idx: usize, cx: &mut Context<Self>) {
         let key = crate::workbench::provider_hover_key(idx);
         let Some(prow) = self.wb_provider_row(idx) else {
@@ -229,6 +241,9 @@ impl AppView {
         }
     }
 
+    /// Shared absolute hover-card overlay for the wide sidebar and the narrow
+    /// project strip. The caller supplies the placement inside a relative
+    /// parent; the card never takes part in layout.
     pub(super) fn wb_hover_card_el(
         &self,
         card: HoverCard,
@@ -239,6 +254,8 @@ impl AppView {
         self.wb_hover_card_placed(card, Some(top), left, right)
     }
 
+    /// Bottom-anchored hover card for the narrow modes row: provider chips sit
+    /// below the top strip, so a top-anchored card would cover the hovered chip.
     pub(super) fn wb_hover_card_bottom(
         &self,
         card: HoverCard,
@@ -352,6 +369,7 @@ impl AppView {
         ctx
     }
 
+    /// Launch (or focus) one provider slot from WORKBENCH. Freebuff slots are
     pub(super) fn wb_provider_cwd(&self) -> String {
         let active = self.wb_current_path();
         if Path::new(&active).is_dir() {
@@ -363,6 +381,8 @@ impl AppView {
         }
     }
 
+    /// Refresh provider snapshots from the tick. Returns true when something
+    /// changed so the app redraws.
     pub fn wb_poll(&mut self) -> bool {
         let mut changed = self.wb_ui.studio.poll();
         if self.wb_refresh_handoffs(false) {
@@ -423,6 +443,7 @@ impl AppView {
         changed
     }
 
+    /// Freebuff CLI readiness for the WORKBENCH center: (slot on, ack on, text).
     pub(super) fn wb_freebuff_status(&self) -> (bool, bool, &'static str) {
         let on = self
             .settings

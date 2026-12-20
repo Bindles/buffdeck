@@ -3,6 +3,7 @@
 use super::*;
 
 impl AppView {
+    /// Open the hosted helper pane (ASK). Text-only, no computer use.
     pub fn wb_open_hosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wb_ui.hosted_open = true;
         self.wb_ui.active_slot = None;
@@ -10,12 +11,15 @@ impl AppView {
         self.focus_input("studio", window, cx);
     }
 
+    /// Return from the hosted helper to the Freebuff center.
     pub fn wb_close_hosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wb_ui.hosted_open = false;
         self.wb_ui.active_slot = None;
         self.wb_set_view(WbView::Chat, window, cx);
     }
 
+    /// Reload open handoffs for Freebuff into the cached list. Returns true
+    /// when the list changed; `force` skips the 700 ms throttle.
     pub fn wb_refresh_handoffs(&mut self, force: bool) -> bool {
         let now = crate::util::now_ms();
         if !force && now.saturating_sub(self.wb_ui.handoffs_checked_ms) < 700 {
@@ -30,6 +34,9 @@ impl AppView {
         false
     }
 
+    /// Save a computer-use handoff for Freebuff (from ASK or another caller).
+    /// The text lands in the Freebuff chat composer when the human presses
+    /// **Use in Freebuff**; nothing is typed into a terminal here.
     pub fn wb_handoff_new(&mut self, from: &str, text: &str, cx: &mut Context<Self>) {
         match crate::handoff::enqueue(from, text, crate::util::now_ms()) {
             Ok(h) => {
@@ -47,6 +54,10 @@ impl AppView {
         cx.notify();
     }
 
+    /// Load a handoff into the Freebuff chat composer (VISUAL → CHAT) for the
+    /// active Freebuff tab. When no Freebuff tab is alive, the normal Freebuff
+    /// gate (slot on, fair-use ack, Desktop limit) runs first; the human still
+    /// presses Enter to send.
     pub fn wb_handoff_use(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = crate::handoff::open_items()
             .into_iter()
@@ -172,6 +183,9 @@ impl AppView {
         cx.notify();
     }
 
+    /// Open a fresh Freebuff chat in `cwd`, load `prompt` into its composer, and
+    /// open VISUAL → CHAT. Never sends: the human checks the prompt and presses
+    /// Enter (the same rule as computer-use handoffs).
     pub(super) fn wb_flow_open_session(
         &mut self,
         cwd: &str,
@@ -219,6 +233,10 @@ impl AppView {
         Ok(tab)
     }
 
+    /// Run one Flowkit workflow step in the current WORKBENCH project folder.
+    /// `init` creates docs and installs skills; every other step first makes sure
+    /// the project docs exist, then loads the step prompt into a fresh Freebuff
+    /// chat in the project (or in the new ticket worktree for `implement`).
     pub fn wb_flow_action(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
         let p = pal();
         let step = step.trim().to_ascii_lowercase();

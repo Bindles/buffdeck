@@ -3,6 +3,9 @@
 use super::*;
 
 impl AppView {
+    /// Compact project picker for narrow windows (<980 px), where the full
+    /// sidebar is hidden. Keeps search, Map, and project switching reachable
+    /// at 420 px without stealing much height from the terminal.
     pub(super) fn wb_narrow_projects(
         &mut self,
         window: &mut Window,
@@ -148,6 +151,9 @@ impl AppView {
         col.into_any_element()
     }
 
+    /// Narrow-window switch: Freebuff center, hosted helper, and live provider
+    /// terminals (so a running provider PTY stays reachable when the sidebar
+    /// is hidden).
     pub(super) fn wb_narrow_modes(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let hosted = self.wb_ui.hosted_open;

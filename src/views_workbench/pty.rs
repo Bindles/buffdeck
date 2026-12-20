@@ -3,6 +3,8 @@
 use super::*;
 
 impl AppView {
+    /// Start one non-Freebuff provider PTY and store its session. Shared by
+    /// the sidebar launch button and the automatic worker queue launcher.
     pub(super) fn wb_spawn_provider_pty(
         &mut self,
         slot_idx: usize,
@@ -71,6 +73,8 @@ impl AppView {
         }
     }
 
+    /// Auto-launch an enabled non-Freebuff provider for a queued worker job.
+    /// Never touches Freebuff, Desktop, or the reserved slot.
     pub(super) fn wb_auto_start_provider(&mut self, slot_idx: usize) -> Result<String, String> {
         let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
             return Err(format!("provider slot {} does not exist", slot_idx + 1));
@@ -107,6 +111,12 @@ impl AppView {
             .map_err(|(e, _)| e)
     }
 
+    /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs for
+    /// different provider slots deliver in parallel in the same tick, while
+    /// each slot keeps its own 1.5 s startup grace and 1.8 s pacing so bursts
+    /// never collide in one TUI. Freebuff is refused before anything is
+    /// launched or typed. A job is marked `sending` before typing, so a failed
+    /// queue write can never deliver the same prompt twice.
     pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         // Throttle queue-file reads when there is nothing pending.
         if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
@@ -313,6 +323,7 @@ impl AppView {
         changed
     }
 
+    /// human-started and gated; Desktop is a read-only monitor and never spawns.
     pub fn wb_launch_provider(
         &mut self,
         slot_idx: usize,
