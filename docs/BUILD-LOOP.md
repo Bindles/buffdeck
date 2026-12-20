@@ -90,7 +90,7 @@ Dispatch and claim skip tasks of non-active builds.
 - `src/autopilot.rs` — tasks with `build_id`, `stage`, `folder`, `verify`,
   `depends_on`, `source`, verify state, and `checks`. Tasks with unmet
   dependencies are not ready and cannot be claimed.
-- `src/control.rs` — `/ctl/build-*`, `/ctl/a2a-*` endpoints, extended
+- `src/control/` — `/ctl/build-*`, `/ctl/a2a-*` endpoints, extended
   `/ctl/task-add`, build step, report writing, and a2a auto-import.
 - `src/msg_cli/build.rs` (RF wave split) — `buffdeck-msg build ...`, `build report`,
   `build from-a2a`, `buffdeck-msg a2a import|publish`, and task flags.

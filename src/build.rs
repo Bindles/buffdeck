@@ -1132,27 +1132,52 @@ fn scan_report_dir(dir: &Path) -> Vec<ReportSummary> {
     out
 }
 
+/// Cheap directory fingerprint: every report file name with its length and
+/// mtime, sorted. The directory mtime alone is not enough: NTFS updates it
+/// lazily, so a report written just before the check could keep a stale cache.
+/// File metadata is current as soon as the write or rename closes.
+type ReportDirKey = Vec<(String, u64, Option<std::time::SystemTime>)>;
+
 struct ReportDirCache {
     dir: PathBuf,
-    stamp: Option<std::time::SystemTime>,
+    key: ReportDirKey,
     entries: Vec<ReportSummary>,
 }
 
 static REPORT_DIR_CACHE: Mutex<Option<ReportDirCache>> = Mutex::new(None);
 
-/// Parsed reports for one directory, cached until the directory changes. Saved
-/// reports are written through temp+rename, so a new or updated report moves
-/// the directory mtime and invalidates the cache at once.
-fn reports_in_dir(dir: &Path) -> Vec<ReportSummary> {
-    let stamp = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-    if stamp.is_none() {
-        return Vec::new();
+fn report_dir_key(dir: &Path) -> Option<ReportDirKey> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut key = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let is_md = std::path::Path::new(&name)
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("md"));
+        if !is_md {
+            continue;
+        }
+        let meta = entry.metadata().ok();
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        key.push((name.to_string_lossy().into_owned(), len, mtime));
     }
+    key.sort();
+    Some(key)
+}
+
+/// Parsed reports for one directory, cached until a report file changes
+/// (name, length or mtime); no report body is read while the key matches.
+fn reports_in_dir(dir: &Path) -> Vec<ReportSummary> {
+    let Some(key) = report_dir_key(dir) else {
+        return Vec::new();
+    };
     {
         let guard = REPORT_DIR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cache) = guard.as_ref()
             && cache.dir == dir
-            && cache.stamp == stamp
+            && cache.key == key
         {
             return cache.entries.clone();
         }
@@ -1161,7 +1186,7 @@ fn reports_in_dir(dir: &Path) -> Vec<ReportSummary> {
     let mut guard = REPORT_DIR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(ReportDirCache {
         dir: dir.to_path_buf(),
-        stamp,
+        key,
         entries: entries.clone(),
     });
     entries

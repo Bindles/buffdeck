@@ -49,11 +49,11 @@ Core shape:
 
 - **Screens (11, `Nav`)**: WORKBENCH (default), DECK, CODE, FLEET, AGENTS,
   HISTORY, CONFIG, STATS, MESSAGES, PROMPTS, VISUAL OVERVIEW. UI code is in
-  `src/views_*.rs`, wiring in `src/app.rs` (10k lines), actions/keymap in
+  `src/views_*.rs`, wiring in `src/app/` (10k lines), actions/keymap in
   `src/actions.rs` + `src/keymap.rs`, UI state in `src/ui_state.rs`.
 - **Process model**: GPUI main thread plus background threads for scanning
   (`src/scan.rs`), fleet discovery/LAN (`src/peers.rs`, `src/fleet.rs`), the
-  loopback control HTTP server (`src/control.rs`, 17k lines), autonomy/brain
+  loopback control HTTP server (`src/control/`, 17k lines), autonomy/brain
   ticks (`src/brain.rs`, `src/autonomy/`), notifications, and an instance
   lock (`src/instance.rs`).
 - **PTY tabs** (`src/pty_session.rs`): `portable-pty` sessions running the
@@ -70,7 +70,7 @@ Core shape:
   project sidebar, hosted zero-price helper under ASK (`src/studio.rs`,
   Node 22+), durable worker queue `worker_jobs.json`, agent mesh
   (`src/agent_mesh.rs`), computer-use handoff queue (`src/handoff.rs`).
-- **CODE workspace** (`src/code.rs`, `src/views_code.rs`): file tree, safe
+- **CODE workspace** (`src/code.rs`, `src/views_code/`): file tree, safe
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
   (`src/preview.rs`), embedded shell terminal (`src/views_terminal.rs`).
 - **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build.rs`,
@@ -79,7 +79,7 @@ Core shape:
   with verify/review rounds, per-turn snapshots and undo (`src/snapshots.rs`),
   scheduled/night mode with a 6 h cap, limits ledger, auto-recovery.
 - **Cross-PC** (`src/fleet.rs`, `src/peers.rs`, `src/bus.rs`, `src/mail.rs`,
-  `src/control.rs`): UDP discovery 8790, HTTP fleet 8791, signed peer routes,
+  `src/control/`): UDP discovery 8790, HTTP fleet 8791, signed peer routes,
   shared task board, remote worker admin, mesh outbox.
 - **Data** lives in `<home>/.config/buffdeck` on Linux (`config::buffdeck_home`,
   overridable with `BUFFDECK_HOME`): `settings.json`, `ui_state.json`,

@@ -1,0 +1,444 @@
+//! WORKBENCH provider PTYs: spawning, auto-start, worker queue delivery, launching and prompts.
+
+use super::*;
+
+impl AppView {
+    pub(super) fn wb_spawn_provider_pty(
+        &mut self,
+        slot_idx: usize,
+        slot: &ProviderSlot,
+        cwd: &str,
+        ctx: &LaunchContext,
+    ) -> Result<(String, Option<String>), (String, bool)> {
+        match providers::launch_decision(slot, cwd, ctx) {
+            LaunchDecision::Launch(spec) if spec.kind == LaunchKind::Pty => {
+                // Create the isolated config folders before the provider starts.
+                for (k, v) in &spec.env {
+                    if k.starts_with("XDG_") {
+                        let _ = std::fs::create_dir_all(v);
+                    }
+                }
+                match PtySession::spawn_program(
+                    &spec.program,
+                    &spec.args,
+                    &spec.env,
+                    &spec.cwd,
+                    WB_ROWS,
+                    WB_COLS,
+                ) {
+                    Ok(session) => {
+                        let label = if slot.label.trim().is_empty() {
+                            slot.provider.alias().to_string()
+                        } else {
+                            slot.label.clone()
+                        };
+                        self.wb_ui.sessions[slot_idx] = Some(WbSession {
+                            session,
+                            snapshot: Arc::new(ScreenSnapshot::default()),
+                            last_bytes: u64::MAX,
+                            was_alive: true,
+                            cwd: spec.cwd.clone(),
+                            started_at_ms: now_ms(),
+                        });
+                        self.wb_ui.errors[slot_idx] = None;
+                        self.wb_ui.warnings[slot_idx] = spec.warnings.first().cloned();
+                        self.wb_ui.hints[slot_idx] = providers::shows_model_hint(slot)
+                            .then(|| crate::effort::provider_hint(&slot.model_preference));
+                        // Refresh the sidebar cache so the new provider session
+                        // shows under its project as Working.
+                        self.wb_ui.projects_loaded_ms = 0;
+                        Ok((label, spec.warnings.first().cloned()))
+                    }
+                    Err(e) => {
+                        self.wb_ui.errors[slot_idx] = Some(e.clone());
+                        Err((e, false))
+                    }
+                }
+            }
+            LaunchDecision::Launch(_) => {
+                let msg = "This slot is monitor-only; no process was started.".to_string();
+                self.wb_ui.errors[slot_idx] = Some(msg.clone());
+                Err((msg, true))
+            }
+            LaunchDecision::Parked(e) => {
+                self.wb_ui.errors[slot_idx] = Some(e.clone());
+                Err((e, true))
+            }
+            LaunchDecision::Refused(e) => {
+                self.wb_ui.errors[slot_idx] = Some(e.clone());
+                Err((e, false))
+            }
+        }
+    }
+
+    pub(super) fn wb_auto_start_provider(&mut self, slot_idx: usize) -> Result<String, String> {
+        let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+            return Err(format!("provider slot {} does not exist", slot_idx + 1));
+        };
+        match slot.provider {
+            ProviderId::FreebuffCli => {
+                return Err("Freebuff is human-started only; worker auto-launch refuses it".into());
+            }
+            ProviderId::FreebuffDesktop => {
+                return Err("Freebuff Desktop is a read-only monitor".into());
+            }
+            ProviderId::Reserved => return Err("the reserved slot cannot run workers".into()),
+            _ => {}
+        }
+        if !slot.enabled {
+            return Err(format!(
+                "{} is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                slot.label
+            ));
+        }
+        if let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref())
+            && run.session.alive()
+        {
+            return Ok(if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            });
+        }
+        let cwd = self.wb_provider_cwd();
+        let ctx = self.wb_launch_context();
+        self.wb_spawn_provider_pty(slot_idx, &slot, &cwd, &ctx)
+            .map(|(label, _)| label)
+            .map_err(|(e, _)| e)
+    }
+
+    pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        // Throttle queue-file reads when there is nothing pending.
+        if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
+        {
+            return false;
+        }
+        self.wb_ui.workers_checked_ms = now;
+        let jobs = crate::worker_queue::pending();
+        let mut changed = false;
+        if self.wb_ui.worker_pending != jobs.len() {
+            self.wb_ui.worker_pending = jobs.len();
+            changed = true;
+        }
+        if jobs.is_empty() {
+            return changed;
+        }
+        // First pass: finish jobs that can never run, auto-launch every
+        // stopped slot that has a pending job (at most once per slot per
+        // tick, so different providers start together), and mark the slots
+        // that are live, past their startup grace, and outside their pacing
+        // window.
+        let mut launched = [false; providers::MAX_SLOTS];
+        let mut ready = [false; providers::MAX_SLOTS];
+        for job in &jobs {
+            let slot_idx = match crate::worker_queue::resolve_target_for(
+                self.settings.workflow_preset,
+                &job.target,
+                &self.settings.provider_slots,
+            ) {
+                Ok(i) => i,
+                Err(e) => {
+                    if matches!(
+                        crate::worker_queue::finish(&job.id, "error", None, &e, now),
+                        Ok(true)
+                    ) {
+                        self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
+                        changed = true;
+                    }
+                    continue;
+                }
+            };
+            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+                let e = format!("provider slot {} does not exist", slot_idx + 1);
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", None, &e, now),
+                    Ok(true)
+                ) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+                continue;
+            };
+            if matches!(
+                slot.provider,
+                ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
+            ) || !slot.enabled
+            {
+                let e = format!("{} cannot take worker jobs", slot.label);
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                    Ok(true)
+                ) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+                continue;
+            }
+            let alive = self
+                .wb_ui
+                .sessions
+                .get(slot_idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|r| r.session.alive());
+            if !alive {
+                if launched[slot_idx] {
+                    continue;
+                }
+                match self.wb_auto_start_provider(slot_idx) {
+                    Ok(label) => {
+                        launched[slot_idx] = true;
+                        self.wb_ui.active_slot = Some(slot_idx);
+                        self.toast(
+                            format!("Worker auto-launched {} for job {}.", label, job.id),
+                            pal().lime,
+                        );
+                        changed = true;
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        if matches!(
+                            crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                            Ok(true)
+                        ) {
+                            self.toast(format!("Worker job {}: {}", job.id, e), pal().amber);
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            let age = now.saturating_sub(run.started_at_ms);
+            let bytes = run.session.bytes_since();
+            if age < 1_500 || (bytes == 0 && age < 6_000) {
+                // Wait for the TUI to draw its prompt before typing.
+                continue;
+            }
+            if now.saturating_sub(self.wb_ui.worker_last_sent[slot_idx]) < 1_800 {
+                // Pace bursts into the same terminal.
+                continue;
+            }
+            ready[slot_idx] = true;
+        }
+        // Second pass: type at most one job per ready slot, across all ready
+        // slots in the same tick.
+        let slots = &self.settings.provider_slots;
+        let preset = self.settings.workflow_preset;
+        let plan = crate::worker_queue::plan_tick(
+            &jobs,
+            &|target| crate::worker_queue::resolve_target_for(preset, target, slots),
+            &|slot| slot < providers::MAX_SLOTS && ready[slot],
+        );
+        for (slot_idx, job) in plan {
+            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+                continue;
+            };
+            let label = if slot.label.trim().is_empty() {
+                slot.provider.alias().to_string()
+            } else {
+                slot.label.clone()
+            };
+            let Some(session) = self
+                .wb_ui
+                .sessions
+                .get(slot_idx)
+                .and_then(|s| s.as_ref())
+                .map(|r| r.session.clone())
+            else {
+                continue;
+            };
+            // Claim the job first: if this write fails, do not type anything
+            // (the job stays pending and is retried on the next tick).
+            match crate::worker_queue::begin_send(&job.id, slot_idx, now) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    let msg = format!("Worker queue busy: {}", e);
+                    if self.wb_ui.errors[slot_idx].as_deref() != Some(msg.as_str()) {
+                        self.wb_ui.errors[slot_idx] = Some(msg);
+                        changed = true;
+                    }
+                    continue;
+                }
+            }
+            if self.wb_ui.errors.get(slot_idx).is_some_and(|e| {
+                e.as_deref()
+                    .is_some_and(|m| m.starts_with("Worker queue busy:"))
+            }) {
+                self.wb_ui.errors[slot_idx] = None;
+            }
+            session.send_text(&job.text);
+            session.write_bytes(b"\r");
+            if session.alive() {
+                self.wb_ui.worker_last_sent[slot_idx] = now;
+                let note = format!("sent to {}", label);
+                match crate::worker_queue::finish(&job.id, "sent", Some(slot_idx), &note, now) {
+                    Ok(true) => {
+                        self.toast(
+                            format!("Worker job {} sent to {}.", job.id, label),
+                            pal().lime,
+                        );
+                        changed = true;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        // The prompt was typed; the job stays `sending` and is
+                        // not retried, so it can never be delivered twice.
+                        self.toast(
+                            format!(
+                                "Worker job {} was typed into {}, but saving its status failed: {}",
+                                job.id, label, e
+                            ),
+                            pal().amber,
+                        );
+                        changed = true;
+                    }
+                }
+            } else {
+                let e = format!("{} terminal closed before the job could be sent", label);
+                if matches!(
+                    crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                    Ok(true)
+                ) {
+                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.wb_ui.worker_pending = crate::worker_queue::pending_count();
+        }
+        changed
+    }
+
+    pub fn wb_launch_provider(
+        &mut self,
+        slot_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+            return;
+        };
+        if !slot.enabled {
+            self.toast(
+                format!(
+                    "{} is off. Turn it on in CONFIG → PROVIDERS & FAIR USE.",
+                    slot.label
+                ),
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        match slot.provider {
+            ProviderId::FreebuffDesktop => {
+                self.toast(
+                    "Freebuff Desktop is a read-only monitor. Open the app yourself; BuffDeck never launches it, signs it in, or edits its files.",
+                    pal().amber,
+                );
+                cx.notify();
+                return;
+            }
+            ProviderId::Reserved => {
+                self.toast(
+                    "The reserved slot is off until a verified provider is added.",
+                    pal().muted,
+                );
+                cx.notify();
+                return;
+            }
+            ProviderId::FreebuffCli => {
+                let desktop = crate::account_limits::desktop_signed_in();
+                if let Err(e) = crate::workbench::freebuff_gate(self.settings.freebuff_ack, desktop)
+                {
+                    self.toast(e, pal().rose);
+                    cx.notify();
+                    return;
+                }
+                self.nav = Nav::Deck;
+                self.start_session(0, None, window, cx);
+                return;
+            }
+            _ => {}
+        }
+        if let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref())
+            && run.session.alive()
+        {
+            self.wb_ui.active_slot = Some(slot_idx);
+            window.focus(&self.wb_ui.focus, cx);
+            self.focused_term = None;
+            cx.notify();
+            return;
+        }
+        let cwd = self.wb_provider_cwd();
+        let ctx = self.wb_launch_context();
+        match self.wb_spawn_provider_pty(slot_idx, &slot, &cwd, &ctx) {
+            Ok((label, warning)) => {
+                let _ = warning;
+                self.wb_ui.active_slot = Some(slot_idx);
+                if self.wb_ui.view == WbView::Code {
+                    self.wb_ui.view = WbView::Chat;
+                }
+                window.focus(&self.wb_ui.focus, cx);
+                self.focused_term = None;
+                self.toast(
+                    format!(
+                        "{} launched in {}. Notes: buffdeck-msg mesh.",
+                        label,
+                        one_line(&cwd, 44)
+                    ),
+                    pal().lime,
+                );
+            }
+            Err((e, amber)) => {
+                self.toast(e, if amber { pal().amber } else { pal().rose });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn wb_prompt_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input_text("wbprompt").trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(slot) = self.wb_ui.active_slot else {
+            self.toast(
+                "Pick a provider in the sidebar first. Your prompt draft is saved.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        };
+        let alive = self
+            .wb_ui
+            .sessions
+            .get(slot)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|r| r.session.alive());
+        if !alive {
+            self.toast(
+                "That provider session has ended. Relaunch it from the sidebar. Your prompt draft is saved.",
+                pal().amber,
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(run) = self.wb_ui.sessions.get(slot).and_then(|s| s.as_ref()) {
+            run.session.send_text(&text);
+            run.session.write_bytes(b"\r");
+        }
+        // Only clear the box and draft after the prompt was accepted.
+        if let Some(s) = self.inputs.get_mut("wbprompt") {
+            s.text.clear();
+        }
+        self.cancel_pending_draft("wbprompt");
+        let _ = crate::drafts::clear_draft("wbprompt");
+        window.focus(&self.wb_ui.focus, cx);
+        self.focused_term = None;
+        cx.notify();
+    }
+}

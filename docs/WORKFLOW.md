@@ -367,9 +367,9 @@ go to stderr as `buffdeck-msg: <message>` with exit 1.
 | --- | --- |
 | Standalone kit (source of truth) | `flowkit/` (skills, templates, `flow.py`, tests, README) |
 | Rust bridge | `src/flowkit.rs`: `FLOW_STEPS`, `KIT_FILES` (23 embedded files), `FlowOut`, `kit_dir`, `install_kit_to`, `python_command`, `run_flow`, `run_flow_cli_status`, `save_prompt_copy` |
-| WORKBENCH actions and strip | `wb_flow_action`, `wb_flow_open_session`, `flow_action_args`, and the `WORKFLOW · FLOWKIT` card in `src/views_workbench.rs` |
-| Action registry | `src/actions.rs` (group `Workflow`, ids `flow-*`) and the `flow-*` arm in `AppView::run_action` (`src/app.rs`) |
-| Input and startup hook | `wbflow` in `INPUT_IDS` (`src/app.rs`, now 75 entries); `BUFFDECK_DEV_WB_FLOW` / `BUFFDECK_DEV_WB_FLOW_ARG` in debug builds |
+| WORKBENCH actions and strip | `wb_flow_action`, `wb_flow_open_session`, `flow_action_args`, and the `WORKFLOW · FLOWKIT` card in `src/views_workbench/` |
+| Action registry | `src/actions.rs` (group `Workflow`, ids `flow-*`) and the `flow-*` arm in `AppView::run_action` (`src/app/`) |
+| Input and startup hook | `wbflow` in `INPUT_IDS` (`src/app/`, now 75 entries); `BUFFDECK_DEV_WB_FLOW` / `BUFFDECK_DEV_WB_FLOW_ARG` in debug builds |
 | Local helper CLI | `buffdeck-msg flow` in `src/msg_cli/flow.rs` (`FLOW_HELP`, `flow_cli`) (RF wave split) |
 
 How the bridge finds the kit:

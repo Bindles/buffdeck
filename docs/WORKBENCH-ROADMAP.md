@@ -991,6 +991,16 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **AR wave (2026-12-20, after the RF wave):** deep-module splits of five
+  large modules with the same public API and test names: `src/control/` (13
+  files), `src/app/` (18 files), `src/views_code/` (8 files),
+  `src/views_workbench/` (8 files), `src/desktop_pane/` (6 files). Three cards
+  (control, app, desktop_pane) were cancelled mid-run by a runner restart; the
+  integrator finished them (visibility, unused imports, 179 split warnings to
+  zero). Two flaky tests fixed: `reports_in_dir` cache key = sorted report file
+  list with length + mtime; `TextCache` retries transient Windows read errors.
+  Evidence in TASKS.md AR-0; clean WSL `./scripts/e2e.sh all` = all 31 suites
+  passed in 429.9 s.
 - **RF wave (2026-12-20, after the PW wave):** deep-module refactors of four
   large modules with the same public API and test counts: `src/msg_cli/` (17
   files: `mod.rs`, `dispatch.rs`, `common.rs`, `help.rs`, `autonomy.rs`,
@@ -1013,11 +1023,14 @@ Rules for waves:
   `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Evidence in
   TASKS.md RF-0.
 - **Still open (backlog):** visual Windows GUI check; tray icon in the system
-  tray; Open Interpreter slot; further architecture refactors (`src/control.rs`,
-  `src/app.rs`, `src/views_code.rs`, `src/views_workbench.rs`,
-  `src/desktop_pane.rs`, `src/views_history.rs`, `src/views_overview.rs` wait
-  for separate `flow-arch` tickets; `src/toolcall/`, `src/msg_cli/`,
-  `src/views_deck/`, `src/views_settings/`, and `src/autonomy/` are split).
+  tray; Open Interpreter slot; further architecture refactors
+  (`src/brain.rs`, `src/views_history.rs`, `src/build.rs`,
+  `src/views_overview.rs`, `src/views_fleet.rs`, `src/history.rs`,
+  `src/code.rs`, `src/project.rs`, `src/preview.rs` wait for separate
+  `flow-arch` tickets; `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`,
+  `src/views_settings/`, `src/autonomy/`, `src/control/`, `src/app/`,
+  `src/views_code/`, `src/views_workbench/`, and `src/desktop_pane/` are
+  split).
 
 ## Risks and open questions
 

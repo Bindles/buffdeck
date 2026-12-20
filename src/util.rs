@@ -261,12 +261,34 @@ pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// memory).
 ///
 /// `get` reads the file text and compares it with the cached text for the same
-/// key. A change on disk — from this app, the CLI, or another process — is seen
+/// key. A missing file (`NotFound`) reads as absent at once. Other read errors
+/// (on Windows a writer that renames over the file can briefly lock it) are
+/// retried a few times with a short backoff before the file counts as absent.
+/// A change on disk — from this app, the CLI, or another process — is seen
 /// at once, and the parse runs only when the bytes differ. Missing files are
 /// cached as absent. The cache keeps one entry, so switching paths (tests,
 /// another `BUFFDECK_HOME`) simply replaces it.
 pub struct TextCache<T> {
     slot: std::sync::Mutex<Option<(String, Option<String>, T)>>,
+}
+
+/// Read a text file for [`TextCache`]. `NotFound` returns `None` at once;
+/// other errors are retried briefly because Windows can refuse a read while
+/// another thread or process renames a file over the target.
+fn read_text_retry(path: &std::path::Path) -> Option<String> {
+    let mut wait_ms = 1;
+    for attempt in 0..5 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) if attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                wait_ms *= 2;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 impl<T: Clone> TextCache<T> {
@@ -291,7 +313,7 @@ impl<T: Clone> TextCache<T> {
         path: &std::path::Path,
         parse: F,
     ) -> T {
-        let text = std::fs::read_to_string(path).ok();
+        let text = read_text_retry(path);
         {
             let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((k, t, v)) = guard.as_ref()

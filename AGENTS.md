@@ -143,6 +143,25 @@ computer.
   and `windows` jobs; `cargo fmt --check` and `cargo clippy --all-targets -- -D
   warnings` clean on Windows and in WSL, WSL `cargo check --all-targets` zero
   warnings. The `clicks` e2e brain-dialog CLOSE click is at (920, 566).
+- **AR wave (2026-12-20):** deep-module splits of five large modules with the
+  same public API and test names: `src/control/` (13 files: `mod.rs`,
+  `http.rs`, `messages.rs`, `builds.rs`, `bus.rs`, `tasks.rs`, `remote.rs`,
+  `claims.rs`, `targets.rs`, `pairing.rs`, `actions.rs`, `util.rs`,
+  `tests.rs`; 54 tests), `src/app/` (18 files: `mod.rs`, `render.rs`,
+  `queues.rs`, `tick.rs`, `sessions.rs`, `accounts.rs`, `sending.rs`,
+  `inputs.rs`, `pairing.rs`, `keys.rs`, `actions_run.rs`, `events.rs`,
+  `tabs.rs`, `dialogs.rs`, `install.rs`, `parse.rs`, `tests.rs`,
+  `installer_tests.rs`; 9 tests), `src/views_code/` (8 files: `mod.rs`,
+  `render.rs`, `files.rs`, `mcp.rs`, `preview.rs`, `worktrees.rs`, `run.rs`,
+  `editor.rs`), `src/views_workbench/` (8 files: `mod.rs`, `sidebar.rs`,
+  `panel.rs`, `pty.rs`, `state.rs`, `flow.rs`, `terminal.rs`, `narrow.rs`;
+  3 tests), `src/desktop_pane/` (6 files: `mod.rs`, `ops.rs`, `layout.rs`,
+  `hypr.rs`, `win.rs`, `tests.rs`; 32 tests). Runner restart cancelled three
+  cards mid-run; the integrator finished them. Two flaky tests fixed:
+  `reports_in_dir` (`src/build.rs`) caches on the sorted report file list with
+  length + mtime (NTFS lazy dir mtime); `TextCache` (`src/util.rs`) retries
+  transient non-`NotFound` read errors briefly (Windows rename race). Clean WSL
+  `./scripts/e2e.sh all` = all 31 suites passed in 429.9 s.
 - **RF wave (2026-12-20):** deep-module splits of four large modules with the
   same public API and test counts: `src/msg_cli/` (17 files: `mod.rs`,
   `dispatch.rs`, `common.rs`, `help.rs`, `autonomy.rs`, `bus.rs`, `queue.rs`,
@@ -433,7 +452,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; report_history cache test and once concurrent_reads_stay_consistent flaked in earlier full runs and pass alone) + 10 passed (helper) on Windows 2026-12-20 after the audit fixes
+cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 3 clean full runs in a row on Windows 2026-12-20) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
@@ -453,7 +472,8 @@ card screenshot `flow-strip.png`; it passes on its own in WSL). The full
 (PW-0): the pre-audit run passed 31/31 in 403.7s; the clean run after the PW
 audit fixes passed 30/31 in 412.8s, only the timing-flaky `ui` PLAN-mode
 check failed and `ui` passed alone right after (53.9s) on 2026-12-20. The RF
-wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0). Windows headless smoke
+wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0).
+The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
@@ -517,7 +537,7 @@ or control trust; the remote queue itself is not replicated.
 
 - UI state and pure models are separated: `src/providers/` (slots, caps,
   launch decisions), `src/workbench.rs` (grouping, rows, role targets),
-  `src/views_workbench.rs` (Workbench rendering + PTY), `src/views_accounts.rs`
+  `src/views_workbench/` (Workbench rendering + PTY), `src/views_accounts.rs`
   (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`,
   `src/worker_queue.rs`, `src/handoff.rs`.
 - Do not hard-code model IDs; slots carry `model_preference`, and roles choose
@@ -533,10 +553,10 @@ or control trust; the remote queue itself is not replicated.
   steps, `arch` last) and finds or unpacks a runnable copy (`FLOWKIT_DIR`,
   source `flowkit/`, installed `flowkit/` or `../share/buffdeck/flowkit`, else
   `<home>/flowkit`). WORKBENCH actions are `wb_flow_action` /
-  `wb_flow_open_session` in `src/views_workbench.rs` (the `WORKFLOW · FLOWKIT`
+  `wb_flow_open_session` in `src/views_workbench/` (the `WORKFLOW · FLOWKIT`
   card with ten buttons and `wbflow` input), the ten `flow-*` registry entries
   are in `src/actions.rs` (ACTIONS is 50), `run_action` dispatches them in
-  `src/app.rs`, and `buffdeck-msg flow` lives in `src/msg_cli/flow.rs`.
+  `src/app/`, and `buffdeck-msg flow` lives in `src/msg_cli/flow.rs`.
 - Native tools: `src/toolcall/` (`mod.rs`: loop + Node transport, `tools.rs`: tools + sandbox, `tests.rs`: tests),
   `src/computer.rs` (screenshot + input bridge), `hosted/tool_agent.mjs`,
   CLI `tool` / `computer` in `src/msg_cli/tool.rs`. Keep the safety flags off by
