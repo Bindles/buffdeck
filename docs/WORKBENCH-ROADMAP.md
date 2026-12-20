@@ -991,6 +991,14 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **BR wave (2026-12-20, after the AR wave):** deep-module splits of five
+  more large modules with the same public API and test names: `src/brain/`
+  (8 files, 17 tests), `src/views_history/` (7 files, 9 tests),
+  `src/views_overview/` (4 files), `src/views_fleet/` (6 files), `src/history/`
+  (8 files, 11 tests). All comment lines kept (0 missing). e2e polish: `clicks`
+  NIGHT MODE/USE THIS SLOT/HOLD retries, `autopilot` night schedule poll, third
+  `scale` attempt, `workbench` hover retries. Evidence in TASKS.md BR-0; WSL
+  `./scripts/e2e.sh all`: all 31 suites passed in 400.1 s.
 - **AR wave (2026-12-20, after the RF wave):** deep-module splits of five
   large modules with the same public API and test names: `src/control/` (13
   files), `src/app/` (18 files), `src/views_code/` (8 files),
@@ -1024,13 +1032,13 @@ Rules for waves:
   TASKS.md RF-0.
 - **Still open (backlog):** visual Windows GUI check; tray icon in the system
   tray; Open Interpreter slot; further architecture refactors
-  (`src/brain.rs`, `src/views_history.rs`, `src/build.rs`,
-  `src/views_overview.rs`, `src/views_fleet.rs`, `src/history.rs`,
-  `src/code.rs`, `src/project.rs`, `src/preview.rs` wait for separate
-  `flow-arch` tickets; `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`,
-  `src/views_settings/`, `src/autonomy/`, `src/control/`, `src/app/`,
-  `src/views_code/`, `src/views_workbench/`, and `src/desktop_pane/` are
-  split).
+  (`src/build.rs`, `src/code.rs`, `src/project.rs`, `src/preview.rs`,
+  `src/a2a.rs`, `src/pty_session.rs` wait for separate `flow-arch` tickets;
+  `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
+  `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
+  `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,
+  `src/views_history/`, `src/views_overview/`, `src/views_fleet/`, and
+  `src/history/` are split).
 
 ## Risks and open questions
 

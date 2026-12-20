@@ -94,8 +94,8 @@ Dispatch and claim skip tasks of non-active builds.
   `/ctl/task-add`, build step, report writing, and a2a auto-import.
 - `src/msg_cli/build.rs` (RF wave split) — `buffdeck-msg build ...`, `build report`,
   `build from-a2a`, `buffdeck-msg a2a import|publish`, and task flags.
-- `src/brain.rs` — playbook, work line, away tick, and auto-import trigger.
-- `src/views_overview.rs` — **BUILD LOOP** card in VISUAL OVERVIEW, with
+- `src/brain/` — playbook, work line, away tick, and auto-import trigger.
+- `src/views_overview/` — **BUILD LOOP** card in VISUAL OVERVIEW, with
   expandable task details.
 - `src/a2a.rs` + `src/views_a2a.rs` — import open work, turn a message into a
   build, publish task/build results, link builds in threads, and the

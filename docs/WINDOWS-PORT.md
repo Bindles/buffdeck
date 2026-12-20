@@ -54,7 +54,7 @@ Core shape:
 - **Process model**: GPUI main thread plus background threads for scanning
   (`src/scan.rs`), fleet discovery/LAN (`src/peers.rs`, `src/fleet.rs`), the
   loopback control HTTP server (`src/control/`, 17k lines), autonomy/brain
-  ticks (`src/brain.rs`, `src/autonomy/`), notifications, and an instance
+  ticks (`src/brain/`, `src/autonomy/`), notifications, and an instance
   lock (`src/instance.rs`).
 - **PTY tabs** (`src/pty_session.rs`): `portable-pty` sessions running the
   official Freebuff CLI and non-Freebuff provider CLIs; vt100 screen model in
@@ -74,7 +74,7 @@ Core shape:
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
   (`src/preview.rs`), embedded shell terminal (`src/views_terminal.rs`).
 - **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build.rs`,
-  `src/autopilot.rs`, `src/brain.rs`, `src/night.rs`, `src/plan.rs`,
+  `src/autopilot.rs`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds
   with verify/review rounds, per-turn snapshots and undo (`src/snapshots.rs`),
   scheduled/night mode with a 6 h cap, limits ledger, auto-recovery.

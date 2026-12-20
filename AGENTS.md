@@ -143,6 +143,19 @@ computer.
   and `windows` jobs; `cargo fmt --check` and `cargo clippy --all-targets -- -D
   warnings` clean on Windows and in WSL, WSL `cargo check --all-targets` zero
   warnings. The `clicks` e2e brain-dialog CLOSE click is at (920, 566).
+- **BR wave (2026-12-20):** deep-module splits of five large modules with the
+  same public API, test names and comments: `src/brain/` (8 files: `mod.rs`,
+  `prompt.rs`, `state.rs`, `mode.rs`, `dispatch.rs`, `commands.rs`, `tick.rs`,
+  `tests.rs`; 17 tests), `src/views_history/` (7 files: `mod.rs`, `render.rs`,
+  `chat_detail.rs`, `desktop_detail.rs`, `actions.rs`, `filters.rs`,
+  `tests.rs`; 9 tests), `src/views_overview/` (4 files: `mod.rs`, `render.rs`,
+  `build.rs`, `cards.rs`), `src/views_fleet/` (6 files: `mod.rs`, `render.rs`,
+  `prompt.rs`, `strips.rs`, `messages.rs`, `tick.rs`), `src/history/` (8
+  files: `mod.rs`, `types.rs`, `parse.rs`, `chat.rs`, `scan.rs`, `process.rs`,
+  `answer.rs`, `tests.rs`; 11 tests). e2e polish: `clicks` NIGHT MODE/USE
+  THIS SLOT/HOLD retries, `autopilot` night schedule poll, third `scale`
+  attempt, `workbench` hover retries (`hover_until`). Clean WSL
+  `./scripts/e2e.sh all`: all 31 suites passed in 400.1 s.
 - **AR wave (2026-12-20):** deep-module splits of five large modules with the
   same public API and test names: `src/control/` (13 files: `mod.rs`,
   `http.rs`, `messages.rs`, `builds.rs`, `bus.rs`, `tasks.rs`, `remote.rs`,
@@ -452,7 +465,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 3 clean full runs in a row on Windows 2026-12-20) + 10 passed (helper)
+cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs in a row on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
@@ -473,7 +486,8 @@ card screenshot `flow-strip.png`; it passes on its own in WSL). The full
 audit fixes passed 30/31 in 412.8s, only the timing-flaky `ui` PLAN-mode
 check failed and `ui` passed alone right after (53.9s) on 2026-12-20. The RF
 wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0).
-The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). Windows headless smoke
+The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). The BR wave clean run passed 31/31 in 400.1 s
+(TASKS.md BR-0). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the

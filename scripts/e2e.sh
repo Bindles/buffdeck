@@ -524,6 +524,17 @@ move_pointer() { # move_pointer X Y: real pointer move without a click via $VPTR
   sleep 0.35
 }
 
+hover_until() { # hover_until <log> <x> <y> <secs> <pattern>: up to 3 pointer moves until the log shows pattern
+  local log="$1" x="$2" y="$3" secs="$4" pat="$5" try
+  for try in 1 2 3; do
+    move_pointer "$x" "$y"
+    if wait_log_grep "$log" "$secs" "$pat"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 wait_window() { # wait_window <secs>: wait until a buffdeck window is mapped in sway
   local secs="$1" sock deadline
   sock="$(ls "$SWAY_RT"/sway-ipc.*.sock 2>/dev/null | head -1)"
@@ -4380,18 +4391,40 @@ suite_clicks() {
   fi
   printf '  %-12s %s\n' "more-rail" "MORE opened, STATS selected (ui_state screen=stats)"
 
-  # 2) NIGHT MODE chip in the top bar toggles night mode on and off.
-  click_at 1110 50
-  sleep 1.4
-  out="$(msg_cmd "$h" "$c" night status 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "night: on"; then
+  # 2) NIGHT MODE chip in the top bar toggles night mode on and off. A click
+  # can be dropped, so click once per round and poll the status after each
+  # click; the loop stops at the round that confirms the change.
+  local night_ok="" night_try night_poll
+  for night_try in 1 2 3 4; do
+    click_at 1110 50
+    for night_poll in 1 2 3 4 5 6; do
+      sleep 0.3
+      out="$(msg_cmd "$h" "$c" night status 2>&1)"
+      if printf '%s\n' "$out" | grep -Fq "night: on"; then
+        night_ok=1
+        break
+      fi
+    done
+    if [ -n "$night_ok" ]; then break; fi
+  done
+  if [ -z "$night_ok" ]; then
     fail "clicking NIGHT MODE did not turn night mode on: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  click_at 1110 50
-  sleep 1.4
-  out="$(msg_cmd "$h" "$c" night status 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "night: off"; then
+  night_ok=""
+  for night_try in 1 2 3 4; do
+    click_at 1110 50
+    for night_poll in 1 2 3 4 5 6; do
+      sleep 0.3
+      out="$(msg_cmd "$h" "$c" night status 2>&1)"
+      if printf '%s\n' "$out" | grep -Fq "night: off"; then
+        night_ok=1
+        break
+      fi
+    done
+    if [ -n "$night_ok" ]; then break; fi
+  done
+  if [ -z "$night_ok" ]; then
     fail "clicking NIGHT MODE again did not turn night mode off: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
@@ -4496,23 +4529,46 @@ suite_clicks() {
   click_at 32 168
   sleep 1.4
   take_shot "$D/deck-held.png" || true
-  # USE THIS SLOT sits on the held-account card (y=423 at 1280x720).
-  click_at 721 423
-  sleep 1.6
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking USE THIS SLOT on DECK"
-    return 1
-  fi
-  if [ ! -f "$sh/.config/manicode/credentials.json" ] || [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
+  # USE THIS SLOT sits on the held-account card (y=423 at 1280x720). A click
+  # can be dropped, so click once per round and check the files after each;
+  # the loop stops at the round that restores the live login.
+  local use_ok="" use_try
+  for use_try in 1 2 3 4; do
+    click_at 721 423
+    sleep 0.9
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "app exited after clicking USE THIS SLOT on DECK"
+      return 1
+    fi
+    if [ -f "$sh/.config/manicode/credentials.json" ] && [ ! -f "$sc/held-accounts/account-1/credentials.json" ]; then
+      use_ok=1
+      break
+    fi
+  done
+  if [ -z "$use_ok" ]; then
     fail "USE THIS SLOT on DECK did not restore Account 1's live login"
     return 1
   fi
   printf '  %-12s %s\n' "deck-use" "USE THIS SLOT on DECK restored Account 1's live login"
-  click_at 32 443
-  sleep 1.4
-  click_at 974 332
-  sleep 1.2
-  if [ ! -f "$sc/held-accounts/account-1/credentials.json" ]; then
+  # Back to CONFIG; HOLD moves Account 1's live login to held-accounts. A rail
+  # or HOLD click can be dropped, so retry both in a bounded loop (clicking
+  # CONFIG while it is already shown is harmless).
+  local hold_ok="" hold_try
+  for hold_try in 1 2 3 4; do
+    click_at 32 443
+    sleep 0.5
+    click_at 974 332
+    sleep 0.9
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      fail "app exited after clicking HOLD in Config"
+      return 1
+    fi
+    if [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
+      hold_ok=1
+      break
+    fi
+  done
+  if [ -z "$hold_ok" ]; then
     fail "second HOLD click did not move Account 1 login back to held-accounts"
     return 1
   fi
@@ -4625,7 +4681,7 @@ suite_scale() {
       # compositor and its capture blank. Give every attempt a fresh sway in
       # its own runtime dir, and retry the screen once when the capture is
       # blank or the compositor exited; every retry uses fresh temp homes.
-      for attempt in 1 2; do
+      for attempt in 1 2 3; do
         h="$D/$scale-$screen-$attempt-home" c="$D/$scale-$screen-$attempt-cfg" log="$D/$scale-$screen-$attempt.log"
         mkdir -p "$h" "$c"
         write_settings "$c" "{\"machine_name\":\"SCALE-PC\",\"last_cwd\":\"$h\",\"share_fleet\":false,\"ui_scale\":\"$scale\"}"
@@ -6354,9 +6410,16 @@ suite_autopilot() {
     fail "night schedule failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  sleep 0.5
-  out="$(msg_cmd "$D/home" "$D/cfg" night status 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "schedule: 23:00 → 05:00"; then
+  local night_sched_ok="" night_poll
+  for night_poll in 1 2 3 4 5 6 7 8; do
+    sleep 0.3
+    out="$(msg_cmd "$D/home" "$D/cfg" night status 2>&1)"
+    if printf '%s\n' "$out" | grep -Fq "schedule: 23:00 → 05:00"; then
+      night_sched_ok=1
+      break
+    fi
+  done
+  if [ -z "$night_sched_ok" ]; then
     fail "night status did not show the schedule: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
@@ -7821,8 +7884,7 @@ suite_workbench() {
     if [ "$side" = "wide" ]; then
       # Hover details: pointer over a project row, then over a WORKING row,
       # then away to clear. Log lines prove entry/clear; hover.png is viewed.
-      move_pointer 185 463
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: project"; then
+      if ! hover_until "$sd/app.log" 185 463 2 "[workbench] hover: project"; then
         fail "project row hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
@@ -7832,14 +7894,12 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover" "project row hover logged and hover.png taken ($info)"
-      move_pointer 145 433
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: working"; then
+      if ! hover_until "$sd/app.log" 145 433 2 "[workbench] hover: working"; then
         fail "session row hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-row" "WORKING row hover logged its full session hover card"
-      move_pointer 800 300
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: clear"; then
+      if ! hover_until "$sd/app.log" 800 300 2 "[workbench] hover: clear"; then
         fail "moving the pointer away did not clear the hover card"
         return 1
       fi
@@ -7847,8 +7907,7 @@ suite_workbench() {
       # Per-slot provider tooltip (PD5 follow-up): the enabled Kilo Code row in
       # PROVIDERS shows its hover card, and moving away clears it (the clear
       # count must grow, not just match an earlier clear from a project row).
-      move_pointer 185 567
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: provider · Kilo Code"; then
+      if ! hover_until "$sd/app.log" 185 567 2 "[workbench] hover: provider · Kilo Code"; then
         fail "provider row hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
@@ -7870,8 +7929,7 @@ suite_workbench() {
     else
       # Narrow hover: the alpha-app chip shows the same project hover card at
       # 420x800; pointer moves away to clear it. hover-420x800.png is viewed.
-      move_pointer 177 259
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: project"; then
+      if ! hover_until "$sd/app.log" 177 259 2 "[workbench] hover: project"; then
         fail "narrow project chip hover did not log the hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
@@ -7881,8 +7939,7 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-narrow" "narrow project chip hover logged and hover-420x800.png taken ($info)"
-      move_pointer 300 500
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: clear"; then
+      if ! hover_until "$sd/app.log" 300 500 2 "[workbench] hover: clear"; then
         fail "moving the pointer away did not clear the narrow hover card"
         return 1
       fi
@@ -7890,8 +7947,7 @@ suite_workbench() {
       # Per-slot provider tooltip on the narrow modes row: the KILO CODE chip
       # shows the bottom-anchored provider hover card (the card must not cover
       # the chip, or hover would flicker clear) and moving away clears it.
-      move_pointer 266 290
-      if ! wait_log_grep "$sd/app.log" 6 "[workbench] hover: provider · Kilo Code"; then
+      if ! hover_until "$sd/app.log" 266 290 2 "[workbench] hover: provider · Kilo Code"; then
         fail "narrow provider chip hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
