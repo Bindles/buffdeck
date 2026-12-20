@@ -30,9 +30,28 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use answer::*;
-pub(crate) use chat::*;
-pub(crate) use parse::*;
-pub(crate) use process::*;
-pub(crate) use scan::*;
-pub(crate) use types::*;
+// Public API (same paths as before the BR split). Only `pub` items (and the
+// two crate-visible helpers below) are re-exported; split helpers stay inside
+// `history` as `pub(super)`.
+pub use answer::*;
+pub(crate) use chat::parse_chat_dir_brief;
+pub use chat::*;
+pub(crate) use process::log_has_pid;
+pub use process::*;
+pub use scan::*;
+pub use types::*;
+
+// Helpers shared between the submodules through `use super::*`; rustc does not
+// count names reached only through a child glob import, so allow the lint.
+#[allow(unused_imports)]
+use answer::*;
+#[allow(unused_imports)]
+use chat::*;
+#[allow(unused_imports)]
+use parse::*;
+#[allow(unused_imports)]
+use process::*;
+#[allow(unused_imports)]
+use scan::*;
+#[allow(unused_imports)]
+use types::*;

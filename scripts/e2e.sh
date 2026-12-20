@@ -4395,9 +4395,9 @@ suite_clicks() {
   # can be dropped, so click once per round and poll the status after each
   # click; the loop stops at the round that confirms the change.
   local night_ok="" night_try night_poll
-  for night_try in 1 2 3 4; do
+  for night_try in 1 2 3; do
     click_at 1110 50
-    for night_poll in 1 2 3 4 5 6; do
+    for night_poll in 1 2 3 4 5 6 7 8 9 10; do
       sleep 0.3
       out="$(msg_cmd "$h" "$c" night status 2>&1)"
       if printf '%s\n' "$out" | grep -Fq "night: on"; then
@@ -4412,9 +4412,9 @@ suite_clicks() {
     return 1
   fi
   night_ok=""
-  for night_try in 1 2 3 4; do
+  for night_try in 1 2 3; do
     click_at 1110 50
-    for night_poll in 1 2 3 4 5 6; do
+    for night_poll in 1 2 3 4 5 6 7 8 9 10; do
       sleep 0.3
       out="$(msg_cmd "$h" "$c" night status 2>&1)"
       if printf '%s\n' "$out" | grep -Fq "night: off"; then

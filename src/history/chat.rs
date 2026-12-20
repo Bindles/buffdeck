@@ -14,7 +14,7 @@ pub(crate) fn parse_chat_dir_brief(slot: usize, project: &str, dir: &Path) -> Op
     parse_chat_dir_with(slot, project, dir, false)
 }
 
-pub(crate) fn parse_chat_dir_with(
+pub(super) fn parse_chat_dir_with(
     slot: usize,
     project: &str,
     dir: &Path,

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Timestamp (ms) embedded in a chat message id: `user-1797489429050` or `ai-1797489429047-hash`.
-pub(crate) fn id_ms(id: &str, prefix: &str) -> Option<i64> {
+pub(super) fn id_ms(id: &str, prefix: &str) -> Option<i64> {
     let rest = id.strip_prefix(prefix)?;
     let num: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     if num.is_empty() {
@@ -13,7 +13,7 @@ pub(crate) fn id_ms(id: &str, prefix: &str) -> Option<i64> {
     }
 }
 
-pub(crate) fn file_mtime_ms(path: &Path) -> i64 {
+pub(super) fn file_mtime_ms(path: &Path) -> i64 {
     fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -22,7 +22,7 @@ pub(crate) fn file_mtime_ms(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn parse_run_short(msg: &str) -> String {
+pub(super) fn parse_run_short(msg: &str) -> String {
     let Some(open) = msg.find('(') else {
         return String::new();
     };
@@ -32,26 +32,26 @@ pub(crate) fn parse_run_short(msg: &str) -> String {
     short.to_string()
 }
 
-pub(crate) fn template_from_msg(msg: &str, prefix: &str) -> String {
+pub(super) fn template_from_msg(msg: &str, prefix: &str) -> String {
     msg.strip_prefix(prefix)
         .and_then(|r| r.split_whitespace().next())
         .unwrap_or("agent")
         .to_string()
 }
 
-pub(crate) fn parse_iso_str(s: &str) -> Option<i64> {
+pub(super) fn parse_iso_str(s: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|dt| dt.timestamp_millis())
 }
 
-pub(crate) fn parse_iso_ms(v: &Value) -> Option<i64> {
+pub(super) fn parse_iso_ms(v: &Value) -> Option<i64> {
     parse_iso_str(v.as_str()?)
 }
 
 // ---------- typed file readers (fast path; value fallback keeps odd shapes working) ----------
 
-pub(crate) fn opt_string_lenient<'de, D>(d: D) -> Result<Option<String>, D::Error>
+pub(super) fn opt_string_lenient<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -59,7 +59,7 @@ where
     Ok(v.and_then(|x| x.as_str().map(str::to_string)))
 }
 
-pub(crate) fn opt_f64_lenient<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+pub(super) fn opt_f64_lenient<'de, D>(d: D) -> Result<Option<f64>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -67,7 +67,7 @@ where
     Ok(v.and_then(|x| x.as_f64()))
 }
 
-pub(crate) fn opt_bool_lenient<'de, D>(d: D) -> Result<Option<bool>, D::Error>
+pub(super) fn opt_bool_lenient<'de, D>(d: D) -> Result<Option<bool>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -79,28 +79,28 @@ where
 /// and let serde skip every other key without building a full value tree.
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct RunStateFile {
+pub(super) struct RunStateFile {
     #[serde(rename = "sessionState")]
-    pub(crate) session_state: RunStateSession,
+    pub(super) session_state: RunStateSession,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct RunStateSession {
+pub(super) struct RunStateSession {
     #[serde(rename = "fileContext")]
-    pub(crate) file_context: RunStateFileContext,
+    pub(super) file_context: RunStateFileContext,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct RunStateFileContext {
+pub(super) struct RunStateFileContext {
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) cwd: Option<String>,
+    pub(super) cwd: Option<String>,
     #[serde(rename = "projectRoot", deserialize_with = "opt_string_lenient")]
-    pub(crate) project_root: Option<String>,
+    pub(super) project_root: Option<String>,
 }
 
-pub(crate) fn read_project_root(path: &Path) -> Option<String> {
+pub(super) fn read_project_root(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let parsed: RunStateFile = serde_json::from_reader(BufReader::new(file)).ok()?;
     let fc = parsed.session_state.file_context;
@@ -115,59 +115,59 @@ pub(crate) fn read_project_root(path: &Path) -> Option<String> {
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct MsgEntry {
+pub(super) struct MsgEntry {
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) variant: Option<String>,
+    pub(super) variant: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) content: Option<String>,
+    pub(super) content: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) timestamp: Option<String>,
+    pub(super) timestamp: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) id: Option<String>,
+    pub(super) id: Option<String>,
     #[serde(deserialize_with = "opt_f64_lenient")]
-    pub(crate) credits: Option<f64>,
+    pub(super) credits: Option<f64>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) completion_time: Option<String>,
+    pub(super) completion_time: Option<String>,
     #[serde(deserialize_with = "opt_bool_lenient")]
-    pub(crate) is_complete: Option<bool>,
-    pub(crate) blocks: Option<Vec<MsgBlock>>,
+    pub(super) is_complete: Option<bool>,
+    pub(super) blocks: Option<Vec<MsgBlock>>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct MsgBlock {
+pub(super) struct MsgBlock {
     #[serde(rename = "type", deserialize_with = "opt_string_lenient")]
-    pub(crate) kind: Option<String>,
+    pub(super) kind: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) text_type: Option<String>,
+    pub(super) text_type: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) content: Option<String>,
+    pub(super) content: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) tool_name: Option<String>,
+    pub(super) tool_name: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) agent_id: Option<String>,
+    pub(super) agent_id: Option<String>,
 }
 
-pub(crate) struct RawMsg {
-    pub(crate) variant: String,
-    pub(crate) content: String,
-    pub(crate) timestamp: String,
-    pub(crate) id: Option<String>,
-    pub(crate) credits: Option<f64>,
-    pub(crate) completion_time: Option<String>,
-    pub(crate) complete: bool,
-    pub(crate) blocks: Vec<RawBlock>,
+pub(super) struct RawMsg {
+    pub(super) variant: String,
+    pub(super) content: String,
+    pub(super) timestamp: String,
+    pub(super) id: Option<String>,
+    pub(super) credits: Option<f64>,
+    pub(super) completion_time: Option<String>,
+    pub(super) complete: bool,
+    pub(super) blocks: Vec<RawBlock>,
 }
 
-pub(crate) struct RawBlock {
-    pub(crate) kind: String,
-    pub(crate) text_type: Option<String>,
-    pub(crate) content: String,
-    pub(crate) tool_name: Option<String>,
-    pub(crate) agent_id: Option<String>,
+pub(super) struct RawBlock {
+    pub(super) kind: String,
+    pub(super) text_type: Option<String>,
+    pub(super) content: String,
+    pub(super) tool_name: Option<String>,
+    pub(super) agent_id: Option<String>,
 }
 
-pub(crate) fn parse_messages(text: &str) -> Vec<RawMsg> {
+pub(super) fn parse_messages(text: &str) -> Vec<RawMsg> {
     if let Ok(entries) = serde_json::from_str::<Vec<MsgEntry>>(text) {
         return entries
             .into_iter()
@@ -229,48 +229,48 @@ pub(crate) fn parse_messages(text: &str) -> Vec<RawMsg> {
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct LogEntry {
+pub(super) struct LogEntry {
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) msg: Option<String>,
-    pub(crate) data: Option<LogData>,
+    pub(super) msg: Option<String>,
+    pub(super) data: Option<LogData>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) timestamp: Option<String>,
+    pub(super) timestamp: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct LogData {
-    pub(crate) iteration: Option<Value>,
-    pub(crate) context_token_count: Option<Value>,
+pub(super) struct LogData {
+    pub(super) iteration: Option<Value>,
+    pub(super) context_token_count: Option<Value>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) prompt: Option<String>,
+    pub(super) prompt: Option<String>,
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) agent_id: Option<String>,
-    pub(crate) duration: Option<Value>,
-    pub(crate) step_credits_used: Option<Value>,
-    pub(crate) tool_calls: Option<Vec<LogToolCall>>,
+    pub(super) agent_id: Option<String>,
+    pub(super) duration: Option<Value>,
+    pub(super) step_credits_used: Option<Value>,
+    pub(super) tool_calls: Option<Vec<LogToolCall>>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct LogToolCall {
+pub(super) struct LogToolCall {
     #[serde(deserialize_with = "opt_string_lenient")]
-    pub(crate) tool_name: Option<String>,
+    pub(super) tool_name: Option<String>,
 }
 
-pub(crate) struct LogRec {
-    pub(crate) msg: String,
-    pub(crate) ts: Option<i64>,
-    pub(crate) iteration: u32,
-    pub(crate) context_tokens: u64,
-    pub(crate) prompt: Option<String>,
-    pub(crate) agent_id: Option<String>,
-    pub(crate) duration: u64,
-    pub(crate) credits: f64,
-    pub(crate) tool_names: Vec<String>,
+pub(super) struct LogRec {
+    pub(super) msg: String,
+    pub(super) ts: Option<i64>,
+    pub(super) iteration: u32,
+    pub(super) context_tokens: u64,
+    pub(super) prompt: Option<String>,
+    pub(super) agent_id: Option<String>,
+    pub(super) duration: u64,
+    pub(super) credits: f64,
+    pub(super) tool_names: Vec<String>,
 }
 
-pub(crate) fn log_rec_typed(e: LogEntry) -> LogRec {
+pub(super) fn log_rec_typed(e: LogEntry) -> LogRec {
     let d = e.data.unwrap_or_default();
     LogRec {
         msg: e.msg.unwrap_or_default(),
@@ -299,7 +299,7 @@ pub(crate) fn log_rec_typed(e: LogEntry) -> LogRec {
     }
 }
 
-pub(crate) fn log_rec_value(line: &str) -> Option<LogRec> {
+pub(super) fn log_rec_value(line: &str) -> Option<LogRec> {
     let v = serde_json::from_str::<Value>(line).ok()?;
     let data = &v["data"];
     let tool_names = data["toolCalls"]
@@ -325,7 +325,7 @@ pub(crate) fn log_rec_value(line: &str) -> Option<LogRec> {
     })
 }
 
-pub(crate) fn parse_log_line(line: &str) -> Option<LogRec> {
+pub(super) fn parse_log_line(line: &str) -> Option<LogRec> {
     if !line.trim_start().starts_with('{') {
         return None;
     }

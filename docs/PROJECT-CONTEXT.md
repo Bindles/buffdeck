@@ -1174,6 +1174,9 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   (RC=0). Test counts and comment lines kept for all five modules (0 comment
   lines missing); earlier full runs in the wave hit timing flakes (`autopilot`,
   `clicks`, `scale`, `workbench` hover; each passed alone) before the polish.
+  Audit fix: `src/history/` helpers narrowed to `pub(super)` (old public API
+  only); WSL clippy exit 0, unix history test PASS, `clicks` PASS 36.5 s, full
+  suite 671/0/7 again after the fix.
 - **Not verified (BR wave):** Windows GUI visual check, real desktop input,
   live model calls, a real shown toast, a real GitHub Actions run.
 

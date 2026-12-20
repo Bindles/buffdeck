@@ -43,7 +43,7 @@ pub fn answer_match_lower(chat: &ChatSummary, needle_lower: &str) -> Option<Stri
 }
 
 /// Cap a matching answer line to about 140 characters, keeping the match in view.
-pub(crate) fn answer_snippet(line: &str, needle: &str) -> String {
+pub(super) fn answer_snippet(line: &str, needle: &str) -> String {
     const MAX: usize = 140;
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= MAX {
@@ -67,7 +67,7 @@ pub(crate) fn answer_snippet(line: &str, needle: &str) -> String {
     out.trim().to_string()
 }
 
-pub(crate) fn md_one_line(text: &str, max: usize) -> String {
+pub(super) fn md_one_line(text: &str, max: usize) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= max {
         joined
@@ -78,7 +78,7 @@ pub(crate) fn md_one_line(text: &str, max: usize) -> String {
     }
 }
 
-pub(crate) fn md_time(ms: i64) -> String {
+pub(super) fn md_time(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|dt| {
             dt.with_timezone(&chrono::Local)
@@ -88,7 +88,7 @@ pub(crate) fn md_time(ms: i64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
-pub(crate) fn md_duration(ms: u64) -> String {
+pub(super) fn md_duration(ms: u64) -> String {
     if ms >= 60_000 {
         format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
     } else {

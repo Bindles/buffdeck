@@ -155,7 +155,9 @@ computer.
   `answer.rs`, `tests.rs`; 11 tests). e2e polish: `clicks` NIGHT MODE/USE
   THIS SLOT/HOLD retries, `autopilot` night schedule poll, third `scale`
   attempt, `workbench` hover retries (`hover_until`). Clean WSL
-  `./scripts/e2e.sh all`: all 31 suites passed in 400.1 s.
+  `./scripts/e2e.sh all`: all 31 suites passed in 400.1 s. Audit fix:
+  `src/history/` internal helpers are `pub(super)`; only the old public API is
+  re-exported.
 - **AR wave (2026-12-20):** deep-module splits of five large modules with the
   same public API and test names: `src/control/` (13 files: `mod.rs`,
   `http.rs`, `messages.rs`, `builds.rs`, `bus.rs`, `tasks.rs`, `remote.rs`,

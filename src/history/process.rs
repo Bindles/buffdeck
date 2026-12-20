@@ -4,7 +4,7 @@
 use super::*;
 
 /// Latest CLI process id written in the chat log (tail for continued chats).
-pub(crate) fn log_owner_pid(path: &Path) -> Option<u32> {
+pub(super) fn log_owner_pid(path: &Path) -> Option<u32> {
     use std::io::{Read, Seek, SeekFrom};
     #[derive(Deserialize, Default)]
     struct LogPidLine {
@@ -33,7 +33,7 @@ pub(crate) fn log_owner_pid(path: &Path) -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn arg_is_cli_name(arg: &[u8]) -> bool {
+pub(super) fn arg_is_cli_name(arg: &[u8]) -> bool {
     let s = String::from_utf8_lossy(arg).to_ascii_lowercase();
     let base = s.rsplit('/').next().unwrap_or(&s);
     base.contains("freebuff") || base.contains("codebuff")
@@ -45,7 +45,7 @@ pub(crate) fn arg_is_cli_name(arg: &[u8]) -> bool {
 /// (prompts, file names) never count, so a reused pid cannot be mistaken for
 /// the CLI just because it mentions "freebuff".
 #[cfg(not(windows))]
-pub(crate) fn pid_is_freebuff_cli(pid: u32) -> bool {
+pub(super) fn pid_is_freebuff_cli(pid: u32) -> bool {
     let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
     };
@@ -82,7 +82,7 @@ pub fn win_image_is_cli(image: &str) -> bool {
 /// contains freebuff/codebuff, or it is a path with a `freebuff`/`codebuff`
 /// directory component (for example `node ...\freebuff\bin.js`).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn win_arg_is_cli_name(arg: &str) -> bool {
+pub(super) fn win_arg_is_cli_name(arg: &str) -> bool {
     let lower = arg.trim().trim_matches('"').to_ascii_lowercase();
     let base = win_basename_lower(&lower);
     if base.contains("freebuff") || base.contains("codebuff") {
@@ -165,7 +165,7 @@ pub fn win_cmdline_is_cli(cmdline: &str) -> bool {
 
 /// Windows: full image path of `pid` through `QueryFullProcessImageNameW`.
 #[cfg(windows)]
-pub(crate) fn win_process_image(pid: u32) -> Option<String> {
+pub(super) fn win_process_image(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -190,7 +190,7 @@ pub(crate) fn win_process_image(pid: u32) -> Option<String> {
 /// Results are cached per pid because a process command line does not change
 /// and `wait_pid_gone` polls `pid_is_freebuff_cli` every 40 ms.
 #[cfg(windows)]
-pub(crate) fn win_process_cmdline(pid: u32) -> Option<String> {
+pub(super) fn win_process_cmdline(pid: u32) -> Option<String> {
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Vec<(u32, String)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
@@ -249,7 +249,7 @@ pub(crate) fn win_process_cmdline(pid: u32) -> Option<String> {
 /// name settles `freebuff.exe` directly; interpreters (`node.exe`, `cmd.exe`)
 /// need their command line from CIM.
 #[cfg(windows)]
-pub(crate) fn pid_is_freebuff_cli(pid: u32) -> bool {
+pub(super) fn pid_is_freebuff_cli(pid: u32) -> bool {
     if pid <= 1 {
         return false;
     }
@@ -289,7 +289,7 @@ pub fn chat_externally_live(chat: &ChatSummary, own_pids: &[u32]) -> bool {
     chat_external_pid(chat, own_pids).is_some()
 }
 
-pub(crate) fn wait_pid_gone(pid: u32, timeout_ms: u64) -> bool {
+pub(super) fn wait_pid_gone(pid: u32, timeout_ms: u64) -> bool {
     let start = std::time::Instant::now();
     loop {
         if !pid_is_freebuff_cli(pid) {

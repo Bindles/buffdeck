@@ -25,7 +25,7 @@ pub struct AgentNode {
 }
 
 impl AgentNode {
-    pub(crate) fn bump_tool(&mut self, tool: &str) {
+    pub(super) fn bump_tool(&mut self, tool: &str) {
         if tool.is_empty() {
             return;
         }

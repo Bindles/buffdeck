@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn short_id(s: &str) -> String {
+pub(super) fn short_id(s: &str) -> String {
     let clean = s.trim_start_matches("aid:");
     clean.chars().take(6).collect()
 }
