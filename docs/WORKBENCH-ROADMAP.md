@@ -991,6 +991,22 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **SP3 wave (2026-12-21, after WIN-E2E-DRAW; user direction "/pd continue
+  tasklist"):** five file-disjoint second-pass splits inside the SP2 module
+  directories with the same public API, ids, labels, tests and comments (no
+  behavior change): `src/views_a2a/` 7 -> 12 files (`render.rs` 914 -> 133
+  lines: `header.rs`, `compose.rs`, `list.rs`, `detail.rs`, `thread_rows.rs`),
+  `src/views_chat/` 7 -> 11 files (`render.rs` 949 -> 145 lines: `top_bar.rs`,
+  `timeline.rs`, `composer.rs`, `empty.rs`), `src/snapshots/` 9 -> 13 files
+  (`limits.rs`, `manifest.rs`, `diff.rs`, `restore.rs`), `src/config/` 10 -> 12
+  files (`layout.rs`, `sanitize.rs`), `src/views_prompts/` 8 -> 12 files
+  (`tab_rows.rs`, `list_rows.rs`, `batch_rows.rs`, `recovery_actions.rs`).
+  0 out-of-bounds writes; public items, `#[test]`, `#[cfg]` and `unsafe`
+  counts identical; string-literal and `.id(...)` multisets identical. Combined
+  tree: fmt/check/clippy clean on Windows and WSL, `cargo test --bin buffdeck`
+  676 passed, 0 failed, 7 ignored, Windows e2e `scripts/e2e-windows.ps1`
+  15/0/0 on the fresh debug binary; WSL `./scripts/e2e.sh all` not re-run (last
+  clean run on the SP2 tree, 31/31 in 403.9 s). Evidence in TASKS.md SP3-0.
 - **WIN-E2E-DRAW (2026-12-21, after the SP2 wave):** `scripts/e2e-windows.ps1`
   captures the real BuffDeck and ProjMap windows with `PrintWindow`
   (`PW_RENDERFULLCONTENT` into a top-down 32-bit DIB; pure GDI, works on
@@ -1090,7 +1106,9 @@ Rules for waves:
   `src/history/`, `src/build/`, `src/code/`, `src/project/`, `src/preview/`,
   `src/a2a/`, `src/pty_session/`, `src/views_a2a/`, `src/views_chat/`,
   `src/snapshots/`, `src/config/`, `src/views_prompts/`, and
-  `src/autopilot/` are split). The Windows tray icon option
+  `src/autopilot/` are split; `src/views_a2a/`, `src/views_chat/`,
+  `src/snapshots/`, `src/config/` and `src/views_prompts/` split one level
+  deeper in the SP3 wave). The Windows tray icon option
   shipped in the WIN-TRAY wave (2026-12-21).
 
 ## Risks and open questions

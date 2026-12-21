@@ -1,6 +1,6 @@
 //! Snapshot folder layout: manifest and blob I/O, listing and pruning.
 
-use super::types::{MANIFEST_VERSION, Manifest};
+use super::manifest::{MANIFEST_VERSION, Manifest};
 use super::util::{hash64, valid_id};
 use std::fs;
 use std::io::Write;

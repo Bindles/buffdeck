@@ -1,5 +1,5 @@
 use super::cli::cli_bin_in;
-use super::store::{migrate_layout, sanitize_account_settings, sanitize_brain_settings};
+use super::sanitize::{migrate_layout, sanitize_account_settings, sanitize_brain_settings};
 use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};

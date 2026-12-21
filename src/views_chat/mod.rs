@@ -4,14 +4,21 @@
 //!
 //! Layout: `mode` (chat tab selection, view switching and PLAN gate), `send`
 //! (composer send), `snapshots` (turn snapshot capture, finalize and UNDO
-//! TURN), `snapshot_panel` (turn snapshot panel), `render` (CHAT timeline, top
-//! bar, composer and empty state), and `tests`.
+//! TURN), `snapshot_panel` (turn snapshot panel), `render` (CHAT mode render
+//! entry and body assembly), `top_bar` (tab chips, session details and quick
+//! buttons), `timeline` (prompt bubbles, reply cards, empty placeholder and
+//! WORKING line), `composer` (queue preview, MODE switch, prompt box and
+//! ended-session row), `empty` (no live chat state), and `tests`.
 
+mod composer;
+mod empty;
 mod mode;
 mod render;
 mod send;
 mod snapshot_panel;
 mod snapshots;
+mod timeline;
+mod top_bar;
 
 #[cfg(test)]
 mod tests;

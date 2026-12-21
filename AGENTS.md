@@ -135,6 +135,16 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP3 wave (2026-12-21):** second-pass splits inside the SP2 module
+  directories with the same public API, ids, labels, tests and comments:
+  `src/views_a2a/` (12 files; `render.rs` 914 -> 133 lines + `header.rs`,
+  `compose.rs`, `list.rs`, `detail.rs`, `thread_rows.rs`), `src/views_chat/`
+  (11 files; `render.rs` 949 -> 145 lines + `top_bar.rs`, `timeline.rs`,
+  `composer.rs`, `empty.rs`), `src/snapshots/` (13 files; + `limits.rs`,
+  `manifest.rs`, `diff.rs`, `restore.rs`), `src/config/` (12 files; +
+  `layout.rs`, `sanitize.rs`), `src/views_prompts/` (12 files; + `tab_rows.rs`,
+  `list_rows.rs`, `batch_rows.rs`, `recovery_actions.rs`). Evidence in TASKS.md
+  SP3-0.
 - **SP2 wave (2026-12-21):** deep-module splits of six more large modules with
   the same public API, test names and comments: `src/views_a2a/` (7 files:
   `mod.rs`, `types.rs`, `style.rs`, `rows.rs`, `render.rs`, `thread.rs`,

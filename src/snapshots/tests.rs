@@ -1,7 +1,7 @@
 use super::capture::capture_in_limits;
 use super::finalize::finalize_in;
+use super::limits::Limits;
 use super::store::{list_manifests, load_manifest, save_manifest};
-use super::types::Limits;
 use super::undo::undo_in;
 use std::fs;
 use std::path::{Path, PathBuf};

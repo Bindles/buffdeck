@@ -3,10 +3,13 @@
 //! right pane = full prompt text with copy, edit, reorder, delete, restore.
 //!
 //! Layout: `types` (`PromptsUi` and small label helpers), `actions` (select,
-//! open, move, delete, clear, copy, restore and dismiss handlers), `render`
-//! (screen frame, search filter and selection), `list` (left list pane),
-//! `detail` (right pane frame, choice and empty state), `tab_detail` (one
-//! saved queue) and `batch_detail` (one recovered batch).
+//! open, move, delete, clear and copy handlers), `recovery_actions` (restore
+//! and dismiss handlers), `render` (screen frame, search filter and
+//! selection), `list` (left list pane) and `list_rows` (saved queue and
+//! recovered batch rows), `detail` (right pane frame, choice and empty state),
+//! `tab_detail` (one saved queue) and `tab_rows` (queued prompt rows),
+//! `batch_detail` (one recovered batch) and `batch_rows` (recovered prompt
+//! rows).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,10 +25,14 @@ use crate::widgets::*;
 
 mod actions;
 mod batch_detail;
+mod batch_rows;
 mod detail;
 mod list;
+mod list_rows;
+mod recovery_actions;
 mod render;
 mod tab_detail;
+mod tab_rows;
 mod types;
 
 pub use types::PromptsUi;

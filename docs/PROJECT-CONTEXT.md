@@ -27,6 +27,7 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   `answer.rs`, `tests.rs`; 11 tests). e2e polish: `clicks` NIGHT MODE/USE THIS SLOT/HOLD
   retries, `autopilot` night schedule poll, third `scale` attempt, `workbench`
   hover retries (`hover_until`).
+- **SP3 wave (2026-12-21, parallel delivery, user direction "/pd continue tasklist"):** five file-disjoint second-pass splits inside the SP2 module directories with the same public API, ids, labels, tests and comments: `src/views_a2a/` (12 files: `mod.rs`, `types.rs`, `style.rs`, `rows.rs`, `render.rs`, `thread.rs`, `thread_rows.rs`, `header.rs`, `compose.rs`, `list.rs`, `detail.rs`, `actions.rs`), `src/views_chat/` (11 files: `mod.rs`, `mode.rs`, `send.rs`, `snapshots.rs`, `snapshot_panel.rs`, `render.rs`, `top_bar.rs`, `timeline.rs`, `composer.rs`, `empty.rs`, `tests.rs`; 1 test), `src/snapshots/` (13 files: `mod.rs`, `types.rs`, `limits.rs`, `manifest.rs`, `util.rs`, `git.rs`, `store.rs`, `capture.rs`, `finalize.rs`, `diff.rs`, `undo.rs`, `restore.rs`, `tests.rs`; 10 tests), `src/config/` (12 files: `mod.rs`, `tabs.rs`, `settings.rs`, `layout.rs`, `paths.rs`, `store.rs`, `sanitize.rs`, `identity.rs`, `cli.rs`, `profiles.rs`, `net.rs`, `tests.rs`; 15 tests), `src/views_prompts/` (12 files: `mod.rs`, `types.rs`, `actions.rs`, `recovery_actions.rs`, `render.rs`, `list.rs`, `list_rows.rs`, `detail.rs`, `tab_detail.rs`, `tab_rows.rs`, `batch_detail.rs`, `batch_rows.rs`). `render.rs` in `views_a2a` went 914 -> 133 lines and in `views_chat` 949 -> 145 lines (orchestrators only). Evidence in TASKS.md SP3-0; Windows e2e 15/0/0 on the fresh debug binary; WSL e2e all not re-run.
 - **Windows window drawing check (WIN-E2E-DRAW, 2026-12-21):**
   `scripts/e2e-windows.ps1` captures the real BuffDeck and ProjMap windows
   with `PrintWindow` (`PW_RENDERFULLCONTENT`, pure GDI DIB, PowerShell 5.1 and
@@ -1349,7 +1350,7 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
 
 ## Known gaps / next work
 
-After the BR wave (2026-12-20), the SP and SP2 refactor waves, the Windows windowed e2e and the tray icon option (2026-12-21): visual Windows GUI check by eye (the windows are opened, and `scripts/e2e-windows.ps1` captures them with PrintWindow and checks size + drawn pixels, but nobody has viewed them by eye); real model call and
+After the BR wave (2026-12-20), the SP, SP2 and SP3 refactor waves, the Windows windowed e2e and the tray icon option (2026-12-21): visual Windows GUI check by eye (the windows are opened, and `scripts/e2e-windows.ps1` captures them with PrintWindow and checks size + drawn pixels, but nobody has viewed them by eye); real model call and
 real computer input on a desktop; a real shown toast (by eye); real npm
 install; next deep-module refactor candidates (`src/control/messages.rs`,
 `src/control/http.rs`, `src/app/mod.rs`, `src/providers/mod.rs`,
@@ -1362,7 +1363,8 @@ wave `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
 `src/history/`; SP wave `src/build/`, `src/code/`, `src/project/`,
 `src/preview/`, `src/a2a/`, `src/pty_session/`; SP2 wave `src/views_a2a/`,
 `src/views_chat/`, `src/snapshots/`, `src/config/`, `src/views_prompts/`,
-`src/autopilot/`.
+`src/autopilot/`; SP3 wave one level deeper in `src/views_a2a/`,
+`src/views_chat/`, `src/snapshots/`, `src/config/`, `src/views_prompts/`.
 
 1. **WB8a e2e migration (DONE 2026-12-19):** all 30 `scripts/e2e.sh` suites
    pass in headless sway under WSL Ubuntu (`./scripts/e2e.sh all`). Fixtures

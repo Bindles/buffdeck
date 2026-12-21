@@ -1,21 +1,8 @@
-//! Snapshot limits, records, reports, UI state and the send action.
+//! Public snapshot records, reports, UI state and the send action.
 
 use serde::{Deserialize, Serialize};
 
-/// Largest number of files saved in one turn snapshot.
-pub const MAX_SNAPSHOT_FILES: usize = 200;
-/// Largest single file saved in a turn snapshot (2 MiB).
-pub const MAX_SNAPSHOT_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// Largest total bytes saved in one turn snapshot (20 MiB).
-pub const MAX_SNAPSHOT_BYTES: u64 = 20 * 1024 * 1024;
-/// Oldest snapshots are pruned above this count.
-pub const MAX_SNAPSHOT_COUNT: usize = 20;
-pub(super) const MANIFEST_VERSION: u32 = 1;
-/// Largest number of git-listed paths a snapshot will consider (keeps the
-/// manifest bounded; larger projects skip turn snapshots with a clear note).
-pub(super) const MAX_SNAPSHOT_PATHS: usize = 10_000;
-/// Largest number of skipped-file rows kept in one snapshot manifest.
-pub(super) const MAX_SKIPPED_ENTRIES: usize = 400;
+use super::manifest::Manifest;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,72 +38,6 @@ pub struct ChangedFile {
     pub result_hash: Option<String>,
     #[serde(default)]
     pub result_size: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct BaselineFile {
-    pub(super) path: String,
-    pub(super) blob: String,
-    pub(super) hash: String,
-    pub(super) size: u64,
-}
-
-fn default_max_files() -> usize {
-    MAX_SNAPSHOT_FILES
-}
-fn default_max_file_bytes() -> u64 {
-    MAX_SNAPSHOT_FILE_BYTES
-}
-fn default_max_total_bytes() -> u64 {
-    MAX_SNAPSHOT_BYTES
-}
-fn default_max_snapshots() -> usize {
-    MAX_SNAPSHOT_COUNT
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Manifest {
-    #[serde(default = "manifest_version")]
-    pub(super) version: u32,
-    pub(super) id: String,
-    pub(super) root: String,
-    pub(super) created_ms: i64,
-    #[serde(default)]
-    pub(super) finished_ms: i64,
-    #[serde(default)]
-    pub(super) state: SnapshotState,
-    #[serde(default)]
-    pub(super) baseline: Vec<BaselineFile>,
-    /// Every git-listed path seen at capture, including skipped ones, so a
-    /// skipped baseline file is never later mistaken for a new created file.
-    #[serde(default)]
-    pub(super) baseline_paths: Vec<String>,
-    #[serde(default)]
-    pub(super) baseline_bytes: u64,
-    #[serde(default)]
-    pub(super) changed: Vec<ChangedFile>,
-    #[serde(default)]
-    pub(super) skipped: Vec<SkippedFile>,
-    #[serde(default)]
-    pub(super) undo_restored: Vec<String>,
-    #[serde(default)]
-    pub(super) undo_skipped: Vec<SkippedFile>,
-    #[serde(default)]
-    pub(super) undo_failed: Vec<SkippedFile>,
-    #[serde(default)]
-    pub(super) note: String,
-    #[serde(default = "default_max_files")]
-    pub(super) max_files: usize,
-    #[serde(default = "default_max_file_bytes")]
-    pub(super) max_file_bytes: u64,
-    #[serde(default = "default_max_total_bytes")]
-    pub(super) max_total_bytes: u64,
-    #[serde(default = "default_max_snapshots")]
-    pub(super) max_snapshots: usize,
-}
-
-fn manifest_version() -> u32 {
-    MANIFEST_VERSION
 }
 
 /// Render-friendly summary of one turn snapshot.
@@ -187,24 +108,5 @@ pub fn send_snapshot_action(has_active: bool, working: bool) -> SendSnapshotActi
         (true, true) => SendSnapshotAction::KeepActive,
         (true, false) => SendSnapshotAction::FinalizeThenCapture,
         (false, _) => SendSnapshotAction::Capture,
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Limits {
-    pub(super) max_files: usize,
-    pub(super) max_file_bytes: u64,
-    pub(super) max_total_bytes: u64,
-    pub(super) max_snapshots: usize,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_files: MAX_SNAPSHOT_FILES,
-            max_file_bytes: MAX_SNAPSHOT_FILE_BYTES,
-            max_total_bytes: MAX_SNAPSHOT_BYTES,
-            max_snapshots: MAX_SNAPSHOT_COUNT,
-        }
     }
 }

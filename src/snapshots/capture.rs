@@ -1,11 +1,10 @@
 //! Baseline capture: save git-listed files of a project before a prompt.
 
 use super::git::{git_conflicts, git_files, git_worktree};
+use super::limits::{Limits, MAX_SNAPSHOT_PATHS};
+use super::manifest::{BaselineFile, MANIFEST_VERSION, Manifest};
 use super::store::{prune_store_in, save_manifest, store_dir, write_blob};
-use super::types::{
-    BaselineFile, Limits, MANIFEST_VERSION, MAX_SNAPSHOT_PATHS, Manifest, SkippedFile,
-    SnapshotReport, SnapshotState,
-};
+use super::types::{SkippedFile, SnapshotReport, SnapshotState};
 use super::util::{has_symlink_component, hash64, is_text, path_skip_reason, push_skip};
 use std::collections::BTreeSet;
 use std::fs;

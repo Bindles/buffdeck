@@ -1,6 +1,7 @@
 //! Pure snapshot helpers: hashing, text checks and path guards.
 
-use super::types::{MAX_SKIPPED_ENTRIES, SkippedFile};
+use super::limits::MAX_SKIPPED_ENTRIES;
+use super::types::SkippedFile;
 use std::fs;
 use std::io;
 use std::path::{Component, Path};

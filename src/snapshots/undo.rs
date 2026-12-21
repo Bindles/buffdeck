@@ -1,58 +1,16 @@
 //! UNDO TURN: restore completed snapshot files with per-file atomic writes.
 
+use super::restore::atomic_restore_write;
 use super::store::{load_manifest, read_blob, save_manifest, store_dir};
 use super::types::{SkippedFile, SnapshotReport, SnapshotState, UndoReport};
 use super::util::{has_symlink_component, path_skip_reason};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 /// UNDO TURN for the completed snapshot `id`.
 pub fn undo_snapshot(id: &str) -> Result<UndoReport, String> {
     undo_in(&store_dir(), id)
-}
-
-fn atomic_restore_write(
-    target: &Path,
-    bytes: &[u8],
-    perms: Option<fs::Permissions>,
-) -> Result<(), String> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| "file has no parent folder".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("cannot create folder: {}", e))?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".into());
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(
-        ".{}.bd-snapshot-{}-{}.tmp",
-        name,
-        std::process::id(),
-        stamp
-    ));
-    let res = (|| -> io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        if let Some(p) = perms {
-            fs::set_permissions(&tmp, p)?;
-        }
-        fs::rename(&tmp, target)?;
-        Ok(())
-    })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot restore {}: {}", name, e));
-    }
-    Ok(())
 }
 
 pub(super) fn undo_in(store: &Path, id: &str) -> Result<UndoReport, String> {
