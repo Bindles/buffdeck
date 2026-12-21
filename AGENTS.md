@@ -147,7 +147,8 @@ computer.
   `src/views_deck/panels_live.rs` -> `src/views_deck/panels_live/` (4 files),
   `src/desktop_pane/win.rs` -> `src/desktop_pane/win/` (5 files; 5 tests) and
   `src/views_overview/cards.rs` -> `src/views_overview/cards/` (4 files). Counts
-  equal baseline in all 8 groups, every string literal equal; Windows smoke
+  equal baseline in all 8 groups, every string literal equal except the moved
+  `include_str!` path in `night/report.rs`; Windows smoke
   13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`: 31/31 in
   415.0 s; evidence in TASKS.md SP8-0.
 - **SP7 wave (2026-12-21):** eight more backlog files split into deep

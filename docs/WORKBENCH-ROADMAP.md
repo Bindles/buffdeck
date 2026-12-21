@@ -1063,7 +1063,8 @@ Rules for waves:
   `src/desktop_pane/win.rs` (5 files: `mod`, `model`, `winapi`, `actions`,
   `tests`; 5 tests) and `src/views_overview/cards.rs` (4 files: `mod`,
   `window`, `account`, `recent`). Counts equal baseline in all 8 groups,
-  literals equal; `cargo test --bin buffdeck` 676/0/7; Windows smoke 13/0/0;
+  literals equal except the moved `include_str!` path in `night/report.rs`;
+  `cargo test --bin buffdeck` 676/0/7; Windows smoke 13/0/0;
   Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`: all 31 suites passed in 415.0 s;
   evidence in TASKS.md SP8-0.
 - **SP7 wave (2026-12-21, /pd continue):** eight more file-disjoint

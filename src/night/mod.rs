@@ -13,6 +13,8 @@ mod schedule;
 mod tests;
 mod view;
 
+#[allow(unused_imports)]
+pub(crate) use inhibit::inhibit_script;
 pub(crate) use inhibit::spawn_inhibit;
 #[allow(unused_imports)]
 pub use report::{
