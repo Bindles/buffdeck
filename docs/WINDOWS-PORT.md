@@ -74,9 +74,9 @@ Core shape:
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
   (`src/preview/`), embedded shell terminal (`src/views_terminal.rs`).
 - **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build/`,
-  `src/autopilot.rs`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
+  `src/autopilot/`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds
-  with verify/review rounds, per-turn snapshots and undo (`src/snapshots.rs`),
+  with verify/review rounds, per-turn snapshots and undo (`src/snapshots/`),
   scheduled/night mode with a 6 h cap, limits ledger, auto-recovery.
 - **Cross-PC** (`src/fleet.rs`, `src/peers.rs`, `src/bus.rs`, `src/mail.rs`,
   `src/control/`): UDP discovery 8790, HTTP fleet 8791, signed peer routes,

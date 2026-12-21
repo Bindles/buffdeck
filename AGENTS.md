@@ -133,6 +133,20 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP2 wave (2026-12-21):** deep-module splits of six more large modules with
+  the same public API, test names and comments: `src/views_a2a/` (7 files:
+  `mod.rs`, `types.rs`, `style.rs`, `rows.rs`, `render.rs`, `thread.rs`,
+  `actions.rs`), `src/views_chat/` (7 files: `mod.rs`, `mode.rs`, `send.rs`,
+  `snapshots.rs`, `snapshot_panel.rs`, `render.rs`, `tests.rs`),
+  `src/snapshots/` (9 files: `mod.rs`, `types.rs`, `util.rs`, `git.rs`,
+  `store.rs`, `capture.rs`, `finalize.rs`, `undo.rs`, `tests.rs`),
+  `src/config/` (10 files: `mod.rs`, `tabs.rs`, `settings.rs`, `paths.rs`,
+  `store.rs`, `identity.rs`, `cli.rs`, `profiles.rs`, `net.rs`, `tests.rs`),
+  `src/views_prompts/` (8 files: `mod.rs`, `types.rs`, `actions.rs`,
+  `render.rs`, `list.rs`, `detail.rs`, `tab_detail.rs`, `batch_detail.rs`),
+  `src/autopilot/` (8 files: `mod.rs`, `types.rs`, `store.rs`, `dispatch.rs`,
+  `lifecycle.rs`, `verify.rs`, `prompt.rs`, `tests.rs`). Evidence in TASKS.md
+  SP2-0.
 - **SP wave (2026-12-21):** deep-module splits of six large modules with the
   same public API, test names and comments: `src/build/` (7 files: `mod.rs`,
   `types.rs`, `store.rs`, `tick.rs`, `report.rs`, `verify.rs`, `tests.rs`),
@@ -225,7 +239,7 @@ computer.
   buffdeck` then passed 3 times in a row (671/0/7 each).
 - **Workflow presets (K8, 2026-12-20):** `providers::WorkflowPreset`
   (`freebuff_center` default, `desktop_models`, `desktop_cli_same_account`),
-  `Settings.workflow_preset` in `src/config.rs`, `capabilities(id)` /
+  `Settings.workflow_preset` in `src/config/`, `capabilities(id)` /
   `ProviderCaps`, `role_order(preset, role)`, `target_for_role_for`,
   `freebuff_account_warning_for` (same-account preset: 1 CLI + 1 Desktop no
   warning; 2 Desktop always warns), `preset_summary`, `capabilities_line`,
@@ -487,7 +501,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; 676 passed after the tray icon option and the SP refactor wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
+cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; 676 passed after the tray icon option, the SP refactor wave and the SP2 refactor wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
@@ -607,7 +621,7 @@ or control trust; the remote queue itself is not replicated.
   default and the caps in `docs/COST.md`. See [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
 - Workflow presets: `src/providers/mod.rs` (`WorkflowPreset`, `ProviderCaps`,
   `role_order`, `target_for_role_for`, `freebuff_account_warning_for`),
-  `src/config.rs` (`Settings.workflow_preset`), `src/views_accounts.rs`
+  `src/config/` (`Settings.workflow_preset`), `src/views_accounts.rs`
   (WORKFLOW pills), `src/msg_cli/workflow.rs` (`workflow` CLI). See
   [docs/WORKFLOW-PRESETS.md](docs/WORKFLOW-PRESETS.md).
 - Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists

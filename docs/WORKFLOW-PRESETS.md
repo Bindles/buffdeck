@@ -106,7 +106,7 @@ the preference order in the table above (Kilo first for heavy and support).
   Desktop the main *app* the human works in; BuffDeck still only reads its
   thread state and queues handoffs for the human to load. It never sends.
 - **Routing code**: `src/providers/mod.rs` holds the presets and orders;
-  `src/config.rs` stores `workflow_preset`; `src/views_accounts.rs` renders the
+  `src/config/` stores `workflow_preset`; `src/views_accounts.rs` renders the
   selector; `src/worker_queue.rs` implements preset-aware `resolve_target_for`
   and `pick_auto_worker_for`; `src/msg_cli/workflow.rs` (RF wave split) implements the `workflow` CLI.
 - **Computer-use**: handoffs for Freebuff stay in `docs/COMPUTER-USE.md`; the
@@ -139,7 +139,7 @@ never edits or deletes the real profile folders.
 - `src/providers/mod.rs`: `WorkflowPreset`, `WORKFLOW_PRESETS`, `role_order`,
   `target_for_role_for`, `freebuff_account_warning_for`, `capabilities`,
   `ProviderCaps`, `preset_summary`, `capabilities_line`, `isolated_env_vars`.
-- `src/config.rs`: `Settings.workflow_preset` (serde default
+- `src/config/`: `Settings.workflow_preset` (serde default
   `freebuff_center`).
 - `src/views_accounts.rs`: WORKFLOW selector in the PROVIDERS card,
   `AppView::set_workflow_preset`.

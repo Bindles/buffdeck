@@ -991,6 +991,24 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **SP2 wave (2026-12-21, after the SP wave; user direction "/pd continue
+  tasklist"):** six file-disjoint deep-module splits with the same public API,
+  test names and comments: `src/views_a2a/` (7 files), `src/views_chat/`
+  (7 files, 1 test), `src/snapshots/` (9 files, 10 tests), `src/config/`
+  (10 files, 15 tests), `src/views_prompts/` (8 files), `src/autopilot/`
+  (8 files, 10 tests). A runner restart cancelled the `snapshots` and
+  `views_prompts` cards after they wrote their files; the integrator finished
+  them (missing `pal()` bindings, `Stateful<Div>` right-pane helpers, two
+  clippy fixes in `views_prompts/list.rs`). 0 out-of-bounds writes; test,
+  `#[cfg]` and `unsafe` counts kept; 0 code tokens or comments lost after the
+  audit restored one section separator in `views_prompts/detail.rs` (two
+  `as_deref()` calls removed by clippy in `views_prompts/list.rs`).
+  Combined tree: fmt/check/clippy clean on Windows and WSL, `cargo test --bin
+  buffdeck` 676 passed, 0 failed, 7 ignored, `cargo build` exit 0, Windows e2e
+  `scripts/e2e-windows.ps1` 13/0/0; WSL `./scripts/e2e.sh all` had no clean
+  full run in this session (3 runs: 25/31, 30/31, 26/31; click-miss,
+  blank-capture and stale-status flakes, each failed suite passed when re-run
+  alone). Evidence in TASKS.md SP2-0.
 - **SP wave (2026-12-21, after the BR wave; user direction "/pd continue
   tasklist"):** six file-disjoint deep-module splits with the same public API,
   test names and comments: `src/build/` (7 files, 12 tests), `src/code/`
@@ -1045,15 +1063,18 @@ Rules for waves:
   TASKS.md RF-0.
 - **Still open (backlog):** visual Windows GUI check (the windowed e2e opens
   the window and checks it by handle/size, not by eye); Open Interpreter slot;
-  further architecture refactors (next candidates `src/views_a2a.rs`,
-  `src/views_chat.rs`, `src/snapshots.rs`, `src/config.rs`,
-  `src/views_prompts.rs` wait for separate `flow-arch` tickets;
+  further architecture refactors (next candidates `src/control/messages.rs`,
+  `src/control/http.rs`, `src/app/mod.rs`, `src/providers/mod.rs`,
+  `src/views_messages.rs`, `src/computer.rs`, `src/views_terminal.rs` wait
+  for separate `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,
   `src/views_history/`, `src/views_overview/`, `src/views_fleet/`,
   `src/history/`, `src/build/`, `src/code/`, `src/project/`, `src/preview/`,
-  `src/a2a/`, and `src/pty_session/` are split). The Windows tray icon option
+  `src/a2a/`, `src/pty_session/`, `src/views_a2a/`, `src/views_chat/`,
+  `src/snapshots/`, `src/config/`, `src/views_prompts/`, and
+  `src/autopilot/` are split). The Windows tray icon option
   shipped in the WIN-TRAY wave (2026-12-21).
 
 ## Risks and open questions
