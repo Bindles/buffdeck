@@ -1017,6 +1017,26 @@ Rules for waves:
   captures are saved as BMP under the temp root with `-KeepTemp`. PowerShell
   5.1 and 7: 15 passed, 0 failed, 0 skipped, exit 0. Evidence in TASKS.md
   WIN-E2E-DRAW.
+- **E2E-CLICK (2026-12-21, after the SP4 wave):** `scripts/e2e.sh` click and
+  capture fix so long `all` runs do not lose clicks or capture blank frames in
+  `ui`, `clicks`, `desktop`, `narrow` and `code`. `vptr serve` keeps one
+  persistent virtual pointer per sway and size (started lazily by
+  `ensure_vptr`, commands `click X Y` and `move X Y`, stopped by `start_sway`
+  and `stop_all_procs`), so the app keeps one `wl_pointer` and button events
+  no longer race the per-click pointer creation; the one-shot `vptr X Y [move]`
+  form stays. `take_shot` retries a small PNG up to about 15 s (60 x 0.25 s)
+  to at least `min_bytes` (default 10000; `studio` 12000) instead of 6 x 0.25 s
+  at 4000. `png_delta`, `click_screen_round`, `click_shot_round` and
+  `click_shot_back_round` add state or screenshot-confirmed click retries to
+  the raw clicks of `ui` (AUTO-IMPORT), `desktop` (bell open/close with a
+  4000-byte delta check so the NOTIFICATIONS panel cannot stay over HISTORY,
+  HISTORY, DECK, feed row), `clicks` (brain CLOSE, FLEET, first HOLD without
+  the SKIP fallback, DECK, FIND HISTORY, MORE and NIGHT MODE polls), `code`
+  (CHANGES/RUN/WORKTREES/MCP tabs, MCP ADD/CONFIRM/REMOVE/CONFIRM, TERMINAL
+  tab), `build` (TASKS details) and `studio` (Ask hosted helper/Freebuff).
+  WSL: `desktop` PASS 27.3 s and 24.2 s, `code` 27.1 s, `clicks` 34.1 s, `ui`
+  57.4 s, `narrow` 20.7 s; full `./scripts/e2e.sh all`: all 31 suites passed in
+  399.7 s. Evidence in TASKS.md E2E-CLICK.
 - **E2E-RETRY (2026-12-21, after the SP2 wave):** `scripts/e2e.sh` has one
   `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins, exit 1
   retries after the delay, any other exit code stops at once, try number in

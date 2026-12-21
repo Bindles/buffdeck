@@ -553,7 +553,14 @@ After the SP2 wave, the retry and poll loops of `ui`, `clicks`, `code` and
 one `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins,
 exit 1 sleeps and retries, any other exit code is fatal; same state checks);
 the touched suites passed in WSL (`clicks` 35.7 s, `workbench` 18.8 s, `code`
-28.4 s, `ui` 54.6 s, TASKS.md E2E-RETRY). Windows headless smoke
+28.4 s, `ui` 54.6 s, TASKS.md E2E-RETRY). After the SP4 wave, the click and
+capture helpers were fixed for long `all` runs (TASKS.md E2E-CLICK): `vptr
+serve` keeps one persistent virtual pointer per sway (no per-click
+`wl_pointer` creation race, which dropped clicks under load), `take_shot`
+retries a blank PNG up to about 15 s (default 10000 bytes), and the raw click
+steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
+`click_screen_round`, `click_shot_round` and `click_shot_back_round`; WSL
+`./scripts/e2e.sh all` passed all 31 suites in 399.7 s. Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
 Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,
@@ -568,9 +575,11 @@ focus, shutdown; PowerShell 5.1 and 7). `-ShotDir <dir>` saves PNG review
 captures (CODE, WORKBENCH, CONFIG with the WORKFLOW pills, ProjMap; the four
 were viewed on 2026-12-21, TASKS.md WIN-VISUAL). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
-`code` e2e fake browser; the virtual pointer helper has a `move` mode for
-`workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
-1280x720; 420x800 for the narrow hover check). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
+`code` e2e fake browser; the virtual pointer helper runs as `vptr serve` (one
+persistent virtual pointer per sway, started lazily by `ensure_vptr`, commands
+`click X Y` and `move X Y`; the one-shot `vptr X Y [move]` form is kept) for
+clicks and `workbench` hover checks, and reads `VPTR_W`/`VPTR_H` output
+extents (default 1280x720; 420x800 for the narrow hover check). New dev hooks for e2e: `BUFFDECK_DEV_INCOGNITO=1`
 starts one incognito chat (`dev incognito evidence:` log line),
 `BUFFDECK_DEV_CODE_SEARCH=<text>` / `BUFFDECK_DEV_CODE_SEARCH_OPEN=1` run a
 CODE FILES search (`dev search evidence:` log line),

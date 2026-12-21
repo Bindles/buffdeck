@@ -95,6 +95,10 @@ FAIL_COUNT=0
 SWAY_PID=""
 SWAY_WD=""
 SWAY_RT=""
+VPTR_PID=""
+VPTR_KEY=""
+VPTR_IN=""
+VPTR_OUT=""
 
 # ------------------------------------------------------------------ lifecycle
 
@@ -126,11 +130,27 @@ retry_until() { # retry_until <tries> <delay_secs> <cmd> [args...]
   return 1
 }
 
+stop_vptr() { # stop the persistent virtual pointer helper and close its pipes
+  if [ -n "${VPTR_PID:-}" ]; then
+    exec 8>&- 2>/dev/null || true
+    exec 9<&- 2>/dev/null || true
+    kill "$VPTR_PID" 2>/dev/null || true
+    wait "$VPTR_PID" 2>/dev/null || true
+    VPTR_PID=""
+  fi
+  [ -n "${VPTR_IN:-}" ] && rm -f "$VPTR_IN" 2>/dev/null || true
+  [ -n "${VPTR_OUT:-}" ] && rm -f "$VPTR_OUT" 2>/dev/null || true
+  VPTR_IN=""
+  VPTR_OUT=""
+  VPTR_KEY=""
+}
+
 # Kill every process this script started (apps, fake CLIs, sway). Never touches
 # processes outside this script's own tree.
 stop_all_procs() {
   local p f i any
   local -a fakes=()
+  stop_vptr
   if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
@@ -207,6 +227,7 @@ ensure_binary() {
 
 start_sway() { # start_sway <dir> [WxH]: sets SWAY_PID, SWAY_WD, SWAY_RT
   local d="$1" res="${2:-}" i
+  stop_vptr
   mkdir -p "$d/run"
   chmod 700 "$d/run"
   printf 'output * bg #000000 solid_color\n' > "$d/sway.conf"
@@ -400,22 +421,23 @@ print(f"{w}x{h}, {len(data)} bytes")
 PY
 }
 
-shot_once() { # shot_once <file>: one grim capture; 0 when the PNG looks drawn, 2 when grim failed
+shot_once() { # shot_once <file> <min_bytes>: one grim capture; 0 when the PNG looks drawn, 2 when grim failed
   env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 "$1" || return 2
   local size
   size=$(wc -c < "$1" 2>/dev/null || echo 0)
   size=${size//[!0-9]/}
-  [ "${size:-0}" -ge 4000 ]
+  [ "${size:-0}" -ge "${2:-10000}" ]
 }
 
-take_shot() { # take_shot <file>
+take_shot() { # take_shot <file> [min_bytes]
   # A capture can land before the first frame is drawn (a blank screen is
   # about 1-3 KB, while a drawn BuffDeck screen is usually 100 KB or more, so
-  # 4000 bytes safely separates the two). Retake a tiny PNG a few times so a
-  # slow first frame does not fail a suite; the last capture is kept for the
-  # caller's check_png.
+  # 10000 bytes safely separates the two). A slow first frame on a heavy screen
+  # (VISUAL OVERVIEW) can take many seconds in a long `all` run, so retake a
+  # small PNG for up to about 15 s; the last capture is kept for the caller's
+  # check_png. Pass the same minimum the caller's check_png wants.
   local rc
-  retry_until 6 0.25 shot_once "$1"
+  retry_until 60 0.25 shot_once "$1" "${2:-10000}"
   rc=$?
   [ "$rc" -eq 2 ] && return 1
   return 0
@@ -470,9 +492,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener rl = { reg_global, reg_remove };
 int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: vptr X Y [move]\n"); return 2; }
-    int x = atoi(argv[1]), y = atoi(argv[2]);
-    int move_only = argc > 3 && strcmp(argv[3], "move") == 0;
+    int serve = argc > 1 && strcmp(argv[1], "serve") == 0;
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { fprintf(stderr, "no display\n"); return 1; }
     struct wl_registry *reg = wl_display_get_registry(dpy);
@@ -485,25 +505,64 @@ int main(int argc, char **argv) {
     const char *ew = getenv("VPTR_W"), *eh = getenv("VPTR_H");
     uint32_t ext_w = (ew && atoi(ew) > 0) ? (uint32_t)atoi(ew) : 1280;
     uint32_t ext_h = (eh && atoi(eh) > 0) ? (uint32_t)atoi(eh) : 720;
-    zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
-    zwlr_virtual_pointer_v1_frame(vp);
-    wl_display_roundtrip(dpy);
-    usleep(150000);
-    if (move_only) {
-        zwlr_virtual_pointer_v1_destroy(vp);
+    if (!serve) {
+        if (argc < 3) { fprintf(stderr, "usage: vptr X Y [move] | vptr serve\n"); return 2; }
+        int x = atoi(argv[1]), y = atoi(argv[2]);
+        int move_only = argc > 3 && strcmp(argv[3], "move") == 0;
+        zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
+        zwlr_virtual_pointer_v1_frame(vp);
         wl_display_roundtrip(dpy);
-        return 0;
+        usleep(150000);
+        if (!move_only) {
+            zwlr_virtual_pointer_v1_button(vp, t + 150, 0x110, 1);
+            zwlr_virtual_pointer_v1_frame(vp);
+            wl_display_roundtrip(dpy);
+            usleep(80000);
+            zwlr_virtual_pointer_v1_button(vp, t + 230, 0x110, 0);
+            zwlr_virtual_pointer_v1_frame(vp);
+            wl_display_roundtrip(dpy);
+            usleep(100000);
+        }
+    } else {
+        /* One persistent virtual pointer per sway: the app keeps the same
+           wl_pointer, so motion and button events wait in its queue instead of
+           racing a fresh wl_pointer creation on every click. */
+        char line[256];
+        printf("ready\n");
+        fflush(stdout);
+        while (fgets(line, sizeof line, stdin)) {
+            unsigned x = 0, y = 0;
+            t += 500;
+            if (sscanf(line, "move %u %u", &x, &y) == 2) {
+                zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
+                zwlr_virtual_pointer_v1_frame(vp);
+                if (wl_display_roundtrip(dpy) < 0) break;
+                usleep(60000);
+                printf("ok\n");
+                fflush(stdout);
+            } else if (sscanf(line, "click %u %u", &x, &y) == 2) {
+                zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
+                zwlr_virtual_pointer_v1_frame(vp);
+                if (wl_display_roundtrip(dpy) < 0) break;
+                usleep(150000);
+                zwlr_virtual_pointer_v1_button(vp, t + 150, 0x110, 1);
+                zwlr_virtual_pointer_v1_frame(vp);
+                if (wl_display_roundtrip(dpy) < 0) break;
+                usleep(80000);
+                zwlr_virtual_pointer_v1_button(vp, t + 230, 0x110, 0);
+                zwlr_virtual_pointer_v1_frame(vp);
+                if (wl_display_roundtrip(dpy) < 0) break;
+                usleep(60000);
+                printf("ok\n");
+                fflush(stdout);
+            } else if (strncmp(line, "quit", 4) == 0) {
+                break;
+            }
+        }
     }
-    zwlr_virtual_pointer_v1_button(vp, t + 150, 0x110, 1);
-    zwlr_virtual_pointer_v1_frame(vp);
-    wl_display_roundtrip(dpy);
-    usleep(80000);
-    zwlr_virtual_pointer_v1_button(vp, t + 230, 0x110, 0);
-    zwlr_virtual_pointer_v1_frame(vp);
-    wl_display_roundtrip(dpy);
-    usleep(100000);
     zwlr_virtual_pointer_v1_destroy(vp);
     wl_display_roundtrip(dpy);
+    wl_display_disconnect(dpy);
     return 0;
 }
 C
@@ -512,15 +571,48 @@ C
       && gcc -O2 -o vptr vptr.c vptr-protocol.c $(pkg-config --cflags --libs wayland-client) ) >/dev/null 2>&1
 }
 
+ensure_vptr() { # keep one live virtual pointer for the current sway and size; start it on first use
+  local key="$SWAY_RT|$SWAY_WD|$VPTR|${VPTR_W:-1280}x${VPTR_H:-720}"
+  if [ -n "${VPTR_PID:-}" ] && [ "$VPTR_KEY" = "$key" ] && kill -0 "$VPTR_PID" 2>/dev/null; then
+    return 0
+  fi
+  stop_vptr
+  [ -x "$VPTR" ] || return 1
+  local d in out line=""
+  d="$(dirname "$VPTR")"
+  in="$d/vptr-in.$$"
+  out="$d/vptr-out.$$"
+  rm -f "$in" "$out"
+  mkfifo "$in" "$out" || return 1
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" VPTR_W="${VPTR_W:-1280}" VPTR_H="${VPTR_H:-720}" "$VPTR" serve < "$in" > "$out" 2>/dev/null &
+  VPTR_PID=$!
+  VPTR_IN="$in"
+  VPTR_OUT="$out"
+  exec 8>"$in"
+  exec 9<"$out"
+  if ! IFS= read -r -t 5 line <&9 || [ "$line" != "ready" ]; then
+    stop_vptr
+    return 1
+  fi
+  VPTR_KEY="$key"
+  return 0
+}
+
+vptr_send() { # vptr_send <command>: one command to the live virtual pointer; waits for "ok"
+  ensure_vptr || return 1
+  printf '%s\n' "$1" >&8 || return 1
+  local line=""
+  IFS= read -r -t 10 line <&9 || return 1
+  [ "$line" = "ok" ]
+}
+
 click_at() { # click_at X Y: real mouse click at ${VPTR_W:-1280}x${VPTR_H:-720} screen coordinates via $VPTR
-  local x="$1" y="$2"
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" VPTR_W="${VPTR_W:-1280}" VPTR_H="${VPTR_H:-720}" "$VPTR" "$x" "$y"
+  vptr_send "click $1 $2" || return 1
   sleep 0.35
 }
 
 move_pointer() { # move_pointer X Y: real pointer move without a click via $VPTR
-  local x="$1" y="$2"
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" VPTR_W="${VPTR_W:-1280}" VPTR_H="${VPTR_H:-720}" "$VPTR" "$x" "$y" move
+  vptr_send "move $1 $2" || return 1
   sleep 0.35
 }
 
@@ -531,6 +623,50 @@ hover_once() { # hover_once <log> <x> <y> <secs> <pattern>: one pointer move, th
 
 hover_until() { # hover_until <log> <x> <y> <secs> <pattern>: up to 3 pointer moves until the log shows pattern
   retry_until 3 0 hover_once "$@"
+}
+
+png_delta() { # png_delta <a> <b>: absolute byte-size difference of two PNG files (0 when missing)
+  local a b d
+  a=$(wc -c < "$1" 2>/dev/null); a=${a//[!0-9]/}; a=${a:-0}
+  b=$(wc -c < "$2" 2>/dev/null); b=${b//[!0-9]/}; b=${b:-0}
+  d=$((a - b)); [ "$d" -lt 0 ] && d=$((-d))
+  printf '%s' "$d"
+}
+
+click_screen_round() { # click_screen_round <cfg> <pid> <screen> <x> <y>: one rail click, then wait for the debounced ui_state screen; 2 when the app died
+  click_at "$4" "$5"
+  sleep 0.3
+  if ! kill -0 "$2" 2>/dev/null; then
+    fail "app exited after clicking for screen $3"
+    return 2
+  fi
+  wait_ui_screen "$1" "$3" 3
+}
+
+click_shot_round() { # click_shot_round <out.png> <prev.png> <x> <y> [min_bytes] [sleep] [min_delta]: click, poll the capture up to 6 times (about 3 s), 0 when the drawn shot differs from prev by at least min_delta bytes
+  local x="$3" y="$4" min_b="${5:-10000}" pause="${6:-0.5}" delta="${7:-0}" i
+  click_at "$x" "$y"
+  sleep "$pause"
+  for i in 1 2 3 4 5 6; do
+    take_shot "$1" "$min_b" || { fail "grim failed after clicking $x,$y"; return 2; }
+    if ! cmp -s "$2" "$1" && [ "$(png_delta "$1" "$2")" -ge "$delta" ]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+click_shot_back_round() { # click_shot_back_round <out.png> <base.png> <x> <y> [min_bytes] [sleep] [max_delta]: click, poll up to 6 times, 0 when the drawn shot is back within max_delta bytes of base (for toggle buttons that must close again)
+  local x="$3" y="$4" min_b="${5:-10000}" pause="${6:-0.4}" tol="${7:-4000}" i
+  click_at "$x" "$y"
+  sleep "$pause"
+  for i in 1 2 3 4 5 6; do
+    take_shot "$1" "$min_b" || { fail "grim failed after clicking $x,$y"; return 2; }
+    [ "$(png_delta "$1" "$2")" -le "$tol" ] && return 0
+    sleep 0.5
+  done
+  return 1
 }
 
 window_mapped() { # window_mapped: a buffdeck window is mapped in sway
@@ -2002,8 +2138,15 @@ Use small cards and one accent per screen.
 MD
 }
 
+ui_auto_import_on() { grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$1/settings.json" 2>/dev/null; }
+
+ui_auto_import_round() { # <cfg>: click AUTO-IMPORT, then poll the saved setting for up to 2 s
+  click_at 1050 329
+  retry_until 20 0.1 ui_auto_import_on "$1"
+}
+
 ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png>: shot + size check; on the first blank or dead-sway miss relaunch with a fresh sway (updates main_pid in the caller) and return 1 to retry
-  take_shot "$6" || { fail "grim failed on screen $2"; return 2; }
+  take_shot "$6" 10000 || { fail "grim failed on screen $2"; return 2; }
   info="$(check_png "$6" 10000 2>&1)" && return 0
   [ "$RETRY_TRY" -eq 1 ] || return 1
   # Blank capture or a dead sway: stop the app, start a fresh compositor,
@@ -2113,12 +2256,10 @@ JSON
         fail "could not build the virtual pointer helper for the AUTO-IMPORT click"
         return 1
       fi
-      click_at 1050 329
-      sleep 0.4
-      if ! grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$c/settings.json" 2>/dev/null; then
+      retry_until 4 0 ui_auto_import_round "$c" || {
         fail "AUTO-IMPORT click did not save a2a_auto_import true: $(head -c 200 "$c/settings.json" 2>/dev/null | tr '\n' ' ')"
         return 1
-      fi
+      }
       printf '  %-9s %s\n' "auto-imp" "AUTO-IMPORT click saved a2a_auto_import true"
     fi
     kill "$main_pid" 2>/dev/null || true
@@ -4165,7 +4306,7 @@ suite_desktop() {
   local D="$WORK/desktop"
   mkdir -p "$D"
   start_sway "$D" || return 1
-  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid waited
+  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid waited rc
   VPTR="$D/vptr"
   if ! build_vptr "$D"; then
     fail "could not build the virtual pointer click helper"
@@ -4211,44 +4352,48 @@ suite_desktop() {
   fi
   sleep 0.5
   take_shot "$D/deck-working.png"
-  # The bell button shows DESKTOP events with their blue source label.
-  click_at 1185 50
-  sleep 0.6
-  take_shot "$D/bell.png"
-  click_at 1185 50
-  sleep 0.4
-  take_shot "$D/bell-closed.png"
+  # The bell button shows DESKTOP events with their blue source label. Each
+  # bell click toggles the panel, so retry until the capture changes (open)
+  # and then changes again (closed); a dropped click cannot shift the toggle.
+  take_shot "$D/bell-base.png"
+  retry_until 4 0 click_shot_round "$D/bell.png" "$D/bell-base.png" 1185 50 10000 0.6 4000 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "bell click did not open the DESKTOP events panel"
+    return 1
+  }
+  retry_until 4 0 click_shot_back_round "$D/bell-closed.png" "$D/bell-base.png" 1185 50 10000 0.4 4000 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "second bell click did not close the DESKTOP events panel"
+    return 1
+  }
   # HISTORY in the desktop card opens History filtered to DESKTOP threads.
-  click_at 1154 185
-  sleep 1.0
+  # A click can be dropped, so click once per round and wait for the debounced
+  # ui_state screen after each click.
+  retry_until 4 0 click_screen_round "$c" "$main_pid" history 1154 185 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "desktop HISTORY button did not open History (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  }
   take_shot "$D/history-click.png"
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking desktop HISTORY"
-    return 1
-  fi
-  if ! wait_ui_screen "$c" history 4; then
-    fail "desktop HISTORY button did not open History (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
-    return 1
-  fi
   take_shot "$D/history.png"
   # Back to DECK, then click the first desktop activity row.
-  click_at 32 168
-  if ! wait_ui_screen "$c" deck 4; then
-    fail "DECK click did not switch back to DECK (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+  retry_until 4 0 click_screen_round "$c" "$main_pid" deck 32 168 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "DECK click did not switch back to DECK (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
-  fi
-  click_at 600 233
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking a desktop row"
+  }
+  retry_until 4 0 click_screen_round "$c" "$main_pid" history 600 233 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "desktop feed row did not open History"
     return 1
-  fi
-  if ! wait_ui_screen "$c" history 4; then
-    fail "desktop feed row did not open History"
-    return 1
-  fi
+  }
   take_shot "$D/history-row.png"
-  click_at 32 168
-  sleep 0.8
+  retry_until 4 0 click_screen_round "$c" "$main_pid" deck 32 168 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "DECK click after the feed row did not switch back to DECK (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  }
+  sleep 0.4
   desk_touch "$h/desk" finished
   waited=0
   while [ "$waited" -lt 12000 ]; do
@@ -4307,18 +4452,21 @@ suite_desktop() {
 }
 
 clicks_rail_round() { # clicks_rail_round <dir> <cfg> <pid>: one MORE/STATS click round; 0 when ui_state shows stats, 2 when the app died
-  local d="$1" c="$2" pid="$3"
+  local d="$1" c="$2" pid="$3" i opened=""
   # Open the rail when the capture still matches the hovered baseline, then
-  # click STATS. A lost MORE click is retried; a lost STATS click leaves the
-  # rail open and the next round clicks STATS again without toggling MORE.
+  # click STATS. MORE is a toggle, so after the click poll the capture for up
+  # to about 3 s before it counts as lost; a slow repaint must not make the
+  # next round click MORE again and close the rail. A lost STATS click leaves
+  # the rail open and the next round clicks STATS again without toggling MORE.
   take_shot "$d/more-open.png"
   if [ -s "$d/before-more.png" ] && cmp -s "$d/before-more.png" "$d/more-open.png"; then
     click_at 32 490
-    sleep 0.5
-    take_shot "$d/more-open.png"
-  fi
-  if [ -s "$d/before-more.png" ] && cmp -s "$d/before-more.png" "$d/more-open.png"; then
-    return 1
+    for i in 1 2 3 4 5 6; do
+      sleep 0.5
+      take_shot "$d/more-open.png" || return 2
+      if ! cmp -s "$d/before-more.png" "$d/more-open.png"; then opened=1; break; fi
+    done
+    [ -n "$opened" ] || return 1
   fi
   click_at 32 499
   sleep 0.6
@@ -4330,14 +4478,25 @@ clicks_rail_round() { # clicks_rail_round <dir> <cfg> <pid>: one MORE/STATS clic
   wait_ui_screen "$c" stats 4
 }
 
+clicks_brain_close_round() { # <dir> <open.png> <closed.png> <pid>: click CLOSE, capture, 0 when the screen changed by >= 8000 bytes (a clock tick is bytes); 2 when the app died
+  click_at 920 566
+  sleep 0.9
+  if ! kill -0 "$4" 2>/dev/null; then
+    fail "app exited after clicking the brain dialog CLOSE button"
+    return 2
+  fi
+  take_shot "$3" || { fail "grim failed after closing the brain dialog"; return 2; }
+  [ "$(png_delta "$2" "$3")" -ge 8000 ]
+}
+
 clicks_night_is() { # clicks_night_is <home> <cfg> <on|off>: 0 when `night status` shows that state (sets out in the caller)
   out="$(msg_cmd "$1" "$2" night status 2>&1)"
   printf '%s\n' "$out" | grep -Fq "night: $3"
 }
 
-clicks_night_round() { # clicks_night_round <home> <cfg> <on|off>: one NIGHT MODE click + up to 10 status polls
+clicks_night_round() { # clicks_night_round <home> <cfg> <on|off>: one NIGHT MODE click + up to 16 status polls (about 5 s)
   click_at 1110 50
-  retry_until 10 0.3 clicks_night_is "$1" "$2" "$3"
+  retry_until 16 0.3 clicks_night_is "$1" "$2" "$3"
 }
 
 clicks_use_slot_round() { # clicks_use_slot_round <home> <cfg> <pid>: one USE THIS SLOT click on DECK; 0 when the live login is back, 2 when the app died
@@ -4478,32 +4637,25 @@ suite_clicks() {
   # CLOSE button sits at the bottom-right of the brain dialog (see brain-open.png).
   # Its centre is y=566 at 1280x720 (the dialog is about 25 px shorter than the
   # build that had it at y=591, so the old point hit panel padding, not CLOSE).
-  click_at 920 566
-  sleep 0.9
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking the brain dialog CLOSE button"
-    return 1
-  fi
+  # A dropped click leaves the modal up; the closed screen differs from the
+  # open one by many KB, so retry until the capture changes that much.
   png2="$D/brain-closed.png"
-  if ! take_shot "$png2"; then
-    fail "grim failed after closing the brain dialog"
+  retry_until 4 0 clicks_brain_close_round "$D" "$png1" "$png2" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "clicking CLOSE did not change the screen (brain dialog may still be open)"
     return 1
-  fi
+  }
   if ! info="$(check_png "$png2" 5000 2>&1)"; then
     fail "brain closed screenshot is not usable: $info"
     return 1
   fi
-  if [ "$(sha256sum "$png1" | cut -d' ' -f1)" = "$(sha256sum "$png2" | cut -d' ' -f1)" ]; then
-    fail "clicking CLOSE did not change the screen (brain dialog may still be open)"
-    return 1
-  fi
   # The dialog is modal: while it is open, rail clicks are blocked. Clicking
   # FLEET after CLOSE must switch the saved screen, which proves it closed.
-  click_at 32 278
-  if ! wait_ui_screen "$bc" fleet 4; then
-    fail "brain dialog still blocks the rail after clicking CLOSE (ui_state: $(head -c 200 "$bc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+  retry_until 4 0 click_screen_round "$bc" "$main_pid" fleet 32 278 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "brain dialog still blocks the rail after clicking CLOSE (ui_state: $(head -c 200 "$bc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "brain-close" "brain dialog CLOSE click closed it (rail click then switched to FLEET)"
   kill "$main_pid" 2>/dev/null || true
   for _ in $(seq 1 30); do
@@ -4527,25 +4679,24 @@ suite_clicks() {
   sleep 1.8
   take_shot "$D/settings-before.png" || true
   # Account 1 row: HOLD is the left button of the right-side cluster
-  # (HOLD / LOCK / TURN OFF / LOG OUT) at 1280x720.
-  click_at 974 332
-  sleep 1.2
-  if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "app exited after clicking HOLD in Config"
+  # (HOLD / LOCK / TURN OFF / LOG OUT) at 1280x720. A CONFIG rail or HOLD
+  # click can be dropped, so retry both until held-accounts has the login
+  # (same helper as the second HOLD below).
+  retry_until 4 0 clicks_hold_round "$sc" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "HOLD click did not move Account 1 login to held-accounts"
     return 1
-  fi
-  if [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
-    printf '  %-12s %s\n' "hold" "HOLD click moved Account 1 login to held-accounts"
-  else
-    echo "  SKIP hold: held-accounts/account-1/credentials.json not found after click (see $D/settings-before.png)"
-  fi
+  }
+  printf '  %-12s %s\n' "hold" "HOLD click moved Account 1 login to held-accounts"
   take_shot "$D/settings-held.png" || true
   # DECK launcher for the held slot shows USE THIS SLOT and LOG OUT. Clicking
-  # USE THIS SLOT must restore Account 1's live login; then hold it again from
-  # CONFIG so the LOG OUT check below deletes a held copy.
-  click_at 32 168
-  sleep 1.4
-  take_shot "$D/deck-held.png" || true
+  # the DECK rail is retried until the capture leaves the CONFIG screen (the
+  # two screens differ by >100 KB, a hover or clock tick by far less).
+  retry_until 4 0 click_shot_round "$D/deck-held.png" "$D/settings-held.png" 32 168 10000 1.0 8000 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "DECK rail click did not leave CONFIG for DECK"
+    return 1
+  }
   # USE THIS SLOT sits on the held-account card (y=423 at 1280x720). A click
   # can be dropped, so click once per round and check the files after each;
   # the loop stops at the round that restores the live login.
@@ -4610,8 +4761,12 @@ suite_clicks() {
     return 1
   fi
   sleep 1.8
-  click_at 32 388
-  sleep 1.8
+  retry_until 4 0 click_screen_round "$hc" "$main_pid" history 32 388 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "HISTORY rail click did not open History (ui_state: $(head -c 200 "$hc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  }
+  sleep 0.4
   take_shot "$D/history-before.png" || true
   # FIND CURRENT CHAT sits in the left pane header row under the search box.
   click_at 154 226
@@ -5587,18 +5742,13 @@ PY
     fail "could not build the virtual pointer helper for the build details click"
     return 1
   fi
-  click_at 1203 703
-  sleep 0.5
-  if ! take_shot "$D/build-detail.png"; then
-    fail "grim failed on the expanded build task details"
+  retry_until 4 0 click_shot_round "$D/build-detail.png" "$D/visual.png" 1203 703 10000 0.5 || {
+    local brc=$?
+    [ "$brc" -eq 1 ] && fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
     return 1
-  fi
+  }
   if ! info="$(check_png "$D/build-detail.png" 5000 1280 720 2>&1)"; then
     fail "expanded build details screenshot is not usable: $info"
-    return 1
-  fi
-  if cmp -s "$D/visual.png" "$D/build-detail.png"; then
-    fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
     return 1
   fi
   printf '  %-12s %s\n' "details" "$info"
@@ -6412,6 +6562,32 @@ suite_autopilot() {
   return 0
 }
 
+code_mcp_added() { # <repo>: 0 when .agents/mcp.json holds the demo-mcp server
+  [ -f "$1/.agents/mcp.json" ] \
+    && grep -Fq '"demo-mcp"' "$1/.agents/mcp.json" \
+    && grep -Fq '"command": "npx"' "$1/.agents/mcp.json" \
+    && grep -Fq '"demo-mcp-server"' "$1/.agents/mcp.json"
+}
+
+code_mcp_confirm_add() { # <repo>: click CONFIRM ADD, then poll .agents/mcp.json for up to about 3 s
+  click_at 1211 343
+  retry_until 16 0.2 code_mcp_added "$1"
+}
+
+code_mcp_removed() { # <repo>: 0 when demo-mcp is gone from .agents/mcp.json
+  [ ! -f "$1/.agents/mcp.json" ] || ! grep -Fq '"demo-mcp"' "$1/.agents/mcp.json"
+}
+
+code_mcp_confirm_rm() { # <repo>: click CONFIRM REMOVE, then poll for up to about 3 s
+  click_at 161 548
+  retry_until 16 0.2 code_mcp_removed "$1"
+}
+
+code_term_click_round() { # <log>: click the TERMINAL tab, then wait for the shell start line
+  click_at 485 250
+  retry_until 15 0.2 log_has "$1" "shell tab 1 started"
+}
+
 code_diff_click() { # code_diff_click <dir>: click README.md in the changed list, shot + check; 0 when the diff view drew (sets info in the caller)
   click_at 124 344
   sleep 0.4
@@ -6549,18 +6725,13 @@ suite_code() {
     fail "could not build the virtual pointer helper for the CODE tabs click"
     return 1
   fi
-  click_at 197 250
-  sleep 0.4
-  if ! take_shot "$D/changes.png"; then
-    fail "grim failed on the CODE changes tab"
+  retry_until 4 0 click_shot_round "$D/changes.png" "$D/visual.png" 197 250 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "CHANGES tab click did not change the CODE screenshot"
     return 1
-  fi
+  }
   if ! info="$(check_png "$D/changes.png" 5000 1280 720 2>&1)"; then
     fail "CODE changes screenshot is not usable: $info"
-    return 1
-  fi
-  if cmp -s "$D/visual.png" "$D/changes.png"; then
-    fail "CHANGES tab click did not change the CODE screenshot"
     return 1
   fi
   printf '  %-12s %s\n' "changes" "$info"
@@ -6573,35 +6744,23 @@ suite_code() {
   }
   printf '  %-12s %s\n' "diff" "$info"
   # 6) RUN and WORKTREES tabs render after real clicks.
-  click_at 282 250
-  sleep 0.4
-  if ! take_shot "$D/run.png"; then
-    fail "grim failed on the CODE run tab"
+  retry_until 4 0 click_shot_round "$D/run.png" "$D/diff.png" 282 250 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "RUN tab click did not change the CODE screenshot"
     return 1
-  fi
+  }
   if ! info="$(check_png "$D/run.png" 5000 1280 720 2>&1)"; then
     fail "CODE run screenshot is not usable: $info"
     return 1
   fi
-  if ! cmp -s "$D/diff.png" "$D/run.png"; then
-    :
-  else
-    fail "RUN tab click did not change the CODE screenshot"
-    return 1
-  fi
   printf '  %-12s %s\n' "run-tab" "$info"
-  click_at 368 250
-  sleep 0.4
-  if ! take_shot "$D/worktrees.png"; then
-    fail "grim failed on the CODE worktrees tab"
+  retry_until 4 0 click_shot_round "$D/worktrees.png" "$D/run.png" 368 250 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "WORKTREES tab click did not change the CODE screenshot"
     return 1
-  fi
+  }
   if ! info="$(check_png "$D/worktrees.png" 5000 1280 720 2>&1)"; then
     fail "CODE worktrees screenshot is not usable: $info"
-    return 1
-  fi
-  if cmp -s "$D/run.png" "$D/worktrees.png"; then
-    fail "WORKTREES tab click did not change the CODE screenshot"
     return 1
   fi
   printf '  %-12s %s\n' "worktrees-tab" "$info"
@@ -6631,54 +6790,32 @@ suite_code() {
     fail "code mcp app exited before the MCP screenshot: $(head -c 300 "$mlog" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  click_at 439 250
-  sleep 0.5
-  if ! take_shot "$D/mcp-tab.png"; then
-    fail "grim failed on the CODE mcp tab"
+  retry_until 4 0 click_shot_round "$D/mcp-tab.png" "$D/visual.png" 439 250 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "MCP tab click did not open the MCP panel"
     return 1
-  fi
+  }
   if ! info="$(check_png "$D/mcp-tab.png" 5000 1280 720 2>&1)"; then
     fail "CODE mcp screenshot is not usable: $info"
     return 1
   fi
-  if cmp -s "$D/visual.png" "$D/mcp-tab.png"; then
-    fail "MCP tab click did not open the MCP panel"
-    return 1
-  fi
   printf '  %-12s %s\n' "mcp-tab" "$info"
-  # First ADD SERVER click only arms CONFIRM ADD and writes no file.
-  click_at 1211 343
-  sleep 0.5
+  # First ADD SERVER click only arms CONFIRM ADD and writes no file. Clicking
+  # is retried only when the fresh capture still matches the unarmed panel.
+  retry_until 4 0 click_shot_round "$D/mcp-armed.png" "$D/mcp-tab.png" 1211 343 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "ADD SERVER click did not change the MCP panel to CONFIRM ADD"
+    return 1
+  }
   if [ -e "$REPO/.agents/mcp.json" ]; then
     fail "one ADD SERVER click wrote .agents/mcp.json without CONFIRM ADD"
     return 1
   fi
-  if ! take_shot "$D/mcp-armed.png"; then
-    fail "grim failed on the armed MCP add"
-    return 1
-  fi
-  if cmp -s "$D/mcp-tab.png" "$D/mcp-armed.png"; then
-    fail "ADD SERVER click did not change the MCP panel to CONFIRM ADD"
-    return 1
-  fi
   # Second click confirms and writes one project server.
-  click_at 1211 343
-  sleep 0.4
-  local mcp_ok=""
-  for i in $(seq 1 16); do
-    if [ -f "$REPO/.agents/mcp.json" ] \
-      && grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json" \
-      && grep -Fq '"command": "npx"' "$REPO/.agents/mcp.json" \
-      && grep -Fq '"demo-mcp-server"' "$REPO/.agents/mcp.json"; then
-      mcp_ok=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [ -z "$mcp_ok" ]; then
+  retry_until 4 0 code_mcp_confirm_add "$REPO" || {
     fail "CONFIRM ADD did not write demo-mcp to .agents/mcp.json: $(head -c 300 "$REPO/.agents/mcp.json" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
+  }
   if ! take_shot "$D/mcp-added.png"; then
     fail "grim failed on the added MCP server"
     return 1
@@ -6689,36 +6826,21 @@ suite_code() {
   fi
   printf '  %-12s %s\n' "mcp-add" "MCP tab rendered, one click armed, CONFIRM ADD wrote demo-mcp to .agents/mcp.json ($info)"
   # First REMOVE click arms CONFIRM REMOVE; the server stays in the file.
-  click_at 139 543
-  sleep 0.5
+  retry_until 4 0 click_shot_round "$D/mcp-remove-armed.png" "$D/mcp-added.png" 139 543 10000 0.5 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "REMOVE click did not change the MCP panel to CONFIRM REMOVE"
+    return 1
+  }
   if ! grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json" 2>/dev/null; then
     fail "one REMOVE click removed demo-mcp without CONFIRM REMOVE"
     return 1
   fi
-  if ! take_shot "$D/mcp-remove-armed.png"; then
-    fail "grim failed on the armed MCP remove"
-    return 1
-  fi
-  if cmp -s "$D/mcp-added.png" "$D/mcp-remove-armed.png"; then
-    fail "REMOVE click did not change the MCP panel to CONFIRM REMOVE"
-    return 1
-  fi
   printf '  %-12s %s\n' "mcp-arm-rm" "one REMOVE click armed CONFIRM REMOVE and kept demo-mcp"
   # Second REMOVE click confirms and removes the project server.
-  click_at 161 548
-  sleep 0.4
-  local rm_ok=""
-  for i in $(seq 1 16); do
-    if [ ! -f "$REPO/.agents/mcp.json" ] || ! grep -Fq '"demo-mcp"' "$REPO/.agents/mcp.json"; then
-      rm_ok=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [ -z "$rm_ok" ]; then
+  retry_until 4 0 code_mcp_confirm_rm "$REPO" || {
     fail "CONFIRM REMOVE did not remove demo-mcp from .agents/mcp.json: $(head -c 300 "$REPO/.agents/mcp.json" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
+  }
   if ! take_shot "$D/mcp-removed.png"; then
     fail "grim failed after the MCP server was removed"
     return 1
@@ -6733,19 +6855,10 @@ suite_code() {
   fi
   printf '  %-12s %s\n' "mcp-remove" "CONFIRM REMOVE removed demo-mcp from .agents/mcp.json ($info)"
   # Real click on the TERMINAL tab opens a shell tab in the project folder.
-  click_at 485 250
-  local term_tab_ok=""
-  for i in $(seq 1 16); do
-    if grep -Fq "shell tab 1 started" "$mlog" 2>/dev/null; then
-      term_tab_ok=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [ -z "$term_tab_ok" ]; then
+  retry_until 4 0 code_term_click_round "$mlog" || {
     fail "TERMINAL tab click did not start a shell: $(tail -c 300 "$mlog" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "term-tab" "real click on TERMINAL opened a login shell in the project folder"
   kill "$mpid" 2>/dev/null || true
   for i in $(seq 1 30); do
@@ -7204,7 +7317,7 @@ SH
 }
 
 suite_studio() {
-  local res d w h pane out hid
+  local res d w h pane out hid rc
   # Default Chat pane is the Freebuff center; BUFFDECK_DEV_WB_ASK=1 opens the
   # hosted helper (ASK) pane. Both render at wide and narrow sizes. The
   # Freebuff center pass seeds one waiting handoff so the HANDOFFS section and
@@ -7228,7 +7341,7 @@ suite_studio() {
         sleep 1
       fi
       w="${res%x*}"; h="${res#*x}"
-      take_shot "$d/$pane.png" && check_png "$d/$pane.png" 12000 "$w" "$h" || return 1
+      take_shot "$d/$pane.png" 12000 && check_png "$d/$pane.png" 12000 "$w" "$h" || return 1
       if [ -s "$d/cfg/fake-pids" ]; then fail "unexpected provider started"; return 1; fi
       stop_all_procs
     done
@@ -7253,20 +7366,16 @@ suite_studio() {
   fi
   sleep 1.5
   take_shot "$d/before.png" || return 1
-  click_at 1196 205
-  sleep 0.6
-  take_shot "$d/ask.png" || return 1
-  if cmp -s "$d/before.png" "$d/ask.png"; then
-    fail "Ask hosted helper click did not open the hosted helper pane"
+  retry_until 4 0 click_shot_round "$d/ask.png" "$d/before.png" 1196 205 10000 0.6 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "Ask hosted helper click did not open the hosted helper pane"
     return 1
-  fi
-  click_at 800 205
-  sleep 0.6
-  take_shot "$d/back.png" || return 1
-  if cmp -s "$d/ask.png" "$d/back.png"; then
-    fail "Freebuff click did not return to the Freebuff center"
+  }
+  retry_until 4 0 click_shot_round "$d/back.png" "$d/ask.png" 800 205 10000 0.6 || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "Freebuff click did not return to the Freebuff center"
     return 1
-  fi
+  }
   if ! kill -0 "$click_pid" 2>/dev/null; then
     fail "studio click run exited: $(tail -c 300 "$d/app.log" | tr '\n' ' ')"
     return 1
@@ -7311,7 +7420,7 @@ suite_studio() {
     fail "handoff text did not reach the chat composer draft"
     return 1
   fi
-  take_shot "$d/chat.png" && check_png "$d/chat.png" 12000 1280 720 || return 1
+  take_shot "$d/chat.png" 12000 && check_png "$d/chat.png" 12000 1280 720 || return 1
   if ! kill -0 "$LAST_PID" 2>/dev/null; then
     fail "handoff run exited: $(tail -c 300 "$d/app.log" | tr '\n' ' ')"
     return 1
