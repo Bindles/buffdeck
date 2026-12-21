@@ -991,6 +991,19 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **SP wave (2026-12-21, after the BR wave; user direction "/pd continue
+  tasklist"):** six file-disjoint deep-module splits with the same public API,
+  test names and comments: `src/build/` (7 files, 12 tests), `src/code/`
+  (10 files, 17 tests), `src/project/` (6 files, 19 tests), `src/preview/`
+  (9 files, 10 tests), `src/a2a/` (10 files, 8 tests), `src/pty_session/`
+  (9 files; tests `portable_tests`, `win_probe`, `tests`). One flat wave in one
+  working tree, no out-of-bounds writes; public item sets, `#[cfg]` counts,
+  `#[test]` counts and comment lines kept (0 lost); internal helpers shared by
+  submodules are `pub(super)`. Combined tree: fmt/check/clippy clean on Windows
+  and WSL, `cargo test --bin buffdeck` 676 passed, 0 failed, 7 ignored,
+  `cargo build` exit 0, Windows e2e `scripts/e2e-windows.ps1` 13/0/0, WSL
+  `./scripts/e2e.sh all`: all 31 suites passed in 402.0 s. Evidence in
+  TASKS.md SP-0.
 - **BR wave (2026-12-20, after the AR wave):** deep-module splits of five
   more large modules with the same public API and test names: `src/brain/`
   (8 files, 17 tests), `src/views_history/` (7 files, 9 tests),

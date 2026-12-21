@@ -133,6 +133,21 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP wave (2026-12-21):** deep-module splits of six large modules with the
+  same public API, test names and comments: `src/build/` (7 files: `mod.rs`,
+  `types.rs`, `store.rs`, `tick.rs`, `report.rs`, `verify.rs`, `tests.rs`),
+  `src/code/` (10 files: `mod.rs`, `types.rs`, `util.rs`, `tree.rs`,
+  `search.rs`, `files.rs`, `git.rs`, `run.rs`, `worktree.rs`, `tests.rs`),
+  `src/project/` (6 files: `mod.rs`, `create.rs`, `preflight.rs`,
+  `projmap.rs`, `lan.rs`, `tests.rs`), `src/preview/` (9 files: `mod.rs`,
+  `types.rs`, `url.rs`, `http.rs`, `local.rs`, `html.rs`, `load.rs`,
+  `candidates.rs`, `tests.rs`), `src/a2a/` (10 files: `mod.rs`, `types.rs`,
+  `parse.rs`, `hub.rs`, `read.rs`, `load.rs`, `cli.rs`, `work.rs`,
+  `build_bridge.rs`, `tests.rs`), `src/pty_session/` (9 files: `mod.rs`,
+  `screen.rs`, `shell.rs`, `keys.rs`, `incognito.rs`, `session.rs`,
+  `portable_tests.rs`, `win_probe.rs`, `tests.rs`). Internal helpers shared
+  across submodules are `pub(super)`; `mod.rs` re-exports only `pub` items.
+  Evidence in TASKS.md SP-0.
 - **PW wave (2026-12-20):** native Windows toast first with WinForms balloon
   fallback (`src/notify.rs`, `BD_NOTIFY_DRY=1` headless dry run cleared for
   real notices, hex-decode guard, hidden PowerShell dry-run unit test, no real
@@ -472,7 +487,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 671 passed, 0 failed, 7 ignored (bin, 678 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs in a row on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
+cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs in a row on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
