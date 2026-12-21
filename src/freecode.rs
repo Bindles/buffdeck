@@ -173,6 +173,18 @@ pub fn read_freecode_data() -> FreecodeData {
             checked.join("; ")
         )];
     }
+    // The same database is reachable from more than one candidate root
+    // (`~/.freecode/native/...` and `~/.freecode/native/data/...`); merge
+    // duplicate projects instead of listing them twice.
+    let mut by_key: BTreeMap<String, FreecodeProject> = BTreeMap::new();
+    for p in acc.projects.drain(..) {
+        merge_project(&mut by_key, p);
+    }
+    acc.projects = by_key.into_values().collect();
+    if !acc.projects.is_empty() || !acc.sessions.is_empty() {
+        acc.notes
+            .retain(|n| !n.contains("no readable projects or chats in this freecode folder"));
+    }
     finalize(acc)
 }
 
@@ -381,9 +393,20 @@ pub fn cli_present() -> bool {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             for name in ["freecode.exe", "freecode.cmd", "freecode.bat", "freecode"] {
-                if dir.join(name).is_file() {
-                    return true;
+                let cand = dir.join(name);
+                if !cand.is_file() {
+                    continue;
                 }
+                // On Linux the Desktop app installs `/usr/bin/freecode ->
+                // /opt/freecode/freecode` (Electron). That is not the CLI.
+                if cfg!(not(windows)) {
+                    let real = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
+                    let disp = real.to_string_lossy();
+                    if disp == "/opt/freecode/freecode" || disp.starts_with("/opt/freecode/") {
+                        continue;
+                    }
+                }
+                return true;
             }
         }
     }
@@ -816,21 +839,64 @@ fn model_from_message(v: &Value) -> Option<String> {
     }
 }
 
-/// File paths from one OpenCode `part` row: only tool parts, from
+/// Tool name in a `part`/`session_part` row (`name` in the freecode 0.1.0
+/// schema, `tool` in older OpenCode rows).
+fn tool_name(v: &Value) -> String {
+    first_str(v, &["name", "tool", "toolName"])
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// True for tool names that write or edit files. Read/shell/search/question
+/// tools never count as changed files, even when they carry a `path` input.
+fn is_file_edit_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "edit"
+            | "write"
+            | "patch"
+            | "apply_patch"
+            | "multiedit"
+            | "str_replace"
+            | "str_replace_editor"
+            | "edit_file"
+            | "write_file"
+            | "create_file"
+            | "notebookedit"
+    )
+}
+
+/// File paths from one OpenCode `part`/`session_part` row: only tool parts
+/// from a file-edit tool (or unnamed rows with an explicit `filePath`), from
 /// `state.input.filePath` / `file_path` / `path` or `state.metadata.files`.
 fn files_from_part(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if v.get("type").and_then(|x| x.as_str()) != Some("tool") {
         return out;
     }
+    let name = tool_name(v);
+    let named = !name.is_empty();
+    if named && !is_file_edit_tool(&name) {
+        return out;
+    }
     let state = v.get("state").unwrap_or(v);
-    let paths: [&[&str]; 5] = [
-        &["input", "filePath"],
-        &["input", "file_path"],
-        &["input", "path"],
-        &["metadata", "filePath"],
-        &["metadata", "file_path"],
-    ];
+    let paths: &[&[&str]] = if named {
+        &[
+            &["input", "filePath"],
+            &["input", "file_path"],
+            &["input", "path"],
+            &["metadata", "filePath"],
+            &["metadata", "file_path"],
+            &["metadata", "path"],
+        ]
+    } else {
+        &[
+            &["input", "filePath"],
+            &["input", "file_path"],
+            &["metadata", "filePath"],
+            &["metadata", "file_path"],
+        ]
+    };
     for path in paths {
         if let Some(s) = nested(state, path).and_then(|x| x.as_str()) {
             push_changed(&mut out, s.to_string());
@@ -841,6 +907,22 @@ fn files_from_part(v: &Value) -> Vec<String> {
         collect_paths(files, &mut out);
     }
     out
+}
+
+/// Model id from a session table `model` column (plain text or the freecode
+/// JSON object `{"id":"gemini-neon","providerID":"freecode"}`).
+fn model_from_session_col(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if t.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<Value>(t)
+        && let Some(s) = first_str(&v, &["id", "modelID", "modelId", "name"])
+    {
+        return crate::util::one_line(&s, 80);
+    }
+    crate::util::one_line(t, 80)
 }
 
 /// Read projects, chats, models and changed files from freecode's shared
@@ -867,7 +949,13 @@ fn read_opencode_db(
     let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
     let has_project = sqlite_table_exists(&conn, "project");
-    let has_session = sqlite_table_exists(&conn, "session");
+    // freecode 0.1.0 (rc.2027) stores chats in `session_v2`; older OpenCode
+    // builds use `session`. Read every session table that exists.
+    let session_tables: Vec<&str> = ["session", "session_v2"]
+        .into_iter()
+        .filter(|t| sqlite_table_exists(&conn, t))
+        .collect();
+    let has_session = !session_tables.is_empty();
     if !has_project && !has_session {
         notes.push(format!(
             "SQLite engine database {} has no project or session table",
@@ -918,8 +1006,8 @@ fn read_opencode_db(
     }
 
     let session_start = sessions.len();
-    if has_session {
-        let cols = sqlite_columns(&conn, "session");
+    for table in &session_tables {
+        let cols = sqlite_columns(&conn, table);
         let order = if has_col(&cols, "time_updated") {
             " ORDER BY \"time_updated\" DESC"
         } else if has_col(&cols, "time_created") {
@@ -928,7 +1016,7 @@ fn read_opencode_db(
             ""
         };
         let sql = format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {} FROM \"session\"{}",
+            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM \"{}\"{}",
             select_col(&cols, "id"),
             select_col(&cols, "title"),
             select_col(&cols, "project_id"),
@@ -938,6 +1026,8 @@ fn read_opencode_db(
             select_col(&cols, "time_archived"),
             select_col(&cols, "summary_files"),
             select_col(&cols, "summary_diffs"),
+            select_col(&cols, "model"),
+            table,
             order,
         );
         if let Ok(mut stmt) = conn.prepare(&sql)
@@ -977,7 +1067,7 @@ fn read_opencode_db(
                     project_path,
                     updated_ms,
                     status: String::new(),
-                    model: String::new(),
+                    model: model_from_session_col(&row_text(r, 9)),
                     files_changed,
                     changed,
                 });
@@ -988,68 +1078,91 @@ fn read_opencode_db(
     // Optional lightweight lookups: latest assistant model per session and
     // file paths from tool parts. Missing tables/columns are skipped.
     if has_session {
+        // Models: latest assistant model per session. `message` is the older
+        // table; freecode 0.1.0 uses `session_message` (type + data).
         let mut model_by_session: BTreeMap<String, String> = BTreeMap::new();
-        if sqlite_table_exists(&conn, "message") {
-            let cols = sqlite_columns(&conn, "message");
-            if has_col(&cols, "session_id") && has_col(&cols, "data") {
-                let sql = format!(
-                    "SELECT \"session_id\", \"data\" FROM \"message\" ORDER BY rowid DESC LIMIT {MAX_DB_MESSAGES}"
-                );
-                if let Ok(mut stmt) = conn.prepare(&sql)
-                    && let Ok(mut rows) = stmt.query([])
-                {
-                    while let Ok(Some(r)) = rows.next() {
-                        let sid = row_text(r, 0);
-                        if sid.is_empty() || model_by_session.contains_key(&sid) {
-                            continue;
-                        }
-                        let data = row_text(r, 1);
-                        if let Ok(v) = serde_json::from_str::<Value>(&data)
-                            && let Some(m) = model_from_message(&v)
-                        {
-                            model_by_session.insert(sid, m);
-                        }
+        for table in ["message", "session_message"] {
+            if !sqlite_table_exists(&conn, table) {
+                continue;
+            }
+            let cols = sqlite_columns(&conn, table);
+            if !(has_col(&cols, "session_id") && has_col(&cols, "data")) {
+                continue;
+            }
+            let filter = if has_col(&cols, "type") {
+                " WHERE \"type\" = 'assistant'"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT \"session_id\", \"data\" FROM \"{table}\"{filter} ORDER BY rowid DESC LIMIT {MAX_DB_MESSAGES}"
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql)
+                && let Ok(mut rows) = stmt.query([])
+            {
+                while let Ok(Some(r)) = rows.next() {
+                    let sid = row_text(r, 0);
+                    if sid.is_empty() || model_by_session.contains_key(&sid) {
+                        continue;
+                    }
+                    let data = row_text(r, 1);
+                    if let Ok(v) = serde_json::from_str::<Value>(&data)
+                        && let Some(m) = model_from_message(&v)
+                    {
+                        model_by_session.insert(sid, m);
                     }
                 }
             }
         }
 
+        // Changed files: `part` is the older table; freecode 0.1.0 uses
+        // `session_part` (type + data). Only file-edit tool rows count.
         let mut changed_by_session: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if sqlite_table_exists(&conn, "part") {
-            let cols = sqlite_columns(&conn, "part");
-            if has_col(&cols, "session_id") && has_col(&cols, "data") {
-                let with_order = format!(
-                    "SELECT \"session_id\", \"data\" FROM \"part\" WHERE \"data\" LIKE '%\"filePath\"%' OR \"data\" LIKE '%\"file_path\"%' OR \"data\" LIKE '%\"files\"%' ORDER BY rowid DESC LIMIT {MAX_DB_PARTS}"
-                );
-                let plain = format!(
-                    "SELECT \"session_id\", \"data\" FROM \"part\" WHERE \"data\" LIKE '%\"filePath\"%' OR \"data\" LIKE '%\"file_path\"%' OR \"data\" LIKE '%\"files\"%' LIMIT {MAX_DB_PARTS}"
-                );
-                let mut rows_out: Option<Vec<(String, String)>> = None;
-                for sql in [&with_order, &plain] {
-                    if let Ok(mut stmt) = conn.prepare(sql)
-                        && let Ok(mut rows) = stmt.query([])
-                    {
-                        let mut got: Vec<(String, String)> = Vec::new();
-                        while let Ok(Some(r)) = rows.next() {
-                            got.push((row_text(r, 0), row_text(r, 1)));
-                        }
-                        rows_out = Some(got);
-                        break;
+        for table in ["part", "session_part"] {
+            if !sqlite_table_exists(&conn, table) {
+                continue;
+            }
+            let cols = sqlite_columns(&conn, table);
+            if !(has_col(&cols, "session_id") && has_col(&cols, "data")) {
+                continue;
+            }
+            let filter = if has_col(&cols, "type") {
+                " WHERE \"type\" = 'tool' AND"
+            } else {
+                " WHERE"
+            };
+            let likes = "(\"data\" LIKE '%\"filePath\"%' OR \"data\" LIKE '%\"file_path\"%' OR \"data\" LIKE '%\"files\"%' OR \"data\" LIKE '%\"path\"%')";
+            let with_order = format!(
+                "SELECT \"session_id\", \"data\" FROM \"{table}\"{filter} {likes} ORDER BY rowid DESC LIMIT {MAX_DB_PARTS}"
+            );
+            let plain = format!(
+                "SELECT \"session_id\", \"data\" FROM \"{table}\"{filter} {likes} LIMIT {MAX_DB_PARTS}"
+            );
+            let mut rows_out: Option<Vec<(String, String)>> = None;
+            for sql in [&with_order, &plain] {
+                if let Ok(mut stmt) = conn.prepare(sql)
+                    && let Ok(mut rows) = stmt.query([])
+                {
+                    let mut got: Vec<(String, String)> = Vec::new();
+                    while let Ok(Some(r)) = rows.next() {
+                        got.push((row_text(r, 0), row_text(r, 1)));
                     }
+                    rows_out = Some(got);
+                    break;
                 }
-                for (sid, data) in rows_out.unwrap_or_default() {
-                    if sid.is_empty() {
+            }
+            for (sid, data) in rows_out.unwrap_or_default() {
+                if sid.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                    let files = files_from_part(&v);
+                    if files.is_empty() {
                         continue;
                     }
-                    if let Ok(v) = serde_json::from_str::<Value>(&data) {
-                        let files = files_from_part(&v);
-                        if files.is_empty() {
-                            continue;
-                        }
-                        let entry = changed_by_session.entry(sid).or_default();
-                        for p in files {
-                            push_changed(entry, p);
-                        }
+                    let entry = changed_by_session.entry(sid).or_default();
+                    for p in files {
+                        push_changed(entry, p);
                     }
                 }
             }
@@ -2344,6 +2457,53 @@ mod tests {
             "unexpected notes: {:?}",
             d.notes
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_sqlite_v2_schema_like_freecode_rc2027() {
+        // Shape taken from the real Linux PC database (freecode Desktop
+        // 0.1.0-rc.2027): project, session_v2 (JSON model column),
+        // session_message (type + data) and session_part (type + data).
+        let dir = temp_dir("sqlite-v2");
+        let db = dir.join("data/opencode/opencode.db");
+        create_opencode_db(
+            &db,
+            r#"
+            CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, vcs TEXT, name TEXT,
+                time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT, title TEXT,
+                model TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER,
+                summary_files INTEGER, summary_diffs TEXT);
+            CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+            CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+            INSERT INTO project VALUES ('bcf', '/home/me/Projects', NULL, NULL, 1797888644665, 1797888644665, NULL);
+            INSERT INTO session_v2 VALUES ('ses_1', 'bcf', '/home/me/Projects', 'New chat',
+                '{"id":"gemini-neon","providerID":"freecode"}', 1797888644665, 1797889073010, NULL, NULL, NULL);
+            INSERT INTO session_message VALUES ('m1', 'ses_1', 'assistant', 1,
+                '{"model":{"id":"gemini-neon","providerID":"freecode"}}');
+            INSERT INTO session_part VALUES ('m1', 'ses_1', 1, 'tool',
+                '{"type":"tool","name":"read","state":{"input":{"path":"/home/me/Projects"}}}');
+            INSERT INTO session_part VALUES ('m1', 'ses_1', 2, 'tool',
+                '{"type":"tool","name":"edit","state":{"input":{"filePath":"/home/me/game/src/main.rs"}}}');
+            INSERT INTO session_part VALUES ('m1', 'ses_1', 3, 'tool',
+                '{"type":"tool","name":"shell","state":{"input":{"command":"ls"}}}');
+            "#,
+        );
+        let d = read_freecode_from(&dir);
+        assert!(d.found, "notes: {:?}", d.notes);
+        assert_eq!(d.sessions.len(), 1, "notes: {:?}", d.notes);
+        let s = &d.sessions[0];
+        assert_eq!(s.id, "ses_1");
+        assert_eq!(s.title, "New chat");
+        assert_eq!(s.project_path, "/home/me/Projects");
+        assert_eq!(s.model, "gemini-neon");
+        assert_eq!(s.updated_ms, 1_797_889_073_010);
+        assert_eq!(s.files_changed, 1);
+        assert_eq!(s.changed, vec!["/home/me/game/src/main.rs".to_string()]);
+        assert_eq!(d.projects.len(), 1);
+        assert_eq!(d.projects[0].path, "/home/me/Projects");
+        assert_eq!(d.projects[0].session_count, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

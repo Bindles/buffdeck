@@ -2180,9 +2180,26 @@ MD
 
 ui_auto_import_on() { grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$1/settings.json" 2>/dev/null; }
 
-ui_auto_import_round() { # <cfg>: click AUTO-IMPORT, then poll the saved setting for up to 2 s
-  click_at 1050 329
-  retry_until 20 0.1 ui_auto_import_on "$1"
+ui_auto_import_round() { # <cfg>: click AUTO-IMPORT (a few rows: native fonts shift the strip), then poll the saved setting
+  local y
+  for y in 329 338 346 352; do
+    click_at 1050 "$y"
+    retry_until 10 0.1 ui_auto_import_on "$1" && return 0
+  done
+  return 1
+}
+
+# sweep_pointer <log> <pattern> <secs> <y> <x...>: move the pointer across the
+# given x positions on one row until the log shows <pattern>. Native Linux fonts
+# are narrower than WSL fonts, so a chip's centre can shift by a few dozen px.
+sweep_pointer() {
+  local log="$1" pattern="$2" secs="$3" y="$4" x
+  shift 4
+  for x in "$@"; do
+    move_pointer "$x" "$y"
+    if wait_log_grep "$log" "$secs" "$pattern"; then return 0; fi
+  done
+  return 1
 }
 
 ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png>: shot + size check; on the first blank or dead-sway miss relaunch with a fresh sway (updates main_pid in the caller) and return 1 to retry
@@ -2217,22 +2234,34 @@ ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png
   return 1
 }
 
-ui_plan_probe() { # ui_plan_probe <home> <cfg> <work>: one PLAN click + build-create probe; 0 when the PLAN gate refuses it (sets plan_out/plan_rc/plan_last in the caller)
-  click_at 151 614
-  sleep 0.6
-  plan_out="$(msg_cmd "$1" "$2" build create "Plan probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
-  plan_rc=$?
-  plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-  [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"
+ui_plan_probe() { # ui_plan_probe <home> <cfg> <work>: PLAN click + build-create probe; 0 when the PLAN gate refuses it (sets plan_out/plan_rc/plan_last in the caller). Tries a few rows because the composer height shifts with the platform font.
+  local y
+  for y in 614 604 592 582; do
+    click_at 151 "$y"
+    sleep 0.5
+    plan_out="$(msg_cmd "$1" "$2" build create "Plan probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+    plan_rc=$?
+    plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
-ui_build_probe() { # ui_build_probe <home> <cfg> <work>: one BUILD click + build-create probe; 0 when the build is created (sets plan_out/plan_rc/build_last in the caller)
-  click_at 219 591
-  sleep 0.6
-  plan_out="$(msg_cmd "$1" "$2" build create "Build probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
-  plan_rc=$?
-  build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-  [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"
+ui_build_probe() { # ui_build_probe <home> <cfg> <work>: BUILD click + build-create probe; 0 when the build is created (sets plan_out/plan_rc/build_last in the caller). Tries a few rows because the composer height shifts with the platform font.
+  local y
+  for y in 591 600 614 582; do
+    click_at 219 "$y"
+    sleep 0.5
+    plan_out="$(msg_cmd "$1" "$2" build create "Build probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+    plan_rc=$?
+    build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 suite_ui() {
@@ -4533,15 +4562,21 @@ clicks_rail_round() { # clicks_rail_round <dir> <cfg> <pid>: one MORE/STATS clic
   wait_ui_screen "$c" stats 4
 }
 
-clicks_brain_close_round() { # <dir> <open.png> <closed.png> <pid>: click CLOSE, capture, 0 when the screen changed by >= 8000 bytes (a clock tick is bytes); 2 when the app died
-  click_at 920 566
-  sleep 0.9
-  if ! kill -0 "$4" 2>/dev/null; then
-    fail "app exited after clicking the brain dialog CLOSE button"
-    return 2
-  fi
-  take_shot "$3" || { fail "grim failed after closing the brain dialog"; return 2; }
-  [ "$(png_delta "$2" "$3")" -ge 8000 ]
+clicks_brain_close_round() { # <dir> <open.png> <closed.png> <pid>: click CLOSE (two dialog heights: WSL and native Linux fonts), capture, 0 when the screen changed by >= 8000 bytes (a clock tick is bytes); 2 when the app died
+  local open="$2" closed="$3" pid="$4" pos x y
+  for pos in "920 566" "908 593" "900 590"; do
+    x="${pos% *}"
+    y="${pos#* }"
+    click_at "$x" "$y"
+    sleep 0.9
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "app exited after clicking the brain dialog CLOSE button"
+      return 2
+    fi
+    take_shot "$closed" || { fail "grim failed after closing the brain dialog"; return 2; }
+    [ "$(png_delta "$open" "$closed")" -ge 8000 ] && return 0
+  done
+  return 1
 }
 
 clicks_night_is() { # clicks_night_is <home> <cfg> <on|off>: 0 when `night status` shows that state (sets out in the caller)
@@ -6213,8 +6248,19 @@ PY
     fail "ALL filter chip click did not clear the board filter: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  click_at 346 510
-  if ! wait_log_grep "$D/app.log" 5 "[autonomy] board filter: project= build=old-ship"; then
+  # B · OLD-SHIP: its centre shifts with the font (346 on WSL, ~389 on native
+  # Linux). Try a few x positions; click ALL between misses to reset the filter.
+  local bx got_build=""
+  for bx in 346 365 389 405; do
+    click_at "$bx" 510
+    if wait_log_grep "$D/app.log" 2 "[autonomy] board filter: project= build=old-ship"; then
+      got_build=1
+      break
+    fi
+    click_at 155 510
+    sleep 0.3
+  done
+  if [ -z "$got_build" ]; then
     fail "build filter chip click did not set build=old-ship: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
@@ -8060,7 +8106,7 @@ suite_workbench() {
       # Per-slot provider tooltip on the narrow modes row: the KILO CODE chip
       # shows the bottom-anchored provider hover card (the card must not cover
       # the chip, or hover would flicker clear) and moving away clears it.
-      if ! hover_until "$sd/app.log" 266 290 2 "[workbench] hover: provider · Kilo Code"; then
+      if ! sweep_pointer "$sd/app.log" "[workbench] hover: provider · Kilo Code" 2 290 266 285 300 318 330 340; then
         fail "narrow provider chip hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi

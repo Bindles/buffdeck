@@ -39,7 +39,7 @@ pub fn pick_windows_shell(
             return None;
         }
         let p = Path::new(s);
-        if p.is_absolute() && exists(p) {
+        if is_windows_abs(s) && exists(p) {
             Some(p.to_path_buf())
         } else {
             None
@@ -82,14 +82,38 @@ pub fn shell_args_for(shell: &Path) -> Vec<String> {
     }
 }
 
+/// True when `s` is an absolute path on Windows (`C:\...`, `C:/...`,
+/// `\\server\share`) or on this host. Keeps `pick_windows_shell` testable on
+/// every platform without changing its behavior on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_windows_abs(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+        return true;
+    }
+    if s.starts_with("\\\\") || s.starts_with("//") {
+        return true;
+    }
+    Path::new(s).is_absolute()
+}
+
+/// Lowercase basename of a shell path, treating both `/` and `\` as
+/// separators so Windows paths work on Linux and in cross-platform tests.
+fn win_shell_basename(shell: &Path) -> String {
+    let raw = shell.to_string_lossy();
+    raw.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
 /// Pure Windows shell arguments, testable on every platform.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_shell_args(shell: &Path) -> Vec<String> {
-    let name = shell
-        .file_name()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    match name.as_str() {
+    match win_shell_basename(shell).as_str() {
         "pwsh.exe" | "pwsh" | "powershell.exe" | "powershell" => vec!["-NoLogo".to_string()],
         _ => Vec::new(),
     }
@@ -98,10 +122,7 @@ pub fn windows_shell_args(shell: &Path) -> Vec<String> {
 /// Short display name for a shell path (`pwsh.exe` -> `pwsh`, `/bin/bash` ->
 /// `bash`). Used in the TERMINAL tab label so it is not Linux-only.
 pub fn shell_basename(shell: &Path) -> String {
-    let name = shell
-        .file_name()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+    let name = win_shell_basename(shell);
     let trimmed = name.strip_suffix(".exe").unwrap_or(&name);
     if trimmed.is_empty() {
         "shell".to_string()
