@@ -138,6 +138,14 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP4 wave (2026-12-21):** third-pass split of the two `render.rs` shells
+  left by SP3, with the same public API, tests and comments: `src/views_chat/`
+  (12 files; `render.rs` 145 -> 77 lines + new `status.rs` with `ChatFrame`
+  and `chat_frame`; `ChatSendPlan` and `chat_send_plan` moved from `mod.rs`
+  to `send.rs` with `#[allow(unused_imports)] pub use send::{ChatSendPlan,
+  chat_send_plan};`), `src/views_a2a/` (13 files; `render.rs` 133 -> 120
+  lines + new `select.rs` with `a2a_select_thread`). Evidence in TASKS.md
+  SP4-0.
 - **SP3 wave (2026-12-21):** second-pass splits inside the SP2 module
   directories with the same public API, ids, labels, tests and comments:
   `src/views_a2a/` (12 files; `render.rs` 914 -> 133 lines + `header.rs`,

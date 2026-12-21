@@ -1107,7 +1107,10 @@ Rules for waves:
   `src/snapshots/`, `src/config/`, `src/views_prompts/`, and
   `src/autopilot/` are split; `src/views_a2a/`, `src/views_chat/`,
   `src/snapshots/`, `src/config/` and `src/views_prompts/` split one level
-  deeper in the SP3 wave). The Windows tray icon option
+  deeper in the SP3 wave); the `src/views_chat/` and `src/views_a2a/` render
+  shells split one more level in the SP4 wave (2026-12-21; new `status.rs`
+  and `select.rs`, and `ChatSendPlan`/`chat_send_plan` moved to `send.rs`
+  with `pub use`). The Windows tray icon option
   shipped in the WIN-TRAY wave (2026-12-21). The visual Windows GUI check
   closed in the WIN-VISUAL wave (2026-12-21): WORKBENCH, CODE terminal, CONFIG
   WORKFLOW pills and ProjMap were viewed from `-ShotDir` captures

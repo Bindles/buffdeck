@@ -1,11 +1,30 @@
 use gpui_kit::*;
 
-use super::{ChatSendPlan, chat_send_plan};
 use crate::app::AppView;
 use crate::config::tab_account;
 use crate::plan::wrap_prompt;
 use crate::theme::pal;
 use crate::util::now_ms;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatSendPlan {
+    /// Hold the prompt in BuffDeck's own per-tab queue.
+    BuffDeckQueue,
+    /// Type the prompt and press Enter in the CLI (CLI native queue applies).
+    CliNormal,
+    /// Type the prompt and send ESC CR (Alt+Enter), skipping any queue.
+    CliBypass,
+}
+
+pub fn chat_send_plan(queue_enabled: bool, bypass: bool) -> ChatSendPlan {
+    if bypass {
+        ChatSendPlan::CliBypass
+    } else if queue_enabled {
+        ChatSendPlan::BuffDeckQueue
+    } else {
+        ChatSendPlan::CliNormal
+    }
+}
 
 impl AppView {
     /// Composer Enter: send according to the current prompt mode.

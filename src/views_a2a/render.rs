@@ -8,8 +8,7 @@ use super::compose::a2a_compose_card;
 use super::detail::a2a_detail;
 use super::header::{a2a_not_installed_page, a2a_page_head};
 use super::list::{a2a_list, a2a_mode_chips};
-use super::types::A2aMode;
-use crate::a2a::ThreadRow;
+use super::select::a2a_select_thread;
 use crate::app::AppView;
 use crate::theme::{hx, pal};
 use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
@@ -42,19 +41,7 @@ impl AppView {
         left = left.child(a2a_compose_card(self, &snap, window, cx));
         left = left.child(a2a_mode_chips(self, &snap, cx));
 
-        let visible_threads: Vec<&ThreadRow> = match self.a2a_ui.mode {
-            A2aMode::Open => snap.threads.iter().filter(|t| t.open).collect(),
-            _ => snap.threads.iter().collect(),
-        };
-        let mut selected_id = self
-            .a2a_ui
-            .selected
-            .clone()
-            .filter(|id| visible_threads.iter().any(|t| &t.id == id));
-        if selected_id.is_none() && self.a2a_ui.mode != A2aMode::Notes {
-            selected_id = visible_threads.first().map(|t| t.id.clone());
-            self.a2a_ui.selected = selected_id.clone();
-        }
+        let (visible_threads, selected_id) = a2a_select_thread(self, &snap);
         left = left.child(a2a_list(
             self,
             &snap,
