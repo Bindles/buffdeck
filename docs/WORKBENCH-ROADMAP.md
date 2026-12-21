@@ -1017,6 +1017,23 @@ Rules for waves:
   captures are saved as BMP under the temp root with `-KeepTemp`. PowerShell
   5.1 and 7: 15 passed, 0 failed, 0 skipped, exit 0. Evidence in TASKS.md
   WIN-E2E-DRAW.
+- **SP5 wave (2026-12-21, after the E2E-CLICK fix):** the seven next
+  backlog files split into deep modules with the same public API, tests and
+  comments: `src/control/messages.rs` (6 files), `src/control/http.rs` (9),
+  `src/app/mod.rs` (8), `src/providers/mod.rs` (8; 13 tests), `src/views_messages/`
+  (5), `src/computer/` (8; 11 tests) and `src/views_terminal.rs` +
+  `src/views_terminal/` (6; 3 tests). Integrator fixes: `QueueRowState`/
+  `QueueEditorSnapshot` fields `pub(super)` in `src/app/view.rs`;
+  `#[allow(unused_imports)]` on `pub use windows::*` in `src/computer/mod.rs`.
+  e2e: the `desktop` bell check compares a crop of the top-right region
+  `860,92 400x160` (new `png_size`/`shot_region_once`/`take_region`/
+  `click_region_open_round`/`click_region_close_round`, replacing
+  `click_shot_back_round`) so a toast or card update cannot confuse the toggle;
+  slow-start hardening in `threads` (ask/followup timeouts 30 s), `restart`
+  (retry only the `unknown target 'a1'` answer), `link` (8 s outbox clear
+  poll), `clicks` HISTORY (drawn first frame) and `click_screen_round` (5 s).
+  WSL `./scripts/e2e.sh all`: all 31 suites passed in 390.4 s. Evidence in
+  TASKS.md SP5-0.
 - **E2E-CLICK (2026-12-21, after the SP4 wave):** `scripts/e2e.sh` click and
   capture fix so long `all` runs do not lose clicks or capture blank frames in
   `ui`, `clicks`, `desktop`, `narrow` and `code`. `vptr serve` keeps one
@@ -1114,10 +1131,13 @@ Rules for waves:
   `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Evidence in
   TASKS.md RF-0.
 - **Still open (backlog):** Open Interpreter slot;
-  further architecture refactors (next candidates `src/control/messages.rs`,
+  further architecture refactors (`src/control/messages.rs`,
   `src/control/http.rs`, `src/app/mod.rs`, `src/providers/mod.rs`,
-  `src/views_messages.rs`, `src/computer.rs`, `src/views_terminal.rs` wait
-  for separate `flow-arch` tickets;
+  `src/views_messages.rs`, `src/computer.rs` and `src/views_terminal.rs`
+  split in the SP5 wave on 2026-12-21; next candidates `src/control/mod.rs`,
+  `src/control/tasks.rs`, `src/app/render.rs`, `src/views_code/render.rs`,
+  `src/app/queues.rs`, `src/workbench.rs`, `src/views_fleet/render.rs`,
+  `src/msg_cli/dispatch.rs` wait for separate `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,

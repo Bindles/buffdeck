@@ -640,7 +640,7 @@ click_screen_round() { # click_screen_round <cfg> <pid> <screen> <x> <y>: one ra
     fail "app exited after clicking for screen $3"
     return 2
   fi
-  wait_ui_screen "$1" "$3" 3
+  wait_ui_screen "$1" "$3" 5
 }
 
 click_shot_round() { # click_shot_round <out.png> <prev.png> <x> <y> [min_bytes] [sleep] [min_delta]: click, poll the capture up to 6 times (about 3 s), 0 when the drawn shot differs from prev by at least min_delta bytes
@@ -657,14 +657,52 @@ click_shot_round() { # click_shot_round <out.png> <prev.png> <x> <y> [min_bytes]
   return 1
 }
 
-click_shot_back_round() { # click_shot_back_round <out.png> <base.png> <x> <y> [min_bytes] [sleep] [max_delta]: click, poll up to 6 times, 0 when the drawn shot is back within max_delta bytes of base (for toggle buttons that must close again)
-  local x="$3" y="$4" min_b="${5:-10000}" pause="${6:-0.4}" tol="${7:-4000}" i
+png_size() { # png_size <file>: PNG byte size of a file (0 when missing)
+  local s
+  s=$(wc -c < "$1" 2>/dev/null)
+  s=${s//[!0-9]/}
+  printf '%s' "${s:-0}"
+}
+
+shot_region_once() { # shot_region_once <file> <geometry> <min_bytes>: one grim crop of a screen region; 0 when the PNG is at least min_bytes, 2 when grim failed
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 -g "$2" "$1" || return 2
+  [ "$(png_size "$1")" -ge "${3:-2000}" ]
+}
+
+take_region() { # take_region <file> <geometry> [min_bytes]: grim crop with a short retry (a crop can land before the frame updates)
+  local rc
+  retry_until 20 0.25 shot_region_once "$1" "$2" "${3:-2000}"
+  rc=$?
+  [ "$rc" -eq 2 ] && return 1
+  return 0
+}
+
+click_region_open_round() { # click_region_open_round <out.png> <prev.png> <crop.png> <base_crop.png> <geometry> <x> <y> [min_bytes] [sleep] [min_delta]: click, poll the full shot and a region crop up to 6 times; 0 when the shot changed and the crop is at least min_delta bytes smaller than base_crop (a flat panel now covers the region, as the NOTIFICATIONS panel does)
+  local x="$6" y="$7" min_b="${8:-10000}" pause="${9:-0.5}" delta="${10:-6000}" i
   click_at "$x" "$y"
   sleep "$pause"
   for i in 1 2 3 4 5 6; do
     take_shot "$1" "$min_b" || { fail "grim failed after clicking $x,$y"; return 2; }
-    [ "$(png_delta "$1" "$2")" -le "$tol" ] && return 0
-    sleep 0.5
+    take_region "$3" "$5" 2000 || { fail "grim region failed after clicking $x,$y"; return 2; }
+    if ! cmp -s "$2" "$1" && [ "$(png_delta "$3" "$4")" -ge "$delta" ] && [ "$(png_size "$3")" -lt "$(png_size "$4")" ]; then
+      return 0
+    fi
+    sleep 0.4
+  done
+  return 1
+}
+
+click_region_close_round() { # click_region_close_round <out.png> <crop.png> <open_crop.png> <geometry> <x> <y> [min_bytes] [sleep] [min_delta]: click, poll the full shot and a region crop up to 6 times; 0 when the crop is at least min_delta bytes larger than open_crop (the panel closed and the card content is back in the region)
+  local x="$5" y="$6" min_b="${7:-10000}" pause="${8:-0.4}" delta="${9:-6000}" i
+  click_at "$x" "$y"
+  sleep "$pause"
+  for i in 1 2 3 4 5 6; do
+    take_shot "$1" "$min_b" || { fail "grim failed after clicking $x,$y"; return 2; }
+    take_region "$2" "$4" 2000 || { fail "grim region failed after clicking $x,$y"; return 2; }
+    if [ "$(png_delta "$2" "$3")" -ge "$delta" ] && [ "$(png_size "$2")" -gt "$(png_size "$3")" ]; then
+      return 0
+    fi
+    sleep 0.4
   done
   return 1
 }
@@ -1791,7 +1829,7 @@ suite_threads() {
 
   # 1) First message starts a thread; a follow-up stays in the same thread.
   local out rc line tid tid2
-  out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "thread first" --timeout 15 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "thread first" --timeout 30 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "fake-reply: thread first"; then
     fail "ask a1 (thread start) failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
@@ -1803,7 +1841,7 @@ suite_threads() {
     fail "ask a1 printed no thread id: $(printf '%s' "$out" | head -c 200)"
     return 1
   fi
-  out="$(msg_cmd "$D/home" "$D/cfg" followup "$tid" "thread second" --timeout 20 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" followup "$tid" "thread second" --timeout 30 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "fake-reply: thread second"; then
     fail "followup $tid failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
@@ -1843,7 +1881,7 @@ PY
 
   # 2) --with-context adds the short handoff block from the sending tab.
   sleep 0.5
-  out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "context probe" --with-context --timeout 15 2>&1)"
+  out="$(msg_cmd "$D/home" "$D/cfg" ask a1 "context probe" --with-context --timeout 30 2>&1)"
   rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "[BuffDeck context] sender:" \
     || ! printf '%s\n' "$out" | grep -Fq "folder: $D/work"; then
@@ -2663,9 +2701,17 @@ suite_restart() {
   # Send to a1 (not live yet): the router queues it and asks the app to start a1's
   # tab. Kill the app before the tab settles (2.6 s), so the message is still pending
   # when the app exits.
-  local out rc id
-  out="$(msg_cmd "$D/home" "$D/cfg" send a1 "restart probe" 2>&1)"
-  rc=$?
+  local out rc id i
+  # The control server can accept requests before the startup account scan
+  # finishes (slow starts), so retry only the "unknown target" answer; the
+  # app is killed right after the first accepted send.
+  for i in $(seq 1 24); do
+    out="$(msg_cmd "$D/home" "$D/cfg" send a1 "restart probe" 2>&1)"
+    rc=$?
+    [ "$rc" -eq 0 ] && break
+    printf '%s' "$out" | grep -Fq "unknown target 'a1'" || break
+    sleep 0.25
+  done
   if [ "$rc" -ne 0 ]; then
     fail "send a1 failed (exit $rc): $(printf '%s' "$out" | head -c 200)"
     return 1
@@ -4306,7 +4352,7 @@ suite_desktop() {
   local D="$WORK/desktop"
   mkdir -p "$D"
   start_sway "$D" || return 1
-  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid waited rc
+  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid waited rc bell_region
   VPTR="$D/vptr"
   if ! build_vptr "$D"; then
     fail "could not build the virtual pointer click helper"
@@ -4352,20 +4398,27 @@ suite_desktop() {
   fi
   sleep 0.5
   take_shot "$D/deck-working.png"
-  # The bell button shows DESKTOP events with their blue source label. Each
-  # bell click toggles the panel, so retry until the capture changes (open)
-  # and then changes again (closed); a dropped click cannot shift the toggle.
+  # The bell button shows DESKTOP events with their blue source label. The
+  # NOTIFICATIONS panel drops over the top-right region below the top bar
+  # (860,92 400x160), which is clear of the top-bar toast, the bell badge and
+  # the clock. That panel is flat, so its PNG crop is much smaller than the
+  # busy card content it covers. Each click toggles the panel; retry only
+  # while the region still shows the previous state, so a slow repaint, a
+  # toast or a card update cannot make the retry flip the toggle twice.
+  bell_region="860,92 400x160"
   take_shot "$D/bell-base.png"
-  retry_until 4 0 click_shot_round "$D/bell.png" "$D/bell-base.png" 1185 50 10000 0.6 4000 || {
+  take_region "$D/bell-region-base.png" "$bell_region" 2000
+  retry_until 4 0 click_region_open_round "$D/bell.png" "$D/bell-base.png" "$D/bell-region-open.png" "$D/bell-region-base.png" "$bell_region" 1185 50 10000 0.6 6000 || {
     rc=$?
-    [ "$rc" -eq 1 ] && fail "bell click did not open the DESKTOP events panel"
+    [ "$rc" -eq 1 ] && fail "bell click did not open the DESKTOP events panel (region $(png_size "$D/bell-region-base.png") -> $(png_size "$D/bell-region-open.png") bytes)"
     return 1
   }
-  retry_until 4 0 click_shot_back_round "$D/bell-closed.png" "$D/bell-base.png" 1185 50 10000 0.4 4000 || {
+  retry_until 4 0 click_region_close_round "$D/bell-closed.png" "$D/bell-region-closed.png" "$D/bell-region-open.png" "$bell_region" 1185 50 10000 0.4 6000 || {
     rc=$?
-    [ "$rc" -eq 1 ] && fail "second bell click did not close the DESKTOP events panel"
+    [ "$rc" -eq 1 ] && fail "second bell click did not close the DESKTOP events panel (region $(png_size "$D/bell-region-open.png") -> $(png_size "$D/bell-region-closed.png") bytes)"
     return 1
   }
+  printf '  bell-panel   region crop %s -> %s -> %s bytes (closed -> open -> closed)\n' "$(png_size "$D/bell-region-base.png")" "$(png_size "$D/bell-region-open.png")" "$(png_size "$D/bell-region-closed.png")"
   # HISTORY in the desktop card opens History filtered to DESKTOP threads.
   # A click can be dropped, so click once per round and wait for the debounced
   # ui_state screen after each click.
@@ -4761,6 +4814,9 @@ suite_clicks() {
     return 1
   fi
   sleep 1.8
+  # Wait for a drawn first frame before the rail click (a slow start can map
+  # the window before it paints and handles pointer input).
+  take_shot "$D/hist-base.png" 10000 || true
   retry_until 4 0 click_screen_round "$hc" "$main_pid" history 32 388 || {
     rc=$?
     [ "$rc" -eq 1 ] && fail "HISTORY rail click did not open History (ui_state: $(head -c 200 "$hc/ui_state.json" 2>/dev/null | tr '\n' ' '))"
@@ -5295,7 +5351,18 @@ PY
     fail "restarted LINK-A did not flush the offline outbox to LINK-B: $(printf '%s' "$out" | head -c 300)"
     return 1
   fi
-  if grep -Fq "offline outbox note" "$D/a/cfg/mesh-outbox.json" 2>/dev/null; then
+  # The peer can show the note before LINK-A's tick finishes clearing its own
+  # outbox file; give the flush a few seconds before failing.
+  ok=0
+  deadline=$(( $(now_ms) + 8000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    if ! grep -Fq "offline outbox note" "$D/a/cfg/mesh-outbox.json" 2>/dev/null; then
+      ok=1
+      break
+    fi
+    sleep 0.25
+  done
+  if [ "$ok" -ne 1 ]; then
     fail "mesh-outbox.json still holds the note after the peer accepted it"
     return 1
   fi

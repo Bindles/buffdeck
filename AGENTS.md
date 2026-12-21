@@ -138,6 +138,17 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP5 wave (2026-12-21):** the seven next backlog files split into deep
+  modules with the same public API, tests and comments: `src/control/messages.rs`
+  (root + 5 modules), `src/control/http.rs` (root + 8 modules),
+  `src/app/mod.rs` (root + 7 new modules), `src/providers/mod.rs` (root + 6
+  modules + `tests.rs`; 13 tests), `src/views_messages/` (5 files),
+  `src/computer/` (8 files; 11 tests) and `src/views_terminal.rs` +
+  `src/views_terminal/` (6 files; 3 tests). Evidence in TASKS.md SP5-0; WSL
+  `./scripts/e2e.sh all`: all 31 suites passed in 390.4 s. The e2e `desktop`
+  bell check now compares a crop of the panel region (`860,92 400x160`)
+  instead of the whole shot, and `threads`, `restart`, `link`, `clicks` and
+  `click_screen_round` have slow-start waits (TASKS.md SP5-0).
 - **SP4 wave (2026-12-21):** third-pass split of the two `render.rs` shells
   left by SP3, with the same public API, tests and comments: `src/views_chat/`
   (12 files; `render.rs` 145 -> 77 lines + new `status.rs` with `ChatFrame`
@@ -560,7 +571,13 @@ serve` keeps one persistent virtual pointer per sway (no per-click
 retries a blank PNG up to about 15 s (default 10000 bytes), and the raw click
 steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
 `click_screen_round`, `click_shot_round` and `click_shot_back_round`; WSL
-`./scripts/e2e.sh all` passed all 31 suites in 399.7 s. Windows headless smoke
+`./scripts/e2e.sh all` passed all 31 suites in 399.7 s. After the SP5 wave,
+  the `desktop` bell check uses a crop of the panel region (`860,92 400x160`;
+  `png_size`, `shot_region_once`, `take_region`, `click_region_open_round`,
+  `click_region_close_round`) so the top-bar toast and card updates cannot
+  confuse the toggle (`click_shot_back_round` was removed); WSL
+  `./scripts/e2e.sh all` passed all 31 suites in 390.4 s (TASKS.md SP5-0).
+  Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
 Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,
