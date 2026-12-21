@@ -11,6 +11,13 @@
     BUFFDECK_HOME         -> <temp>\buffdeck
     BUFFDECK_DESKTOP_HOME -> <temp>\desktop
     HOME                  -> <temp>\home
+    USERPROFILE           -> <temp>\home
+    APPDATA, LOCALAPPDATA -> <temp>\appdata\roaming and \local
+    FREEBUFF_DESKTOP_STATE_PATH -> <temp>\desktop\state.json
+
+  USERPROFILE, APPDATA and LOCALAPPDATA are redirected too so the ProjMap
+  window that the test starts (projmap-win) never reads the real Freebuff
+  Desktop state file under the user profile.
 
   The app opens on CODE with the CODE TERMINAL hook, so one launch covers the
   checks that the headless smoke script (scripts/smoke-windows.ps1) cannot:
@@ -47,8 +54,9 @@
   pixel screenshots of the window, a real Freebuff CLI or live model calls,
   the tray icon, real notifications, and the GitHub Actions Windows job.
 
-  The app window is on screen for the duration of the run (about 20-40 s).
-  The script stops every process it started in its finally block.
+  The app window is on screen for the duration of the run (about 5 s when all
+  checks pass; longer if a step times out). The script stops every process it
+  started in its finally block.
 
 .PARAMETER Exe
   Path to the debug buffdeck.exe. Default: <repo>\target\debug\buffdeck.exe.
@@ -297,44 +305,52 @@ else {
     Write-Fail "projmap-exe" ("projmap.exe not found under {0}\projmap-win\target (run `cargo build --manifest-path projmap-win/Cargo.toml` or pass -ProjMapExe)" -f $repo)
 }
 
-$tempRoot = Join-Path $env:TEMP ("buffdeck-e2e-" + [guid]::NewGuid().ToString("N"))
-$buffHome = Join-Path $tempRoot "buffdeck"
-$deskHome = Join-Path $tempRoot "desktop"
-$fakeHome = Join-Path $tempRoot "home"
-$projDir = Join-Path $tempRoot "project"
-New-Item -ItemType Directory -Force -Path $buffHome, $deskHome, $fakeHome, $projDir | Out-Null
-[System.IO.File]::WriteAllText((Join-Path $projDir "hello.txt"), "hello from buffdeck e2e`n")
-
-$settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir } | ConvertTo-Json
-[System.IO.File]::WriteAllText((Join-Path $buffHome "settings.json"), $settings)
-$uiSeed = @{ window = @{ x = 40; y = 30; w = 1100; h = 700 }; screen = "workbench"; tab = 0 } | ConvertTo-Json
-[System.IO.File]::WriteAllText((Join-Path $buffHome "ui_state.json"), $uiSeed)
-
-$logPath = Join-Path $buffHome "logs\buffdeck.log"
-$lockPath = Join-Path $buffHome "instance.lock"
-$ctlPath = Join-Path $buffHome "ctl.env"
-$uiPath = Join-Path $buffHome "ui_state.json"
-
-# Debug-only startup hooks: open CODE, start one TERMINAL shell and type the
-# shell command; the shell is the product's default Windows pick (%COMSPEC%).
-$appEnv = @{
-    BUFFDECK_HOME         = $buffHome
-    BUFFDECK_DESKTOP_HOME = $deskHome
-    HOME                  = $fakeHome
-    BUFFDECK_DEV_NAV      = "code"
-    BUFFDECK_DEV_START    = "none"
-    BUFFDECK_DEV_CODE_TERM     = "1"
-    BUFFDECK_DEV_CODE_TERM_CMD = "echo shell-ok & exit"
-}
-if ($projmapExePath) { $appEnv["BUFFDECK_PROJMAP_BIN"] = $projmapExePath }
-
 $preProjPids = @(Get-Process -Name projmap -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $spawnedProjPids = @()
 $app = $null
 $appPid = 0
+$tempRoot = ""
 $exitCode = 1
 
 try {
+    $tempRoot = Join-Path $env:TEMP ("buffdeck-e2e-" + [guid]::NewGuid().ToString("N"))
+    $buffHome = Join-Path $tempRoot "buffdeck"
+    $deskHome = Join-Path $tempRoot "desktop"
+    $fakeHome = Join-Path $tempRoot "home"
+    $projDir = Join-Path $tempRoot "project"
+    $appDataRoam = Join-Path $tempRoot "appdata\roaming"
+    $appDataLocal = Join-Path $tempRoot "appdata\local"
+    New-Item -ItemType Directory -Force -Path $buffHome, $deskHome, $fakeHome, $projDir, $appDataRoam, $appDataLocal | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $projDir "hello.txt"), "hello from buffdeck e2e`n")
+
+    $settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir } | ConvertTo-Json
+    [System.IO.File]::WriteAllText((Join-Path $buffHome "settings.json"), $settings)
+    $uiSeed = @{ window = @{ x = 40; y = 30; w = 1100; h = 700 }; screen = "workbench"; tab = 0 } | ConvertTo-Json
+    [System.IO.File]::WriteAllText((Join-Path $buffHome "ui_state.json"), $uiSeed)
+
+    $logPath = Join-Path $buffHome "logs\buffdeck.log"
+    $lockPath = Join-Path $buffHome "instance.lock"
+    $ctlPath = Join-Path $buffHome "ctl.env"
+    $uiPath = Join-Path $buffHome "ui_state.json"
+    $uiSeedText = [System.IO.File]::ReadAllText($uiPath)
+    $uiSeedTime = (Get-Item -LiteralPath $uiPath).LastWriteTimeUtc
+
+    # Debug-only startup hooks: open CODE, start one TERMINAL shell and type the
+    # shell command; the shell is the product's default Windows pick (%COMSPEC%).
+    $appEnv = @{
+        BUFFDECK_HOME              = $buffHome
+        BUFFDECK_DESKTOP_HOME      = $deskHome
+        HOME                       = $fakeHome
+        USERPROFILE                = $fakeHome
+        APPDATA                    = $appDataRoam
+        LOCALAPPDATA               = $appDataLocal
+        FREEBUFF_DESKTOP_STATE_PATH = (Join-Path $deskHome "state.json")
+        BUFFDECK_DEV_NAV      = "code"
+        BUFFDECK_DEV_START    = "none"
+        BUFFDECK_DEV_CODE_TERM     = "1"
+        BUFFDECK_DEV_CODE_TERM_CMD = "echo shell-ok & exit"
+    }
+    if ($projmapExePath) { $appEnv["BUFFDECK_PROJMAP_BIN"] = $projmapExePath }
     $app = Start-GuiApp -FilePath $exePath -WorkingDirectory $repo -EnvVars $appEnv
     $appPid = $app.Id
 
@@ -523,7 +539,7 @@ try {
                 $r2 = Invoke-Tool -FilePath $exePath -Arguments @("msg", "projmap") -WorkingDirectory $repo -EnvVars $appEnv -TimeoutMs 20000
                 $pOut2 = (($r2.StdOut + " " + $r2.StdErr) -replace "`r?`n", " ").Trim()
                 $procs = @(Get-Process -Name projmap -ErrorAction SilentlyContinue | Where-Object { $preProjPids -notcontains $_.Id })
-                if (-not $r2.TimedOut -and $r2.ExitCode -eq 0 -and $pOut2.StartsWith("ProjMap is already open") -and $procs.Count -eq 1) {
+                if (-not $r2.TimedOut -and $r2.ExitCode -eq 0 -and $pOut2 -eq "ProjMap is already open." -and $procs.Count -eq 1) {
                     Write-Pass "projmap-focus" ("second msg projmap -> '{0}'; projmap.exe count=1" -f $pOut2)
                 }
                 else {
@@ -562,22 +578,28 @@ try {
             $uiOk = $false
             $uiW = 0
             $uiH = 0
+            $uiRewritten = $false
             if (Test-Path -LiteralPath $uiPath -PathType Leaf) {
                 try {
-                    $ui = ([System.IO.File]::ReadAllText($uiPath)) | ConvertFrom-Json
+                    $uiNow = [System.IO.File]::ReadAllText($uiPath)
+                    $uiTime = (Get-Item -LiteralPath $uiPath).LastWriteTimeUtc
+                    $ui = $uiNow | ConvertFrom-Json
                     if ($ui.window -and [double]$ui.window.w -ge 1 -and [double]$ui.window.h -ge 1) {
                         $uiOk = $true
                         $uiW = [int]$ui.window.w
                         $uiH = [int]$ui.window.h
                     }
+                    # The seed file had a different layout, so the app must have
+                    # rewritten the file during the run for this to pass.
+                    $uiRewritten = ($uiNow -ne $uiSeedText) -and ($uiTime -gt $uiSeedTime)
                 }
                 catch { }
             }
-            if ($exitNow -eq 0 -and $down -and $stopped -and $lockGone -and $ctlGone -and $uiOk) {
-                Write-Pass "shutdown" ("WM_CLOSE -> exit 0 in {0:N1}s; log has shutting down + stopped; instance.lock and ctl.env removed; ui_state.json saved (window {1}x{2})" -f $sw.Elapsed.TotalSeconds, $uiW, $uiH)
+            if ($exitNow -eq 0 -and $down -and $stopped -and $lockGone -and $ctlGone -and $uiOk -and $uiRewritten) {
+                Write-Pass "shutdown" ("WM_CLOSE -> exit 0 in {0:N1}s; log has shutting down + stopped; instance.lock and ctl.env removed; ui_state.json rewritten (window {1}x{2})" -f $sw.Elapsed.TotalSeconds, $uiW, $uiH)
             }
             else {
-                Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiSaved={6}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk)
+                Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiValid={6} uiRewritten={7}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk, $uiRewritten)
             }
         }
     }
@@ -586,8 +608,21 @@ finally {
     if ($app) {
         try {
             if (-not $app.HasExited) {
-                $app.Kill()
-                [void]$app.WaitForExit(3000)
+                # Kill the whole tree so a shell child can never outlive the app.
+                try {
+                    $tkPsi = New-Object System.Diagnostics.ProcessStartInfo
+                    $tkPsi.FileName = "taskkill.exe"
+                    $tkPsi.Arguments = ("/F /T /PID " + $appPid)
+                    $tkPsi.UseShellExecute = $false
+                    $tkPsi.CreateNoWindow = $true
+                    $tk = [System.Diagnostics.Process]::Start($tkPsi)
+                    [void]$tk.WaitForExit(5000)
+                }
+                catch { }
+                if (-not $app.HasExited) {
+                    $app.Kill()
+                    [void]$app.WaitForExit(3000)
+                }
             }
         }
         catch { }
@@ -606,7 +641,7 @@ finally {
         Write-Host ("temp kept: {0}" -f $tempRoot)
     }
     else {
-        try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        if ($tempRoot) { try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch { } }
     }
 }
 

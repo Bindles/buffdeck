@@ -360,9 +360,15 @@ window with temp `BUFFDECK_HOME`, `BUFFDECK_DESKTOP_HOME` and `HOME`, so the
 real config folders are never read or written. The window opens on CODE with
 the debug startup hooks (`BUFFDECK_DEV_NAV=code`, `BUFFDECK_DEV_START=none`,
 `BUFFDECK_DEV_CODE_TERM=1`, `BUFFDECK_DEV_CODE_TERM_CMD="echo shell-ok &
-exit"`) and `BUFFDECK_PROJMAP_BIN` pointing at `projmap-win`'s debug exe. The
-window stays on screen for about 20-40 s; the script stops every process it
-started in its `finally` block.
+exit"`) and `BUFFDECK_PROJMAP_BIN` pointing at `projmap-win`'s debug exe.
+`USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `FREEBUFF_DESKTOP_STATE_PATH`
+also point under the temp root, because the started `projmap-win` looks for
+Freebuff Desktop state in the user profile. The
+window stays on screen for about 5 s when all checks pass (longer if a step
+times out; the runs below took about 4 s from start to stop). The script stops
+every process it started in its `finally` block (the app process tree via
+`taskkill /F /T`), and the temp folder is removed even when setup or a check
+fails.
 
 | Check | What it proves | Result (2026-12-21) |
 | --- | --- | --- |
@@ -374,14 +380,24 @@ started in its `finally` block.
 | `single-instance` | a second `buffdeck.exe` exits 0 in 0.1 s, prints and logs `BuffDeck is already running (pid N)`; first window and lock stay | PASS |
 | `code-terminal` | CODE TERMINAL starts the default Windows shell (`%COMSPEC%`, `cmd.exe`) in the temp project, runs `echo shell-ok & exit`, shows `shell-ok` on the screen text and exits 0 | PASS (`shell tab 1 started ... in <temp project>`; screen text has `Microsoft Windows [Version 10.0.26300.10251] ... project>echo shell-ok & exit` then `shell-ok`; `dev shell evidence: exit=Some(0) saw_shell_ok=true tab=1`) |
 | `projmap-launch` | `buffdeck msg projmap` reaches the app's `/ctl/open-projmap` route, spawns `projmap.exe`, and a visible `ProjMap` window appears | PASS (`Opened ProjMap.`; window `ProjMap` `1256x899`) |
-| `projmap-focus` | a second `msg projmap` reports ProjMap is already open; exactly one `projmap.exe` exists | PASS (`ProjMap is already open.`) |
-| `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped`, removes `instance.lock` and `ctl.env`, and saves `ui_state.json` | PASS (exit 0 in 0.3 s; window 1100x700 saved) |
+| `projmap-focus` | a second `msg projmap` returns exactly `ProjMap is already open.` (a focus failure fails the check); exactly one `projmap.exe` exists | PASS (`ProjMap is already open.`) |
+| `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped`, removes `instance.lock` and `ctl.env`, and rewrites `ui_state.json` (content differs from the seed, mtime newer) with a valid window | PASS (exit 0 in 0.3 s; window 1100x700) |
 
 Run on the debug build from HEAD `dee4c23` (`cargo build --bin buffdeck` exit
 0): PowerShell 5.1 gave 11 passed, 0 failed, 0 skipped, exit 0; PowerShell 7
 (`pwsh`, default exe path) gave 11 passed, 0 failed, 0 skipped, exit 0. No
 `buffdeck.exe` or `projmap.exe` process and no temp folder was left after
 either run.
+
+Audit fix (same day): `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
+`FREEBUFF_DESKTOP_STATE_PATH` now point under the temp root (before this,
+`projmap.exe` could read the real `%USERPROFILE%\.configreebuff-desktop`
+state); `projmap-focus` requires exactly `ProjMap is already open.`;
+`shutdown` requires `ui_state.json` to be rewritten, not just parseable; temp
+setup sits inside the `try` block; the cleanup kills the app process tree.
+Rerun on the final script: PowerShell 5.1 11 passed, 0 failed, 0 skipped,
+exit 0 (shutdown 0.5 s); PowerShell 7 11 passed, 0 failed, 0 skipped, exit 0
+(shutdown 0.4 s); no leftover processes or temp folders.
 
 Limits: ProjMap is opened through the app's `/ctl/open-projmap` route
 (`buffdeck-msg projmap`), which calls the same `project::open_projmap` as the

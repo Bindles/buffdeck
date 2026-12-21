@@ -1283,7 +1283,15 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   (`cargo build --bin buffdeck` exit 0). PowerShell 5.1: 11 passed, 0 failed,
   0 skipped, exit 0. PowerShell 7 (`pwsh`, default exe path): 11 passed, 0
   failed, 0 skipped, exit 0. No leftover buffdeck/projmap process or temp
-  folder after either run.
+  folder after either run. Audit fix: `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
+  `FREEBUFF_DESKTOP_STATE_PATH` now point under the temp root (before this,
+  `projmap-win` could read the real Freebuff Desktop state from the user
+  profile); `projmap-focus` requires exactly `ProjMap is already open.`;
+  `shutdown` requires `ui_state.json` to be rewritten, not just parseable; temp
+  setup sits inside the `try` block; cleanup kills the app process tree. Rerun
+  on the final script: PowerShell 5.1 11 passed, 0 failed, 0 skipped, exit 0
+  (shutdown 0.5 s); PowerShell 7 11 passed, 0 failed, 0 skipped, exit 0
+  (shutdown 0.4 s); no leftover processes or temp folders.
 - **Not verified:** mouse/keyboard clicks on the window, pixel screenshots or
   a look at the screens by eye, ProjMap launch through the GUI MAP button (the
   control route calls the same `project::open_projmap`), a real Freebuff CLI

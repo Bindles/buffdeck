@@ -497,7 +497,9 @@ The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). The BR wave clean
 (TASKS.md BR-0). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
-Windowed Windows e2e (opens the real debug window for about 30 s, temp homes):
+Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,
+including USERPROFILE/APPDATA/LOCALAPPDATA, so projmap-win never reads the
+real Freebuff Desktop state):
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
 scripts/e2e-windows.ps1` (11 checks: window, instance lock, control route,
 CODE terminal shell, ProjMap launch/focus, shutdown; PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
