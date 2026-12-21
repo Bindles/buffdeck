@@ -1033,7 +1033,11 @@ Rules for waves:
   (retry only the `unknown target 'a1'` answer), `link` (8 s outbox clear
   poll), `clicks` HISTORY (drawn first frame) and `click_screen_round` (5 s).
   WSL `./scripts/e2e.sh all`: all 31 suites passed in 390.4 s. Evidence in
-  TASKS.md SP5-0.
+  TASKS.md SP5-0. SP5 polish (audit of `53260fd`): the two `→` mojibake
+  characters restored, `shot_region_once` now takes a real crop (`grim -g`
+  without `-o`; `bell-panel` `33926 -> 17885 -> 33926` bytes), the `windows`
+  glob allow is `cfg_attr(not(windows))`, doc claims/paths fixed; clean WSL
+  `./scripts/e2e.sh all` 31/31 in 427.7 s (TASKS.md SP5-P).
 - **E2E-CLICK (2026-12-21, after the SP4 wave):** `scripts/e2e.sh` click and
   capture fix so long `all` runs do not lose clicks or capture blank frames in
   `ui`, `clicks`, `desktop`, `narrow` and `code`. `vptr serve` keeps one

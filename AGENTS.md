@@ -118,7 +118,7 @@ computer.
   `list_dir`, `search_files`, `git_status`, `git_diff`; gated `write_file`,
   `run_command`, `computer_screenshot`, `computer_action`; project path sandbox;
   caps: `max_steps` 6, `max_output` 8000 chars, 2048 tokens, 60 s tool / 120 s
-  model timeout), `src/computer.rs` (Windows hidden PowerShell, Linux
+  model timeout), `src/computer/` (Windows hidden PowerShell, Linux
   `grim`/`scrot`/`gnome-screenshot` + `ydotool`/`wtype`; `BUFFDECK_SCREENSHOT_CMD`
   and `BUFFDECK_INPUT_CMD` test overrides), `hosted/tool_agent.mjs` (standalone
   Node 22: mirrors the zero-price rule, picks the first tool-capable free
@@ -148,7 +148,11 @@ computer.
   `./scripts/e2e.sh all`: all 31 suites passed in 390.4 s. The e2e `desktop`
   bell check now compares a crop of the panel region (`860,92 400x160`)
   instead of the whole shot, and `threads`, `restart`, `link`, `clicks` and
-  `click_screen_round` have slow-start waits (TASKS.md SP5-0).
+  `click_screen_round` have slow-start waits (TASKS.md SP5-0). SP5 polish
+  (TASKS.md SP5-P): the two `→` mojibake characters restored in
+  `control/messages/{send,threads}.rs`, `shot_region_once` now takes a real
+  crop (`grim -g` without `-o`; `bell-panel` 33926 -> 17885 -> 33926 bytes),
+  clean WSL `./scripts/e2e.sh all` 31/31 in 427.7 s.
 - **SP4 wave (2026-12-21):** third-pass split of the two `render.rs` shells
   left by SP3, with the same public API, tests and comments: `src/views_chat/`
   (12 files; `render.rs` 145 -> 77 lines + new `status.rs` with `ChatFrame`
@@ -393,7 +397,7 @@ computer.
   or shown VISUAL CHAT) and is off when no chat or another screen is shown.
   Every chat starts in BUILD on app start.
 - **Embedded shell terminal (DP11):** CODE has a **TERMINAL** tab after MCP
-  (`src/views_terminal.rs`): a real `$SHELL` login shell in the project folder
+  (`src/views_terminal/`): a real `$SHELL` login shell in the project folder
   (`pty_session::spawn_shell`, `pick_shell`, `user_shell`), up to 4 live
   shells with LRU eviction of the least recently used unattached shell, shell
   chips, `+ NEW SHELL`, `COPY` (visible screen text), `CLOSE`, scroll, and an
@@ -577,6 +581,8 @@ steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
   `click_region_close_round`) so the top-bar toast and card updates cannot
   confuse the toggle (`click_shot_back_round` was removed); WSL
   `./scripts/e2e.sh all` passed all 31 suites in 390.4 s (TASKS.md SP5-0).
+  After the SP5 polish, `shot_region_once` takes a real crop (no `-o`); WSL
+  `./scripts/e2e.sh all` passed all 31 suites in 427.7 s (TASKS.md SP5-P).
   Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
@@ -675,10 +681,10 @@ or control trust; the remote queue itself is not replicated.
   are in `src/actions.rs` (ACTIONS is 50), `run_action` dispatches them in
   `src/app/`, and `buffdeck-msg flow` lives in `src/msg_cli/flow.rs`.
 - Native tools: `src/toolcall/` (`mod.rs`: loop + Node transport, `tools.rs`: tools + sandbox, `tests.rs`: tests),
-  `src/computer.rs` (screenshot + input bridge), `hosted/tool_agent.mjs`,
+  `src/computer/` (screenshot + input bridge), `hosted/tool_agent.mjs`,
   CLI `tool` / `computer` in `src/msg_cli/tool.rs`. Keep the safety flags off by
   default and the caps in `docs/COST.md`. See [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
-- Workflow presets: `src/providers/mod.rs` (`WorkflowPreset`, `ProviderCaps`,
+- Workflow presets: `src/providers/` (`WorkflowPreset`, `ProviderCaps`,
   `role_order`, `target_for_role_for`, `freebuff_account_warning_for`),
   `src/config/` (`Settings.workflow_preset`), `src/views_accounts.rs`
   (WORKFLOW pills), `src/msg_cli/workflow.rs` (`workflow` CLI). See

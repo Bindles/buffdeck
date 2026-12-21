@@ -59,7 +59,7 @@ echoes the task text.
 
 ## Native computer-use bridge (opt-in, K7 2026-12-20)
 
-`src/computer.rs` is BuffDeck's own computer bridge. It is used two ways:
+`src/computer/` is BuffDeck's own computer bridge. It is used two ways:
 
 - **Through the native tool loop:** `buffdeck-msg tool run --allow-computer ...`
   exposes `computer_screenshot` (saves a PNG under `<buffdeck-home>/computer/`
@@ -105,7 +105,7 @@ reserved slot).
 
 | Option | Cost / license | What it controls | What it needs | Fit for BuffDeck |
 | --- | --- | --- | --- | --- |
-| **BuffDeck native bridge** (`src/computer.rs`) | Built in, free (uses the model you already run) | Screenshot + mouse/keyboard on Windows (PowerShell); screenshot (`grim`/`scrot`/`gnome-screenshot`) + input (`ydotool`/`wtype`) on Linux | `--allow-computer` on `tool run`, or `buffdeck-msg computer ...`; screenshots go to vision-capable models as attached images (newest 2 per request, 2 MB limit with Windows PowerShell downscale for larger PNGs); on the free gateway an explicit text-only model is refused once a screenshot is attached | **Wired (opt-in, 2026-12-20):** one action per tool call, capped, off by default; the loop attaches the screenshot PNG when the model supports images |
+| **BuffDeck native bridge** (`src/computer/`) | Built in, free (uses the model you already run) | Screenshot + mouse/keyboard on Windows (PowerShell); screenshot (`grim`/`scrot`/`gnome-screenshot`) + input (`ydotool`/`wtype`) on Linux | `--allow-computer` on `tool run`, or `buffdeck-msg computer ...`; screenshots go to vision-capable models as attached images (newest 2 per request, 2 MB limit with Windows PowerShell downscale for larger PNGs); on the free gateway an explicit text-only model is refused once a screenshot is attached | **Wired (opt-in, 2026-12-20):** one action per tool call, capped, off by default; the loop attaches the screenshot PNG when the model supports images |
 | **Open Interpreter** | Free, open source | Native apps (Windows, macOS, Linux X11 + AT-SPI) through a QA skill powered by TryCUA, and browsers through agent-browser; also runs code and edits files | Bring any OpenAI-compatible model (paid API key or local model); commands run with your user rights | **Best next third-party candidate.** It is a CLI/workspace like the other provider slots, so it can be added as slot 7 and asked through the worker queue once a live test passes |
 | **UI-TARS Desktop** (ByteDance) | Apache-2.0 app and UI-TARS-1.5-7B open weights | Mouse and keyboard on Windows/macOS desktop and browser, from screenshots only | A local GPU server for the 7B vision model, or a paid hosted endpoint; community reports say the desktop repository was archived on 2026-10-09 (check GitHub for current status) | Poor: archived app, heavy model, no Linux desktop app |
 | **Agent S3** (Simular) | Open source | Desktop apps on Windows, macOS, Linux | A vision model (local or API) | Weak: a Python framework to build agents, not a ready CLI slot |

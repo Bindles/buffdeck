@@ -31,7 +31,7 @@ blocked unless both acknowledgements are on.
 | Reserved | 0 usable | Disabled future slot |
 
 Total ceiling is 8 slots. The caps live in `src/account_limits.rs` and
-`src/providers/mod.rs`:
+`src/providers/`:
 
 - `FREE_CLI_LIMIT = 1`, `FREE_DESKTOP_LIMIT = 1`
 - `limits()` returns 1 CLI + 1 Desktop for every plan; `more_accounts` and

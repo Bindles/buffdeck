@@ -317,7 +317,7 @@ impl Control {
         Some(out)
     }
 
-    /// Markdown export of one thread (MESSAGES â†’ EXPORT THREAD).
+    /// Markdown export of one thread (MESSAGES → EXPORT THREAD).
     pub fn thread_markdown(&self, tid: &str) -> Option<String> {
         let t = self.threads().into_iter().find(|t| t.id == tid.trim())?;
         Some(threads::thread_markdown(&threads::Thread {

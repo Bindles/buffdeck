@@ -665,7 +665,9 @@ png_size() { # png_size <file>: PNG byte size of a file (0 when missing)
 }
 
 shot_region_once() { # shot_region_once <file> <geometry> <min_bytes>: one grim crop of a screen region; 0 when the PNG is at least min_bytes, 2 when grim failed
-  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 -g "$2" "$1" || return 2
+  # Do not pass -o here: this grim ignores -g when -o is given and captures the
+  # whole output. With one headless output, -g "x,y wxh" needs no -o.
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -g "$2" "$1" || return 2
   [ "$(png_size "$1")" -ge "${3:-2000}" ]
 }
 

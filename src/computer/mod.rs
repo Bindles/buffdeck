@@ -32,7 +32,7 @@ pub use encoding::*;
 pub use input::*;
 pub use screenshot::*;
 pub use types::*;
-#[allow(unused_imports)]
+#[cfg_attr(not(windows), allow(unused_imports))]
 pub use windows::*;
 
 /// Serializes tests that touch the process-wide screenshot/input env overrides.

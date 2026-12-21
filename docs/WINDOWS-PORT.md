@@ -72,7 +72,7 @@ Core shape:
   (`src/agent_mesh.rs`), computer-use handoff queue (`src/handoff.rs`).
 - **CODE workspace** (`src/code/`, `src/views_code/`): file tree, safe
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
-  (`src/preview/`), embedded shell terminal (`src/views_terminal.rs`).
+  (`src/preview/`), embedded shell terminal (`src/views_terminal/`).
 - **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build/`,
   `src/autopilot/`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds

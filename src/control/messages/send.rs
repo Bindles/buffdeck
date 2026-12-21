@@ -288,7 +288,7 @@ impl Control {
                     .is_none()
                 {
                     return err_json(&format!(
-                        "{} is not paired. Pair it in CONFIG â†’ FLEET (PAIR PC) or run: buffdeck-msg pair {} <code>",
+                        "{} is not paired. Pair it in CONFIG → FLEET (PAIR PC) or run: buffdeck-msg pair {} <code>",
                         pc, pc
                     ));
                 }

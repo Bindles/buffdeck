@@ -15,7 +15,7 @@ cost.
 | Piece | What it does |
 | --- | --- |
 | `src/toolcall/` | `mod.rs`: OpenAI-compatible `tools` / `tool_calls` loop, screenshot attach/trim helpers, Node transport; `tools.rs`: project-sandboxed tool specs and executor; `tests.rs`: module tests |
-| `src/computer.rs` | Screenshot + input bridge (Windows PowerShell; Linux `grim` + `wtype`/`ydotool`) |
+| `src/computer/` | Screenshot + input bridge (Windows PowerShell; Linux `grim` + `wtype`/`ydotool`) |
 | `hosted/tool_agent.mjs` | Standalone Node 22 helper: zero-price check, request build, retries, timeouts |
 | `hosted/tool_agent.test.mjs` | `node --test` tests with a fake fetch (no network) |
 | `src/msg_cli/tool.rs` (re-exported by `src/msg_cli/mod.rs`) | `buffdeck-msg tool list|run` and `buffdeck-msg computer ...` |
@@ -215,7 +215,7 @@ does heavy and support work. In `desktop_models` and
 `desktop_cli_same_account`, Freebuff Desktop is the main human-driven surface
 and other providers handle more than support work; Kilo and Local BYOK are
 the slots that can be driven by this native tool loop (capability flags in
-`src/providers/mod.rs`). Freebuff desktop tabs remain human-started and no
+`src/providers/`). Freebuff desktop tabs remain human-started and no
 prompt is sent automatically.
 
 ## Tests and checks
