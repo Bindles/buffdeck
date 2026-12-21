@@ -111,21 +111,210 @@ impl AppView {
             .map_err(|(e, _)| e)
     }
 
-    /// Deliver queued non-Freebuff worker jobs into provider PTYs. Jobs for
-    /// different provider slots deliver in parallel in the same tick, while
-    /// each slot keeps its own 1.5 s startup grace and 1.8 s pacing so bursts
-    /// never collide in one TUI. Freebuff is refused before anything is
-    /// launched or typed. A job is marked `sending` before typing, so a failed
-    /// queue write can never deliver the same prompt twice.
+    /// Start the official freecode interactive CLI PTY (CORE-9) in the
+    /// WORKBENCH terminal slot. Uses the real freecode account and data (same
+    /// as freecode Desktop); no wrapper, no API, no isolated config.
+    pub(super) fn wb_spawn_freecode_pty(&mut self) -> Result<String, (String, bool)> {
+        if let Some(run) = self
+            .wb_ui
+            .sessions
+            .get(WB_FREECODE_SLOT)
+            .and_then(|s| s.as_ref())
+            && run.session.alive()
+        {
+            return Ok("freecode CLI".into());
+        }
+        let cwd = self.wb_provider_cwd();
+        match crate::freecode::launch_spec(&cwd) {
+            Ok(spec) => match PtySession::spawn_program(
+                &spec.program,
+                &spec.args,
+                &spec.env,
+                &spec.cwd,
+                WB_ROWS,
+                WB_COLS,
+            ) {
+                Ok(session) => {
+                    self.wb_ui.sessions[WB_FREECODE_SLOT] = Some(WbSession {
+                        session,
+                        snapshot: Arc::new(ScreenSnapshot::default()),
+                        last_bytes: u64::MAX,
+                        was_alive: true,
+                        cwd: spec.cwd.clone(),
+                        started_at_ms: now_ms(),
+                    });
+                    self.wb_ui.errors[WB_FREECODE_SLOT] = None;
+                    self.wb_ui.warnings[WB_FREECODE_SLOT] = Some(spec.warning);
+                    self.wb_ui.hints[WB_FREECODE_SLOT] = None;
+                    self.wb_ui.projects_loaded_ms = 0;
+                    crate::log::log_line(
+                        crate::log::Level::Info,
+                        "workbench",
+                        &format!("freecode CLI started in {}", one_line(&spec.cwd, 120)),
+                    );
+                    Ok("freecode CLI".into())
+                }
+                Err(e) => {
+                    crate::log::log_line(
+                        crate::log::Level::Error,
+                        "workbench",
+                        &format!("freecode CLI launch failed: {}", one_line(&e, 160)),
+                    );
+                    self.wb_ui.errors[WB_FREECODE_SLOT] = Some(e.clone());
+                    Err((e, false))
+                }
+            },
+            Err(e) => {
+                crate::log::log_line(
+                    crate::log::Level::Error,
+                    "workbench",
+                    &format!("freecode CLI not started: {}", one_line(&e, 160)),
+                );
+                self.wb_ui.errors[WB_FREECODE_SLOT] = Some(e.clone());
+                Err((e, true))
+            }
+        }
+    }
+
+    /// Auto-launch the freecode CLI for a queued worker job or a handoff.
+    fn wb_auto_start_freecode(&mut self) -> Result<String, String> {
+        self.wb_spawn_freecode_pty().map_err(|(e, _)| e)
+    }
+
+    /// Open or focus the freecode interactive CLI terminal tab (WORKBENCH).
+    pub fn wb_launch_freecode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alive = self
+            .wb_ui
+            .sessions
+            .get(WB_FREECODE_SLOT)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|r| r.session.alive());
+        if !alive {
+            let cwd = self.wb_provider_cwd();
+            match self.wb_spawn_freecode_pty() {
+                Ok(_) => {
+                    if self.wb_ui.view == WbView::Code {
+                        self.wb_ui.view = WbView::Chat;
+                    }
+                    self.toast(
+                        format!(
+                            "freecode CLI launched in {}. Real freecode account; worker jobs can target freecode.",
+                            one_line(&cwd, 44)
+                        ),
+                        pal().lime,
+                    );
+                }
+                Err((e, amber)) => {
+                    self.toast(e, if amber { pal().amber } else { pal().rose });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.wb_ui.active_slot = Some(WB_FREECODE_SLOT);
+        self.wb_ui.hosted_open = false;
+        self.wb_ui.pc_open = false;
+        window.focus(&self.wb_ui.focus, cx);
+        self.focused_term = None;
+        cx.notify();
+    }
+
+    /// Type a pending handoff into the freecode terminal composer (no Enter)
+    /// once the freecode TUI has drawn its prompt. The human checks the text
+    /// and presses Enter. Returns true when state changed.
+    fn deliver_freecode_handoff(&mut self, now: i64) -> bool {
+        let Some(pending) = self.wb_ui.handoff_typein.clone() else {
+            return false;
+        };
+        let live = self
+            .wb_ui
+            .sessions
+            .get(WB_FREECODE_SLOT)
+            .and_then(|s| s.as_ref())
+            .filter(|r| r.session.alive())
+            .map(|r| (r.started_at_ms, r.session.clone()));
+        let Some((started_at_ms, session)) = live else {
+            self.wb_ui.handoff_typein = None;
+            self.toast(
+                format!(
+                    "freecode terminal is not running; handoff {} stays waiting.",
+                    pending.id
+                ),
+                pal().amber,
+            );
+            return true;
+        };
+        let age = now.saturating_sub(started_at_ms);
+        let bytes = session.bytes_since();
+        if age < 1_500 || (bytes == 0 && age < 6_000) {
+            // Wait for the freecode TUI to draw its prompt before typing.
+            return false;
+        }
+        // Type the text only: the human checks it in the freecode terminal and
+        // presses Enter to send.
+        session.send_text(&pending.text);
+        self.wb_ui.handoff_typein = None;
+        if !session.alive() {
+            self.toast(
+                format!(
+                    "freecode terminal closed before handoff {} could be typed; it stays waiting.",
+                    pending.id
+                ),
+                pal().amber,
+            );
+            self.wb_refresh_handoffs(true);
+            return true;
+        }
+        match crate::handoff::mark_loaded_in(&pending.id, "freecode", None, now) {
+            Ok(true) => {
+                self.wb_refresh_handoffs(true);
+                self.toast(
+                    format!(
+                        "Handoff {} is in the freecode terminal. Check it, then press Enter to send.",
+                        pending.id
+                    ),
+                    pal().lime,
+                );
+            }
+            Ok(false) => {
+                self.wb_refresh_handoffs(true);
+            }
+            Err(e) => {
+                self.wb_refresh_handoffs(true);
+                self.toast(
+                    format!(
+                        "Handoff {} was typed into freecode, but saving its status failed: {}",
+                        pending.id, e
+                    ),
+                    pal().amber,
+                );
+            }
+        }
+        true
+    }
+
+    /// Deliver queued worker jobs into provider PTYs and the freecode CLI
+    /// terminal tab (CORE-9). Jobs for different slots deliver in parallel in
+    /// the same tick, while each slot keeps its own 1.5 s startup grace and
+    /// 1.8 s pacing so bursts never collide in one TUI. `freecode` resolves to
+    /// [`WB_FREECODE_SLOT`] and starts the official interactive freecode CLI.
+    /// Freebuff is refused before anything is launched or typed. A job is
+    /// marked `sending` before typing, so a failed queue write can never
+    /// deliver the same prompt twice.
     pub fn deliver_worker_jobs(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
+        // Pending handoff type-in for the freecode terminal (CORE-9): type it
+        // without Enter once the freecode TUI has drawn its prompt.
+        let mut changed = false;
+        if self.wb_ui.handoff_typein.is_some() && self.deliver_freecode_handoff(now) {
+            changed = true;
+        }
         // Throttle queue-file reads when there is nothing pending.
         if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
         {
-            return false;
+            return changed;
         }
         self.wb_ui.workers_checked_ms = now;
         let jobs = crate::worker_queue::pending();
-        let mut changed = false;
         if self.wb_ui.worker_pending != jobs.len() {
             self.wb_ui.worker_pending = jobs.len();
             changed = true;
@@ -138,8 +327,8 @@ impl AppView {
         // tick, so different providers start together), and mark the slots
         // that are live, past their startup grace, and outside their pacing
         // window.
-        let mut launched = [false; providers::MAX_SLOTS];
-        let mut ready = [false; providers::MAX_SLOTS];
+        let mut launched = [false; WB_TERM_SLOTS];
+        let mut ready = [false; WB_TERM_SLOTS];
         for job in &jobs {
             let slot_idx = match crate::worker_queue::resolve_target_for(
                 self.settings.workflow_preset,
@@ -158,31 +347,36 @@ impl AppView {
                     continue;
                 }
             };
-            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
-                let e = format!("provider slot {} does not exist", slot_idx + 1);
+            // `freecode` resolves to the freecode terminal slot (outside the 8
+            // provider slots); it needs no slot toggle or Freebuff checks.
+            let freecode = slot_idx == WB_FREECODE_SLOT;
+            if !freecode {
+                let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
+                    let e = format!("provider slot {} does not exist", slot_idx + 1);
+                    if matches!(
+                        crate::worker_queue::finish(&job.id, "error", None, &e, now),
+                        Ok(true)
+                    ) {
+                        self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                        changed = true;
+                    }
+                    continue;
+                };
                 if matches!(
-                    crate::worker_queue::finish(&job.id, "error", None, &e, now),
-                    Ok(true)
-                ) {
-                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
-                    changed = true;
+                    slot.provider,
+                    ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
+                ) || !slot.enabled
+                {
+                    let e = format!("{} cannot take worker jobs", slot.label);
+                    if matches!(
+                        crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
+                        Ok(true)
+                    ) {
+                        self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
+                        changed = true;
+                    }
+                    continue;
                 }
-                continue;
-            };
-            if matches!(
-                slot.provider,
-                ProviderId::FreebuffCli | ProviderId::FreebuffDesktop | ProviderId::Reserved
-            ) || !slot.enabled
-            {
-                let e = format!("{} cannot take worker jobs", slot.label);
-                if matches!(
-                    crate::worker_queue::finish(&job.id, "error", Some(slot_idx), &e, now),
-                    Ok(true)
-                ) {
-                    self.toast(format!("Worker job {}: {}", job.id, e), pal().rose);
-                    changed = true;
-                }
-                continue;
             }
             let alive = self
                 .wb_ui
@@ -194,10 +388,19 @@ impl AppView {
                 if launched[slot_idx] {
                     continue;
                 }
-                match self.wb_auto_start_provider(slot_idx) {
+                let started = if freecode {
+                    self.wb_auto_start_freecode()
+                } else {
+                    self.wb_auto_start_provider(slot_idx)
+                };
+                match started {
                     Ok(label) => {
                         launched[slot_idx] = true;
                         self.wb_ui.active_slot = Some(slot_idx);
+                        if freecode {
+                            self.wb_ui.hosted_open = false;
+                            self.wb_ui.pc_open = false;
+                        }
                         self.toast(
                             format!("Worker auto-launched {} for job {}.", label, job.id),
                             pal().lime,
@@ -239,16 +442,14 @@ impl AppView {
         let plan = crate::worker_queue::plan_tick(
             &jobs,
             &|target| crate::worker_queue::resolve_target_for(preset, target, slots),
-            &|slot| slot < providers::MAX_SLOTS && ready[slot],
+            &|slot| slot < WB_TERM_SLOTS && ready[slot],
         );
         for (slot_idx, job) in plan {
-            let Some(slot) = self.settings.provider_slots.get(slot_idx).cloned() else {
-                continue;
-            };
-            let label = if slot.label.trim().is_empty() {
-                slot.provider.alias().to_string()
-            } else {
-                slot.label.clone()
+            let label = match self.settings.provider_slots.get(slot_idx) {
+                None if slot_idx == WB_FREECODE_SLOT => "freecode CLI".to_string(),
+                None => continue,
+                Some(slot) if slot.label.trim().is_empty() => slot.provider.alias().to_string(),
+                Some(slot) => slot.label.clone(),
             };
             let Some(session) = self
                 .wb_ui

@@ -85,18 +85,21 @@ impl AppView {
                     }
                     for (idx, run) in self.wb_ui.sessions.iter().enumerate() {
                         if run.as_ref().is_some_and(|r| r.cwd == path) {
-                            let label = self
-                                .settings
-                                .provider_slots
-                                .get(idx)
-                                .map(|s| {
-                                    if s.label.trim().is_empty() {
-                                        s.provider.alias().to_string()
-                                    } else {
-                                        s.label.clone()
-                                    }
-                                })
-                                .unwrap_or_else(|| format!("Provider {}", idx + 1));
+                            let label = if idx == WB_FREECODE_SLOT {
+                                "freecode CLI".to_string()
+                            } else {
+                                self.settings
+                                    .provider_slots
+                                    .get(idx)
+                                    .map(|s| {
+                                        if s.label.trim().is_empty() {
+                                            s.provider.alias().to_string()
+                                        } else {
+                                            s.label.clone()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| format!("Provider {}", idx + 1))
+                            };
                             let working = run.as_ref().is_some_and(|r| r.session.alive());
                             items.push((label, working));
                         }
@@ -211,6 +214,21 @@ impl AppView {
             active,
             state,
         })
+    }
+
+    /// freecode terminal state for the sidebar row and narrow chip:
+    /// (running, showing).
+    pub(super) fn wb_freecode_terminal_state(&self) -> (bool, bool) {
+        let running = self
+            .wb_ui
+            .sessions
+            .get(WB_FREECODE_SLOT)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|r| r.session.alive());
+        (
+            running,
+            running && self.wb_ui.active_slot == Some(WB_FREECODE_SLOT),
+        )
     }
 
     /// True when slot `idx` has a row in the wide sidebar PROVIDERS list or a

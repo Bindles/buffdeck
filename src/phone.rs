@@ -10,7 +10,7 @@ enum Request<'a> {
     Handoff(&'a str),
 }
 
-const HELP: &str = "BuffDeck phone: status | send <target> <prompt> | cancel <id> | handoff <text> | help\ntargets: enabled non-Freebuff worker slots (opencode, kilo, antigravity, luna, local, heavy, support)\nhandoff queues a computer-use task for Freebuff; the PC user loads it in WORKBENCH and presses Enter\ndelivery needs BuffDeck running with the target slot enabled";
+const HELP: &str = "BuffDeck phone: status | send <target> <prompt> | cancel <id> | handoff <text> | help\ntargets: enabled non-Freebuff worker slots (opencode, kilo, antigravity, luna, local, heavy, support) or freecode (official interactive CLI)\nhandoff queues a computer-use task for Freebuff; the PC user loads it in WORKBENCH and presses Enter\ndelivery needs BuffDeck running with the target slot enabled";
 
 fn parse(raw: &str) -> Result<Request<'_>, String> {
     let raw = raw.trim();
@@ -68,8 +68,14 @@ fn handle(raw: &str) -> Result<String, String> {
             }
         }
         Request::Send(target, text) => {
-            let settings = crate::config::load_settings();
-            queue::resolve_target_for(settings.workflow_preset, &target, &settings.provider_slots)?;
+            if !queue::is_freecode_target(&target) {
+                let settings = crate::config::load_settings();
+                queue::resolve_target_for(
+                    settings.workflow_preset,
+                    &target,
+                    &settings.provider_slots,
+                )?;
+            }
             let job = queue::enqueue(&target, text, now)?;
             Ok(format!(
                 "Queued {} for {}. Delivery requires BuffDeck running.",

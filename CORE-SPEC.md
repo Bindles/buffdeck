@@ -84,6 +84,13 @@ does not remove that rule.
   code, check its session-licensing setting: freecode's terms let it license
   eligible coding sessions to AI-training partners, on by default in some
   locations once accepted (verify in its current terms and privacy page).
+  **CORE-9 implements this:** the official interactive `freecode` CLI runs in
+  a WORKBENCH terminal tab (a virtual slot outside the fixed 8 slots, real
+  freecode account, no isolated config, `BUFFDECK_FREECODE_BIN` override);
+  `worker send freecode` auto-launches it, waits for the prompt, then types
+  the text and Enter; handoffs with `--to freecode` get **Use in freecode**,
+  which types the text into the freecode terminal without Enter so the human
+  checks it and presses Enter. Away/night auto-dispatch never picks freecode.
 - **R5 · One project, many engines, many PCs.** A project is a folder on a PC.
   BuffDeck shows which engines work on it, on which PC, and what changed last.
   Every PC keeps its own accounts and files; shared views are caches of the
@@ -191,9 +198,20 @@ CONFIG → PROVIDERS & FAIR USE bottom **FREECODE · ACCOUNT STATE** block
 Freebuff; `account_dirs`, `read_freecode_accounts`, `accounts_warning` in
 `src/freecode.rs`; `buffdeck-msg freecode status` adds `accounts` and
 `account_warning`). Windows real freecode data: Desktop signed in, email
-unknown (DPAPI), 2 projects, 0 sessions. Next: CORE-7 (uptime strip), CORE-9
-(freecode automatic sends through a real PTY + handoff), screens/live sync
-checks, and the CORE-8 rerun when Nvidia image screening is back.
+unknown (DPAPI), 2 projects, 0 sessions. CORE-9 is built on Windows
+(2026-12-21): a freecode CLI WORKBENCH terminal tab outside the 8 slots
+starts the official interactive `freecode` CLI in the real freecode account;
+`worker send freecode` auto-launches it, waits for its prompt, then types the
+text + Enter; handoffs support `--to freecode` and **Use in freecode** (types
+the text without Enter; the human presses Enter). Checks: fmt/check/clippy
+clean, `cargo test --bin buffdeck` 739 passed / 0 failed / 7 ignored, node
+17/0, Windows smoke 13/0/0, Windows e2e 17/0/0 with a fake interactive CLI
+(`freecode-worker`, `freecode-handoff`); a real launch smoke showed the
+`freecode CLI started` log line and the `freecode.cmd` + node bootstrap
+processes (no real prompt sent; the real CLI screen was not viewed).
+Next: CORE-7 (uptime strip), screens/live sync
+checks, Linux integration of the dual-OS branch, and the CORE-8 rerun when
+Nvidia image screening is back.
 The dual-OS loop is live on the a2a hub: note `buffdeck-dual-os-2026-12-21`
 has the split (Linux: Omarchy e2e, real freecode data, CORE-7, CORE-9, live
 two-PC sync; Windows: rebuild/restart, smoke/e2e, CORE-8 rerun, freecode
@@ -207,7 +225,7 @@ CONFIG account state, integration to main).
 | CORE-6 multi-PC sync | Signed LAN share of project index and timeline summaries (reuse `/bus`, `/bus-pull`, task board); `HOME <PC>` pills; offline cache + "waiting for <PC>" | CORE-4 |
 | CORE-7 uptime strip | Per-engine state (ready / working / cooling / limit / unknown) and "start next task on an engine with headroom"; Freebuff ↔ freecode.sh ↔ BuffDeck free models | CORE-3, CORE-4 |
 | CORE-8 live computer-use test | One supervised real task on the user's desktop with a free vision+tool model: screenshot → read → one safe click/type → STOP | User says the desktop is free |
-| CORE-9 freecode handoff | Load a prompt into freecode's composer for the human to press Enter (same rule as Freebuff handoffs); check its terms first | CORE-3, user answers |
+| CORE-9 freecode sends + handoff | Official interactive freecode CLI in a WORKBENCH terminal tab (outside the 8 slots): `worker send freecode` auto-launches, waits for the prompt, types text + Enter; handoff `--to freecode` + **Use in freecode** types text without Enter for the human. Check its terms and session-licensing first | DONE 2026-12-21 (Windows: unit tests + Windows e2e with a fake CLI; real CLI launch smoke pending) |
 | CORE-10 Open Interpreter | Optional slot 7 after a supervised live test (see docs/COMPUTER-USE.md) | Not scheduled |
 
 ## 8. User answers (recorded 2026-12-21, v2)

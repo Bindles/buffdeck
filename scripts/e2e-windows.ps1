@@ -62,6 +62,15 @@
                     "BuffDeck shutting down", "BuffDeck stopped" and "[tray]
                     icon removed", removes instance.lock, ctl.env and the tray
                     window, and saves ui_state.json
+    freecode-worker a second launch (WORKBENCH, BUFFDECK_FREECODE_BIN=temp fake
+                    freecode.cmd) receives `msg worker send freecode ...`; the app
+                    starts the fake interactive CLI in the freecode terminal tab,
+                    types the prompt and Enter, and the fake CLI records
+                    `SENT:<text>`; worker status shows `sent` on `freecode terminal`
+    freecode-handoff a handoff seeded with `msg handoff send --to freecode` is
+                    typed into the freecode terminal WITHOUT Enter
+                    (`DRAFT:<text>` recorded, no `SENT:` line) and handoff list
+                    shows `loaded freecode`
 
   The real BuffDeck window, a ProjMap window and one tray balloon are on
   screen during the run. The windows are captured in memory with PrintWindow
@@ -69,9 +78,11 @@
   for a visual review (windows-code.png, windows-projmap.png and, from two
   extra short temp-home launches, windows-workbench.png and windows-config.png
   with the WORKFLOW pills on CONFIG). The shot lines print `SHOT  <name>`; the
-  check count stays at 15. Not covered here: clicking UI controls with the
+  check count is 17. Not covered here: clicking UI controls with the
   real mouse or keyboard, the look of the tray balloon on screen, a real
-  Freebuff CLI or live model calls, and the GitHub Actions Windows job.
+  Freebuff CLI, a real freecode CLI (the freecode checks start a fake CLI
+  through BUFFDECK_FREECODE_BIN), live model calls, and the GitHub Actions
+  Windows job.
 
   The app window is on screen for the duration of the run (about 6 s when all
   checks pass; longer if a step times out). The script stops every process it
@@ -1050,6 +1061,178 @@ try {
             }
             else {
                 Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiValid={6} uiRewritten={7} trayRemoved={8} trayGone={9}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk, $uiRewritten, $trayRemoved, $trayGone)
+            }
+        }
+
+        # 9b. CORE-9 freecode automatic send + handoff path. Two short launches on
+        #     WORKBENCH with BUFFDECK_FREECODE_BIN pointing at a temp fake
+        #     interactive CLI (PowerShell raw-key reader, logs DRAFT/SENT lines):
+        #     first `msg worker send freecode ...` (auto-launch, type, Enter),
+        #     then a seeded freecode handoff typed without Enter (dev hook
+        #     BUFFDECK_DEV_HANDOFF_FC).
+        if (-not (Test-Path -LiteralPath $lockPath)) {
+            $fcDir = Join-Path $tempRoot "freecode-bin"
+            New-Item -ItemType Directory -Force -Path $fcDir | Out-Null
+            $fcOut = Join-Path $tempRoot "freecode-out.txt"
+            $fcLog = Join-Path $tempRoot "freecode-fake.log"
+            $fcPs1 = Join-Path $fcDir "fake-freecode.ps1"
+            $fcCmd = Join-Path $fcDir "freecode.cmd"
+            $ps1Body = @"
+`$outFile = '$fcOut'
+`$logFile = '$fcLog'
+function W([string]`$s) { Add-Content -LiteralPath `$outFile -Value `$s -ErrorAction SilentlyContinue }
+Add-Content -LiteralPath `$logFile -Value ("started pid " + `$PID) -ErrorAction SilentlyContinue
+[Console]::Out.WriteLine("fake freecode CLI prompt")
+[Console]::Out.WriteLine("> ")
+[Console]::Out.Flush()
+`$buf = ""
+try {
+  while (`$true) {
+    `$k = [Console]::ReadKey(`$true)
+    `$c = `$k.KeyChar
+    if (`$c -eq [char]13 -or `$c -eq [char]10) {
+      W ("SENT:" + `$buf)
+      `$buf = ""
+      [Console]::Out.WriteLine("GOT prompt")
+      [Console]::Out.WriteLine("> ")
+      [Console]::Out.Flush()
+    } else {
+      `$buf += `$c
+      W ("DRAFT:" + `$buf)
+    }
+  }
+} catch {
+  Add-Content -LiteralPath `$logFile -Value ("readkey failed: " + `$_.Exception.Message) -ErrorAction SilentlyContinue
+  while (`$true) {
+    `$line = [Console]::In.ReadLine()
+    if (`$null -eq `$line) { break }
+    W ("SENT:" + `$line)
+    [Console]::Out.WriteLine("GOT prompt")
+  }
+}
+"@
+            [System.IO.File]::WriteAllText($fcPs1, $ps1Body)
+            [System.IO.File]::WriteAllText($fcCmd, "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fcPs1`"`r`n")
+            $fcEnvBase = $appEnv.Clone()
+            foreach ($k in @("BUFFDECK_DEV_CODE_TERM", "BUFFDECK_DEV_CODE_TERM_CMD", "BUFFDECK_DEV_NOTIFY")) { $fcEnvBase.Remove($k) }
+            $fcEnvBase["BUFFDECK_DEV_NAV"] = "workbench"
+            $fcEnvBase["BUFFDECK_FREECODE_BIN"] = $fcCmd
+
+            # Launch B: worker job for freecode (auto-launch, type, Enter).
+            $fcEnvB = $fcEnvBase.Clone()
+            $app = Start-GuiApp -FilePath $exePath -WorkingDirectory $repo -EnvVars $fcEnvB
+            $appPid = $app.Id
+            $fcDeadline = (Get-Date).AddSeconds(45)
+            $fcHwnd = [IntPtr]::Zero
+            while ((Get-Date) -lt $fcDeadline) {
+                if ($app.HasExited) { break }
+                $h = [BdWin32]::FindVisibleWindow($appPid, "BuffDeck")
+                if ($h -ne [IntPtr]::Zero) { $fcHwnd = $h; break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($fcHwnd -eq [IntPtr]::Zero) {
+                Write-Fail "freecode-worker" ("freecode launch opened no window (exit={0}); log: {1}" -f $app.HasExited, (Get-LogTail $logPath 3))
+            }
+            else {
+                $fcDeadline = (Get-Date).AddSeconds(25)
+                while ((Get-Date) -lt $fcDeadline) {
+                    if (Test-Path -LiteralPath $ctlPath -PathType Leaf) { break }
+                    if ($app.HasExited) { break }
+                    Start-Sleep -Milliseconds 250
+                }
+                Start-Sleep -Milliseconds 800
+                $fcSend = Invoke-Tool -FilePath $exePath -Arguments @("msg", "worker", "send", "freecode", "freecode-e2e-check-one") -WorkingDirectory $repo -EnvVars $fcEnvB -TimeoutMs 20000
+                $fcSendOut = (($fcSend.StdOut + " " + $fcSend.StdErr) -replace "`r?`n", " ").Trim()
+                $fcDeadline = (Get-Date).AddSeconds(45)
+                $fcLines = @()
+                $fcSawWorker = $false
+                while ((Get-Date) -lt $fcDeadline) {
+                    $fcText = Read-LogText $fcOut
+                    if ($fcText) {
+                        $fcLines = @($fcText -split "`r?`n" | Where-Object { $_ })
+                        if ($fcLines -contains "SENT:freecode-e2e-check-one") { $fcSawWorker = $true; break }
+                    }
+                    if ($app.HasExited) { break }
+                    Start-Sleep -Milliseconds 300
+                }
+                $ws = Invoke-Tool -FilePath $exePath -Arguments @("msg", "worker", "status") -WorkingDirectory $repo -EnvVars $fcEnvB -TimeoutMs 15000
+                $wsOut = (($ws.StdOut + " " + $ws.StdErr) -replace "`r?`n", " | ").Trim()
+                $wsOk = $wsOut.Contains("-> freecode") -and $wsOut.Contains("sent freecode terminal") -and $wsOut.Contains("sent to freecode CLI")
+                if ($fcSend.ExitCode -eq 0 -and $fcSawWorker -and $wsOk) {
+                    Write-Pass "freecode-worker" ("msg worker send freecode exit 0; fake CLI recorded 'SENT:freecode-e2e-check-one'; worker status: sent on the freecode terminal")
+                }
+                else {
+                    $fcFakeLog = Get-LogTail $fcLog 3
+                    Write-Fail "freecode-worker" ("send='{0}' exit={1} sawSent={2} statusOk={3}; worker status: {4}; fake log: {5}; out lines: {6}" -f $fcSendOut, $fcSend.ExitCode, $fcSawWorker, $wsOk, $wsOut, $fcFakeLog, (@($fcLines | Select-Object -Last 4) -join " | "))
+                }
+                [void][BdWin32]::PostMessage($fcHwnd, [BdWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                [void]$app.WaitForExit(20000)
+                foreach ($fp in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains("fake-freecode.ps1") })) {
+                    try { Stop-Process -Id $fp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                }
+                $fcDeadline = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $fcDeadline -and (Test-Path -LiteralPath $lockPath)) { Start-Sleep -Milliseconds 200 }
+            }
+
+            # Launch C: seeded freecode handoff; Use in freecode types the text
+            # without Enter, so the human still presses Enter to send.
+            $fcSeed = Invoke-Tool -FilePath $exePath -Arguments @("msg", "handoff", "send", "--to", "freecode", "--from", "e2e", "freecode-e2e-handoff-two") -WorkingDirectory $repo -EnvVars $fcEnvBase -TimeoutMs 15000
+            $fcSeedOut = (($fcSeed.StdOut + " " + $fcSeed.StdErr) -replace "`r?`n", " ").Trim()
+            $fcHid = ""
+            if ($fcSeedOut -match 'Handoff (h\S+) saved for freecode') { $fcHid = $Matches[1] }
+            Remove-Item -LiteralPath $fcOut -Force -ErrorAction SilentlyContinue
+            $fcEnvC = $fcEnvBase.Clone()
+            if ($fcHid) { $fcEnvC["BUFFDECK_DEV_HANDOFF_FC"] = $fcHid }
+            $app = Start-GuiApp -FilePath $exePath -WorkingDirectory $repo -EnvVars $fcEnvC
+            $appPid = $app.Id
+            $fcDeadline = (Get-Date).AddSeconds(45)
+            $fcHwnd = [IntPtr]::Zero
+            while ((Get-Date) -lt $fcDeadline) {
+                if ($app.HasExited) { break }
+                $h = [BdWin32]::FindVisibleWindow($appPid, "BuffDeck")
+                if ($h -ne [IntPtr]::Zero) { $fcHwnd = $h; break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($fcHwnd -eq [IntPtr]::Zero) {
+                Write-Fail "freecode-handoff" ("handoff launch opened no window (exit={0}); log: {1}" -f $app.HasExited, (Get-LogTail $logPath 3))
+            }
+            else {
+                $fcDeadline = (Get-Date).AddSeconds(45)
+                $fcLines = @()
+                $fcSawDraft = $false
+                $fcSawSent = $false
+                $fcSettled = 0
+                while ((Get-Date) -lt $fcDeadline) {
+                    $fcText = Read-LogText $fcOut
+                    if ($fcText) {
+                        $fcLines = @($fcText -split "`r?`n" | Where-Object { $_ })
+                        if ($fcLines -contains "DRAFT:freecode-e2e-handoff-two") { $fcSawDraft = $true }
+                        if (@($fcLines | Where-Object { $_ -like "SENT:*" }).Count -gt 0) { $fcSawSent = $true }
+                        if ($fcSawDraft) {
+                            # Give an accidental Enter about 1.2 s to show up, then judge.
+                            $fcSettled++
+                            if ($fcSettled -ge 4) { break }
+                        }
+                    }
+                    if ($app.HasExited) { break }
+                    Start-Sleep -Milliseconds 300
+                }
+                $hl = Invoke-Tool -FilePath $exePath -Arguments @("msg", "handoff", "list") -WorkingDirectory $repo -EnvVars $fcEnvC -TimeoutMs 15000
+                $hlOut = (($hl.StdOut + " " + $hl.StdErr) -replace "`r?`n", " | ").Trim()
+                $hlOk = $hlOut.Contains("from e2e") -and $hlOut.Contains("loaded freecode") -and $hlOut.Contains("freecode-e2e-handoff-two")
+                if ($fcHid -and $fcSawDraft -and -not $fcSawSent -and $hlOk) {
+                    Write-Pass "freecode-handoff" ("handoff {0} typed into the freecode terminal without Enter (DRAFT recorded, no SENT line) and handoff list shows 'loaded freecode'" -f $fcHid)
+                }
+                else {
+                    Write-Fail "freecode-handoff" ("seed='{0}' id='{1}' sawDraft={2} sawSent={3} listOk={4}; list: {5}; out lines: {6}" -f $fcSeedOut, $fcHid, $fcSawDraft, $fcSawSent, $hlOk, $hlOut, (@($fcLines | Select-Object -Last 4) -join " | "))
+                }
+                [void][BdWin32]::PostMessage($fcHwnd, [BdWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                [void]$app.WaitForExit(20000)
+                foreach ($fp in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains("fake-freecode.ps1") })) {
+                    try { Stop-Process -Id $fp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                }
+                $fcDeadline = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $fcDeadline -and (Test-Path -LiteralPath $lockPath)) { Start-Sleep -Milliseconds 200 }
             }
         }
 

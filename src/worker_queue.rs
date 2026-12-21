@@ -1,10 +1,13 @@
-//! Durable work queue for non-Freebuff provider workers.
+//! Durable work queue for provider workers and the freecode CLI.
 //!
 //! A small append-friendly JSON file under `BUFFDECK_HOME` holds jobs that
 //! `buffdeck-msg worker send <target> <text>` queues. A running BuffDeck drains
 //! them by typing the text into the target provider's PTY (auto-launching that
-//! provider when needed). It never launches, signs in, or injects prompts into
-//! Freebuff; Freebuff targets are refused here by design.
+//! provider when needed). `freecode` targets the official interactive freecode
+//! CLI in its WORKBENCH terminal tab (CORE-9): BuffDeck starts the real CLI in
+//! a PTY, waits for it to draw, and types the prompt (no wrapper, no API).
+//! It never launches, signs in, or injects prompts into Freebuff; Freebuff
+//! targets are refused here by design.
 //!
 //! Zero tokens are spent on queuing. No network, no credentials, no API calls.
 
@@ -79,12 +82,31 @@ pub fn clean_text(text: &str) -> String {
     clean.chars().take(MAX_WORKER_TEXT).collect()
 }
 
-/// Canonical worker target: a non-Freebuff provider alias, or `heavy` /
-/// `support` to pick the next enabled provider by role.
+/// Virtual slot index that WORKBENCH uses for freecode jobs (the freecode
+/// terminal tab, outside the fixed 8-slot provider map). `resolve_target`
+/// returns it for the `freecode` target.
+pub const FREECODE_SLOT_INDEX: usize = providers::MAX_SLOTS;
+
+/// True when a raw target names the freecode interactive CLI (CORE-9).
+pub fn is_freecode_target(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "freecode" | "freecode-cli" | "fc"
+    )
+}
+
+/// Canonical worker target: a non-Freebuff provider alias, `heavy` /
+/// `support` to pick the next enabled provider by role, or `freecode` for the
+/// official interactive freecode CLI.
 pub fn canonical_target(raw: &str) -> Result<String, String> {
     let a = raw.trim().to_ascii_lowercase();
     if a.is_empty() {
-        return Err("missing worker target (use a provider alias, heavy, or support)".into());
+        return Err(
+            "missing worker target (use a provider alias, freecode, heavy, or support)".into(),
+        );
+    }
+    if is_freecode_target(&a) {
+        return Ok("freecode".into());
     }
     if a == "heavy" || a == "support" {
         return Ok(a);
@@ -94,7 +116,7 @@ pub fn canonical_target(raw: &str) -> Result<String, String> {
     }
     let Some(p) = ProviderId::from_alias(&a) else {
         return Err(format!(
-            "unknown worker target '{}' (use opencode, kilo, antigravity, luna, local, heavy, or support)",
+            "unknown worker target '{}' (use opencode, kilo, antigravity, luna, local, freecode, heavy, or support)",
             raw.trim()
         ));
     };
@@ -112,9 +134,13 @@ pub fn canonical_target(raw: &str) -> Result<String, String> {
 }
 
 /// Resolve a canonical worker target to a slot index. Role targets only pick
-/// enabled, non-Freebuff providers (`human_present = false`).
+/// enabled, non-Freebuff providers (`human_present = false`). `freecode`
+/// returns [`FREECODE_SLOT_INDEX`], which is not a provider slot.
 pub fn resolve_target(target: &str, slots: &[providers::ProviderSlot]) -> Result<usize, String> {
     let target = canonical_target(target)?;
+    if target == "freecode" {
+        return Ok(FREECODE_SLOT_INDEX);
+    }
     if let Some(slot) = slots
         .iter()
         .enumerate()
@@ -412,7 +438,8 @@ fn trim_history(jobs: &mut Vec<WorkerJob>) {
     }
 }
 
-/// Add one job for a non-Freebuff worker target.
+/// Add one job for a non-Freebuff worker target (a provider slot alias, a role,
+/// or `freecode`).
 pub fn enqueue(target: &str, text: &str, now: i64) -> Result<WorkerJob, String> {
     let target = canonical_target(target)?;
     let text = clean_text(text);
@@ -864,6 +891,68 @@ mod tests {
             }
             let err = enqueue("kilo", "one too many", 999).unwrap_err();
             assert!(err.contains("queue is full"), "err is {}", err);
+        });
+    }
+
+    #[test]
+    fn freecode_is_a_worker_target_outside_the_provider_slots() {
+        for raw in ["freecode", "FREECODE", "fc", "freecode-cli", " FreeCode "] {
+            assert_eq!(canonical_target(raw).unwrap(), "freecode", "{raw}");
+            assert!(is_freecode_target(raw), "{raw}");
+        }
+        assert!(!is_freecode_target("kilo"));
+        let mut slots = default_slots();
+        // freecode needs no provider slot toggle and sits outside the 8 slots.
+        assert_eq!(
+            resolve_target("freecode", &slots).unwrap(),
+            FREECODE_SLOT_INDEX
+        );
+        assert_eq!(FREECODE_SLOT_INDEX, providers::MAX_SLOTS);
+        assert_eq!(
+            resolve_target_for(providers::WorkflowPreset::FreebuffCenter, "fc", &slots).unwrap(),
+            FREECODE_SLOT_INDEX
+        );
+        // Freebuff stays refused, and auto worker picks only use provider slots.
+        assert!(canonical_target("freebuff").is_err());
+        assert!(pick_auto_worker(&slots, &[]).is_none());
+        slots[2].enabled = true;
+        assert_eq!(pick_auto_worker(&slots, &[]), Some((2, "opencode".into())));
+        // plan_tick delivers a freecode job on the virtual slot.
+        let job = WorkerJob {
+            id: "w1-1".into(),
+            target: "freecode".into(),
+            text: "run the tests".into(),
+            created_at: 1,
+            status: "pending".into(),
+            slot: None,
+            note: String::new(),
+            updated_at: 1,
+        };
+        let plan = plan_tick(
+            &[job],
+            &|t| resolve_target_for(providers::WorkflowPreset::FreebuffCenter, t, &slots),
+            &|s| s == FREECODE_SLOT_INDEX,
+        );
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].0, FREECODE_SLOT_INDEX);
+        // Enqueue + begin_send/finish store the virtual slot index.
+        with_home("freecode", |_home| {
+            let j = enqueue("freecode", "type this", 200).unwrap();
+            assert_eq!(j.target, "freecode");
+            assert!(begin_send(&j.id, FREECODE_SLOT_INDEX, 201).unwrap());
+            assert!(
+                finish(
+                    &j.id,
+                    "sent",
+                    Some(FREECODE_SLOT_INDEX),
+                    "sent to freecode CLI",
+                    202
+                )
+                .unwrap()
+            );
+            let got = jobs().into_iter().find(|x| x.id == j.id).unwrap();
+            assert_eq!(got.slot, Some(FREECODE_SLOT_INDEX));
+            assert_eq!(got.status, "sent");
         });
     }
 

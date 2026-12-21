@@ -436,6 +436,20 @@ impl AppView {
                     app.wb_handoff_use(&id, window, cx);
                 }
             }
+            // BUFFDECK_DEV_HANDOFF_FC=<id> presses Use in freecode on one
+            // handoff at startup (e2e: starts the freecode CLI in a WORKBENCH
+            // terminal tab and types the handoff text without Enter).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_HANDOFF_FC") {
+                let id = v.trim().to_string();
+                if !id.is_empty() {
+                    app.wb_handoff_use_freecode(&id, window, cx);
+                }
+            }
+            // BUFFDECK_DEV_FREECODE=1 opens the freecode interactive CLI
+            // terminal tab at startup (CORE-9; smoke check for the real CLI).
+            if std::env::var("BUFFDECK_DEV_FREECODE").ok().as_deref() == Some("1") {
+                app.wb_launch_freecode(window, cx);
+            }
             // BUFFDECK_DEV_WB_FLOW=<step> runs one WORKFLOW action at startup
             // (e2e: the Flowkit prompt loads into a fresh Freebuff composer).
             if let Ok(v) = std::env::var("BUFFDECK_DEV_WB_FLOW") {
@@ -556,7 +570,9 @@ impl AppView {
             app.ui_dev_nav = std::env::var("BUFFDECK_DEV_NAV").is_ok()
                 || std::env::var("BUFFDECK_DEV_VISUAL_CHAT").ok().as_deref() == Some("1")
                 || std::env::var("BUFFDECK_DEV_WB_ASK").is_ok()
-                || std::env::var("BUFFDECK_DEV_WB_FLOW").is_ok();
+                || std::env::var("BUFFDECK_DEV_WB_FLOW").is_ok()
+                || std::env::var("BUFFDECK_DEV_HANDOFF_FC").is_ok()
+                || std::env::var("BUFFDECK_DEV_FREECODE").is_ok();
         }
 
         // Background tick loop: event-driven redraws, faster only while a session is working.

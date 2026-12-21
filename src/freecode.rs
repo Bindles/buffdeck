@@ -1979,6 +1979,136 @@ pub fn normalized_email(email: &str) -> Option<String> {
     if key.is_empty() { None } else { Some(key) }
 }
 
+// ------------------------------------------------------------------ CORE-9 CLI adapter
+//
+// Automatic sends into freecode go only through the official interactive
+// freecode CLI in a real PTY (a WORKBENCH terminal tab). There is no wrapper,
+// no API proxy, and no extra flags: BuffDeck starts `freecode`, waits for the
+// TUI to draw, and types the prompt. freecode uses the same real sign-in and
+// data as freecode Desktop (unified account rule), so no config folder is
+// isolated here. Check freecode's terms and its session-licensing setting
+// before you send sensitive code.
+
+/// Env override for the freecode interactive CLI binary (tests and custom installs).
+pub const CLI_BIN_ENV: &str = "BUFFDECK_FREECODE_BIN";
+
+/// Warning shown in the freecode terminal: real account, terms and
+/// session-licensing check, official interactive CLI only.
+pub const CLI_WARNING: &str = "freecode uses your real freecode account on this PC (unified rule: the same account on every surface). BuffDeck types prompts into the official interactive freecode CLI only (no wrapper, no API proxy). Check freecode's terms and its session-licensing setting before you send sensitive code.";
+
+/// Launch plan for the official freecode interactive CLI (CORE-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: String,
+    pub warning: String,
+}
+
+/// True when `path` is the freecode Desktop Electron app, not the CLI. The
+/// Desktop binary must never be started as an interactive CLI: Linux installs
+/// use `/opt/freecode/freecode`, Windows installs live under
+/// `%LOCALAPPDATA%\Programs\freecode\`.
+pub fn is_desktop_binary(path: &Path) -> bool {
+    let norm = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if norm.ends_with(".cmd") || norm.ends_with(".bat") || norm.ends_with(".ps1") {
+        return false;
+    }
+    norm.ends_with("/opt/freecode/freecode") || norm.contains("/programs/freecode/")
+}
+
+/// Pick the freecode CLI binary: an explicit override, then `freecode` on
+/// PATH (Windows also `freecode.cmd`, `freecode.exe`, `freecode.bat`), then
+/// the Windows npm shim `%APPDATA%\npm\freecode.cmd`. Desktop binaries are
+/// skipped. Pure except for the `exists` check.
+pub fn cli_binary_in(
+    override_bin: Option<&Path>,
+    path_dirs: &[PathBuf],
+    appdata: Option<&Path>,
+    is_windows: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(p) = override_bin {
+        return exists(p).then(|| p.to_path_buf());
+    }
+    let names: &[&str] = if is_windows {
+        &["freecode.cmd", "freecode.exe", "freecode.bat", "freecode"]
+    } else {
+        &["freecode"]
+    };
+    for dir in path_dirs {
+        for name in names {
+            let cand = dir.join(name);
+            if exists(&cand) && !is_desktop_binary(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    if is_windows && let Some(roaming) = appdata {
+        let cand = roaming.join("npm").join("freecode.cmd");
+        if exists(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Locate the official freecode interactive CLI on this PC.
+pub fn cli_binary() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os(CLI_BIN_ENV)
+        && !raw.is_empty()
+    {
+        let p = PathBuf::from(raw);
+        return cli_binary_in(Some(&p), &[], None, false, |x| x.is_file());
+    }
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let appdata = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    cli_binary_in(None, &path_dirs, appdata.as_deref(), cfg!(windows), |x| {
+        x.is_file()
+    })
+}
+
+/// Build the PTY launch for the official freecode interactive CLI in `cwd`.
+/// No isolated config and no extra flags: freecode uses the same real sign-in
+/// and data as freecode Desktop.
+pub fn launch_spec(cwd: &str) -> Result<CliLaunch, String> {
+    let Some(program) = cli_binary() else {
+        return Err(format!(
+            "freecode CLI not found. Install the freecode CLI or put `freecode` on PATH (or set {}).",
+            CLI_BIN_ENV
+        ));
+    };
+    if is_desktop_binary(&program) {
+        return Err(
+            "freecode Desktop is not the interactive CLI. Put the freecode CLI on PATH or set BUFFDECK_FREECODE_BIN."
+                .into(),
+        );
+    }
+    let bd_home = crate::config::buffdeck_home();
+    let env = vec![
+        ("BUFFDECK_AGENT".to_string(), "freecode".to_string()),
+        (
+            "BUFFDECK_HOME".to_string(),
+            bd_home.to_string_lossy().to_string(),
+        ),
+    ];
+    Ok(CliLaunch {
+        program,
+        args: Vec::new(),
+        env,
+        cwd: cwd.to_string(),
+        warning: CLI_WARNING.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2459,5 +2589,75 @@ mod tests {
         }
         // cli_present must be a quiet, side-effect-free check.
         let _ = cli_present();
+    }
+
+    #[test]
+    fn cli_binary_prefers_override_and_skips_desktop_binaries() {
+        let none = |_: &Path| false;
+        let override_p = Path::new("/tmp/fake/freecode");
+        let only_override = |p: &Path| p == override_p;
+        assert_eq!(
+            cli_binary_in(Some(override_p), &[], None, false, only_override),
+            Some(override_p.to_path_buf())
+        );
+        // A missing override is returned as None (never silently falls back).
+        assert_eq!(
+            cli_binary_in(
+                Some(Path::new("/tmp/missing/freecode")),
+                &[],
+                None,
+                false,
+                only_override
+            ),
+            None
+        );
+        // On Unix only `freecode` on PATH counts.
+        let dirs = vec![PathBuf::from("/usr/local/bin")];
+        let on_path = |p: &Path| p == Path::new("/usr/local/bin/freecode");
+        assert_eq!(
+            cli_binary_in(None, &dirs, None, false, on_path),
+            Some(PathBuf::from("/usr/local/bin/freecode"))
+        );
+        assert_eq!(
+            cli_binary_in(None, &dirs, None, true, on_path)
+                .map(|p| p.file_name().unwrap().to_owned()),
+            Some("freecode".into())
+        );
+        // Windows: npm shim, then the npm folder, skipping the Desktop app.
+        let win_dirs = vec![PathBuf::from(
+            "C:\\Users\\x\\AppData\\Local\\Programs\\freecode",
+        )];
+        let desktop = |p: &Path| {
+            p == Path::new("C:\\Users\\x\\AppData\\Local\\Programs\\freecode\\freecode.exe")
+        };
+        assert_eq!(cli_binary_in(None, &win_dirs, None, true, desktop), None);
+        let npm_shim = PathBuf::from("C:\\Users\\x\\AppData\\Roaming\\npm\\freecode.cmd");
+        let win_env = |p: &Path| p == npm_shim || desktop(p);
+        assert_eq!(
+            cli_binary_in(
+                None,
+                &win_dirs,
+                Some(Path::new("C:\\Users\\x\\AppData\\Roaming")),
+                true,
+                win_env
+            ),
+            Some(npm_shim)
+        );
+        // Nothing installed.
+        assert_eq!(cli_binary_in(None, &dirs, None, false, none), None);
+    }
+
+    #[test]
+    fn desktop_binaries_are_not_the_cli() {
+        assert!(is_desktop_binary(Path::new("/opt/freecode/freecode")));
+        assert!(is_desktop_binary(Path::new(
+            "C:\\Users\\x\\AppData\\Local\\Programs\\freecode\\freecode.exe"
+        )));
+        assert!(!is_desktop_binary(Path::new(
+            "C:\\Users\\x\\AppData\\Roaming\\npm\\freecode.cmd"
+        )));
+        assert!(!is_desktop_binary(Path::new("/usr/local/bin/freecode")));
+        assert!(CLI_WARNING.contains("session-licensing"));
+        assert!(CLI_WARNING.contains("no wrapper"));
     }
 }

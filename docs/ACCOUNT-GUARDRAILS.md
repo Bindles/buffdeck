@@ -132,6 +132,22 @@ Only the slot `credentials.json` paths are removed; no other files are touched.
   warning row when needed. `buffdeck-msg freecode status [--json]` adds the
   same `accounts` object, `account_warning`, and `desktop:` / `cli:` / `web:`
   lines.
+- **freecode automatic sends + handoff (CORE-9):** the official interactive
+  `freecode` CLI runs in a WORKBENCH terminal tab (virtual slot outside the
+  fixed 8 slots) with the **real freecode account and data** — no isolated
+  config folder, so the same account rule applies as Desktop. BuffDeck only
+  types into the official CLI in a real PTY: no wrapper, no API proxy, no
+  extra flags. `buffdeck-msg worker send freecode <text>` (and phone `send
+  freecode`, `task dispatch --to freecode`) auto-launches the CLI, waits for
+  its prompt, then types the text and Enter; away/night auto-dispatch never
+  picks freecode. Handoffs with `--to freecode` get **Use in freecode**,
+  which types the text into the freecode terminal **without Enter**; the
+  human checks it and presses Enter. Check freecode's terms and
+  session-licensing setting before sending sensitive code. A worker job types
+  into the same freecode prompt line, so do not queue one while an unsent
+  handoff text is in the freecode composer. Freebuff tabs stay human-started.
+  `BUFFDECK_FREECODE_BIN` overrides the CLI binary (tests and custom
+  installs); the Desktop Electron binary is never used as the CLI.
 
 ## Night mode and unattended work
 

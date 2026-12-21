@@ -8,6 +8,35 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **CORE-9: freecode automatic sends + handoff through the official interactive
+  CLI.** WORKBENCH has a **freecode CLI** terminal tab (virtual slot outside
+  the fixed 8 provider slots; sidebar row `wb-freecode`, narrow chip
+  `wb-narrow-freecode`; relaunch/stop/composer reuse the provider terminal
+  view; warning line names the real-account rule and the session-licensing
+  check). It starts the official `freecode` CLI (PATH, Windows
+  `%APPDATA%\npm\freecode.cmd`, or `BUFFDECK_FREECODE_BIN`; the Desktop
+  binary is never used) in the real freecode account with no wrapper and no
+  API proxy. Worker queue: `freecode` / `fc` targets resolve to the virtual
+  slot (`worker_queue::resolve_target` returns `FREECODE_SLOT_INDEX =
+  MAX_SLOTS`); `deliver_worker_jobs` auto-launches the CLI, waits for the TUI
+  prompt (1.5 s grace, 1.8 s pacing), types the cleaned prompt and
+  Enter, and stores `slot = 8` with note `sent to freecode CLI`; `worker
+  send`, `--pc`, phone `send freecode`, and `task dispatch --to freecode`
+  accept it, while Freebuff / Desktop / Reserved stay refused and away/night
+  auto-dispatch never picks freecode. Handoffs: `Handoff.to` (`freebuff`
+  default, `freecode`), `enqueue_to`, `normalize_to`, `mark_loaded_in`,
+  `handoff send --to freebuff|freecode`, list shows `pending freecode` /
+  `loaded freecode`; the Freebuff center card shows target `freecode`, pill
+  `IN FREECODE`, and **Use in freecode** (`ho-use-fc-<id>`), which starts the
+  CLI when needed and types the handoff text into the freecode terminal
+  WITHOUT Enter once the prompt is drawn; the human checks it and presses
+  Enter. `BUFFDECK_FREECODE_BIN` and `BUFFDECK_DEV_FREECODE` /
+  `BUFFDECK_DEV_HANDOFF_FC` dev hooks for tests. New tests in
+  `src/freecode.rs`, `src/handoff.rs`, `src/worker_queue.rs`; Windows e2e
+  `scripts/e2e-windows.ps1` gained `freecode-worker` and `freecode-handoff`
+  (17 checks) using a temp fake interactive CLI.
+
+### Added
 
 - **Dual-OS agent workflow (2026-12-21):** `agent2agent` mailbox back on for the Windows + Omarchy Linux build loop (hub `github.com/bindles/agent2agent`, agent `windows-buffy`; shared note `buffdeck-dual-os-2026-12-21`; tasks sent to `linux-buffy` and `windows-buffy-03`; AGENTS.md Agent mailbox section; CORE-SPEC.md R9 + answers updated).
 - **CORE wave 2 (2026-12-21, user answers in CORE-SPEC.md v2):** freecode.sh reader (`src/freecode.rs`: schemas + read-only SQLite `opencode.db` via existing `rusqlite`, account email only, no tokens; `buffdeck-msg freecode status|projects|sessions [--json]`), project + change index (`src/project_index.rs`), WORKBENCH **ALL ENGINES** card (`src/views_workbench/all_engines.rs`), signed multi-PC `POST /workspace-index` + 0600 `workspace_peers.json` cache (`src/workspace_sync.rs`, `src/control/remote/workspace.rs`), Use this PC may click vendor desktop windows while PC ACCESS is on, and a screenshot attach fix (`fit_screenshot` now runs before the 2 MB rejection). 734 tests pass / 7 ignored; not yet verified on screen or across two live PCs.

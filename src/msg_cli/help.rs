@@ -137,16 +137,16 @@ pub(super) fn print_help() {
     );
     println!("  buffdeck-msg phone    restricted SSH command for iPhone Shortcuts");
     println!(
-        "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider; --pc sends it to a paired PC (signed agent trust, BuffDeck running)"
+        "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support|freecode> <text>   queue a prompt for a non-Freebuff provider or the freecode CLI (official interactive CLI in a WORKBENCH terminal tab); --pc sends it to a paired PC (signed agent trust, BuffDeck running)"
     );
     println!(
         "  buffdeck-msg worker status [--pc NAME] | cancel [--pc NAME] <id> | clear   show, cancel, or clear worker jobs (--pc uses a paired PC; needs BuffDeck running)"
     );
     println!(
-        "  buffdeck-msg handoff send [--from NAME] <text>         ask Freebuff to do a computer-use task (loads in the Freebuff chat composer)"
+        "  buffdeck-msg handoff send [--to freebuff|freecode] [--from NAME] <text>   ask for a computer-use task (Use in Freebuff loads the Freebuff chat composer; Use in freecode types it into the freecode terminal, no Enter)"
     );
     println!(
-        "  buffdeck-msg handoff status | done <id> | cancel <id> | clear   show or close handoffs for Freebuff"
+        "  buffdeck-msg handoff status | done <id> | cancel <id> | clear   show or close handoffs for Freebuff / freecode"
     );
     println!(
         "  buffdeck-msg bus pull [<peer>]             catch up on bus events from paired PCs (no peer = all)"

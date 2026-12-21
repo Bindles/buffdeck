@@ -13,15 +13,21 @@ impl AppView {
         let Some(run) = self.wb_ui.sessions.get(slot_idx).and_then(|s| s.as_ref()) else {
             return div().into_any_element();
         };
-        let slot_meta = self.settings.provider_slots.get(slot_idx).cloned();
-        let label = slot_meta
-            .as_ref()
-            .map(|s| s.label.clone())
-            .unwrap_or_else(|| "Provider".into());
-        let alias = slot_meta
-            .as_ref()
-            .map(|s| s.provider.alias())
-            .unwrap_or("provider");
+        let (label, alias) = if slot_idx == WB_FREECODE_SLOT {
+            ("freecode CLI".to_string(), "freecode")
+        } else {
+            let slot_meta = self.settings.provider_slots.get(slot_idx).cloned();
+            (
+                slot_meta
+                    .as_ref()
+                    .map(|s| s.label.clone())
+                    .unwrap_or_else(|| "Provider".into()),
+                slot_meta
+                    .as_ref()
+                    .map(|s| s.provider.alias())
+                    .unwrap_or("provider"),
+            )
+        };
         let alive = run.session.alive();
         let snap = run.snapshot.clone();
         let warning = self
@@ -94,7 +100,11 @@ impl AppView {
             .child(
                 button_base("wb-relaunch", "RELAUNCH", p.cyan, false).on_click(cx.listener(
                     move |this, _, window, cx| {
-                        this.wb_launch_provider(slot_idx, window, cx);
+                        if slot_idx == WB_FREECODE_SLOT {
+                            this.wb_launch_freecode(window, cx);
+                        } else {
+                            this.wb_launch_provider(slot_idx, window, cx);
+                        }
                     },
                 )),
             );
@@ -218,7 +228,13 @@ impl AppView {
             .flex_none()
             .child(div().flex_1().min_w_0().child(self.input_box(
                 "wbprompt",
-                if narrow {
+                if slot_idx == WB_FREECODE_SLOT {
+                    if narrow {
+                        "Prompt freecode…"
+                    } else {
+                        "Prompt freecode… (autosaved · Enter sends)"
+                    }
+                } else if narrow {
                     "Prompt this provider…"
                 } else {
                     "Prompt this provider… (autosaved · Enter sends)"

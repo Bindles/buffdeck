@@ -31,8 +31,21 @@ const WB_MESH_ALIAS: &str = "freebuff";
 const WB_MESH_CHECK_MS: i64 = 2_000;
 /// Project details (branch, age, computer) refresh cadence for the sidebar.
 const WB_DETAILS_CHECK_MS: i64 = 2_000;
+/// Virtual WORKBENCH terminal index for the freecode interactive CLI (CORE-9).
+/// It sits outside the fixed 8-slot provider map and reuses the provider
+/// terminal view and PTY arrays.
+pub const WB_FREECODE_SLOT: usize = providers::MAX_SLOTS;
+/// Terminal slots kept in WORKBENCH: the 8 provider slots plus freecode.
+pub const WB_TERM_SLOTS: usize = providers::MAX_SLOTS + 1;
 
-/// One running non-Freebuff provider PTY in WORKBENCH.
+/// One handoff waiting to be typed into the freecode terminal (no Enter).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffTypeIn {
+    pub id: String,
+    pub text: String,
+}
+
+/// One running provider (or freecode) PTY in WORKBENCH.
 pub struct WbSession {
     pub session: Arc<PtySession>,
     pub snapshot: Arc<ScreenSnapshot>,
@@ -57,8 +70,12 @@ pub struct WorkbenchUi {
     pub project_cache: Arc<Vec<WbGroup>>,
     /// Project paths whose session lists are collapsed in the sidebar.
     pub collapsed: Vec<String>,
-    /// Last time a worker job was typed into each provider slot.
-    pub worker_last_sent: [i64; providers::MAX_SLOTS],
+    /// Last time a worker job was typed into each terminal slot (provider
+    /// slots plus freecode at [`WB_FREECODE_SLOT`]).
+    pub worker_last_sent: [i64; WB_TERM_SLOTS],
+    /// Pending handoff type-in for the freecode terminal (CORE-9): typed
+    /// without Enter once the freecode TUI has drawn its prompt.
+    pub handoff_typein: Option<HandoffTypeIn>,
     /// Pending worker queue count shown in the PROVIDERS header.
     pub worker_pending: usize,
     /// Last time the worker queue file was checked (throttles disk reads).
@@ -100,17 +117,18 @@ impl WorkbenchUi {
         Self {
             studio: Default::default(),
             view: WbView::Chat,
-            sessions: (0..providers::MAX_SLOTS).map(|_| None).collect(),
+            sessions: (0..WB_TERM_SLOTS).map(|_| None).collect(),
             active_slot: None,
-            errors: (0..providers::MAX_SLOTS).map(|_| None).collect(),
-            warnings: (0..providers::MAX_SLOTS).map(|_| None).collect(),
-            hints: (0..providers::MAX_SLOTS).map(|_| None).collect(),
+            errors: (0..WB_TERM_SLOTS).map(|_| None).collect(),
+            warnings: (0..WB_TERM_SLOTS).map(|_| None).collect(),
+            hints: (0..WB_TERM_SLOTS).map(|_| None).collect(),
             focus,
             selected_path: String::new(),
             projects_loaded_ms: 0,
             project_cache: Arc::new(Vec::new()),
             collapsed: Vec::new(),
-            worker_last_sent: [0; providers::MAX_SLOTS],
+            worker_last_sent: [0; WB_TERM_SLOTS],
+            handoff_typein: None,
             worker_pending: 0,
             workers_checked_ms: 0,
             hosted_open: false,

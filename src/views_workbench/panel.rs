@@ -310,7 +310,7 @@ impl AppView {
                 .gap_2()
                 .w_full()
                 .flex_none()
-                .child(section_label("HANDOFFS · FOR FREEBUFF", p.muted))
+                .child(section_label("HANDOFFS · FOR FREEBUFF / FREECODE", p.muted))
                 .child(pill(format!("{}", waiting), hcolor, 0.10, hcolor)),
         );
         if open_handoffs.is_empty() {
@@ -321,16 +321,23 @@ impl AppView {
                     .text_color(hx(p.faint))
                     .whitespace_normal()
                     .child(
-                        "No handoffs waiting. Other agents cannot use this PC: in ASK press Hand to Freebuff on a reply, run buffdeck-msg handoff send, or send handoff from the iPhone.",
+                        "No handoffs waiting. Other agents cannot use this PC: in ASK press Hand to Freebuff on a reply, run buffdeck-msg handoff send (--to freecode for freecode), or send handoff from the iPhone.",
                     ),
             );
         } else {
             let mut rows = div().flex().flex_col().gap_2().w_full().flex_none();
             for h in open_handoffs {
                 let id_use = h.id.clone();
+                let id_use_fc = h.id.clone();
                 let id_done = h.id.clone();
                 let id_cancel = h.id.clone();
                 let loaded = h.status == "loaded";
+                let target = h.target();
+                let loaded_label = if target == "freecode" {
+                    "IN FREECODE"
+                } else {
+                    "IN COMPOSER"
+                };
                 let tone = if loaded { p.cyan } else { p.amber };
                 rows =
                     rows.child(
@@ -365,7 +372,7 @@ impl AppView {
                                             .w_full()
                                             .min_w_0()
                                             .child(pill(
-                                                if loaded { "IN COMPOSER" } else { "WAITING" },
+                                                if loaded { loaded_label } else { "WAITING" },
                                                 tone,
                                                 0.10,
                                                 tone,
@@ -380,7 +387,10 @@ impl AppView {
                                                     .text_color(hx(p.muted))
                                                     .whitespace_nowrap()
                                                     .child(one_line(
-                                                        &format!("{} · from {}", h.id, h.from),
+                                                        &format!(
+                                                            "{} · from {} · {}",
+                                                            h.id, h.from, target
+                                                        ),
                                                         64,
                                                     )),
                                             ),
@@ -403,6 +413,21 @@ impl AppView {
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.wb_handoff_use(&id_use, window, cx);
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                button_base(
+                                                    format!("ho-use-fc-{}", h.id),
+                                                    "Use in freecode",
+                                                    p.cyan,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.wb_handoff_use_freecode(
+                                                            &id_use_fc, window, cx,
+                                                        );
                                                     },
                                                 )),
                                             )
@@ -450,7 +475,7 @@ impl AppView {
         let note_text = if narrow {
             "Other agents cannot use this PC. Use ASK → Hand to Freebuff, buffdeck-msg handoff send, or phone handoff. Check the chat and press Enter."
         } else {
-            "Hosted agents and providers cannot use this computer. Hand them to Freebuff: press Hand to Freebuff on an ASK reply, run buffdeck-msg handoff send, or send handoff from the iPhone. You check the text in the Freebuff chat and press Enter."
+            "Hosted agents and providers cannot use this computer. Hand them to Freebuff or freecode: press Hand to Freebuff on an ASK reply, run buffdeck-msg handoff send, or send handoff from the iPhone. You check the text and press Enter (Use in freecode types it into the freecode terminal)."
         };
         let note = div()
             .flex()

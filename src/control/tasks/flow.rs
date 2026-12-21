@@ -86,6 +86,13 @@ impl Control {
         let now = now_ms();
         let settings = config::load_settings();
         let raw_to = to.map(str::trim).filter(|s| !s.is_empty());
+        // Explicit `freecode` target: queue for the official interactive
+        // freecode CLI in its WORKBENCH terminal tab (CORE-9).
+        if let Some(raw) = raw_to
+            && crate::worker_queue::is_freecode_target(raw)
+        {
+            return self.dispatch_task_to_worker(task, "freecode", "chosen by you", now);
+        }
         // Explicit non-Freebuff target: a provider alias, `heavy`, or `support`.
         if let Some(raw) = raw_to
             && crate::mail::parse_slot(raw).is_none()
@@ -129,7 +136,7 @@ impl Control {
             if !fb_allowed {
                 return json!({
                     "ok": false,
-                    "error": "Freebuff automation is off. Turn on both Freebuff acknowledgements in CONFIG, or use a non-Freebuff worker target (opencode, kilo, antigravity, luna, local, heavy, support).",
+                    "error": "Freebuff automation is off. Turn on both Freebuff acknowledgements in CONFIG, or use a non-Freebuff worker target (opencode, kilo, antigravity, luna, local, freecode, heavy, support).",
                     "task": task
                 });
             }

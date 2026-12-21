@@ -38,15 +38,16 @@ pub(super) fn parse_worker_send_args(
     let (pc, args) = worker_pc_and_args(rest)?;
     let Some(target) = args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
         return Err(
-            "buffdeck-msg: usage: buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>"
+            "buffdeck-msg: usage: buffdeck-msg worker send [--pc NAME] <alias|heavy|support|freecode> <text>"
                 .to_string(),
         );
     };
     Ok((pc, target.to_string(), args[1..].join(" ")))
 }
 
-/// `buffdeck-msg worker ...`: queue prompts for non-Freebuff provider workers.
-/// Freebuff targets are refused by the queue itself.
+/// `buffdeck-msg worker ...`: queue prompts for non-Freebuff provider workers
+/// and the freecode interactive CLI. Freebuff targets are refused by the queue
+/// itself.
 pub(super) fn worker_cli(rest: &[String]) -> i32 {
     let sub = rest
         .first()
@@ -54,8 +55,13 @@ pub(super) fn worker_cli(rest: &[String]) -> i32 {
         .unwrap_or_default();
     let now = crate::util::now_ms();
     let usage = || {
-        println!("Provider worker queue (non-Freebuff only; never injects Freebuff)");
-        println!("  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>");
+        println!(
+            "Provider worker queue (non-Freebuff providers + freecode CLI; never injects Freebuff)"
+        );
+        println!("  buffdeck-msg worker send [--pc NAME] <alias|heavy|support|freecode> <text>");
+        println!(
+            "    freecode starts the official interactive freecode CLI in a WORKBENCH terminal tab, waits for its prompt, then types the text"
+        );
         println!("  buffdeck-msg worker status [--pc NAME] | list");
         println!("  buffdeck-msg worker cancel [--pc NAME] <id>");
         println!("  buffdeck-msg worker clear");
@@ -76,7 +82,16 @@ pub(super) fn worker_cli(rest: &[String]) -> i32 {
             return 0;
         }
         for j in jobs.iter().rev() {
-            let slot = j.slot.map(|s| format!(" slot {}", s)).unwrap_or_default();
+            let slot = j
+                .slot
+                .map(|s| {
+                    if s == crate::worker_queue::FREECODE_SLOT_INDEX {
+                        " freecode terminal".to_string()
+                    } else {
+                        format!(" slot {}", s)
+                    }
+                })
+                .unwrap_or_default();
             let note = if j.note.is_empty() {
                 String::new()
             } else {
@@ -349,10 +364,10 @@ pub(super) fn handoff_cli(rest: &[String]) -> i32 {
     let now = crate::util::now_ms();
     let usage = || {
         println!(
-            "Handoffs for Freebuff: computer-use tasks from other agents (Freebuff tabs stay human-started)"
+            "Handoffs for Freebuff or freecode: computer-use tasks from other agents (Freebuff tabs stay human-started)"
         );
         println!(
-            "  buffdeck-msg handoff send [--from NAME] <text>   save a handoff (Use in Freebuff loads the Freebuff chat composer)"
+            "  buffdeck-msg handoff send [--to freebuff|freecode] [--from NAME] <text>   save a handoff (Use in Freebuff loads the Freebuff chat composer; Use in freecode types it into the freecode terminal, no Enter)"
         );
         println!("  buffdeck-msg handoff status | list");
         println!("  buffdeck-msg handoff done <id> | cancel <id> | clear");
@@ -366,7 +381,7 @@ pub(super) fn handoff_cli(rest: &[String]) -> i32 {
             let items = crate::handoff::items();
             let open = items.iter().filter(|h| h.is_open()).count();
             println!(
-                "handoffs for Freebuff: {} open · {} kept (hosted helpers, providers, and the phone can ask; Freebuff tabs stay human-started)",
+                "handoffs for Freebuff / freecode: {} open · {} kept (hosted helpers, providers, and the phone can ask; Freebuff tabs stay human-started)",
                 open,
                 items.len()
             );
@@ -378,11 +393,17 @@ pub(super) fn handoff_cli(rest: &[String]) -> i32 {
             }
             for h in items.iter().rev() {
                 let tab = h.tab.map(|t| format!(" tab {}", t)).unwrap_or_default();
+                let engine = if h.target() == "freecode" {
+                    " freecode".to_string()
+                } else {
+                    String::new()
+                };
                 println!(
-                    "  {} · from {} · {}{} · {}",
+                    "  {} · from {} · {}{}{} · {}",
                     h.id,
                     h.from,
                     h.status,
+                    engine,
                     tab,
                     crate::util::one_line(&h.text, 72)
                 );
@@ -390,32 +411,67 @@ pub(super) fn handoff_cli(rest: &[String]) -> i32 {
             0
         }
         "send" | "add" | "new" | "push" => {
-            // `--from NAME` is only read before the task text; anything after
-            // the first task word (including "--from") stays part of the task.
+            // `--from NAME` and `--to freebuff|freecode` are only read before
+            // the task text; anything after the first task word (including
+            // "--from" / "--to") stays part of the task.
             let mut from = "cli".to_string();
+            let mut to = "freebuff".to_string();
             let mut i = 1;
-            while i < rest.len() && rest[i].trim() == "--from" {
-                let Some(name) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                    eprintln!(
-                        "buffdeck-msg: --from needs a name (usage: buffdeck-msg handoff send [--from NAME] <text>)"
-                    );
-                    return 1;
-                };
-                from = name.to_string();
-                i += 2;
+            while i < rest.len() {
+                match rest[i].trim() {
+                    "--from" => {
+                        let Some(name) =
+                            rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty())
+                        else {
+                            eprintln!(
+                                "buffdeck-msg: --from needs a name (usage: buffdeck-msg handoff send [--to freebuff|freecode] [--from NAME] <text>)"
+                            );
+                            return 1;
+                        };
+                        from = name.to_string();
+                        i += 2;
+                    }
+                    "--to" => {
+                        let Some(t) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty())
+                        else {
+                            eprintln!(
+                                "buffdeck-msg: --to needs a target: freebuff or freecode (usage: buffdeck-msg handoff send [--to freebuff|freecode] [--from NAME] <text>)"
+                            );
+                            return 1;
+                        };
+                        match crate::handoff::normalize_to(t) {
+                            Ok(v) => to = v.to_string(),
+                            Err(e) => {
+                                eprintln!("buffdeck-msg: {}", e);
+                                return 1;
+                            }
+                        }
+                        i += 2;
+                    }
+                    _ => break,
+                }
             }
             let text = rest[i.min(rest.len())..].join(" ");
             if text.trim().is_empty() {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg handoff send [--from NAME] <text>");
+                eprintln!(
+                    "buffdeck-msg: usage: buffdeck-msg handoff send [--to freebuff|freecode] [--from NAME] <text>"
+                );
                 return 1;
             }
-            match crate::handoff::enqueue(&from, &text, now) {
+            match crate::handoff::enqueue_to(&from, &to, &text, now) {
                 Ok(item) => {
                     let open = crate::handoff::open_count();
-                    println!(
-                        "Handoff {} saved for Freebuff from {} ({} open). Use it in WORKBENCH → Freebuff center: press Use in Freebuff, check the text, then press Enter.",
-                        item.id, item.from, open
-                    );
+                    if item.target() == "freecode" {
+                        println!(
+                            "Handoff {} saved for freecode from {} ({} open). Open WORKBENCH → Freebuff center: press Use in freecode, check the text in the freecode terminal, then press Enter.",
+                            item.id, item.from, open
+                        );
+                    } else {
+                        println!(
+                            "Handoff {} saved for Freebuff from {} ({} open). Use it in WORKBENCH → Freebuff center: press Use in Freebuff, check the text, then press Enter.",
+                            item.id, item.from, open
+                        );
+                    }
                     0
                 }
                 Err(e) => {

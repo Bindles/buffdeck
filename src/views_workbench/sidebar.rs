@@ -514,13 +514,12 @@ impl AppView {
             }
         }
 
+        // The PROVIDERS card always shows: the fixed 8-slot rows plus freecode.
         let mut provs = div().flex().flex_col().gap_1().w_full();
-        let mut has_provs = false;
         for idx in 0..providers::MAX_SLOTS {
             let Some(prow) = self.wb_provider_row(idx) else {
                 continue;
             };
-            has_provs = true;
             let color = if prow.running {
                 p.lime
             } else if prow.slot.enabled {
@@ -582,7 +581,61 @@ impl AppView {
                     ),
             );
         }
-        if has_provs {
+        // freecode interactive CLI terminal tab (CORE-9), outside the 8 slots.
+        {
+            let (fc_running, fc_active) = self.wb_freecode_terminal_state();
+            let fc_color = if fc_running { p.lime } else { p.cyan };
+            provs = provs.child(
+                div()
+                    .id("wb-freecode")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .h(px(25.))
+                    .px(px(7.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(fc_active || fc_running, |el| {
+                        el.bg(hxa(p.lime, 0.10))
+                            .border_1()
+                            .border_color(hxa(p.lime, 0.38))
+                    })
+                    .when(!(fc_active || fc_running), |el| {
+                        el.hover(|s| s.bg(hxa(p.text, 0.05)))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.wb_launch_freecode(window, cx);
+                    }))
+                    .child(dot(fc_color, fc_running))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(if fc_active || fc_running {
+                                p.text
+                            } else {
+                                p.text_soft
+                            }))
+                            .overflow_hidden()
+                            .child("freecode CLI"),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(8.))
+                            .text_color(hx(if fc_running { p.lime } else { p.faint }))
+                            .child(if fc_running {
+                                if fc_active { "showing" } else { "running" }
+                            } else {
+                                "launch"
+                            }),
+                    ),
+            );
+        }
+        {
             let mut head = div()
                 .flex()
                 .items_center()

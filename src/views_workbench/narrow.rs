@@ -252,6 +252,19 @@ impl AppView {
                 })),
             );
         }
+        // freecode interactive CLI terminal tab (CORE-9).
+        let (fc_running, fc_active) = self.wb_freecode_terminal_state();
+        row = row.child(
+            chip(
+                "wb-narrow-freecode".into(),
+                "FREECODE",
+                fc_active,
+                if fc_running { p.lime } else { p.cyan },
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.wb_launch_freecode(window, cx);
+            })),
+        );
         row.into_any_element()
     }
 }

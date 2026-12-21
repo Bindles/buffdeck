@@ -1,11 +1,14 @@
-//! Durable handoff queue: computer-use tasks from other agents for Freebuff.
+//! Durable handoff queue: computer-use tasks from other agents for Freebuff or
+//! freecode.
 //!
 //! Hosted helpers, provider CLIs, and the iPhone shortcut cannot use this
-//! computer. They ask Freebuff here instead: **Hand to Freebuff** on a hosted
-//! reply, `buffdeck-msg handoff send`, or the phone `handoff <text>` command.
-//! The Freebuff center in WORKBENCH lists open handoffs. **Use in Freebuff**
-//! opens VISUAL → CHAT and loads the text into the Freebuff chat composer;
-//! the human still presses Enter. Nothing in this module launches Freebuff or
+//! computer. They ask Freebuff or freecode here instead: **Hand to Freebuff**
+//! on a hosted reply, `buffdeck-msg handoff send [--to freecode]`, or the
+//! phone `handoff <text>` command. The Freebuff center in WORKBENCH lists open
+//! handoffs. **Use in Freebuff** opens VISUAL → CHAT and loads the text into
+//! the Freebuff chat composer; **Use in freecode** types the text into the
+//! freecode interactive CLI terminal tab (no Enter). The human still checks
+//! the text and presses Enter. Nothing in this module launches Freebuff or
 //! types into a terminal, so Freebuff tabs stay human-started.
 //!
 //! Zero tokens are spent on queuing. No network, no credentials, no API calls.
@@ -28,6 +31,10 @@ pub struct Handoff {
     pub id: String,
     /// Short sender label, e.g. `hosted Ultra`, `kilo`, `phone`, `cli`.
     pub from: String,
+    /// `freebuff` (default for old records) or `freecode`: the engine this
+    /// handoff is for.
+    #[serde(default)]
+    pub to: String,
     pub text: String,
     pub created_at: i64,
     /// `pending` (waiting), `loaded` (in the Freebuff composer), `done`, or
@@ -45,6 +52,27 @@ impl Handoff {
     /// Open handoffs still show in the Freebuff center.
     pub fn is_open(&self) -> bool {
         self.status == "pending" || self.status == "loaded"
+    }
+
+    /// Engine this handoff is for: `freebuff` (default) or `freecode`.
+    pub fn target(&self) -> &str {
+        if self.to == "freecode" {
+            "freecode"
+        } else {
+            "freebuff"
+        }
+    }
+}
+
+/// Normalize a handoff target: `freebuff` (default) or `freecode`.
+pub fn normalize_to(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "freebuff" | "buff" | "freebuff-cli" => Ok("freebuff"),
+        "freecode" | "freecode-cli" | "fc" => Ok("freecode"),
+        other => Err(format!(
+            "unknown handoff target '{}' (use freebuff or freecode)",
+            other
+        )),
     }
 }
 
@@ -276,9 +304,15 @@ fn trim_history(items: &mut Vec<Handoff>) {
     }
 }
 
-/// Save one computer-use handoff for Freebuff. The text is cleaned first;
-/// the sender label is short and safe.
+/// Save one computer-use handoff for Freebuff (the default target). The text
+/// is cleaned first; the sender label is short and safe.
 pub fn enqueue(from: &str, text: &str, now: i64) -> Result<Handoff, String> {
+    enqueue_to(from, "freebuff", text, now)
+}
+
+/// Save one computer-use handoff for `freebuff` or `freecode`.
+pub fn enqueue_to(from: &str, to: &str, text: &str, now: i64) -> Result<Handoff, String> {
+    let target = normalize_to(to)?;
     let text = clean_text(text);
     if text.is_empty() {
         return Err("missing handoff text".into());
@@ -304,6 +338,7 @@ pub fn enqueue(from: &str, text: &str, now: i64) -> Result<Handoff, String> {
         let item = Handoff {
             id: format!("h{}-{}", now.max(0), seq),
             from,
+            to: target.to_string(),
             text,
             created_at: now,
             status: "pending".into(),
@@ -348,6 +383,19 @@ pub fn open_count() -> usize {
 
 /// Mark an open handoff as loaded into the Freebuff composer on `tab`.
 pub fn mark_loaded(id: &str, tab: Option<usize>, now: i64) -> Result<bool, String> {
+    mark_loaded_in(id, "freebuff", tab, now)
+}
+
+/// Mark an open handoff as loaded into `engine` (`freebuff` composer on `tab`,
+/// or the `freecode` terminal composer with no tab). The target is recorded so
+/// the list shows which engine holds the text.
+pub fn mark_loaded_in(
+    id: &str,
+    engine: &str,
+    tab: Option<usize>,
+    now: i64,
+) -> Result<bool, String> {
+    let engine = normalize_to(engine)?;
     let home = crate::config::buffdeck_home();
     with_lock(&home, || {
         let mut items = load_for_update(&home);
@@ -358,7 +406,12 @@ pub fn mark_loaded(id: &str, tab: Option<usize>, now: i64) -> Result<bool, Strin
             return Ok(false);
         }
         h.status = "loaded".into();
-        h.tab = tab.or(h.tab);
+        h.to = engine.to_string();
+        h.tab = if engine == "freecode" {
+            None
+        } else {
+            tab.or(h.tab)
+        };
         h.updated_at = now;
         save_in(&home, &items)?;
         Ok(true)
@@ -571,6 +624,44 @@ mod tests {
             ids.sort_unstable();
             ids.dedup();
             assert_eq!(ids.len(), 20, "duplicate handoff ids");
+        });
+    }
+
+    #[test]
+    fn freecode_targets_round_trip_and_old_records_default_to_freebuff() {
+        assert_eq!(normalize_to("").unwrap(), "freebuff");
+        assert_eq!(normalize_to("FreeBuff").unwrap(), "freebuff");
+        assert_eq!(normalize_to("fc").unwrap(), "freecode");
+        assert_eq!(normalize_to("freecode").unwrap(), "freecode");
+        assert!(
+            normalize_to("desktop")
+                .unwrap_err()
+                .contains("freebuff or freecode")
+        );
+        // Old handoffs.json records without `to` load as Freebuff handoffs.
+        let old: Handoff = serde_json::from_str(
+            r#"{"id":"h1-1","from":"cli","text":"old task","created_at":1,"status":"pending","tab":null,"updated_at":1}"#,
+        )
+        .unwrap();
+        assert_eq!(old.to, "");
+        assert_eq!(old.target(), "freebuff");
+        with_home("fc", |_home| {
+            let item = enqueue_to("kilo", "freecode", "open the release page", 100).unwrap();
+            assert_eq!(item.to, "freecode");
+            assert_eq!(item.target(), "freecode");
+            let plain = enqueue("cli", "for Freebuff", 101).unwrap();
+            assert_eq!(plain.target(), "freebuff");
+            assert!(mark_loaded_in(&item.id, "freecode", None, 102).unwrap());
+            let got = open_items().into_iter().find(|h| h.id == item.id).unwrap();
+            assert_eq!(got.status, "loaded");
+            assert_eq!(got.target(), "freecode");
+            assert_eq!(got.tab, None, "freecode has no Freebuff chat tab");
+            // Moving the same handoff to the Freebuff composer records the tab.
+            assert!(mark_loaded(&item.id, Some(1), 103).unwrap());
+            let got = open_items().into_iter().find(|h| h.id == item.id).unwrap();
+            assert_eq!(got.target(), "freebuff");
+            assert_eq!(got.tab, Some(1));
+            assert!(enqueue_to("cli", "bogus", "x", 104).is_err());
         });
     }
 }

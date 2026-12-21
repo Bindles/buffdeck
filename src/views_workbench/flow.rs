@@ -156,6 +156,59 @@ impl AppView {
         cx.notify();
     }
 
+    /// Load a handoff into the freecode interactive CLI terminal tab (CORE-9):
+    /// start the real freecode CLI when it is not running, then type the
+    /// handoff text into the terminal WITHOUT Enter once the TUI has drawn its
+    /// prompt. The human checks the text in the freecode terminal and presses
+    /// Enter to send.
+    pub fn wb_handoff_use_freecode(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = crate::handoff::open_items()
+            .into_iter()
+            .find(|h| h.id == id)
+        else {
+            self.wb_refresh_handoffs(true);
+            self.toast("That handoff is no longer waiting.", pal().muted);
+            cx.notify();
+            return;
+        };
+        let alive = self
+            .wb_ui
+            .sessions
+            .get(WB_FREECODE_SLOT)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|r| r.session.alive());
+        if !alive && let Err((e, amber)) = self.wb_spawn_freecode_pty() {
+            self.toast(e, if amber { pal().amber } else { pal().rose });
+            cx.notify();
+            return;
+        }
+        self.wb_ui.handoff_typein = Some(HandoffTypeIn {
+            id: item.id.clone(),
+            text: item.text.clone(),
+        });
+        self.wb_ui.active_slot = Some(WB_FREECODE_SLOT);
+        self.wb_ui.hosted_open = false;
+        self.wb_ui.pc_open = false;
+        if self.wb_ui.view == WbView::Code {
+            self.wb_ui.view = WbView::Chat;
+        }
+        window.focus(&self.wb_ui.focus, cx);
+        self.focused_term = None;
+        self.toast(
+            format!(
+                "Handoff {} is going into the freecode terminal. Check it, then press Enter to send.",
+                item.id
+            ),
+            pal().cyan,
+        );
+        cx.notify();
+    }
+
     pub(super) fn wb_handoff_done(&mut self, id: &str, cx: &mut Context<Self>) {
         let ok = crate::handoff::done(id, crate::util::now_ms());
         self.wb_refresh_handoffs(true);
