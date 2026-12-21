@@ -110,6 +110,15 @@ pub struct WorkbenchUi {
     pub ae_checked_ms: i64,
     /// True when the ALL ENGINES card lists every project (not just six).
     pub ae_show_all: bool,
+    /// Cached uptime strip rows (CORE-7) and last refresh time.
+    pub up_statuses: Vec<crate::uptime::EngineStatus>,
+    pub up_checked_ms: i64,
+    /// freecode CLI PTY pane (CORE-9): live run, pending jobs, last error.
+    pub fc_session: Option<crate::freecode_pty::FcRun>,
+    pub fc_pending: usize,
+    pub fc_checked_ms: i64,
+    pub fc_last_sent: i64,
+    pub fc_error: String,
 }
 
 impl WorkbenchUi {
@@ -146,6 +155,13 @@ impl WorkbenchUi {
             ae_index: None,
             ae_checked_ms: 0,
             ae_show_all: false,
+            up_statuses: Vec::new(),
+            up_checked_ms: 0,
+            fc_session: None,
+            fc_pending: 0,
+            fc_checked_ms: 0,
+            fc_last_sent: 0,
+            fc_error: String::new(),
         }
     }
 
@@ -185,6 +201,7 @@ struct WbProviderRow {
 
 mod all_engines;
 mod flow;
+mod freecode_panel;
 mod narrow;
 mod panel;
 mod pc_agent;
@@ -192,6 +209,7 @@ mod pty;
 mod sidebar;
 mod state;
 mod terminal;
+mod uptime;
 
 impl AppView {
     pub fn studio_send(&mut self, cx: &mut Context<Self>) {

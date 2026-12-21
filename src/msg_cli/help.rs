@@ -135,6 +135,12 @@ pub(super) fn print_help() {
     println!(
         "  buffdeck-msg freecode sessions [--json]   list freecode.sh chats/sessions found on this PC (works with BuffDeck closed)"
     );
+    println!(
+        "  buffdeck-msg freecode send [--handoff] [--cwd DIR] <text>   queue a prompt for the real freecode CLI PTY (typed, then Enter; --handoff loads it only)"
+    );
+    println!(
+        "  buffdeck-msg freecode jobs [--json] | cancel <id> | clear   list, cancel, or clear freecode jobs (works with BuffDeck closed; a running BuffDeck delivers)"
+    );
     println!("  buffdeck-msg phone    restricted SSH command for iPhone Shortcuts");
     println!(
         "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support|freecode> <text>   queue a prompt for a non-Freebuff provider or the freecode CLI (official interactive CLI in a WORKBENCH terminal tab); --pc sends it to a paired PC (signed agent trust, BuffDeck running)"

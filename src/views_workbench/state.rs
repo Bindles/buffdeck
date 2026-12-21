@@ -427,6 +427,22 @@ impl AppView {
                 changed = true;
             }
         }
+        // CORE-7 uptime strip: rebuild rows from real facts at most every 8 s.
+        if now.saturating_sub(self.wb_ui.up_checked_ms) >= super::uptime::UP_REFRESH_MS {
+            self.wb_ui.up_checked_ms = now;
+            if self.wb_refresh_uptime(now) {
+                changed = true;
+            }
+        }
+        // CORE-9 freecode queue count for the card pill.
+        if now.saturating_sub(self.wb_ui.fc_checked_ms) >= 500 {
+            self.wb_ui.fc_checked_ms = now;
+            let pending = crate::freecode_pty::pending_count();
+            if pending != self.wb_ui.fc_pending {
+                self.wb_ui.fc_pending = pending;
+                changed = true;
+            }
+        }
         if now.saturating_sub(self.wb_ui.mesh_checked_ms) >= WB_MESH_CHECK_MS {
             self.wb_ui.mesh_checked_ms = now;
             let unread = crate::agent_mesh::unread_count(WB_MESH_ALIAS);

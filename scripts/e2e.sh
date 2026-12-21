@@ -63,6 +63,9 @@
 #   workbench WORKBENCH renders at 1280x720 and 420x800 with project groups,
 #            compact project chips/search/MAP on narrow, provider session and
 #            Worker job; screenshots checked with grim
+#   freecode WORKBENCH freecode card: send + handoff through the real freecode CLI
+#            PTY (fake CLI on PATH), refusal without a CLI on PATH, queue status,
+#            and a tall capture with the uptime strip and freecode card
 #   flow     standalone Flowkit workflow: Python kit tests, WORKBENCH GRILL and
 #            IMPLEMENT actions (docs + skills scaffolded, prompt in a fresh
 #            Freebuff composer, never sent, ticket worktree), INIT, and
@@ -7992,6 +7995,104 @@ hover_cleared() { # hover_cleared <log> <before>: 0 when the hover-clear count i
   [ "${clears_after:-0}" -gt "$2" ]
 }
 
+suite_freecode() {
+  local D="$WORK/freecode"
+  local proj="$D/proj" bin="$D/bin" home="$D/home" cfg="$D/cfg" log="$D/fc.log"
+  mkdir -p "$proj" "$bin" "$home/.freecode/native/terminal" "$cfg"
+  printf '{"email":"me@example.com"}' > "$home/.freecode/native/terminal/session.json"
+  ln -sf "$ROOT/scripts/fake-provider" "$bin/freecode"
+  start_sway "$D" "1280x1600" || return 1
+  write_settings "$cfg" "{\"machine_name\":\"FC-PC\",\"last_cwd\":\"$proj\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  launch_app "$home" "$cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$D/projects" "PATH=$bin:$PATH" FAKE_PROVIDER_LOG="$log" FAKE_PROVIDER_PIDFILE="$cfg/fake-pids"
+  local main_pid="$LAST_PID" out rc
+  if ! wait_ctl "$cfg" 12; then
+    fail "freecode app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.0
+  if [ -s "$log" ]; then
+    fail "freecode CLI started before any job: $(head -c 200 "$log" | tr '\n' ' ')"
+    return 1
+  fi
+  # Without a real freecode CLI on PATH the send is refused, nothing queues.
+  out="$(env HOME="$home" BUFFDECK_HOME="$cfg" PATH="/usr/bin:/bin" "$BIN" msg freecode send "must not queue" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "freecode CLI not found on PATH"; then
+    fail "freecode send without a CLI should refuse clearly, got rc=$rc: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  fcmsg() { env HOME="$home" BUFFDECK_HOME="$cfg" PATH="$bin:$PATH" "$BIN" msg "$@"; }
+  out="$(fcmsg freecode jobs 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "0 pending"; then
+    fail "refused freecode send must not queue a job: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  # Automatic send: queued with BuffDeck closed? No: the app is running and
+  # types the prompt into the real CLI PTY (fake freecode for the test).
+  fcmsg freecode send --cwd "$proj" "fix failing tests" >/dev/null 2>&1 || {
+    fail "freecode send failed"
+    return 1
+  }
+  local pat=$'INPUT\tfreecode\tfix failing tests'
+  if ! retry_until 120 0.15 log_has "$log" "$pat"; then
+    fail "freecode send never reached the CLI PTY: $(tail -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local deadline=$(( $(now_ms) + 12000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    fcmsg freecode jobs 2>/dev/null | grep -Fq "sent  send  fix failing tests" && break
+    sleep 0.15
+  done
+  if ! fcmsg freecode jobs 2>/dev/null | grep -Fq "sent  send  fix failing tests"; then
+    fail "freecode job did not become sent: $(fcmsg freecode jobs 2>&1 | tr '\n' ' ')"
+    return 1
+  fi
+  grep -Fq $'START\tfreecode\t' "$log" || { fail "missing freecode START log"; return 1; }
+  grep -Fq "\"cwd\": \"$proj\"" "$log" || { fail "freecode CLI did not start in the job folder"; return 1; }
+  grep -Fq '"term": "BuffDeck"' "$log" || { fail "freecode PTY did not set TERM_PROGRAM"; return 1; }
+
+  # Handoff: the text is typed but Enter is NOT pressed, so the job is loaded.
+  fcmsg freecode handoff --cwd "$proj" "write a plan" >/dev/null 2>&1 || {
+    fail "freecode handoff failed"
+    return 1
+  }
+  deadline=$(( $(now_ms) + 12000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    fcmsg freecode jobs 2>/dev/null | grep -Fq "loaded  handoff  write a plan" && break
+    sleep 0.15
+  done
+  if ! fcmsg freecode jobs 2>/dev/null | grep -Fq "loaded  handoff  write a plan"; then
+    fail "freecode handoff job did not load: $(fcmsg freecode jobs 2>&1 | tr '\n' ' ')"
+    return 1
+  fi
+  if grep -Fq $'INPUT\tfreecode\twrite a plan' "$log" 2>/dev/null; then
+    fail "freecode handoff pressed Enter by itself"
+    return 1
+  fi
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "freecode app exited: $(tail -c 300 "$D/app.log" | tr '\n' ' ')"
+    return 1
+  fi
+  fcmsg freecode clear >/dev/null 2>&1 || { fail "freecode clear failed"; return 1; }
+  out="$(fcmsg freecode jobs 2>&1)"
+  if ! printf '%s\n' "$out" | grep -Fq "0 pending · 0 kept"; then
+    fail "freecode clear did not remove finished jobs: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  # Tall capture shows the uptime strip and the freecode card on screen.
+  if ! take_shot "$D/workbench.png" || ! out="$(check_png "$D/workbench.png" 8000 1280 1600 2>&1)"; then
+    fail "freecode workbench screenshot is not usable: ${out:-grim failed}"
+    return 1
+  fi
+  grep -Fq "[freecode] spawned freecode CLI PTY" "$D/app.log" || {
+    fail "app log has no freecode PTY spawn line"
+    return 1
+  }
+  printf '  %-12s %s\n' "freecode" "send + handoff through the freecode CLI PTY ($out)"
+  return 0
+}
+
 suite_workbench() {
   local D="$WORK/workbench"
   mkdir -p "$D"
@@ -8507,13 +8608,13 @@ suite_flow() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|freecode|flow|all) ;;
   -h|--help|help)
     sed -n '2,70p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|freecode|flow|all)" >&2
     exit 2
     ;;
 esac
@@ -8542,7 +8643,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench flow; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench freecode flow; do
     run_suite "$s"
   done
 else

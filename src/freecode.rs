@@ -388,8 +388,11 @@ pub fn read_freecode_from(base: &Path) -> FreecodeData {
     finalize(data)
 }
 
-/// True when a `freecode` command is on PATH or in a known install folder.
-pub fn cli_present() -> bool {
+/// Path of a real `freecode` CLI command (npm `freecode-sh` or a native
+/// install), or `None` when only the Desktop app is installed. On Linux the
+/// Desktop app installs `/usr/bin/freecode -> /opt/freecode/freecode`
+/// (Electron); that bundle is not the CLI and cannot take PTY sends.
+pub fn cli_path() -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             for name in ["freecode.exe", "freecode.cmd", "freecode.bat", "freecode"] {
@@ -397,8 +400,6 @@ pub fn cli_present() -> bool {
                 if !cand.is_file() {
                     continue;
                 }
-                // On Linux the Desktop app installs `/usr/bin/freecode ->
-                // /opt/freecode/freecode` (Electron). That is not the CLI.
                 if cfg!(not(windows)) {
                     let real = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
                     let disp = real.to_string_lossy();
@@ -406,41 +407,38 @@ pub fn cli_present() -> bool {
                         continue;
                     }
                 }
-                return true;
+                return Some(cand);
             }
         }
     }
     let home = crate::config::home_dir();
-    if home.join(".local").join("bin").join("freecode").is_file() {
-        return true;
+    let local_bin = home.join(".local").join("bin").join("freecode");
+    if local_bin.is_file() {
+        return Some(local_bin);
     }
     if cfg!(windows) {
-        if std::env::var_os("APPDATA").is_some_and(|roam| {
-            PathBuf::from(roam)
-                .join("npm")
-                .join("freecode.cmd")
-                .is_file()
-        }) {
-            return true;
+        if let Some(roam) = std::env::var_os("APPDATA") {
+            let npm = PathBuf::from(roam).join("npm").join("freecode.cmd");
+            if npm.is_file() {
+                return Some(npm);
+            }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let base = PathBuf::from(local);
-            if base
-                .join("Freecode")
-                .join("bin")
-                .join("freecode.exe")
-                .is_file()
-                || base
-                    .join("freecode")
-                    .join("bin")
-                    .join("freecode.exe")
-                    .is_file()
-            {
-                return true;
+            for rel in ["Freecode", "freecode"] {
+                let exe = base.join(rel).join("bin").join("freecode.exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
             }
         }
     }
-    false
+    None
+}
+
+/// True when a real `freecode` CLI command is on PATH or in a known install folder.
+pub fn cli_present() -> bool {
+    cli_path().is_some()
 }
 
 /// Unified freecode account rule (same as Freebuff): at most 2 accounts total
