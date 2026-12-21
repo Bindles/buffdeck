@@ -251,6 +251,8 @@ Keep the WSL e2e as the regression gate for UI and control flows:
    `%APPDATA%\buffdeck`? Keeping `.config` avoids migration and matches
    Freebuff's own folder layout on this PC.
 3. Is a native toast enough for notifications, or is a tray icon in scope?
+   Answered 2026-12-21: both — native toast stays the default and the tray
+   icon is an opt-in CONFIG → NOTIFICATIONS option (gap 7).
 
 ## 8. K wave delivery status (2026-12-20)
 
@@ -266,7 +268,7 @@ above are kept as the original study and baseline.
 | 4 CLI binary discovery | DONE (K4) | `cli_bin` Windows order: `BUFFDECK_CLI_BIN`, `~/.config/manicode/freebuff.exe`, PATH `freebuff.exe`, `%LOCALAPPDATA%\Programs\freebuff\freebuff.exe`, `%APPDATA%\npm\freebuff.cmd`, fallback exe path; `cli_invocation` wraps `.cmd/.bat` through `cmd.exe /C` (used by `pty_session`, `checks::cli_version`, `cli_release::detect_version`). On this PC it resolves to `freebuff.exe (0.2.39)`. |
 | 5 Desktop data path | DONE (K4) | `desktop_home_in` also checks `%APPDATA%\freebuff-desktop` (when `state.json` exists) after `~/Work/desktop` and before `~/.config/freebuff-desktop`; temp-dir tests in `desktop::` (5 pass). SQLite WAL reads were not re-tested against a real Windows profile copy. |
 | 6 Test isolation | DONE (K2) | `scan.rs` tests set temp `BUFFDECK_HOME`/`BUFFDECK_DESKTOP_HOME` with a mutex-guarded restore; the full Windows suite no longer reads the real desktop home (661 passed, 0 failed, 7 ignored). |
-| 7 Notifications | DONE (K5, upgraded in PW wave) | `BUFFDECK_NOTIFY_CMD` stays first; Windows fallback now tries a native Windows toast first (WinRT `Windows.UI.Notifications`, `ToastText02` XML with escaped title/body, PowerShell AppId, hex env vars, `-EncodedCommand`, 9 s kill, background thread) and falls back to the hidden PowerShell WinForms `NotifyIcon` balloon when any toast step throws (for example on PowerShell 7, which cannot load WinRT types). `BD_NOTIFY_DRY=1` builds the toast XML and notifier without calling `Show` and prints `toast-ok` or `toast-fail:<reason>`. **Open question 3:** toast + balloon fallback now; tray icon stays in the backlog. No real toast or balloon was shown in tests; dry run: PowerShell 5.1 `toast-ok`, pwsh 7 `toast-fail:Unable to find type ...`. |
+| 7 Notifications | DONE (K5, PW wave toast + balloon, WIN-TRAY tray icon 2026-12-21) | `BUFFDECK_NOTIFY_CMD` stays first; Windows fallback now tries a native Windows toast first (WinRT `Windows.UI.Notifications`, `ToastText02` XML with escaped title/body, PowerShell AppId, hex env vars, `-EncodedCommand`, 9 s kill, background thread) and falls back to the hidden PowerShell WinForms `NotifyIcon` balloon when any toast step throws (for example on PowerShell 7, which cannot load WinRT types). `BD_NOTIFY_DRY=1` builds the toast XML and notifier without calling `Show` and prints `toast-ok` or `toast-fail:<reason>`. **Tray icon option (2026-12-21, WIN-TRAY):** `Settings.notify_tray` (default off) and CONFIG → NOTIFICATIONS → TRAY ICON (`notify-tray`) start a hidden `BuffDeckTray` window on its own thread with a real tray icon (`Shell_NotifyIconW`: NIM_ADD, NIM_MODIFY + NIF_INFO balloon, NIM_DELETE on stop, stock `IDI_APPLICATION`, tooltip with the notice count, click raises BuffDeck, `TaskbarCreated` re-add; `src/tray/mod.rs`, `src/tray/win.rs`); on Windows `notify::notify` asks `tray::show` first when the icon is active and keeps the PowerShell toast/balloon helper as fallback; `Win32_System_LibraryLoader` + `Win32_UI_Shell` added to the existing windows-sys crate. **Open question 3 answered:** default toast + balloon helper, opt-in tray icon. No real toast was shown in tests; the tray balloon was shown in the windowed e2e (`[tray] balloon shown ok=true`, icon reported by the shell at 1738,1032 32x48) but not viewed by eye; dry run: PowerShell 5.1 `toast-ok`, pwsh 7 `toast-fail:Unable to find type ...`. |
 | 8 External CLI detection/stop | DONE (K5) | `pid_is_freebuff_cli` Windows branch: `OpenProcess` + `QueryFullProcessImageNameW`, then cached CIM `CommandLine` (1.5 s timeout, cap 64) for `node.exe`/`cmd.exe`/`bun.exe`/`npx.exe`; pure matchers reject `buffdeck.exe`; `/proc` path unchanged on Linux. Not run against a live external CLI. |
 | 9 `terminate_pid` | DONE (K5) | Windows runs hidden `taskkill /PID <pid>` (no `/F`); `kill_pid` stays `taskkill /F /PID /T`. Unit-tested args builder; no real process killed in tests. |
 | 10 Worker liveness | DONE (K5) | `worker_queue::pid_alive` non-Unix calls `instance::pid_running(pid)`; `worker_queue::` 9 tests pass. |
@@ -277,7 +279,7 @@ above are kept as the original study and baseline.
 | 15 Helper install outside BuffDeck | DONE (K9) | `helper_dir()` is `<buffdeck_home>/bin` on every OS; Windows writes `buffdeck-msg.cmd` via label-based `cmd_wrapper_script` (quoted exe, `%` doubled, `%errorlevel%` at run time). Documented: add `%USERPROFILE%\.config\buffdeck\bin` to PATH for cmd/PowerShell outside BuffDeck tabs. Nothing is copied to `%LOCALAPPDATA%\Microsoft\WindowsApps`. |
 | 16 Per-provider isolation | DONE (K8, best effort) | `isolated_env_vars` sets XDG vars on every OS and on Windows also `APPDATA`/`LOCALAPPDATA`/`USERPROFILE` under `<buffdeck_home>/providers/<alias>/win/{roaming,local,home}`. Documented as best effort: a provider that ignores these variables still shares the real profile. |
 | 17 Night sleep inhibit | DONE (K2) | Windows `spawn_inhibit` runs hidden PowerShell (`-EncodedCommand`) looping `SetThreadExecutionState(0x80000001)` every 25 s while the BuffDeck pid is alive, cleared on exit; `night_stop_inhibit` kills the child. Script builder unit-tested; the real power state was not observed. |
-| 18 Windows e2e | DONE (K10 headless smoke, PW wave 13 checks, windowed e2e 2026-12-21) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered by the smoke script: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. **Windowed e2e:** `scripts/e2e-windows.ps1` (2026-12-21) covers the visible window, single-instance lock, loopback control route, CODE TERMINAL shell, ProjMap launch/focus and shutdown with temp homes (11 passed, 0 failed, 0 skipped on PowerShell 5.1 and 7); see §9. Still not covered: mouse/keyboard clicks, pixel screenshots, the tray icon, real notifications. The Linux e2e suites remain the UI regression gate in WSL. |
+| 18 Windows e2e | DONE (K10 headless smoke, PW wave 13 checks, windowed e2e 2026-12-21) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered by the smoke script: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. **Windowed e2e:** `scripts/e2e-windows.ps1` (2026-12-21) covers the visible window, single-instance lock, loopback control route, CODE TERMINAL shell, ProjMap launch/focus and shutdown with temp homes (13 passed, 0 failed, 0 skipped on PowerShell 5.1 and 7, including the tray icon + balloon checks); see §9. Still not covered: mouse/keyboard clicks, pixel screenshots, the look of the tray balloon or a real toast on screen by eye. The Linux e2e suites remain the UI regression gate in WSL. |
 | 19 Fonts and titlebar | DONE (K10) | `src/widgets.rs`: Windows `Segoe UI` / `Cascadia Mono`; non-Windows keeps `Adwaita Sans` / `JetBrainsMono Nerd Font`; `widgets::` test passes. Font rendering in the Windows window was not viewed by eye. |
 | 20 Docs | DONE (K12) | `docs/CROSS-PC.md` Windows section refreshed; README has a Windows setup section and links to the new docs; AGENTS/PROJECT-CONTEXT/WORKBENCH-ROADMAP/KANBAN/CHANGELOG updated. |
 
@@ -377,11 +379,13 @@ fails.
 | `lock-file` | `instance.lock` holds the app PID and the log has `starting (pid N)` | PASS |
 | `ctl-route` | `buffdeck msg targets` (loopback control route inside the running app) answers | PASS (354 chars) |
 | `temp-home` | `instance.lock`, `ctl.env`, `logs/buffdeck.log` are written under the temp home | PASS |
+| `tray-icon` | with `notify_tray: true` in settings, the hidden `BuffDeckTray` window exists and `Shell_NotifyIconGetRect` finds the icon in the notification area | PASS (icon at 1738,1032 32x48; log `[tray] icon added`) |
+| `tray-notice` | the startup notice (`BUFFDECK_DEV_NOTIFY=1`) goes through the tray and the tray shows its balloon | PASS (`dev notify evidence: sent tray=true`; `[tray] balloon shown ok=true title=BuffDeck · Test notice`) |
 | `single-instance` | a second `buffdeck.exe` exits 0 in 0.1 s, prints and logs `BuffDeck is already running (pid N)`; first window and lock stay | PASS |
 | `code-terminal` | CODE TERMINAL starts the default Windows shell (`%COMSPEC%`, `cmd.exe`) in the temp project, runs `echo shell-ok & exit`, shows `shell-ok` on the screen text and exits 0 | PASS (`shell tab 1 started ... in <temp project>`; screen text has `Microsoft Windows [Version 10.0.26300.10251] ... project>echo shell-ok & exit` then `shell-ok`; `dev shell evidence: exit=Some(0) saw_shell_ok=true tab=1`) |
 | `projmap-launch` | `buffdeck msg projmap` reaches the app's `/ctl/open-projmap` route, spawns `projmap.exe`, and a visible `ProjMap` window appears | PASS (`Opened ProjMap.`; window `ProjMap` `1256x899`) |
 | `projmap-focus` | a second `msg projmap` returns exactly `ProjMap is already open.` (a focus failure fails the check); exactly one `projmap.exe` exists | PASS (`ProjMap is already open.`) |
-| `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped`, removes `instance.lock` and `ctl.env`, and rewrites `ui_state.json` (content differs from the seed, mtime newer) with a valid window | PASS (exit 0 in 0.3 s; window 1100x700) |
+| `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped` + `[tray] icon removed`, removes `instance.lock`, `ctl.env` and the tray window, and rewrites `ui_state.json` (content differs from the seed, mtime newer) with a valid window | PASS (exit 0 in 0.3 s; window 1100x700) |
 
 Run on the debug build from HEAD `dee4c23` (`cargo build --bin buffdeck` exit
 0): PowerShell 5.1 gave 11 passed, 0 failed, 0 skipped, exit 0; PowerShell 7
@@ -399,11 +403,24 @@ Rerun on the final script: PowerShell 5.1 11 passed, 0 failed, 0 skipped,
 exit 0 (shutdown 0.5 s); PowerShell 7 11 passed, 0 failed, 0 skipped, exit 0
 (shutdown 0.4 s); no leftover processes or temp folders.
 
+**Tray icon option (WIN-TRAY, 2026-12-21):** the script now seeds
+`notify_tray: true` and `BUFFDECK_DEV_NOTIFY=1`, so it adds two checks (13
+total): `tray-icon` and `tray-notice` (table above). The debug window stays on
+screen about 6 s and shows one real tray balloon from the BuffDeck tray icon.
+Run on the debug build with `src/tray/`: PowerShell 5.1 gave 13 passed, 0
+failed, 0 skipped, exit 0; PowerShell 7 gave 13 passed, 0 failed, 0 skipped,
+exit 0; no `buffdeck.exe` or `projmap.exe` process and no temp folder was left
+after either run.
+
 Limits: ProjMap is opened through the app's `/ctl/open-projmap` route
 (`buffdeck-msg projmap`), which calls the same `project::open_projmap` as the
 GUI MAP button; the button itself was not clicked. The script does not click
 controls with the mouse or keyboard, take pixel screenshots, or look at the
-screens by eye. It does not cover the tray icon, real notifications, a real
-Freebuff CLI login or live model call, or the GitHub Actions Windows job. The
-Windows GUI has still not been viewed by eye; the WSL e2e suites remain the
-UI regression gate.
+screens by eye. The tray balloon is accepted by the shell (`ok=true`) and is
+shown during the run, but it was not viewed by eye; the tray toggle button was
+not clicked with the mouse (the option is seeded in settings), the icon click
+(focus BuffDeck) and Explorer-restart re-add were not exercised, and the
+PowerShell toast path was not exercised. It does not cover a real Freebuff CLI
+login or live model call, or the GitHub Actions Windows job. The Windows GUI
+has still not been viewed by eye; the WSL e2e suites remain the UI regression
+gate.

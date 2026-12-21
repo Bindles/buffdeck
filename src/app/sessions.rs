@@ -698,6 +698,7 @@ impl AppView {
         }
         self.shut_down = true;
         bd_log!(info, "app", "BuffDeck shutting down");
+        crate::tray::set_enabled(false);
         self.night_stop_inhibit();
 
         // 1. Flush pending prompt drafts and record the tabs that are still

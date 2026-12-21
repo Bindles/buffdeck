@@ -140,6 +140,10 @@ pub struct Settings {
     pub notify_desktop: bool,
     /// Autonomy alerts (auto-dispatch stopped on a cap, tasks reached NEEDS YOU).
     pub notify_autonomy: bool,
+    /// Windows: keep a BuffDeck icon in the system tray and show desktop
+    /// notices as balloons from that icon (own process, no PowerShell helper).
+    #[serde(default)]
+    pub notify_tray: bool,
     /// Named teams for `@name` targets (`buffdeck-msg team`).
     #[serde(default)]
     pub teams: Vec<crate::teams::Team>,
@@ -282,6 +286,7 @@ impl Default for Settings {
             notify_peer: true,
             notify_desktop: true,
             notify_autonomy: true,
+            notify_tray: false,
             teams: Vec::new(),
             budgets: Default::default(),
             ui_scale: Default::default(),

@@ -275,6 +275,27 @@ impl AppView {
         cx.notify();
     }
 
+    /// Flip the Windows tray icon option in CONFIG → NOTIFICATIONS.
+    pub fn set_notify_tray(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.notify_tray = on;
+        self.save_settings();
+        let active = crate::tray::set_enabled(on);
+        if on && !active {
+            let msg = if cfg!(windows) {
+                "Could not add the tray icon: no notification area is available."
+            } else {
+                "The tray icon option is for Windows only."
+            };
+            self.toast(msg.to_string(), pal().rose);
+        } else if on {
+            self.toast(
+                "Tray icon on. Notices now appear from the BuffDeck tray icon.".to_string(),
+                pal().lime,
+            );
+        }
+        cx.notify();
+    }
+
     /// Open or close the bell list. Opening marks every event read.
     pub fn toggle_bell(&mut self, cx: &mut Context<Self>) {
         self.bell_open = !self.bell_open;

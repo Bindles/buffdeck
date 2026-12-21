@@ -179,6 +179,7 @@ impl AppView {
             autonomy: self.settings.notify_autonomy,
             ..Default::default()
         };
+        crate::tray::set_enabled(self.settings.notify_tray);
         self.save_settings();
     }
 
@@ -210,6 +211,7 @@ impl AppView {
                     autonomy: self.settings.notify_autonomy,
                     ..Default::default()
                 };
+                crate::tray::set_enabled(false);
                 self.settings_ui = SettingsUi::default();
                 self.settings_ui.reset_msg = Some((
                     format!(

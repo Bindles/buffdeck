@@ -69,6 +69,7 @@ mod terminal_buffer;
 mod theme;
 mod threads;
 mod toolcall;
+mod tray;
 mod ui_state;
 mod util;
 mod views_a2a;

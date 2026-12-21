@@ -372,6 +372,51 @@ impl AppView {
                     .child(btn),
             );
         }
+        // Windows-only option: tray icon with its own balloon path (src/tray).
+        let tray_btn = if self.settings.notify_tray {
+            button_base("notify-tray", "ON", p.lime, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.set_notify_tray(false, cx);
+                },
+            ))
+        } else {
+            button_base("notify-tray", "OFF", p.muted, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.set_notify_tray(true, cx);
+                },
+            ))
+        };
+        notify_body = notify_body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(10.5))
+                                .text_color(hx(p.text))
+                                .child("TRAY ICON"),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.muted))
+                                .child("Windows: keep a BuffDeck icon in the system tray and show notices as its balloon (click the icon to open BuffDeck)"),
+                        ),
+                )
+                .child(tray_btn),
+        );
         card(
             "NOTIFICATIONS",
             "desktop alerts and the bell list",

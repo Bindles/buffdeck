@@ -1251,6 +1251,8 @@ impl AppView {
             async {}
         }));
         app.sync_fleet_server();
+        // Windows tray icon option: start it now so early notices can use it.
+        crate::tray::set_enabled(app.settings.notify_tray);
         // If the scan thread could not start (rare: thread limit), fall back to
         // one synchronous scan so history and desktop data still load.
         if !app.scan.is_alive() {
@@ -1434,6 +1436,17 @@ impl AppView {
                     .ok()
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
+            }
+            // BUFFDECK_DEV_NOTIFY=1 sends one desktop notice at startup (e2e:
+            // checks the tray balloon path when Settings.notify_tray is on).
+            if std::env::var("BUFFDECK_DEV_NOTIFY").ok().as_deref() == Some("1") {
+                crate::notify::notify("BuffDeck · Test notice", "Tray icon notice from e2e");
+                bd_log!(
+                    info,
+                    "notify",
+                    "dev notify evidence: sent tray={}",
+                    crate::tray::is_active()
+                );
             }
         }
         // A crash in the last run left a marker: tell the user where the log is.

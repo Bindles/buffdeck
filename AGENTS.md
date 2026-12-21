@@ -94,17 +94,18 @@ computer.
   `cli_invocation` for `.cmd/.bat` through `cmd.exe /C`; `desktop_home` also
   reads `%APPDATA%\freebuff-desktop`; ProjMap Windows discovery/launch/focus
   (`src/project.rs`, `projmap-win/`); hidden `taskkill /PID`, native Windows
-  toast (WinRT `ToastText02`) with WinForms balloon fallback, Windows
-  `pid_is_freebuff_cli`, worker
+  toast (WinRT `ToastText02`) with WinForms balloon fallback and an opt-in
+  tray icon option (`Settings.notify_tray`, `src/tray/`, `Shell_NotifyIconW`),
+  Windows `pid_is_freebuff_cli`, worker
   `pid_alive` via `instance::pid_running`; Windows CLI install via
   `npm install -g freebuff`; doctor `.cmd`/`os_name` checks; helper
   `buffdeck-msg.cmd` in `<buffdeck_home>/bin`; Windows fonts (`Segoe UI`,
   `Cascadia Mono`); night sleep inhibit via hidden PowerShell
   `SetThreadExecutionState`. Headless smoke test: `scripts/smoke-windows.ps1`
   (13 checks, temp homes). Windowed e2e: `scripts/e2e-windows.ps1` (real
-  debug app window with temp homes; 11 checks: window, instance lock, control
-  route, CODE terminal shell, ProjMap launch/focus, shutdown; 11 passed, 0
-  failed on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
+  debug app window with temp homes; 13 checks: window, instance lock, control
+  route, tray icon + balloon, CODE terminal shell, ProjMap launch/focus,
+  shutdown; 13 passed, 0 failed on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
   viewed by eye; the WSL e2e suites remain the UI gate. See
   [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8-§9.
 - **Native tool calling + computer-use (K7, 2026-12-20):** `src/toolcall/`
@@ -477,7 +478,7 @@ node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
 cargo build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 11 windowed checks (opens the real window briefly)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 13 windowed checks (opens the real window briefly; one tray balloon)
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
@@ -501,8 +502,9 @@ Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,
 including USERPROFILE/APPDATA/LOCALAPPDATA, so projmap-win never reads the
 real Freebuff Desktop state):
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
-scripts/e2e-windows.ps1` (11 checks: window, instance lock, control route,
-CODE terminal shell, ProjMap launch/focus, shutdown; PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
+scripts/e2e-windows.ps1` (13 checks: window, instance lock, control route,
+tray icon + balloon, CODE terminal shell, ProjMap launch/focus, shutdown;
+PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
 `code` e2e fake browser; the virtual pointer helper has a `move` mode for
 `workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
@@ -596,8 +598,13 @@ or control trust; the remote queue itself is not replicated.
 - Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists
   what shipped for each gap and what is still unobserved; `scripts/smoke-windows.ps1`
   is the headless Windows smoke test, `scripts/e2e-windows.ps1` is the
-  windowed Windows e2e (window, lock, CODE terminal, ProjMap, shutdown);
-  `projmap-win/README.md` covers ProjMap.
+  windowed Windows e2e (window, lock, tray icon + balloon, CODE terminal, ProjMap, shutdown);
+  `projmap-win/README.md` covers ProjMap. Tray icon option: CONFIG →
+  NOTIFICATIONS → TRAY ICON (`Settings.notify_tray`, default off; `src/tray/`):
+  a hidden `BuffDeckTray` window on its own thread owns a `Shell_NotifyIconW`
+  icon; notices go out as its balloon first (`tray::show`), else the PowerShell
+  toast/balloon helper; click raises BuffDeck; `BUFFDECK_DEV_NOTIFY=1` debug
+  hook; `scripts/e2e-windows.ps1` checks the icon, one balloon and removal.
   State stays under `%USERPROFILE%\.config\buffdeck`; helper is
   `%USERPROFILE%\.config\buffdeck\bin\buffdeck-msg.cmd`; Windows fonts are
   `Segoe UI` / `Cascadia Mono`. Prompts only load into a

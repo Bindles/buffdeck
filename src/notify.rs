@@ -7,7 +7,9 @@
 //! PowerShell helper that first tries a native Windows toast (WinRT
 //! `Windows.UI.Notifications`) and falls back to a WinForms balloon tip when
 //! the toast path fails (for example under PowerShell 7, which cannot load
-//! WinRT types). `BD_NOTIFY_DRY=1` is a test-only switch that prints
+//! WinRT types). When the Windows tray icon option is on and its icon is
+//! active, `crate::tray::show` shows the notice as a balloon from the
+//! BuffDeck process first and the PowerShell helper is the fallback. `BD_NOTIFY_DRY=1` is a test-only switch that prints
 //! `toast-ok`/`toast-fail:<reason>` without calling `Show`; real
 //! notifications clear it. `notify-send` is not used. The bell list
 //! always collects events; desktop notifications obey the quiet rule
@@ -227,6 +229,9 @@ pub fn notify(title: &str, body: &str) {
     }
     #[cfg(windows)]
     {
+        if crate::tray::show(title, body) {
+            return;
+        }
         notify_windows(title, body);
     }
     #[cfg(not(windows))]

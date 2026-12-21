@@ -33,6 +33,12 @@
                     running app) answers
     temp-home       instance.lock, ctl.env and logs\buffdeck.log were written
                     under the temp home
+    tray-icon       with notify_tray on, the hidden "BuffDeckTray" window exists,
+                    the shell reports the icon through Shell_NotifyIconGetRect,
+                    and the log has "[tray] icon added"
+    tray-notice     the startup notice (BUFFDECK_DEV_NOTIFY=1) went through the
+                    tray (log "dev notify evidence: sent tray=true") and the
+                    tray showed its balloon ("[tray] balloon shown ok=true")
     single-instance a second `buffdeck.exe` with the same homes prints
                     "BuffDeck is already running (pid N)", exits 0 quickly,
                     logs the line, and the first window stays open
@@ -47,12 +53,15 @@
     projmap-focus   a second `buffdeck msg projmap` reports ProjMap is already
                     open, and only one projmap.exe process exists
     shutdown        closing the app window (WM_CLOSE) exits 0, logs
-                    "BuffDeck shutting down" and "BuffDeck stopped", removes
-                    instance.lock and ctl.env, and saves ui_state.json
+                    "BuffDeck shutting down", "BuffDeck stopped" and "[tray]
+                    icon removed", removes instance.lock, ctl.env and the tray
+                    window, and saves ui_state.json
 
-  Not covered here: clicking UI controls with the real mouse or keyboard,
-  pixel screenshots of the window, a real Freebuff CLI or live model calls,
-  the tray icon, real notifications, and the GitHub Actions Windows job.
+  The real BuffDeck window, a ProjMap window and one tray balloon are on
+  screen during the run. Not covered here: clicking UI controls with the real
+  mouse or keyboard, pixel screenshots of the window, the look of the tray
+  balloon on screen, a real Freebuff CLI or live model calls, and the GitHub
+  Actions Windows job.
 
   The app window is on screen for the duration of the run (about 5 s when all
   checks pass; longer if a step times out). The script stops every process it
@@ -234,8 +243,32 @@ public static class BdWin32 {
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
+    [DllImport("shell32.dll")]
+    private static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
 
     public const uint WM_CLOSE = 0x0010;
+
+    public static IntPtr FindWindowW(string className, string title) {
+        return FindWindow(className, title);
+    }
+
+    // Rectangle (x, y, w, h) of the notification-area icon that window h with
+    // id uID added through Shell_NotifyIcon, or null when the shell does not
+    // know the icon.
+    public static int[] TrayIconRect(IntPtr h, uint uID) {
+        NOTIFYICONIDENTIFIER n = new NOTIFYICONIDENTIFIER();
+        n.cbSize = (uint)Marshal.SizeOf(typeof(NOTIFYICONIDENTIFIER));
+        n.hWnd = h;
+        n.uID = uID;
+        RECT r;
+        int hr = Shell_NotifyIconGetRect(ref n, out r);
+        if (hr != 0) { return null; }
+        return new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top };
+    }
 
     public static IntPtr FindVisibleWindow(int pid, string titlePart) {
         IntPtr found = IntPtr.Zero;
@@ -323,7 +356,7 @@ try {
     New-Item -ItemType Directory -Force -Path $buffHome, $deskHome, $fakeHome, $projDir, $appDataRoam, $appDataLocal | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $projDir "hello.txt"), "hello from buffdeck e2e`n")
 
-    $settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir } | ConvertTo-Json
+    $settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir; notify_tray = $true } | ConvertTo-Json
     [System.IO.File]::WriteAllText((Join-Path $buffHome "settings.json"), $settings)
     $uiSeed = @{ window = @{ x = 40; y = 30; w = 1100; h = 700 }; screen = "workbench"; tab = 0 } | ConvertTo-Json
     [System.IO.File]::WriteAllText((Join-Path $buffHome "ui_state.json"), $uiSeed)
@@ -349,6 +382,7 @@ try {
         BUFFDECK_DEV_START    = "none"
         BUFFDECK_DEV_CODE_TERM     = "1"
         BUFFDECK_DEV_CODE_TERM_CMD = "echo shell-ok & exit"
+        BUFFDECK_DEV_NOTIFY        = "1"
     }
     if ($projmapExePath) { $appEnv["BUFFDECK_PROJMAP_BIN"] = $projmapExePath }
     $app = Start-GuiApp -FilePath $exePath -WorkingDirectory $repo -EnvVars $appEnv
@@ -427,7 +461,51 @@ try {
             Write-Fail "temp-home" ("files under temp home: {0}" -f ($homeFiles -join ", "))
         }
 
-        # 5. Single-instance lock: a second launch must exit 0 at once and leave
+        # 5. Tray icon option (settings notify_tray = true): the hidden tray
+        #    window exists, the shell reports the icon in the notification area,
+        #    and the startup notice went out as a tray balloon.
+        $deadline = (Get-Date).AddSeconds(15)
+        $trayHwnd = [IntPtr]::Zero
+        $trayRect = $null
+        while ((Get-Date) -lt $deadline) {
+            $trayHwnd = [BdWin32]::FindWindowW("BuffDeckTray", "BuffDeckTray")
+            if ($trayHwnd -ne [IntPtr]::Zero) {
+                $trayRect = [BdWin32]::TrayIconRect($trayHwnd, 1)
+                if ($trayRect -ne $null) { break }
+            }
+            if ($app.HasExited) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        $lgTray = Read-LogText $logPath
+        $trayAdded = $lgTray.Contains("[tray] icon added")
+        if ($trayHwnd -ne [IntPtr]::Zero -and $trayRect -ne $null -and $trayAdded) {
+            Write-Pass "tray-icon" ("hidden 'BuffDeckTray' window; shell reports icon at {0},{1} {2}x{3}; log '[tray] icon added'" -f $trayRect[0], $trayRect[1], $trayRect[2], $trayRect[3])
+        }
+        else {
+            $trayRows = @($lgTray -split "`r?`n" | Where-Object { $_ -match '\[tray\]' } | Select-Object -Last 3)
+            Write-Fail "tray-icon" ("trayHwnd=0x{0:X} rect={1} addedLog={2}; tray log: {3}" -f $trayHwnd.ToInt64(), $(if ($trayRect) { $trayRect -join "," } else { "null" }), $trayAdded, ($trayRows -join " | "))
+        }
+
+        $deadline = (Get-Date).AddSeconds(15)
+        $balloonLine = ""
+        $notifyLine = ""
+        while ((Get-Date) -lt $deadline) {
+            $lgTray = Read-LogText $logPath
+            $rowsT = @($lgTray -split "`r?`n")
+            $balloonLine = [string]($rowsT | Where-Object { $_ -match '\[tray\] balloon shown ok=true title=BuffDeck' } | Select-Object -First 1)
+            $notifyLine = [string]($rowsT | Where-Object { $_ -match 'dev notify evidence: sent tray=true' } | Select-Object -First 1)
+            if ($balloonLine -and $notifyLine) { break }
+            if ($app.HasExited) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($balloonLine -and $notifyLine) {
+            Write-Pass "tray-notice" ("dev notify evidence: sent tray=true; '[tray] balloon shown ok=true' for '{0}'" -f (($balloonLine -replace '^.*balloon shown ', 'balloon shown ').Trim()))
+        }
+        else {
+            Write-Fail "tray-notice" ("evidence='{0}' balloon='{1}'" -f $notifyLine.Trim(), $balloonLine.Trim())
+        }
+
+        # 6. Single-instance lock: a second launch must exit 0 at once and leave
         #    the first window and lock alone.
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $r2 = Invoke-Tool -FilePath $exePath -Arguments @() -WorkingDirectory $repo -EnvVars $appEnv -TimeoutMs 15000
@@ -575,6 +653,8 @@ try {
             $stopped = $lg.Contains("BuffDeck stopped")
             $lockGone = -not (Test-Path -LiteralPath $lockPath)
             $ctlGone = -not (Test-Path -LiteralPath $ctlPath)
+            $trayRemoved = $lg.Contains("[tray] icon removed")
+            $trayGone = ([BdWin32]::FindWindowW("BuffDeckTray", $null) -eq [IntPtr]::Zero)
             $uiOk = $false
             $uiW = 0
             $uiH = 0
@@ -595,11 +675,11 @@ try {
                 }
                 catch { }
             }
-            if ($exitNow -eq 0 -and $down -and $stopped -and $lockGone -and $ctlGone -and $uiOk -and $uiRewritten) {
-                Write-Pass "shutdown" ("WM_CLOSE -> exit 0 in {0:N1}s; log has shutting down + stopped; instance.lock and ctl.env removed; ui_state.json rewritten (window {1}x{2})" -f $sw.Elapsed.TotalSeconds, $uiW, $uiH)
+            if ($exitNow -eq 0 -and $down -and $stopped -and $lockGone -and $ctlGone -and $uiOk -and $uiRewritten -and $trayRemoved -and $trayGone) {
+                Write-Pass "shutdown" ("WM_CLOSE -> exit 0 in {0:N1}s; log has shutting down + stopped + tray icon removed; instance.lock, ctl.env and tray window gone; ui_state.json rewritten (window {1}x{2})" -f $sw.Elapsed.TotalSeconds, $uiW, $uiH)
             }
             else {
-                Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiValid={6} uiRewritten={7}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk, $uiRewritten)
+                Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiValid={6} uiRewritten={7} trayRemoved={8} trayGone={9}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk, $uiRewritten, $trayRemoved, $trayGone)
             }
         }
     }
