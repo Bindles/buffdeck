@@ -138,6 +138,18 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP8 wave (2026-12-21):** eight more backlog files split into deep
+  modules with the same public API, tests and comments: `src/msg_cli/autonomy.rs`
+  -> `src/msg_cli/autonomy/` (5 files), `src/scan.rs` -> `src/scan/` (5 files;
+  5 tests), `src/night.rs` -> `src/night/` (6 files; 9 tests),
+  `src/app/sessions.rs` -> `src/app/sessions/` (6 files),
+  `src/views_autonomy.rs` -> `src/views_autonomy/` (4 files),
+  `src/views_deck/panels_live.rs` -> `src/views_deck/panels_live/` (4 files),
+  `src/desktop_pane/win.rs` -> `src/desktop_pane/win/` (5 files; 5 tests) and
+  `src/views_overview/cards.rs` -> `src/views_overview/cards/` (4 files). Counts
+  equal baseline in all 8 groups, every string literal equal; Windows smoke
+  13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`: 31/31 in
+  415.0 s; evidence in TASKS.md SP8-0.
 - **SP7 wave (2026-12-21):** eight more backlog files split into deep
   modules with the same public API, tests and comments: `src/autonomy/runtime.rs`
   -> `src/autonomy/runtime/` (7 files), `src/peers.rs` -> `src/peers/` (5 files;
@@ -612,7 +624,9 @@ steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
   `./scripts/e2e.sh all` passed all 31 suites in 427.7 s (TASKS.md SP5-P).
   After the SP6 wave, WSL `./scripts/e2e.sh all` passed all 31 suites in
   406.0 s (TASKS.md SP6-0). After the SP7 wave, WSL `./scripts/e2e.sh all`
-  passed all 31 suites in 397.3 s (TASKS.md SP7-0).
+  passed all 31 suites in 397.3 s (TASKS.md SP7-0). After the SP8 wave, WSL
+  `./scripts/e2e.sh all` passed all 31 suites in 415.0 s
+  (TASKS.md SP8-0).
   Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).

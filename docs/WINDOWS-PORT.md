@@ -52,7 +52,7 @@ Core shape:
   `src/views_*.rs`, wiring in `src/app/` (10k lines), actions/keymap in
   `src/actions.rs` + `src/keymap.rs`, UI state in `src/ui_state.rs`.
 - **Process model**: GPUI main thread plus background threads for scanning
-  (`src/scan.rs`), fleet discovery/LAN (`src/peers/`, `src/fleet.rs`), the
+  (`src/scan/`), fleet discovery/LAN (`src/peers/`, `src/fleet.rs`), the
   loopback control HTTP server (`src/control/`, 17k lines), autonomy/brain
   ticks (`src/brain/`, `src/autonomy/`), notifications, and an instance
   lock (`src/instance.rs`).
@@ -74,7 +74,7 @@ Core shape:
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
   (`src/preview/`), embedded shell terminal (`src/views_terminal/`).
 - **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build/`,
-  `src/autopilot/`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
+  `src/autopilot/`, `src/brain/`, `src/night/`, `src/plan.rs`,
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds
   with verify/review rounds, per-turn snapshots and undo (`src/snapshots/`),
   scheduled/night mode with a 6 h cap, limits ledger, auto-recovery.

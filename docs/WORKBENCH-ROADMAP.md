@@ -1053,6 +1053,19 @@ Rules for waves:
   equal baseline in all 8 groups, literals equal; `cargo test --bin buffdeck`
   676/0/7; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`:
   all 31 suites passed in 406.0 s; evidence in TASKS.md SP6-0.
+- **SP8 wave (2026-12-21, /pd continue with the next wave):** eight more
+  file-disjoint deep-module splits with the same public API, tests and
+  comments: `src/msg_cli/autonomy.rs` (5 files: `mod`, `limits`, `goal`, `run`,
+  `night`), `src/scan.rs` (5 files; 5 tests), `src/night.rs` (6 files; 9 tests),
+  `src/app/sessions.rs` (6 files: `mod`, `spawn`, `login`, `close`, `restore`,
+  `keys`), `src/views_autonomy.rs` (4 files: `mod`, `board`, `inputs`, `render`),
+  `src/views_deck/panels_live.rs` (4 files: `mod`, `now`, `agents`, `pulse`),
+  `src/desktop_pane/win.rs` (5 files: `mod`, `model`, `winapi`, `actions`,
+  `tests`; 5 tests) and `src/views_overview/cards.rs` (4 files: `mod`,
+  `window`, `account`, `recent`). Counts equal baseline in all 8 groups,
+  literals equal; `cargo test --bin buffdeck` 676/0/7; Windows smoke 13/0/0;
+  Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`: all 31 suites passed in 415.0 s;
+  evidence in TASKS.md SP8-0.
 - **SP7 wave (2026-12-21, /pd continue):** eight more file-disjoint
   deep-module splits with the same public API, tests and comments:
   `src/autonomy/runtime.rs` (7 files), `src/peers.rs` (5 files; 13 tests),
@@ -1171,11 +1184,15 @@ Rules for waves:
   `src/autonomy/runtime.rs`, `src/peers.rs`, `src/app/tick.rs`,
   `src/account_limits.rs`, `src/views_deck/terminal.rs`,
   `src/views_deck/panels_message.rs`, `src/control/remote.rs` and
-  `src/desktop.rs` split in the SP7 wave on 2026-12-21; next candidates
+  `src/desktop.rs` split in the SP7 wave on 2026-12-21;
   `src/msg_cli/autonomy.rs`, `src/scan.rs`, `src/night.rs`,
   `src/app/sessions.rs`, `src/views_autonomy.rs`,
-  `src/views_deck/panels_live.rs`, `src/desktop_pane/win.rs`,
-  `src/views_overview/cards.rs` wait for separate `flow-arch` tickets;
+  `src/views_deck/panels_live.rs`, `src/desktop_pane/win.rs` and
+  `src/views_overview/cards.rs` split in the SP8 wave on 2026-12-21; next
+  candidates `src/worker_queue.rs`, `src/views_stats.rs`, `src/queue.rs`,
+  `src/fleet.rs`, `src/control/builds.rs`, `src/toolcall/tools.rs`,
+  `src/agent_mesh.rs`, `src/views_deck/dialogs.rs` wait for separate
+  `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,
