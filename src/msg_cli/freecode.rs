@@ -2,7 +2,7 @@
 //! projects and sessions. Reads local files directly, so it works even when
 //! BuffDeck is closed.
 
-use crate::freecode::{self, FreecodeData};
+use crate::freecode::{self, FreecodeAccount, FreecodeAccounts, FreecodeData};
 use crate::util::{fmt_ago, one_line};
 use serde_json::json;
 
@@ -74,9 +74,10 @@ pub(super) fn freecode_cli(rest: &[String]) -> i32 {
         }
         _ => {
             let data = freecode::read_freecode_data();
+            let accounts = freecode::read_freecode_accounts();
             let cli = freecode::cli_present();
             let out = match &args.sub {
-                Sub::Status => render_status(&data, cli, args.json),
+                Sub::Status => render_status(&data, &accounts, cli, args.json),
                 Sub::Projects => render_projects(&data, args.json),
                 Sub::Sessions => render_sessions(&data, args.json),
                 Sub::Help | Sub::Unknown(_) => unreachable!(),
@@ -87,7 +88,33 @@ pub(super) fn freecode_cli(rest: &[String]) -> i32 {
     }
 }
 
-fn render_status(data: &FreecodeData, cli: bool, json: bool) -> String {
+fn surface_text(name: &str, list: &[FreecodeAccount]) -> String {
+    let signed: Vec<&FreecodeAccount> = list.iter().filter(|a| a.logged_in).collect();
+    if signed.is_empty() {
+        return if name == "web" {
+            "web: unknown (the website keeps no sign-in file on this PC)".into()
+        } else {
+            format!("{name}: not signed in")
+        };
+    }
+    let who: Vec<String> = signed
+        .iter()
+        .map(
+            |a| match a.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(e) => e.to_string(),
+                None => "email unknown".into(),
+            },
+        )
+        .collect();
+    format!("{name}: signed in · {}", who.join(" + "))
+}
+
+fn render_status(
+    data: &FreecodeData,
+    accounts: &FreecodeAccounts,
+    cli: bool,
+    json: bool,
+) -> String {
     if json {
         return serde_json::to_string_pretty(&json!({
             "engine": freecode::ENGINE,
@@ -97,6 +124,12 @@ fn render_status(data: &FreecodeData, cli: bool, json: bool) -> String {
             "project_count": data.projects.len(),
             "session_count": data.sessions.len(),
             "account": data.account,
+            "accounts": {
+                "desktop": accounts.desktop,
+                "cli": accounts.cli,
+                "web": accounts.web,
+            },
+            "account_warning": freecode::accounts_warning(accounts),
             "usage": data.usage,
             "roots": data.roots,
             "notes": data.notes,
@@ -125,6 +158,12 @@ fn render_status(data: &FreecodeData, cli: bool, json: bool) -> String {
             None => lines.push(format!("account: signed in, email unknown ({})", a.source)),
         },
         _ => lines.push("account: not signed in or not detected".into()),
+    }
+    lines.push(surface_text("desktop", &accounts.desktop));
+    lines.push(surface_text("cli", &accounts.cli));
+    lines.push(surface_text("web", &accounts.web));
+    if let Some(w) = freecode::accounts_warning(accounts) {
+        lines.push(format!("warning: {w}"));
     }
     if let Some(u) = &data.usage {
         let pct = u
@@ -265,7 +304,9 @@ fn render_sessions(data: &FreecodeData, json: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::freecode::{FreecodeAccount, FreecodeProject, FreecodeSession, FreecodeUsage};
+    use crate::freecode::{
+        FreecodeAccount, FreecodeAccounts, FreecodeProject, FreecodeSession, FreecodeUsage,
+    };
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -336,31 +377,73 @@ mod tests {
         );
     }
 
+    fn sample_accounts() -> FreecodeAccounts {
+        FreecodeAccounts {
+            desktop: vec![FreecodeAccount {
+                email: Some("me@example.com".into()),
+                logged_in: true,
+                source: "/x/desktop/session.json".into(),
+            }],
+            cli: vec![],
+            web: vec![],
+            roots: vec![],
+            notes: vec![],
+        }
+    }
+
     #[test]
     fn renders_status_text_and_json() {
         let d = sample_data();
-        let text = render_status(&d, true, false);
+        let a = sample_accounts();
+        let text = render_status(&d, &a, true, false);
         assert!(text.contains("freecode.sh reader"));
         assert!(text.contains("1 project(s) · 1 session(s)"));
         assert!(text.contains("cli: on PATH"));
         assert!(text.contains("account: me@example.com"));
+        assert!(text.contains("desktop: signed in · me@example.com"));
+        assert!(text.contains("cli: not signed in"));
+        assert!(text.contains("web: unknown"));
+        assert!(!text.contains("warning:"));
         assert!(text.contains("usage: 62% left · resets 3h"));
         assert!(text.contains("note: SQLite engine database found"));
 
         let not_found = FreecodeData::default();
-        let text = render_status(&not_found, false, false);
+        let text = render_status(&not_found, &FreecodeAccounts::default(), false, false);
         assert!(text.contains("data: not found"));
         assert!(text.contains("cli: not on PATH"));
         assert!(text.contains("usage: unknown"));
 
-        let v: serde_json::Value = serde_json::from_str(&render_status(&d, false, true)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&render_status(&d, &a, false, true)).unwrap();
         assert_eq!(v["engine"], "freecode");
         assert_eq!(v["label"], "freecode.sh");
         assert_eq!(v["found"], true);
         assert_eq!(v["cli_present"], false);
         assert_eq!(v["project_count"], 1);
         assert_eq!(v["account"]["email"], "me@example.com");
+        assert_eq!(v["accounts"]["desktop"][0]["email"], "me@example.com");
+        assert_eq!(v["accounts"]["cli"].as_array().unwrap().len(), 0);
+        assert!(v["account_warning"].is_null());
         assert_eq!(v["usage"]["window_pct_left"], 62);
+
+        // A different CLI account gives a warning line and JSON text.
+        let mut mixed = sample_accounts();
+        mixed.cli.push(FreecodeAccount {
+            email: Some("other@example.com".into()),
+            logged_in: true,
+            source: "/x/terminal/session.json".into(),
+        });
+        let text = render_status(&d, &mixed, true, false);
+        assert!(text.contains("warning: freecode account mismatch: desktop, cli"));
+        assert!(!text.contains("other@example.com · warning"));
+        let v: serde_json::Value =
+            serde_json::from_str(&render_status(&d, &mixed, true, true)).unwrap();
+        assert!(
+            v["account_warning"]
+                .as_str()
+                .unwrap()
+                .contains("one account on every surface")
+        );
     }
 
     #[test]

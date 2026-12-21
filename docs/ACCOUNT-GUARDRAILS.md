@@ -107,6 +107,32 @@ the extra accounts out by moving their `credentials.json` into:
 
 Only the slot `credentials.json` paths are removed; no other files are touched.
 
+## freecode (separate product)
+
+- freecode (`freecode.sh`, by Freecode Inc.) is a separate product with its
+  own accounts. **Never compare freecode emails with Freebuff emails.**
+- Unified rule (CORE-SPEC.md v2): at most **2 accounts total** (1 logged in +
+  1 held) and the **same account on every surface** (Desktop, CLI, web);
+  never Desktop account A + CLI account B. BuffDeck only **reads** sign-in
+  state: it never signs in, signs out, or edits freecode files.
+- Where the sign-in state lives: Desktop
+  `~/.freecode/native/desktop/session.json` (Windows wraps the token with
+  DPAPI, so the email is often unknown); CLI auth store
+  `%LOCALAPPDATA%\freecode\session.json` (Windows) or
+  `~/.config/freecode/session.json` (Linux), plus `~/.freecode/native/terminal`;
+  profile copies under `profiles/<profile>/session.json`. The freecode website
+  keeps no sign-in file on this PC, so web state reads as unknown.
+- `src/freecode.rs`: `read_freecode_accounts()` returns per-surface state;
+  `accounts_warning(&accounts)` returns a short warning (no emails in the
+  text) when one surface has more than one distinct email, or when Desktop
+  and CLI use different emails. Equal emails (trimmed, ASCII
+  case-insensitive) or unknown emails show no warning.
+- Shown in CONFIG → PROVIDERS & FAIR USE at the bottom: **FREECODE · ACCOUNT
+  STATE** block with desktop / CLI / web lines, the rule note, and a rose
+  warning row when needed. `buffdeck-msg freecode status [--json]` adds the
+  same `accounts` object, `account_warning`, and `desktop:` / `cli:` / `web:`
+  lines.
+
 ## Night mode and unattended work
 
 - Night mode ends by itself after **6 hours** (`NIGHT_MAX_MS`), when the brain

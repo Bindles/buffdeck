@@ -426,8 +426,7 @@ pub fn cli_present() -> bool {
 /// are ignored; zero or one present email gives `None`. Emails are never
 /// included in the warning text.
 ///
-/// Tested here; the account-policy UI wiring calls it in a later card.
-#[allow(dead_code)]
+/// Called by `accounts_warning` (per-surface state shown in CONFIG).
 pub fn account_warning(
     desktop_email: Option<&str>,
     cli_email: Option<&str>,
@@ -457,6 +456,185 @@ pub fn account_warning(
         "freecode account mismatch: {} must use one account on every surface (never Desktop account A + CLI account B); sign in with the same account or sign out of the extra one",
         present.join(", ")
     ))
+}
+
+/// Sign-in state per freecode surface (desktop, CLI, web). `web` stays empty:
+/// the freecode website keeps no sign-in file on this PC, so its state reads
+/// as unknown. Token values are never read or copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreecodeAccounts {
+    pub desktop: Vec<FreecodeAccount>,
+    pub cli: Vec<FreecodeAccount>,
+    pub web: Vec<FreecodeAccount>,
+    pub roots: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// Folders where the desktop and CLI clients keep their sign-in files on this
+/// OS. Desktop: the Electron data folder and the `desktop` client root. CLI:
+/// the `terminal` client root plus the native auth store (`%LOCALAPPDATA%\
+/// freecode`, `%APPDATA%\freecode` on Windows; `~/.config/freecode` on Linux).
+pub fn account_dirs() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut desktop: Vec<PathBuf> = Vec::new();
+    let mut cli: Vec<PathBuf> = Vec::new();
+    let push = |v: &mut Vec<PathBuf>, p: PathBuf| {
+        if !p.as_os_str().is_empty() && !v.contains(&p) {
+            v.push(p);
+        }
+    };
+    if let Some(h) = std::env::var_os("FREECODE_HOME") {
+        let h = PathBuf::from(h);
+        if !h.as_os_str().is_empty() {
+            push(&mut desktop, h.join("electron"));
+            push(&mut desktop, h.join("desktop"));
+            push(&mut cli, h.join("terminal"));
+        }
+    }
+    let home = crate::config::home_dir();
+    push(
+        &mut desktop,
+        home.join(".freecode").join("native").join("desktop"),
+    );
+    push(
+        &mut cli,
+        home.join(".freecode").join("native").join("terminal"),
+    );
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            push(&mut cli, PathBuf::from(local).join("freecode"));
+        }
+        if let Some(roam) = std::env::var_os("APPDATA") {
+            push(&mut cli, PathBuf::from(roam).join("freecode"));
+        }
+    } else {
+        push(&mut cli, home.join(".config").join("freecode"));
+    }
+    (desktop, cli)
+}
+
+/// Read sign-in state for every freecode surface from the default locations.
+/// Read-only: never signs in, signs out, or edits freecode files.
+pub fn read_freecode_accounts() -> FreecodeAccounts {
+    let (desktop, cli) = account_dirs();
+    let mut a = read_freecode_accounts_from(&desktop, &cli);
+    a.notes
+        .push("web: sign-in state is not stored on this PC; check the freecode website".into());
+    a
+}
+
+/// Read per-surface accounts from explicit folders (tests use fake folders).
+pub fn read_freecode_accounts_from(
+    desktop_dirs: &[PathBuf],
+    cli_dirs: &[PathBuf],
+) -> FreecodeAccounts {
+    let mut out = FreecodeAccounts::default();
+    for dir in desktop_dirs {
+        scan_account_dir(dir, &mut out.desktop, &mut out.roots, &mut out.notes);
+    }
+    for dir in cli_dirs {
+        scan_account_dir(dir, &mut out.cli, &mut out.roots, &mut out.notes);
+    }
+    out.roots.sort();
+    out.roots.dedup();
+    let mut seen: HashSet<String> = HashSet::new();
+    out.notes.retain(|n| seen.insert(n.clone()));
+    out
+}
+
+fn push_account(out: &mut Vec<FreecodeAccount>, a: FreecodeAccount) {
+    if !out.iter().any(|cur| cur.source == a.source) {
+        out.push(a);
+    }
+}
+
+fn scan_account_dir(
+    base: &Path,
+    out: &mut Vec<FreecodeAccount>,
+    roots: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) {
+    if !base.is_dir() {
+        return;
+    }
+    for rel in ["session.json", "account.json"] {
+        let mut acc: Option<FreecodeAccount> = None;
+        if read_account_file(base, Path::new(rel), &mut acc, roots, notes)
+            && let Some(a) = acc
+        {
+            push_account(out, a);
+        }
+    }
+    if let Ok(rd) = fs::read_dir(base.join("profiles")) {
+        let mut dirs: Vec<PathBuf> = rd
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        dirs.truncate(MAX_PROFILE_DIRS);
+        for dir in dirs {
+            let Some(name) = dir.file_name() else {
+                continue;
+            };
+            let rel = Path::new("profiles").join(name).join("session.json");
+            let mut acc: Option<FreecodeAccount> = None;
+            if read_account_file(base, &rel, &mut acc, roots, notes)
+                && let Some(a) = acc
+            {
+                push_account(out, a);
+            }
+        }
+    }
+}
+
+fn distinct_emails(list: &[FreecodeAccount]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in list.iter().filter(|a| a.logged_in) {
+        let Some(email) = a.email.as_deref() else {
+            continue;
+        };
+        let Some(key) = normalized_email(email) else {
+            continue;
+        };
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// Unified freecode account rule: max 2 accounts total (1 logged in + 1 held)
+/// and the same account on every surface (never Desktop account A + CLI
+/// account B). Returns a short warning when one surface has more than one
+/// distinct email, or when two surfaces have different emails. Unknown emails
+/// are ignored; emails never appear in the warning text. Never compares with
+/// Freebuff emails (separate products).
+pub fn accounts_warning(accounts: &FreecodeAccounts) -> Option<String> {
+    let surfaces: [(&str, &Vec<FreecodeAccount>); 3] = [
+        ("desktop", &accounts.desktop),
+        ("cli", &accounts.cli),
+        ("web", &accounts.web),
+    ];
+    let mut multi: Vec<&str> = Vec::new();
+    let mut first: Vec<Option<String>> = Vec::new();
+    for (name, list) in surfaces {
+        let emails = distinct_emails(list);
+        if emails.len() > 1 {
+            multi.push(name);
+        }
+        first.push(emails.into_iter().next());
+    }
+    if !multi.is_empty() {
+        return Some(format!(
+            "freecode: more than one account signed in on {}; max 1 logged in + 1 held, the same account on every surface (sign out of the extra one)",
+            multi.join(", ")
+        ));
+    }
+    account_warning(
+        first.first().and_then(|e| e.as_deref()),
+        first.get(1).and_then(|e| e.as_deref()),
+        first.get(2).and_then(|e| e.as_deref()),
+    )
 }
 
 // ------------------------------------------------ SQLite engine database
@@ -2213,6 +2391,54 @@ mod tests {
             account_warning(None, Some("a@example.com"), Some("A@EXAMPLE.COM")),
             None
         );
+    }
+
+    #[test]
+    fn surfaces_accounts_and_warning() {
+        let dir = temp_dir("accounts");
+        let desktop = dir.join("desktop");
+        let cli = dir.join("cli");
+        write(&desktop, "session.json", r#"{"email":"Me@Example.com"}"#);
+        write(&cli, "session.json", r#"{"email":"me@example.com"}"#);
+        let a =
+            read_freecode_accounts_from(std::slice::from_ref(&desktop), std::slice::from_ref(&cli));
+        assert_eq!(a.desktop.len(), 1);
+        assert_eq!(a.cli.len(), 1);
+        assert_eq!(a.desktop[0].email.as_deref(), Some("Me@Example.com"));
+        assert!(a.desktop[0].logged_in);
+        assert!(accounts_warning(&a).is_none());
+
+        // Different accounts on Desktop and CLI warn; emails stay out of text.
+        write(&cli, "session.json", r#"{"email":"other@example.com"}"#);
+        let a =
+            read_freecode_accounts_from(std::slice::from_ref(&desktop), std::slice::from_ref(&cli));
+        let w = accounts_warning(&a).unwrap();
+        assert!(w.contains("desktop, cli"));
+        assert!(w.contains("one account on every surface"));
+        assert!(!w.contains("example.com"));
+
+        // Protected (non-JSON) login: signed in, email unknown, no warning.
+        write(&desktop, "session.json", "not json at all");
+        let a =
+            read_freecode_accounts_from(std::slice::from_ref(&desktop), std::slice::from_ref(&cli));
+        assert!(a.desktop[0].logged_in);
+        assert_eq!(a.desktop[0].email, None);
+        assert!(accounts_warning(&a).is_none());
+
+        // Two accounts in one client folder (profile copies) warn.
+        write(&desktop, "session.json", r#"{"email":"a@example.com"}"#);
+        write(
+            &desktop,
+            "profiles/work/session.json",
+            r#"{"email":"b@example.com"}"#,
+        );
+        let a = read_freecode_accounts_from(std::slice::from_ref(&desktop), &[dir.join("none")]);
+        assert_eq!(a.desktop.len(), 2);
+        let w = accounts_warning(&a).unwrap();
+        assert!(w.contains("more than one account signed in on desktop"));
+        assert!(!w.contains("example.com"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

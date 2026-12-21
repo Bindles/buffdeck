@@ -185,10 +185,15 @@ vision models (`nemotron-3.5-super-vl:free`,
 `nemotron-3-nano-omni-30b-a3b-reasoning:free`) return 503 `content safety
 screening is temporarily unavailable` for every request with the attached
 screenshot (text-only calls to the same model succeed); the screenshot step
-works and saves 0.6-3.3 MB PNGs. Next: CORE-7 (uptime strip),
-CORE-9 (freecode automatic sends through a real PTY + handoff), freecode
-account state in CONFIG with the unified rule, screens/live sync checks, and
-the CORE-8 rerun when Nvidia image screening is back.
+works and saves 0.6-3.3 MB PNGs. freecode account state in CONFIG is built:
+CONFIG → PROVIDERS & FAIR USE bottom **FREECODE · ACCOUNT STATE** block
+(desktop / CLI / web lines + unified-rule warning, never compared with
+Freebuff; `account_dirs`, `read_freecode_accounts`, `accounts_warning` in
+`src/freecode.rs`; `buffdeck-msg freecode status` adds `accounts` and
+`account_warning`). Windows real freecode data: Desktop signed in, email
+unknown (DPAPI), 2 projects, 0 sessions. Next: CORE-7 (uptime strip), CORE-9
+(freecode automatic sends through a real PTY + handoff), screens/live sync
+checks, and the CORE-8 rerun when Nvidia image screening is back.
 The dual-OS loop is live on the a2a hub: note `buffdeck-dual-os-2026-12-21`
 has the split (Linux: Omarchy e2e, real freecode data, CORE-7, CORE-9, live
 two-PC sync; Windows: rebuild/restart, smoke/e2e, CORE-8 rerun, freecode

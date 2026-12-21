@@ -46,6 +46,29 @@ fn provider_note(provider: ProviderId) -> &'static str {
     }
 }
 
+/// One line for the CONFIG freecode account block (desktop / cli / web state).
+fn freecode_surface_line(name: &str, list: &[crate::freecode::FreecodeAccount]) -> String {
+    let signed: Vec<&crate::freecode::FreecodeAccount> =
+        list.iter().filter(|a| a.logged_in).collect();
+    if signed.is_empty() {
+        return if name == "web" {
+            "web: unknown (the website keeps no sign-in file on this PC)".to_string()
+        } else {
+            format!("{name}: not signed in")
+        };
+    }
+    let who: Vec<String> = signed
+        .iter()
+        .map(
+            |a| match a.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(e) => e.to_string(),
+                None => "email unknown".to_string(),
+            },
+        )
+        .collect();
+    format!("{name}: signed in · {}", who.join(" + "))
+}
+
 impl AppView {
     /// CONFIG card: fair-use acknowledgement, hard caps, Freebuff automation
     /// opt-in, the 8 provider slots, and the disabled-by-default Hermes trial.
@@ -410,6 +433,68 @@ impl AppView {
                                 .unwrap_or("none"),
                         )),
                 ),
+        );
+
+        // freecode account state (unified rule; never compared with Freebuff).
+        // Sits at the bottom of the card so the Freebuff, workflow and slot
+        // layout above it does not move.
+        let fc_accounts = crate::freecode::read_freecode_accounts();
+        let fc_warning = crate::freecode::accounts_warning(&fc_accounts);
+        let fc_signed = fc_accounts
+            .desktop
+            .iter()
+            .chain(fc_accounts.cli.iter())
+            .filter(|a| a.logged_in)
+            .count();
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(hxa(p.cyan, 0.05))
+                .border_1()
+                .border_color(hxa(p.cyan, 0.28))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .flex_wrap()
+                        .child(section_label("FREECODE · ACCOUNT STATE", p.cyan))
+                        .child(pill(
+                            format!("{} SIGNED IN · MAX 1 LOGGED IN + 1 HELD", fc_signed.min(2)),
+                            if fc_warning.is_some() { p.rose } else { p.cyan },
+                            0.10,
+                            if fc_warning.is_some() { p.rose } else { p.cyan },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(freecode_surface_line("desktop", &fc_accounts.desktop))
+                        .child(freecode_surface_line("cli", &fc_accounts.cli))
+                        .child(freecode_surface_line("web", &fc_accounts.web)),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child("Unified rule: max 2 freecode accounts (1 logged in + 1 held), the same account on every surface; never Desktop account A + CLI account B. freecode emails are never compared with Freebuff emails (separate products). BuffDeck only reads sign-in state; it never signs in, signs out, or edits freecode files. Read-only reader: docs/ACCOUNT-GUARDRAILS.md."),
+                )
+                .when_some(fc_warning, |el, w| el.child(msg_row(w, p.rose))),
         );
 
         card(
