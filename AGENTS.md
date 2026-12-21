@@ -107,8 +107,11 @@ computer.
   capture, size + drawn pixels), instance lock, control route, tray icon +
   balloon, CODE terminal shell, ProjMap launch, projmap-draw (PrintWindow
   capture, size + drawn pixels), ProjMap focus, shutdown; 15 passed, 0 failed
-  on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
-  viewed by eye; the WSL e2e suites remain the UI gate. See
+  on PowerShell 5.1 and 7, 2026-12-21). `-ShotDir <dir>` saves PNG captures;
+  the visual Windows GUI check (WIN-VISUAL, 2026-12-21) viewed WORKBENCH,
+  CODE terminal, CONFIG WORKFLOW pills and ProjMap from those captures
+  (`docs/screenshots/windows-*.png`) and fixed clipped CONFIG fair-use text
+  (`src/views_accounts.rs`). The WSL e2e suites remain the UI gate. See
   [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8-§9.
 - **Native tool calling + computer-use (K7, 2026-12-20):** `src/toolcall/`
   (OpenAI-compatible `tools`/`tool_calls` loop, 9 project tools: `read_file`,
@@ -519,7 +522,7 @@ node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
 cargo build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 15 windowed checks (opens the real window briefly; one tray balloon; PrintWindow captures of both windows)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 15 windowed checks (opens the real window briefly; one tray balloon; PrintWindow captures of both windows; add -ShotDir <dir> to save PNG review captures of CODE, WORKBENCH, CONFIG and ProjMap)
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
@@ -553,7 +556,9 @@ scripts/e2e-windows.ps1` (15 checks: window, window-draw (PrintWindow capture
 of the BuffDeck window: size + non-blank pixels), instance lock, control route,
 tray icon + balloon, CODE terminal shell, ProjMap launch, projmap-draw
 (PrintWindow capture of the ProjMap window: size + non-blank pixels), ProjMap
-focus, shutdown; PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
+focus, shutdown; PowerShell 5.1 and 7). `-ShotDir <dir>` saves PNG review
+captures (CODE, WORKBENCH, CONFIG with the WORKFLOW pills, ProjMap; the four
+were viewed on 2026-12-21, TASKS.md WIN-VISUAL). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
 `code` e2e fake browser; the virtual pointer helper has a `move` mode for
 `workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
@@ -647,7 +652,8 @@ or control trust; the remote queue itself is not replicated.
 - Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists
   what shipped for each gap and what is still unobserved; `scripts/smoke-windows.ps1`
   is the headless Windows smoke test, `scripts/e2e-windows.ps1` is the
-  windowed Windows e2e (window + window-draw, lock, tray icon + balloon, CODE terminal, ProjMap + projmap-draw, shutdown; PrintWindow captures checked for window size and drawn pixels);
+  windowed Windows e2e (window + window-draw, lock, tray icon + balloon, CODE terminal, ProjMap + projmap-draw, shutdown; PrintWindow captures checked for window size and drawn pixels; `-ShotDir <dir>` saves PNG captures);
+  the four Windows screens were viewed on 2026-12-21 (WIN-VISUAL);
   `projmap-win/README.md` covers ProjMap. Tray icon option: CONFIG →
   NOTIFICATIONS → TRAY ICON (`Settings.notify_tray`, default off; `src/tray/`):
   a hidden `BuffDeckTray` window on its own thread owns a `Shell_NotifyIconW`

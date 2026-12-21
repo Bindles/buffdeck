@@ -1093,8 +1093,7 @@ Rules for waves:
   only when closed), `code` OPEN IN BROWSER HTTP/HTTPS clicks retry; clean WSL
   `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Evidence in
   TASKS.md RF-0.
-- **Still open (backlog):** visual Windows GUI check (the windowed e2e opens
-  the window and checks it by handle/size, not by eye); Open Interpreter slot;
+- **Still open (backlog):** Open Interpreter slot;
   further architecture refactors (next candidates `src/control/messages.rs`,
   `src/control/http.rs`, `src/app/mod.rs`, `src/providers/mod.rs`,
   `src/views_messages.rs`, `src/computer.rs`, `src/views_terminal.rs` wait
@@ -1109,7 +1108,11 @@ Rules for waves:
   `src/autopilot/` are split; `src/views_a2a/`, `src/views_chat/`,
   `src/snapshots/`, `src/config/` and `src/views_prompts/` split one level
   deeper in the SP3 wave). The Windows tray icon option
-  shipped in the WIN-TRAY wave (2026-12-21).
+  shipped in the WIN-TRAY wave (2026-12-21). The visual Windows GUI check
+  closed in the WIN-VISUAL wave (2026-12-21): WORKBENCH, CODE terminal, CONFIG
+  WORKFLOW pills and ProjMap were viewed from `-ShotDir` captures
+  (`docs/screenshots/windows-*.png`) and the clipped CONFIG fair-use text was
+  fixed (`src/views_accounts.rs`).
 
 ## Risks and open questions
 

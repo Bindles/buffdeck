@@ -347,12 +347,14 @@ passed 31/31 in 403.7s. `take_shot` retries a blank frame and `autopilot`
 retries `task next` before the first scan (`clicks` CLOSE point fixed to 920,
 566; earlier full runs in the wave were timing-flaky).
 
-**Still not observed on Windows:** the visible app window (WORKBENCH, CODE
-terminal tab, CONFIG workflow pills, the ARCH button, fonts), a real ProjMap
-launch/focus, a real notification (PW wave only ran the toast dry run; no
-toast or balloon was shown), a real `taskkill`, a live external CLI
-detection, a live model call through the tool loop, and real mouse/keyboard
-input or a real screenshot from the computer bridge.
+**Still not observed on Windows:** the windows live on screen by eye (the
+visual check viewed `PrintWindow` captures, see §9), the ARCH button, a real
+ProjMap focus change, a real notification by eye (the tray balloon was
+accepted by the shell and shown but not viewed; PW wave only ran the toast dry
+run), a real `taskkill`, a live external CLI detection, a live model call
+through the tool loop, and real mouse/keyboard input or a real screenshot from
+the computer bridge. WORKBENCH, CODE terminal, CONFIG workflow pills and the
+ProjMap window were viewed from real captures on 2026-12-21 (WIN-VISUAL).
 
 ## 9. Windowed Windows e2e (2026-12-21)
 
@@ -430,15 +432,69 @@ to PNG and viewed (real CODE screen with the temp project path; real ProjMap
 "All projects" screen); no `buffdeck.exe` or `projmap.exe` process and no
 temp folder was left after any run.
 
+**Visual GUI check (WIN-VISUAL, 2026-12-21):** the script adds an optional
+`-ShotDir <dir>` mode. `BdWin32.SavePng` writes real PNG files with pure .NET
+(`DeflateStream` + CRC32, no `System.Drawing`, PowerShell 5.1 and 7), and
+`Get-WindowShot` saves PNG or BMP by the file extension. The run saves
+`windows-code.png` after the CODE TERMINAL check and `windows-projmap.png`
+from the ProjMap drawing capture, then makes two more short temp-home
+launches: `windows-workbench.png` (1280x800 seed) and `windows-config.png`
+(CONFIG with `BUFFDECK_DEV_SETTINGS_ADV=1`, 1500-wide seed, clamped by
+Windows to 1500x1032). Posted `WM_MOUSEMOVE`/`WM_MOUSEWHEEL` messages to that
+test window only scroll the CONFIG page to the WORKFLOW pills without moving
+the real cursor. The checks stay at 15; the shots print `SHOT  <name>` lines.
+Run on 2026-12-21 with the fresh debug binary: PowerShell 5.1 gave 15 passed,
+0 failed, 0 skipped, exit 0; PowerShell 7 gave 15 passed, 0 failed, 0 skipped,
+exit 0 (PNG files written in both).
+
+The four PNGs (`docs/screenshots/windows-workbench.png`, `windows-code.png`,
+`windows-config.png`, `windows-projmap.png`) were viewed:
+
+- **WORKBENCH (1280x800):** top bar (name, READY, peer pill, COMMAND, NIGHT
+  MODE, bell, clock), sidebar (FREEBUFF row, PROJECTS with NEW/ASK, search,
+  MAP, project row with path and `no git · now · E2E-WIN`, HOSTED HELPERS /
+  NO COMPUTER USE roster with all nine agents and levels), WORKBENCH header
+  with Chat/Code switch, Freebuff center (fair-use notice and buttons,
+  WORKFLOW · FLOWKIT card with the idea box and ten buttons, open tabs,
+  handoffs, footer note). No clipping or overlap.
+- **CODE terminal (1100x700):** header with READ-ONLY pill, folder path row
+  with OPEN/REFRESH, seven tabs with TERMINAL active, shell chips (`shell 1
+  (cmd) (ended)`, NEW SHELL, COPY, CLOSE), the sandbox note (wraps), the
+  cmd.exe banner, the `echo shell-ok & exit` prompt and output, the SHELL
+  ENDED bar. No clipping or overlap.
+- **CONFIG (1500x1032, scrolled):** CLI engine card with the temp-home account
+  rows, LOGIN LIMITS row and install/update controls; PROVIDERS & FAIR USE
+  card. The first look found a real bug: the FAIR USE warning paragraph and
+  the FREEBUFF AUTOMATION note sat in flex rows without wrapping and were cut
+  off at the right edge (the older WSL `settings-config.png` shows the same at
+  1280 wide). Fixed in `src/views_accounts.rs` with `.flex_1().min_w_0()` on
+  those two text rows and the enabled/roles footer; both paragraphs wrap
+  cleanly at 1500 wide and in a temp 1280x900 check capture. The WORKFLOW
+  block shows the `WORKFLOW` label, `PRESET · FREEBUFF_CENTER` pill, the three
+  preset pills (FREEBUFF CENTER active, DESKTOP + MODELS, DESKTOP + CLI (SAME
+  ACCOUNT)) and the summary, capability and docs lines. No clipping or overlap
+  after the fix.
+- **ProjMap (1240x860):** sidebar (search, New project, Add folder, Quick
+  jump, VIEWS counts, Refresh from disk, Keyboard shortcuts, map path and
+  account note), All projects page with the health ring, four stat cards,
+  SORT chips, the empty state with + New Project, and the status bar. No
+  clipping or overlap.
+
+Fix checks: `cargo fmt --check` exit 0; `cargo clippy --all-targets -- -D
+warnings` exit 0; `cargo test --bin buffdeck` 676 passed, 0 failed, 7 ignored;
+`scripts/e2e-windows.ps1 -ShotDir docs/screenshots` 15/0/0 on PowerShell 5.1
+(and 15/0/0 on PowerShell 7 with a temp shot folder).
+
 Limits: ProjMap is opened through the app's `/ctl/open-projmap` route
 (`buffdeck-msg projmap`), which calls the same `project::open_projmap` as the
 GUI MAP button; the button itself was not clicked. The script does not click
-controls with the mouse or keyboard or look at the screens by eye (it
-captures both windows with PrintWindow and checks size and drawn pixels). The tray balloon is accepted by the shell (`ok=true`) and is
+controls with the mouse or keyboard; with `-ShotDir` it saves PNG captures for
+a visual review, and the four Windows screens were viewed on 2026-12-21
+(WIN-VISUAL). The captures are `PrintWindow` frames, not a live look at the
+screen; the tray balloon is accepted by the shell (`ok=true`) and is
 shown during the run, but it was not viewed by eye; the tray toggle button was
 not clicked with the mouse (the option is seeded in settings), the icon click
 (focus BuffDeck) and Explorer-restart re-add were not exercised, and the
 PowerShell toast path was not exercised. It does not cover a real Freebuff CLI
-login or live model call, or the GitHub Actions Windows job. The Windows GUI
-has still not been viewed by eye; the WSL e2e suites remain the UI regression
-gate.
+login or live model call, or the GitHub Actions Windows job. The WSL e2e
+suites remain the UI regression gate.

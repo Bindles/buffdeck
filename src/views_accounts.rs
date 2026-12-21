@@ -84,6 +84,8 @@ impl AppView {
                         .child(pill("FAIR USE", p.amber, 0.16, p.amber))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .font_family(FONT_MONO)
                                 .text_size(px(10.))
                                 .text_color(hx(p.text_soft))
@@ -168,6 +170,8 @@ impl AppView {
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .font_family(FONT_MONO)
                                 .text_size(px(9.))
                                 .text_color(hx(p.muted))
@@ -390,6 +394,8 @@ impl AppView {
                 .child(pill(format!("{} enabled", providers::freebuff_account_count(&self.settings.provider_slots)), p.cyan, 0.10, p.cyan))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .font_family(FONT_MONO)
                         .text_size(px(9.))
                         .text_color(hx(p.faint))

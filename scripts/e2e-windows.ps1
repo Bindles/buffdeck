@@ -65,10 +65,13 @@
 
   The real BuffDeck window, a ProjMap window and one tray balloon are on
   screen during the run. The windows are captured in memory with PrintWindow
-  and checked for size and drawn pixels, but nobody looks at them by eye. Not
-  covered here: clicking UI controls with the real mouse or keyboard, the look
-  of the tray balloon on screen, a real Freebuff CLI or live model calls, and
-  the GitHub Actions Windows job.
+  and checked for size and drawn pixels. Pass -ShotDir to save PNG captures
+  for a visual review (windows-code.png, windows-projmap.png and, from two
+  extra short temp-home launches, windows-workbench.png and windows-config.png
+  with the WORKFLOW pills on CONFIG). The shot lines print `SHOT  <name>`; the
+  check count stays at 15. Not covered here: clicking UI controls with the
+  real mouse or keyboard, the look of the tray balloon on screen, a real
+  Freebuff CLI or live model calls, and the GitHub Actions Windows job.
 
   The app window is on screen for the duration of the run (about 6 s when all
   checks pass; longer if a step times out). The script stops every process it
@@ -87,13 +90,23 @@
 .PARAMETER KeepTemp
   Keep the temporary home folder (path is printed) for debugging.
 
+.PARAMETER ShotDir
+  Save PNG captures for a visual review to this folder: windows-code.png
+  (CODE with the TERMINAL shell), windows-projmap.png, windows-workbench.png
+  (1280x800) and windows-config.png (CONFIG with the advanced cards open in a
+  1500-wide window; posted wheel messages scroll the test window to the
+  WORKFLOW pills, and Windows clamps the height to the screen). The last two
+  come from two extra short launches with the same temp homes; each window is
+  closed after its capture (about 10 s more).
+
 .EXAMPLE
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1
 #>
 param(
     [string]$Exe = "",
     [string]$ProjMapExe = "",
-    [switch]$KeepTemp
+    [switch]$KeepTemp,
+    [string]$ShotDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -236,7 +249,10 @@ function Get-WindowShot {
     }
     $st = [BdWin32]::Analyze($shot)
     $saved = $false
-    if ($Path) { $saved = [BdWin32]::SaveBmp($shot, $Path) }
+    if ($Path) {
+        if ($Path.EndsWith(".png", [System.StringComparison]::OrdinalIgnoreCase)) { $saved = [BdWin32]::SavePng($shot, $Path) }
+        else { $saved = [BdWin32]::SaveBmp($shot, $Path) }
+    }
     return @{
         Ok      = $true
         Width   = $shot.Width
@@ -353,7 +369,17 @@ public static class BdWin32 {
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, IntPtr pbmi, uint usage, out IntPtr bits, IntPtr hSection, uint offset);
 
     public const uint WM_CLOSE = 0x0010;
+    public const uint WM_MOUSEMOVE = 0x0200;
+    public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+    public static IntPtr MakeLParam(int x, int y) {
+        return (IntPtr)((y << 16) | (x & 0xFFFF));
+    }
+
+    public static IntPtr MakeWheelWParam(int delta) {
+        return (IntPtr)((delta & 0xFFFF) << 16);
+    }
 
     public static IntPtr FindWindowW(string className, string title) {
         return FindWindow(className, title);
@@ -505,6 +531,82 @@ public static class BdWin32 {
         return st;
     }
 
+    // Save the capture as a PNG (8-bit RGBA, filter 0, zlib deflate) for the
+    // visual review shots (-ShotDir). Pure .NET so PowerShell 5.1 and 7 work.
+    public static bool SavePng(Shot s, string path) {
+        if (s == null || !s.Ok || s.Bgra == null) { return false; }
+        try {
+            int w = s.Width, h = s.Height;
+            byte[] raw = new byte[h * (1 + w * 4)];
+            int p = 0;
+            for (int y = 0; y < h; y++) {
+                raw[p++] = 0;
+                int row = y * w * 4;
+                for (int x = 0; x < w; x++) {
+                    int i = row + x * 4;
+                    raw[p++] = s.Bgra[i + 2];
+                    raw[p++] = s.Bgra[i + 1];
+                    raw[p++] = s.Bgra[i];
+                    raw[p++] = 255;
+                }
+            }
+            byte[] z;
+            using (System.IO.MemoryStream ms = new System.IO.MemoryStream()) {
+                ms.WriteByte(0x78); ms.WriteByte(0x9C);
+                using (System.IO.Compression.DeflateStream ds = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Compress, true)) {
+                    ds.Write(raw, 0, raw.Length);
+                }
+                uint a = 1, b = 0;
+                for (int i = 0; i < raw.Length; i++) {
+                    a = (a + raw[i]) % 65521;
+                    b = (b + a) % 65521;
+                }
+                uint adler = (b << 16) | a;
+                ms.WriteByte((byte)(adler >> 24)); ms.WriteByte((byte)(adler >> 16));
+                ms.WriteByte((byte)(adler >> 8)); ms.WriteByte((byte)adler);
+                z = ms.ToArray();
+            }
+            byte[] ihdr = new byte[13];
+            PutBe(ihdr, 0, (uint)w); PutBe(ihdr, 4, (uint)h);
+            ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+            using (System.IO.FileStream fs = new System.IO.FileStream(path, System.IO.FileMode.Create)) {
+                fs.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, 0, 8);
+                WritePngChunk(fs, "IHDR", ihdr);
+                WritePngChunk(fs, "IDAT", z);
+                WritePngChunk(fs, "IEND", new byte[0]);
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static void PutBe(byte[] buf, int off, uint v) {
+        buf[off] = (byte)(v >> 24); buf[off + 1] = (byte)(v >> 16);
+        buf[off + 2] = (byte)(v >> 8); buf[off + 3] = (byte)v;
+    }
+
+    private static uint PngCrc(byte[] buf, int off, int len) {
+        uint c = 0xFFFFFFFFu;
+        for (int i = 0; i < len; i++) {
+            c ^= buf[off + i];
+            for (int k = 0; k < 8; k++) { c = ((c & 1) != 0) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1); }
+        }
+        return c ^ 0xFFFFFFFFu;
+    }
+
+    private static void WritePngChunk(System.IO.Stream fs, string type, byte[] data) {
+        byte[] len = new byte[4];
+        PutBe(len, 0, (uint)data.Length);
+        fs.Write(len, 0, 4);
+        byte[] buf = new byte[4 + data.Length];
+        for (int i = 0; i < 4; i++) { buf[i] = (byte)type[i]; }
+        Array.Copy(data, 0, buf, 4, data.Length);
+        fs.Write(buf, 0, buf.Length);
+        byte[] crc = new byte[4];
+        PutBe(crc, 0, PngCrc(buf, 0, buf.Length));
+        fs.Write(crc, 0, 4);
+    }
+
     // Save the capture as a 32-bit BMP for debugging (-KeepTemp).
     public static bool SaveBmp(Shot s, string path) {
         if (s == null || !s.Ok || s.Bgra == null) { return false; }
@@ -563,6 +665,13 @@ if ($projmapExePath) {
 }
 else {
     Write-Fail "projmap-exe" ("projmap.exe not found under {0}\projmap-win\target (run `cargo build --manifest-path projmap-win/Cargo.toml` or pass -ProjMapExe)" -f $repo)
+}
+
+# Optional PNG captures for the visual review (-ShotDir).
+$shotPath = ""
+if ($ShotDir) {
+    $shotPath = [System.IO.Path]::GetFullPath($ShotDir)
+    New-Item -ItemType Directory -Force -Path $shotPath | Out-Null
 }
 
 $preProjPids = @(Get-Process -Name projmap -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
@@ -799,6 +908,13 @@ try {
             Write-Fail "code-terminal" ("{0}; term log: {1}" -f $(if ($termDetail) { $termDetail } else { "no shell-ok evidence within 40 s" }), ($termRows -join " | "))
         }
 
+        # 6b. Optional visual-review capture of CODE with the TERMINAL tab.
+        if ($shotPath) {
+            Start-Sleep -Milliseconds 400
+            $codeShot = Wait-DrawnShot -Hwnd $hwnd -Path (Join-Path $shotPath "windows-code.png") -WinSize $sz -MinW 600 -MinH 400 -Gone { $app.HasExited }
+            Write-Host ("SHOT  {0,-16} {1}" -f "code-terminal", (Format-Shot $codeShot))
+        }
+
         # 7. ProjMap launch through the running app (/ctl/open-projmap).
         if (-not $projmapExePath) {
             Write-Skip "projmap-launch" "projmap.exe not found"
@@ -856,7 +972,8 @@ try {
 
                     # 7b. Drawing check for the ProjMap window (same PrintWindow
                     #     capture; ProjMap's minimum window is 1040x680).
-                    $pshot = Wait-DrawnShot -Hwnd $phwnd -Path (Join-Path $tempRoot "projmap-window.bmp") -WinSize $psz -MinW 1000 -MinH 600 -Gone { $projProc.HasExited }
+                    $pShotFile = $(if ($shotPath) { Join-Path $shotPath "windows-projmap.png" } else { Join-Path $tempRoot "projmap-window.bmp" })
+                    $pshot = Wait-DrawnShot -Hwnd $phwnd -Path $pShotFile -WinSize $psz -MinW 1000 -MinH 600 -Gone { $projProc.HasExited }
                     if (Test-ShotDrawn -Shot $pshot -WinSize $psz -MinW 1000 -MinH 600) {
                         Write-Pass "projmap-draw" (Format-Shot $pshot)
                     }
@@ -934,6 +1051,78 @@ try {
             else {
                 Write-Fail "shutdown" ("exit={0} posted={1} downLog={2} stoppedLog={3} lockGone={4} ctlGone={5} uiValid={6} uiRewritten={7} trayRemoved={8} trayGone={9}" -f $exitNow, $posted, $down, $stopped, $lockGone, $ctlGone, $uiOk, $uiRewritten, $trayRemoved, $trayGone)
             }
+        }
+
+        # 10. Optional visual-review captures of two more screens, each from a
+        #     short temp-home launch: WORKBENCH (1280x800) and CONFIG with the
+        #     advanced cards open (1500x1500 so the WORKFLOW pills show;
+        #     PrintWindow captures the whole window even past the screen).
+        if ($shotPath -and -not (Test-Path -LiteralPath $lockPath)) {
+            $extraShots = @(
+                @{ Name = "workbench"; Screen = "workbench"; Extra = @{}; W = 1280; H = 800; File = "windows-workbench.png" },
+                @{ Name = "config"; Screen = "settings"; Extra = @{ BUFFDECK_DEV_SETTINGS_ADV = "1" }; W = 1500; H = 1500; Wheel = 4; File = "windows-config.png" }
+            )
+            foreach ($es in $extraShots) {
+                $uiSeed2 = @{ window = @{ x = 40; y = 30; w = $es.W; h = $es.H }; screen = $es.Screen; tab = 0 } | ConvertTo-Json
+                [System.IO.File]::WriteAllText($uiPath, $uiSeed2)
+                $env2 = $appEnv.Clone()
+                foreach ($k in @("BUFFDECK_DEV_CODE_TERM", "BUFFDECK_DEV_CODE_TERM_CMD", "BUFFDECK_DEV_NOTIFY")) { $env2.Remove($k) }
+                $env2["BUFFDECK_DEV_NAV"] = $es.Screen
+                foreach ($k in $es.Extra.Keys) { $env2[[string]$k] = [string]$es.Extra[$k] }
+                $proc2 = Start-GuiApp -FilePath $exePath -WorkingDirectory $repo -EnvVars $env2
+                $shot2Ok = $false
+                try {
+                    $deadline2 = (Get-Date).AddSeconds(45)
+                    $h2 = [IntPtr]::Zero
+                    while ((Get-Date) -lt $deadline2) {
+                        if ($proc2.HasExited) { break }
+                        $h2 = [BdWin32]::FindVisibleWindow($proc2.Id, "BuffDeck")
+                        if ($h2 -ne [IntPtr]::Zero) { break }
+                        Start-Sleep -Milliseconds 250
+                    }
+                    if ($h2 -eq [IntPtr]::Zero) {
+                        Write-Host ("SHOT  {0,-16} failed: no window (log: {1})" -f $es.Name, (Get-LogTail $logPath 3))
+                    }
+                    else {
+                        Start-Sleep -Milliseconds 1500
+                        if ($es.ContainsKey("Wheel")) {
+                            # Posted wheel messages scroll the CONFIG page without
+                            # touching the real mouse or cursor (test window only).
+                            [void][BdWin32]::PostMessage($h2, [BdWin32]::WM_MOUSEMOVE, [IntPtr]::Zero, [BdWin32]::MakeLParam(700, 500))
+                            Start-Sleep -Milliseconds 150
+                            for ($wi = 0; $wi -lt $es.Wheel; $wi++) {
+                                [void][BdWin32]::PostMessage($h2, [BdWin32]::WM_MOUSEWHEEL, [BdWin32]::MakeWheelWParam(-120), [BdWin32]::MakeLParam(740, 530))
+                                Start-Sleep -Milliseconds 150
+                            }
+                            Start-Sleep -Milliseconds 500
+                        }
+                        $sz2 = [BdWin32]::WindowSize($h2)
+                        $shot2 = Wait-DrawnShot -Hwnd $h2 -Path (Join-Path $shotPath $es.File) -WinSize $sz2 -MinW 600 -MinH 400 -Gone { $proc2.HasExited }
+                        if (Test-ShotDrawn -Shot $shot2 -WinSize $sz2 -MinW 600 -MinH 400) {
+                            $shot2Ok = $true
+                            Write-Host ("SHOT  {0,-16} {1}" -f $es.Name, (Format-Shot $shot2))
+                        }
+                        else {
+                            Write-Host ("SHOT  {0,-16} not drawn: {1}" -f $es.Name, (Format-ShotWant -Shot $shot2 -WinSize $sz2 -MinW 600 -MinH 400))
+                        }
+                        [void][BdWin32]::PostMessage($h2, [BdWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+                        if (-not $proc2.WaitForExit(15000)) {
+                            try { $proc2.Kill() } catch { }
+                            try { [void]$proc2.WaitForExit(3000) } catch { }
+                        }
+                    }
+                }
+                finally {
+                    if (-not $proc2.HasExited) {
+                        try { $proc2.Kill() } catch { }
+                        try { [void]$proc2.WaitForExit(3000) } catch { }
+                    }
+                }
+                $deadline2 = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $deadline2 -and (Test-Path -LiteralPath $lockPath)) { Start-Sleep -Milliseconds 200 }
+                if (-not $shot2Ok -and -not $proc2.HasExited) { break }
+            }
+            if ($shotPath) { Write-Host ("shots saved under {0}" -f $shotPath) }
         }
     }
 }
