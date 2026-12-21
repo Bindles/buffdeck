@@ -524,7 +524,7 @@ audit fixes passed 30/31 in 412.8s, only the timing-flaky `ui` PLAN-mode
 check failed and `ui` passed alone right after (53.9s) on 2026-12-20. The RF
 wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0).
 The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). The BR wave clean run passed 31/31 in 400.1 s
-(TASKS.md BR-0). Windows headless smoke
+(TASKS.md BR-0). The SP2 wave clean run passed 31/31 in 403.9 s (TASKS.md SP2-0). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
 Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,

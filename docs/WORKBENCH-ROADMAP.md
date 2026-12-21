@@ -1005,10 +1005,8 @@ Rules for waves:
   `as_deref()` calls removed by clippy in `views_prompts/list.rs`).
   Combined tree: fmt/check/clippy clean on Windows and WSL, `cargo test --bin
   buffdeck` 676 passed, 0 failed, 7 ignored, `cargo build` exit 0, Windows e2e
-  `scripts/e2e-windows.ps1` 13/0/0; WSL `./scripts/e2e.sh all` had no clean
-  full run in this session (3 runs: 25/31, 30/31, 26/31; click-miss,
-  blank-capture and stale-status flakes, each failed suite passed when re-run
-  alone). Evidence in TASKS.md SP2-0.
+  `scripts/e2e-windows.ps1` 13/0/0; WSL `./scripts/e2e.sh all`: all 31 suites
+  passed in 403.9 s. Evidence in TASKS.md SP2-0.
 - **SP wave (2026-12-21, after the BR wave; user direction "/pd continue
   tasklist"):** six file-disjoint deep-module splits with the same public API,
   test names and comments: `src/build/` (7 files, 12 tests), `src/code/`
