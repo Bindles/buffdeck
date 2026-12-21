@@ -10,6 +10,7 @@ impl AppView {
         ctx: &PanelMsgCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Conversation for the selected target (item 16).
         let p = pal();
         let team_sel = ctx.team_sel.clone();
         let selected = ctx.selected.clone();

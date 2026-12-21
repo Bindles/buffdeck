@@ -10,6 +10,7 @@ impl AppView {
         ctx: &PanelMsgCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Last reply, drop, or send error.
         let p = pal();
         let has_any = ctx.has_any;
         if let Some(r) = &self.msg_reply {

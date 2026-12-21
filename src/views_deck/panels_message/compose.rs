@@ -11,6 +11,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Waiting strip, or the compose row.
         let p = pal();
         let targets = ctx.targets;
         let teams_now = ctx.teams_now;

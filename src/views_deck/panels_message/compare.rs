@@ -4,6 +4,7 @@ use super::super::*;
 
 impl AppView {
     pub(super) fn panel_msg_compare(&mut self, mut col: Div, cx: &mut Context<Self>) -> Div {
+        // Compare card: one column per target with its state, time, and answer.
         let p = pal();
         if let Some(run) = self.panel_ui.compare.clone() {
             let done = run.all_done();

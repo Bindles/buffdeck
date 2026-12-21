@@ -10,6 +10,7 @@ impl AppView {
         cx: &mut Context<Self>,
         has_any: bool,
     ) -> Div {
+        // Prompt templates (item 18).
         let p = pal();
         let tpls = templates::load();
         if let Some((name, fields)) = self.panel_ui.tpl_fill.clone() {
