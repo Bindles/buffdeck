@@ -1053,6 +1053,17 @@ Rules for waves:
   equal baseline in all 8 groups, literals equal; `cargo test --bin buffdeck`
   676/0/7; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`:
   all 31 suites passed in 406.0 s; evidence in TASKS.md SP6-0.
+- **SP7 wave (2026-12-21, /pd continue):** eight more file-disjoint
+  deep-module splits with the same public API, tests and comments:
+  `src/autonomy/runtime.rs` (7 files), `src/peers.rs` (5 files; 13 tests),
+  `src/app/tick.rs` (7 files; `tick` calls phase helpers in the old order),
+  `src/account_limits.rs` (5 files; 14 tests), `src/views_deck/terminal.rs`
+  (6 files), `src/views_deck/panels_message.rs` (7 files; six block helpers in
+  the old order), `src/control/remote.rs` (6 files) and `src/desktop.rs`
+  (6 files; 5 tests). Counts equal baseline in all 8 groups, every string
+  literal equal, `.id(`/`.on_click(` equal; `cargo test --bin buffdeck`
+  676/0/7; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`:
+  all 31 suites passed in 397.3 s; evidence in TASKS.md SP7-0.
 - **E2E-CLICK (2026-12-21, after the SP4 wave):** `scripts/e2e.sh` click and
   capture fix so long `all` runs do not lose clicks or capture blank frames in
   `ui`, `clicks`, `desktop`, `narrow` and `code`. `vptr serve` keeps one
@@ -1156,11 +1167,15 @@ Rules for waves:
   split in the SP5 wave on 2026-12-21; next candidates `src/control/mod.rs`,
   `src/control/tasks.rs`, `src/app/render.rs`, `src/views_code/render.rs`,
   `src/app/queues.rs`, `src/workbench.rs`, `src/views_fleet/render.rs` and
-  `src/msg_cli/dispatch.rs` split in the SP6 wave on 2026-12-21; next
-  candidates `src/autonomy/runtime.rs`, `src/peers.rs`, `src/app/tick.rs`,
+  `src/msg_cli/dispatch.rs` split in the SP6 wave on 2026-12-21;
+  `src/autonomy/runtime.rs`, `src/peers.rs`, `src/app/tick.rs`,
   `src/account_limits.rs`, `src/views_deck/terminal.rs`,
-  `src/views_deck/panels_message.rs`, `src/control/remote.rs`, `src/desktop.rs`
-  wait for separate `flow-arch` tickets;
+  `src/views_deck/panels_message.rs`, `src/control/remote.rs` and
+  `src/desktop.rs` split in the SP7 wave on 2026-12-21; next candidates
+  `src/msg_cli/autonomy.rs`, `src/scan.rs`, `src/night.rs`,
+  `src/app/sessions.rs`, `src/views_autonomy.rs`,
+  `src/views_deck/panels_live.rs`, `src/desktop_pane/win.rs`,
+  `src/views_overview/cards.rs` wait for separate `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,

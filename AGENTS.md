@@ -138,6 +138,19 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP7 wave (2026-12-21):** eight more backlog files split into deep
+  modules with the same public API, tests and comments: `src/autonomy/runtime.rs`
+  -> `src/autonomy/runtime/` (7 files), `src/peers.rs` -> `src/peers/` (5 files;
+  13 tests), `src/app/tick.rs` -> `src/app/tick/` (7 files; `tick` calls phase
+  helpers in the old order), `src/account_limits.rs` -> `src/account_limits/`
+  (5 files; 14 tests), `src/views_deck/terminal.rs` -> `src/views_deck/terminal/`
+  (6 files), `src/views_deck/panels_message.rs` ->
+  `src/views_deck/panels_message/` (7 files), `src/control/remote.rs` ->
+  `src/control/remote/` (6 files) and `src/desktop.rs` -> `src/desktop/`
+  (6 files; 5 tests). Counts equal baseline in all 8 groups, every string
+  literal equal; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL
+  `./scripts/e2e.sh all`: 31/31 in 397.3 s; evidence in
+  TASKS.md SP7-0.
 - **SP6 wave (2026-12-21):** eight more backlog files split into deep
   modules with the same public API, tests and comments: `src/control/mod.rs`
   (root 86 lines + `types.rs`, `state.rs`, `delivery.rs`, `helper.rs`,
@@ -598,7 +611,8 @@ steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
   After the SP5 polish, `shot_region_once` takes a real crop (no `-o`); WSL
   `./scripts/e2e.sh all` passed all 31 suites in 427.7 s (TASKS.md SP5-P).
   After the SP6 wave, WSL `./scripts/e2e.sh all` passed all 31 suites in
-  406.0 s (TASKS.md SP6-0).
+  406.0 s (TASKS.md SP6-0). After the SP7 wave, WSL `./scripts/e2e.sh all`
+  passed all 31 suites in 397.3 s (TASKS.md SP7-0).
   Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).

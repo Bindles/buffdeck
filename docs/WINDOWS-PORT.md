@@ -52,7 +52,7 @@ Core shape:
   `src/views_*.rs`, wiring in `src/app/` (10k lines), actions/keymap in
   `src/actions.rs` + `src/keymap.rs`, UI state in `src/ui_state.rs`.
 - **Process model**: GPUI main thread plus background threads for scanning
-  (`src/scan.rs`), fleet discovery/LAN (`src/peers.rs`, `src/fleet.rs`), the
+  (`src/scan.rs`), fleet discovery/LAN (`src/peers/`, `src/fleet.rs`), the
   loopback control HTTP server (`src/control/`, 17k lines), autonomy/brain
   ticks (`src/brain/`, `src/autonomy/`), notifications, and an instance
   lock (`src/instance.rs`).
@@ -78,7 +78,7 @@ Core shape:
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds
   with verify/review rounds, per-turn snapshots and undo (`src/snapshots/`),
   scheduled/night mode with a 6 h cap, limits ledger, auto-recovery.
-- **Cross-PC** (`src/fleet.rs`, `src/peers.rs`, `src/bus.rs`, `src/mail.rs`,
+- **Cross-PC** (`src/fleet.rs`, `src/peers/`, `src/bus.rs`, `src/mail.rs`,
   `src/control/`): UDP discovery 8790, HTTP fleet 8791, signed peer routes,
   shared task board, remote worker admin, mesh outbox.
 - **Data** lives in `<home>/.config/buffdeck` on Linux (`config::buffdeck_home`,

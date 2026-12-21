@@ -30,7 +30,7 @@ blocked unless both acknowledgements are on.
 | Local / BYOK | 1 slot | User's local command/endpoint; BuffDeck stores no keys |
 | Reserved | 0 usable | Disabled future slot |
 
-Total ceiling is 8 slots. The caps live in `src/account_limits.rs` and
+Total ceiling is 8 slots. The caps live in `src/account_limits/` and
 `src/providers/`:
 
 - `FREE_CLI_LIMIT = 1`, `FREE_DESKTOP_LIMIT = 1`

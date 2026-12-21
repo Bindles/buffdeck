@@ -1,0 +1,59 @@
+//! The main tick plus window bounds and ui_state persistence.
+
+use super::*;
+
+mod bounds;
+mod commands;
+mod finish;
+mod peers;
+mod scan;
+mod terms;
+
+impl AppView {
+    pub fn tick(&mut self, cx: &mut Context<Self>) {
+        // SIGTERM / SIGINT: run the same shutdown path as closing the window.
+        if instance::signal_requested() {
+            self.shutdown();
+            std::process::exit(0);
+        }
+        let now = now_ms();
+        self.flush_drafts(false);
+        let mut dirty = false;
+        if self.code_poll(cx) {
+            dirty = true;
+        }
+        if self.wb_poll() {
+            dirty = true;
+        }
+        // Background task-board + peer-bus sync (carries LAN mesh notes too).
+        self.control.ensure_task_board_sync(now);
+        // Deliver queued non-Freebuff provider worker jobs (never Freebuff).
+        if self.deliver_worker_jobs(now, cx) {
+            dirty = true;
+        }
+
+        // Named teams can change from the helper CLI at any time; keep the copy in
+        // step so pickers and saves never drop a team. Checking once a second
+        // avoids reading settings.json on every fast working tick.
+        if self.last_teams_sync_ms == 0 || now - self.last_teams_sync_ms >= 1_000 {
+            self.last_teams_sync_ms = now;
+            let disk_teams = config::load_settings().teams;
+            if disk_teams != self.settings.teams {
+                self.settings.teams = disk_teams;
+                dirty = true;
+            }
+        }
+
+        dirty = self.tick_commands(cx, dirty);
+        dirty = self.tick_scan_results(now, dirty);
+        let live_reqs = self.tick_live_requests(now);
+        dirty = self.tick_terms(now, cx, dirty);
+        dirty = self.tick_scan_request(now, live_reqs, cx, dirty);
+        dirty = self.tick_peers(now, cx, dirty);
+        dirty = self.tick_finish(now, cx, dirty);
+
+        if dirty {
+            cx.notify();
+        }
+    }
+}
