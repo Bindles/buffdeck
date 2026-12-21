@@ -66,7 +66,7 @@ Core shape:
   every plan; 2 Desktop accounts never allowed; non-Freebuff slots off by
   default; Freebuff needs the fair-use ack and the double-ack gate for any
   automatic send.
-- **Workbench + workers** (`src/workbench.rs`, `src/worker_queue.rs`): grouped
+- **Workbench + workers** (`src/workbench/`, `src/worker_queue.rs`): grouped
   project sidebar, hosted zero-price helper under ASK (`src/studio.rs`,
   Node 22+), durable worker queue `worker_jobs.json`, agent mesh
   (`src/agent_mesh.rs`), computer-use handoff queue (`src/handoff.rs`).

@@ -138,6 +138,20 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **SP6 wave (2026-12-21):** eight more backlog files split into deep
+  modules with the same public API, tests and comments: `src/control/mod.rs`
+  (root 86 lines + `types.rs`, `state.rs`, `delivery.rs`, `helper.rs`,
+  `runtime.rs`), `src/control/tasks.rs` -> `src/control/tasks/` (6 files),
+  `src/app/render.rs` -> `src/app/render/` (5 files), `src/views_code/render.rs`
+  -> `src/views_code/render/` (3 files), `src/app/queues.rs` ->
+  `src/app/queues/` (4 files), `src/workbench.rs` -> `src/workbench/` (5 files;
+  10 tests stay `workbench::tests::*`), `src/views_fleet/render.rs` ->
+  `src/views_fleet/render/` (4 files) and `src/msg_cli/dispatch.rs` ->
+  `src/msg_cli/dispatch/` (4 files). A runner restart cancelled the
+  `msg_cli.dispatch` card after it wrote its files; the integrator fixed the
+  `&env` borrows in the match arms. Counts equal baseline in all 8 groups,
+  literals equal; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL
+  `./scripts/e2e.sh all` 31/31 in 406.0 s; evidence in TASKS.md SP6-0.
 - **SP5 wave (2026-12-21):** the seven next backlog files split into deep
   modules with the same public API, tests and comments: `src/control/messages.rs`
   (root + 5 modules), `src/control/http.rs` (root + 8 modules),
@@ -583,6 +597,8 @@ steps of `ui`, `clicks`, `desktop`, `code`, `build` and `studio` retry through
   `./scripts/e2e.sh all` passed all 31 suites in 390.4 s (TASKS.md SP5-0).
   After the SP5 polish, `shot_region_once` takes a real crop (no `-o`); WSL
   `./scripts/e2e.sh all` passed all 31 suites in 427.7 s (TASKS.md SP5-P).
+  After the SP6 wave, WSL `./scripts/e2e.sh all` passed all 31 suites in
+  406.0 s (TASKS.md SP6-0).
   Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
@@ -659,7 +675,7 @@ or control trust; the remote queue itself is not replicated.
 ## Handoff for Astra 6.3 UI
 
 - UI state and pure models are separated: `src/providers/` (slots, caps,
-  launch decisions), `src/workbench.rs` (grouping, rows, role targets),
+  launch decisions), `src/workbench/` (grouping, rows, role targets),
   `src/views_workbench/` (Workbench rendering + PTY), `src/views_accounts.rs`
   (Providers & Fair Use card), `src/drafts.rs`, `src/agent_mesh.rs`,
   `src/worker_queue.rs`, `src/handoff.rs`.

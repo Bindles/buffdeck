@@ -1038,6 +1038,21 @@ Rules for waves:
   without `-o`; `bell-panel` `33926 -> 17885 -> 33926` bytes), the `windows`
   glob allow is `cfg_attr(not(windows))`, doc claims/paths fixed; clean WSL
   `./scripts/e2e.sh all` 31/31 in 427.7 s (TASKS.md SP5-P).
+- **SP6 wave (2026-12-21, /pd: polish then next backlog):** eight more
+  file-disjoint deep-module splits with the same public API, tests and
+  comments: `src/control/mod.rs` (6 files: root + `types`, `state`,
+  `delivery`, `helper`, `runtime`), `src/control/tasks.rs` (6 files),
+  `src/app/render.rs` (5 files: `mod`, `bell`, `palette`, `topbar`, `rail`),
+  `src/views_code/render.rs` (3 files: `mod`, `files`, `changes`),
+  `src/app/queues.rs` (4 files: `mod`, `inject`, `commands`, `edit`),
+  `src/workbench.rs` (5 files; 10 tests), `src/views_fleet/render.rs`
+  (4 files: `mod`, `offline`, `desktop`, `machine`) and
+  `src/msg_cli/dispatch.rs` (4 files: `mod`, `messaging`, `setup`, `brain`).
+  A runner restart cancelled the `msg_cli.dispatch` card after it wrote its
+  files; the integrator fixed the `&env` borrows in the match arms. Counts
+  equal baseline in all 8 groups, literals equal; `cargo test --bin buffdeck`
+  676/0/7; Windows smoke 13/0/0; Windows e2e 15/0/0; WSL `./scripts/e2e.sh all`:
+  all 31 suites passed in 406.0 s; evidence in TASKS.md SP6-0.
 - **E2E-CLICK (2026-12-21, after the SP4 wave):** `scripts/e2e.sh` click and
   capture fix so long `all` runs do not lose clicks or capture blank frames in
   `ui`, `clicks`, `desktop`, `narrow` and `code`. `vptr serve` keeps one
@@ -1140,8 +1155,12 @@ Rules for waves:
   `src/views_messages.rs`, `src/computer.rs` and `src/views_terminal.rs`
   split in the SP5 wave on 2026-12-21; next candidates `src/control/mod.rs`,
   `src/control/tasks.rs`, `src/app/render.rs`, `src/views_code/render.rs`,
-  `src/app/queues.rs`, `src/workbench.rs`, `src/views_fleet/render.rs`,
-  `src/msg_cli/dispatch.rs` wait for separate `flow-arch` tickets;
+  `src/app/queues.rs`, `src/workbench.rs`, `src/views_fleet/render.rs` and
+  `src/msg_cli/dispatch.rs` split in the SP6 wave on 2026-12-21; next
+  candidates `src/autonomy/runtime.rs`, `src/peers.rs`, `src/app/tick.rs`,
+  `src/account_limits.rs`, `src/views_deck/terminal.rs`,
+  `src/views_deck/panels_message.rs`, `src/control/remote.rs`, `src/desktop.rs`
+  wait for separate `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,
