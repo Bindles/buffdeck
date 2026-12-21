@@ -106,8 +106,11 @@ does not remove that rule.
   "unknown" or "not tested"; it must not show a green result that was not seen.
 - **R9 · How work is done.** Independent parts run as file-disjoint cards in
   flat waves with `parallel-delivery` (<https://github.com/Bindles/skills>);
-  one integrator checks the combined tree. The user chose
-  `parallel-delivery` only (no `agent2agent` mailbox, 2026-12-21).
+  one integrator checks the combined tree. `agent2agent`
+  (<https://github.com/bindles/agent2agent>) is on again for the dual-OS
+  Windows + Omarchy Linux build loop (user direction 2026-12-21): this PC is
+  `windows-buffy`, the Omarchy agent is `linux-buffy`, and the shared plan is
+  note `buffdeck-dual-os-2026-12-21`.
 
 ## 4. The urgent needs, turned into work
 
@@ -173,6 +176,10 @@ free vision model call worked, but the screenshot was not attached because of
 a size pre-check bug (now fixed and tested). Next: CORE-7 (uptime strip),
 CORE-9 (freecode automatic sends through a real PTY + handoff), freecode
 account state in CONFIG with the unified rule, and screens/live sync checks.
+The dual-OS loop is live on the a2a hub: note `buffdeck-dual-os-2026-12-21`
+has the split (Linux: Omarchy e2e, real freecode data, CORE-7, CORE-9, live
+two-PC sync; Windows: rebuild/restart, smoke/e2e, CORE-8 rerun, freecode
+CONFIG account state, integration to main).
 
 | Card | Deliverable | Blocked by |
 | --- | --- | --- |
@@ -196,7 +203,7 @@ account state in CONFIG with the unified rule, and screens/live sync checks.
 | Freecode account rule? | **Unified with Freebuff**: 1 account logged in at a time, 1 account held at a time, max 2 accounts total per product; the same account on every surface (never Desktop account A + CLI account B); switch the held account in one at a time, in unison across platforms | Apply to freecode account helpers; keep the Freebuff same-account rule; document where each product's sign-in state lives. |
 | First urgent need? | **All three in one wave** | One wave with file-disjoint cards: project index + change log, unified timeline (Freebuff Desktop + CLI + freecode), multi-PC sharing. |
 | Vendor desktop apps? | **The Use this PC agent may click them** | While PC ACCESS is on, Use this PC may click/type on Freebuff Desktop and freecode Desktop windows. Freebuff CLI terminal tabs stay human-started. |
-| Skills? | **parallel-delivery only** | Cards in flat waves; no agent2agent mailbox. |
+| Skills? | **parallel-delivery only** (same-day update: **agent2agent back on** for the dual-OS workflow) | Cards in flat waves + a2a hub for Windows + Omarchy Linux coordination (note `buffdeck-dual-os-2026-12-21`). |
 | Live Use this PC test? | **Next turn; user keeps hands off** | Run one short supervised test: real screenshot, free vision model reads it, one safe action, STOP. |
 
 ## 9. Pointers

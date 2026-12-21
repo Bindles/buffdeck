@@ -1243,6 +1243,15 @@ Rules for waves:
   strip, CORE-9 freecode PTY automatic sends + handoff, show freecode account
   state in CONFIG, verify ALL ENGINES on screen and across two PCs.
 
+- **Dual-OS agent workflow (2026-12-21):** a2a hub mailbox re-enabled for a
+  complete Windows + Omarchy Linux build loop (agent `windows-buffy`;
+  shared note `buffdeck-dual-os-2026-12-21`; tasks sent to `linux-buffy`
+  and `windows-buffy-03`; stale Lan Mouse asks closed; AGENTS.md Agent
+  mailbox section). Windows owns rebuild/restart, smoke/e2e, CORE-8 rerun,
+  freecode CONFIG account state and integration to `origin/main`; Linux owns
+  Omarchy e2e, real freecode data test, CORE-7 uptime strip, CORE-9 freecode
+  PTY sends and the Linux half of live two-PC index sync.
+
 ## Risks and open questions
 
 | Risk | Mitigation | Owner |

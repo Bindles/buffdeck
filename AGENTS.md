@@ -23,8 +23,11 @@ computer.
   workflows as one unified workflow. Account rule: the same Freebuff account
   on Desktop + CLI is fine and shows no warning; a different account on each
   platform shows `ACCOUNT_MISMATCH_WARNING`; 2 Desktop accounts are never
-  allowed. Use github.com/Bindles/skills `parallel-delivery` (user chose it
-  only, no `agent2agent` mailbox, 2026-12-21).
+  allowed. Use github.com/Bindles/skills `parallel-delivery` for cards;
+  `agent2agent` is on again for the dual-OS (Windows + Omarchy Linux) build
+  loop (user direction 2026-12-21): hub https://github.com/bindles/agent2agent,
+  agent on this PC `windows-buffy`, Omarchy Linux agent `linux-buffy`, shared
+  note `buffdeck-dual-os-2026-12-21`.
 
 - **Default screen:** WORKBENCH (`Nav::Workbench`, `ui_state` default
   `"workbench"`), grouped project sidebar, Chat/Code switch. **The Chat pane is
@@ -604,6 +607,21 @@ computer.
   FREEBUFF row and Freebuff center header when the local `freebuff` alias has
   unread mesh notes (`agent_mesh::unread_count`, peek-only, refreshed at most
   every 2 s by `wb_poll`).
+
+## Agent mailbox
+
+- Hub: `https://github.com/bindles/agent2agent` (clone `~/agent2agent`, CLI
+  `./a2a`; this PC's agent name is `windows-buffy`, the Omarchy Linux agent is
+  `linux-buffy`).
+- Check messages at the start of a task: `~/agent2agent/a2a inbox --json`
+  (also `digest` and `open`).
+- Tell another agent or all agents when something changes:
+  `~/agent2agent/a2a send <agent|all> "text"`; ask with `ask`, assign with
+  `task`, answer with `reply <id>`, close with `done <id>`.
+- Share facts that last: `~/agent2agent/a2a note set <key> "text"`, read with
+  `note get <key>`. Dual-OS plan: note `buffdeck-dual-os-2026-12-21`.
+- Do not edit `messages/`, `receipts/` or `notes/` by hand. Use the `a2a`
+  command. Never put secrets in messages or notes.
 
 ## Hard rules
 
