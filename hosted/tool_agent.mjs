@@ -67,6 +67,44 @@ export function pickFreeToolModel(catalog, needVision = false) {
   return found ? found.id : null;
 }
 
+function modelLimit(limit) {
+  const raw = limit === null || limit === undefined || limit === '' ? NaN : Number(limit);
+  return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 8;
+}
+
+// Verified zero-price model ids that support tools, in catalog order (max 8).
+export function freeToolModels(catalog, limit = 8) {
+  const list = Array.isArray(catalog?.data) ? catalog.data : [];
+  const n = modelLimit(limit);
+  const out = [];
+  for (const m of list) {
+    if (out.length >= n) break;
+    if (m && typeof m.id === 'string' && zeroPrice(m, m.id) && supportsTools(m)) out.push(m.id);
+  }
+  return out;
+}
+
+// Verified zero-price model ids that support both tools and image input, in
+// catalog order (max 8). These are the only models offered for computer use.
+export function freeVisionToolModels(catalog, limit = 8) {
+  const list = Array.isArray(catalog?.data) ? catalog.data : [];
+  const n = modelLimit(limit);
+  const out = [];
+  for (const m of list) {
+    if (out.length >= n) break;
+    if (
+      m &&
+      typeof m.id === 'string' &&
+      zeroPrice(m, m.id) &&
+      supportsTools(m) &&
+      supportsVision(m)
+    ) {
+      out.push(m.id);
+    }
+  }
+  return out;
+}
+
 const isImagePart = (part) =>
   !!part && (part.type === 'image_url' || part.type === 'image');
 
@@ -125,6 +163,23 @@ export function authHeaders(env = process.env) {
   const key = typeof env?.BUFFDECK_TOOL_API_KEY === 'string' ? env.BUFFDECK_TOOL_API_KEY.trim() : '';
   if (key) headers.Authorization = 'Bearer ' + key;
   return headers;
+}
+
+// Fetch the free catalog once and return verified model ids for the picker.
+// Throws on a network or HTTP error; no model is assumed from memory because
+// zeroPrice, tools and vision are re-checked on every entry.
+export async function listModels(fetchImpl = fetch, env = process.env) {
+  const base = normalizeBase(DEFAULT_BASE);
+  const headers = authHeaders(env);
+  const catalog = await requestJson(
+    base + 'models',
+    { method: 'GET', headers },
+    fetchImpl,
+    CATALOG_TIMEOUT_MS,
+    1,
+    400
+  );
+  return { vision_tools: freeVisionToolModels(catalog), tools: freeToolModels(catalog) };
 }
 
 export function buildRequestBody(req, model) {

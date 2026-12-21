@@ -223,35 +223,53 @@ pub fn desktop_cap_state(desktop_emails: &[String]) -> DesktopCapState {
     }
 }
 
-/// Warning shown for the current Freebuff account state. Two Desktop accounts
-/// dominate; CLI + Desktop together is the second warning.
-pub fn freebuff_account_warning(cli_signed: usize, desktop_signed: usize) -> Option<String> {
+/// Warning shown for the current Freebuff account counts. Only a second
+/// Desktop account warns (it is never allowed). One CLI + one Desktop on the
+/// same account is fine and needs no warning (user direction 2026-12-21).
+pub fn freebuff_account_warning(_cli_signed: usize, desktop_signed: usize) -> Option<String> {
     if desktop_signed > MAX_FREEBUFF_DESKTOP {
         Some(TWO_DESKTOP_WARNING.into())
-    } else if desktop_signed >= 1 && cli_signed >= 1 {
-        Some(SIMULTANEOUS_WARNING.into())
     } else {
         None
     }
 }
 
-/// Preset-aware same-account warning. Two Desktop accounts always warn (never
-/// allowed). In `desktop_cli_same_account` the user attested that 1 CLI + 1
-/// Desktop use the same account, so that pair does not warn; more than one CLI
-/// still warns. Other presets keep the classic warning.
+/// Account-identity warning for Freebuff Desktop + CLI (user direction
+/// 2026-12-21). Two Desktop accounts always warn and are never allowed.
+/// Exactly one Desktop account plus a different signed-in CLI account warns
+/// (`ACCOUNT_MISMATCH_WARNING`): the same account on both is fine, but using a
+/// different account on each platform is risky. Missing or blank emails, and
+/// matching emails (trimmed, ASCII case-insensitive), produce no warning.
+pub fn freebuff_identity_warning(
+    cli_email: Option<&str>,
+    desktop_emails: &[String],
+) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for e in desktop_emails {
+        let n = e.trim().to_ascii_lowercase();
+        if !n.is_empty() && !seen.contains(&n) {
+            seen.push(n);
+        }
+    }
+    if seen.len() > MAX_FREEBUFF_DESKTOP {
+        return Some(TWO_DESKTOP_WARNING.into());
+    }
+    if seen.len() == 1
+        && let Some(cli) = cli_email.map(str::trim).filter(|e| !e.is_empty())
+        && cli.to_ascii_lowercase() != seen[0]
+    {
+        return Some(ACCOUNT_MISMATCH_WARNING.into());
+    }
+    None
+}
+
+/// Kept for caller compatibility. The warning no longer depends on the
+/// workflow preset: only a second Desktop account warns in every preset.
+#[allow(dead_code)]
 pub fn freebuff_account_warning_for(
-    preset: WorkflowPreset,
+    _preset: WorkflowPreset,
     cli_signed: usize,
     desktop_signed: usize,
 ) -> Option<String> {
-    if desktop_signed > MAX_FREEBUFF_DESKTOP {
-        return Some(TWO_DESKTOP_WARNING.into());
-    }
-    if preset == WorkflowPreset::DesktopCliSameAccount {
-        if cli_signed > MAX_FREEBUFF_CLI {
-            return Some(SIMULTANEOUS_WARNING.into());
-        }
-        return None;
-    }
     freebuff_account_warning(cli_signed, desktop_signed)
 }

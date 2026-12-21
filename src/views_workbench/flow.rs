@@ -6,6 +6,7 @@ impl AppView {
     /// Open the hosted helper pane (ASK). Text-only, no computer use.
     pub fn wb_open_hosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wb_ui.hosted_open = true;
+        self.wb_ui.pc_open = false;
         self.wb_ui.active_slot = None;
         self.wb_set_view(WbView::Chat, window, cx);
         self.focus_input("studio", window, cx);

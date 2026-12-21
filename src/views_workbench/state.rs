@@ -385,6 +385,16 @@ impl AppView {
     /// changed so the app redraws.
     pub fn wb_poll(&mut self) -> bool {
         let mut changed = self.wb_ui.studio.poll();
+        if self.wb_ui.use_pc.poll() {
+            changed = true;
+        }
+        // The hosted helper and the Use-PC panel never stay open together.
+        // The hosted opener (`wb_open_hosted`) lives in flow.rs; clear the PC
+        // panel here when ASK opens on top of it.
+        if self.wb_ui.hosted_open && self.wb_ui.pc_open {
+            self.wb_ui.pc_open = false;
+            changed = true;
+        }
         if self.wb_refresh_handoffs(false) {
             changed = true;
         }

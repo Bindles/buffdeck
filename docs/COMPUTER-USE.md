@@ -1,9 +1,9 @@
 # Computer use: one place to manage everything
 
-Status date: **2026-12-20**.
+Status date: **2026-12-21**. Core direction: [CORE-SPEC.md](../CORE-SPEC.md).
 
 The user wants one workflow to manage all work in one place, and a good
-computer-use agent. There are two paths now:
+computer-use agent. There are three paths now:
 
 1. **Freebuff handoffs** (D20, D22): Freebuff CLI is the human-started
    computer-use driver; other agents queue tasks for the human to load into
@@ -12,6 +12,9 @@ computer-use agent. There are two paths now:
    models with native tool calling (Kilo, Local BYOK). It captures the screen
    and sends mouse/keyboard actions only when the user allows it
    (`--allow-computer` or direct `buffdeck-msg computer ...`).
+3. **In-app "Use this PC" agent** (CORE-1, 2026-12-21): the native tool loop
+   with a screen and controls inside WORKBENCH: free vision+tool models with
+   fallback, 24 steps / 10 minutes, and STOP.
 
 Hosted helpers (ASK) stay text only, and provider CLIs are interactive
 terminals without mouse or screen control from BuffDeck. This page records
@@ -96,6 +99,39 @@ within the tool loop's caps (`max_steps` 6, 60 s tool timeout; see
 human-started, and handoffs remain the way to ask Freebuff for computer work.
 Full reference: [`NATIVE-TOOLS.md`](NATIVE-TOOLS.md).
 
+## In-app computer-use agent: Use this PC (CORE-1, 2026-12-21)
+
+WORKBENCH → Freebuff center header → **Use this PC** (`fb-use-pc`) opens an
+opt-in computer-use agent panel (`src/use_pc.rs`,
+`src/views_workbench/pc_agent.rs`). It replaces the Freebuff center while
+open; **Freebuff** (`pc-back`) returns. Narrow mode has a **USE PC** chip.
+
+- **Switches (all OFF at start):** `pc-access` (PC ACCESS: screenshots, mouse,
+  keyboard), `pc-write`, `pc-shell`. START requires PC ACCESS; write and shell
+  stay separate grants. The switches lock while a run is busy.
+- **Models:** `pc-models-refresh` fetches the verified zero-price vision+tool
+  models from the Kilo catalog (2 were listed on 2026-12-21:
+  `nvidia/nemotron-3.5-super-vl:free` and
+  `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`). `pc-model` cycles
+  AUTO and each listed model; `pc-model-auto` returns to AUTO. AUTO lets the
+  helper pick, and every step falls back across up to 4 verified candidates
+  when a model call fails. No paid model and no non-vision model once a
+  screenshot exists.
+- **Task and controls:** `pctask` input (single line; Enter or `pc-start`
+  runs), `pc-stop` while busy. STOP sets a flag checked before every model
+  call and every tool call, so the run ends at the next check point (one
+  model call can take up to 2 minutes). Status, step count, live tool rows,
+  the final answer and readable errors show in the panel.
+- **Caps:** 24 steps (hard limit 40), 10 minutes wall time, 8,000-char task,
+  newest 2 screenshots at 2 MB each (same attach rules as the CLI).
+- **Privacy and limits:** screenshots go to the model provider (the free
+  gateway). Freebuff is never driven by this agent, and the panel never types
+  into any app by itself except through a model's `computer_action` while PC
+  ACCESS is on. Tests: `use_pc::` 8, `toolcall::` 16, `node --test
+  hosted/tool_agent.test.mjs` 11. The panel was compile-checked and
+  unit-tested, not viewed on screen; no live vision model run and no real
+  mouse/keyboard input yet (CORE-8).
+
 ## Alternatives that can really use a computer
 
 Researched on 2026-12-19 from vendor docs and current comparison pages.
@@ -130,9 +166,10 @@ Notes:
 1. Keep **Freebuff as the center** and use **handoffs** for Freebuff
    computer-use requests (D20, D22). This needs no new account, key, or bill.
 2. For models with native tool calling (Kilo, Local BYOK), use the opt-in
-   **native bridge** (`buffdeck-msg computer ...` or `buffdeck-msg tool run
-   --allow-computer ...`) for one supervised action at a time. It is capped
-   and off by default; do not pass `--allow-computer` to unattended runs.
+   **native bridge** (`buffdeck-msg computer ...`, `buffdeck-msg tool run
+   --allow-computer ...`) or the in-app **Use this PC** panel for supervised
+   computer-use runs. It is capped (24 steps / 10 min in the panel) and off by
+   default; do not leave PC ACCESS on for unattended runs.
 3. To get one real third-party alternative, try **Open Interpreter** next:
    install it in a temp profile, sign in with a model the user already pays
    for, run a small real task (open a browser and read a page) under

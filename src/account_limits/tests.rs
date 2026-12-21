@@ -29,12 +29,8 @@ fn hard_caps_are_one_cli_and_one_desktop_on_every_plan() {
     }
     assert_eq!(PAID_CLI_LIMIT, 1);
     assert_eq!(PAID_DESKTOP_LIMIT, 1);
-    // CLI + Desktop together is warned; 2 Desktop is a hard error.
-    assert!(
-        freebuff_workflow_warning(1, 1)
-            .unwrap()
-            .contains("not the default workflow")
-    );
+    // Same account on CLI + Desktop is fine (no warning); 2 Desktop is a hard error.
+    assert!(freebuff_workflow_warning(1, 1).is_none());
     assert!(
         freebuff_workflow_warning(1, 2)
             .unwrap()

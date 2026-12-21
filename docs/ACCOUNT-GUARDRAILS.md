@@ -2,7 +2,8 @@
 
 BuffDeck keeps Freebuff use strictly inside safe limits and never deletes
 credentials to make room. Full provider guide:
-[USING-PROVIDERS.md](USING-PROVIDERS.md).
+[USING-PROVIDERS.md](USING-PROVIDERS.md). Core direction:
+[CORE-SPEC.md](../CORE-SPEC.md).
 
 ## Provider workers (non-Freebuff)
 
@@ -44,10 +45,14 @@ Total ceiling is 8 slots. The caps live in `src/account_limits/` and
 ## CLI + Desktop together
 
 - 1 Freebuff CLI account + 1 Freebuff Desktop account signed in at the same
-  time is at the hard cap. It is **allowed but warned**: the Providers & Fair
-  Use card and warning helper say this is **not the default workflow** and ask
-  the user to prefer one at a time. The Desktop monitor slot is **off by
-  default**.
+  time is at the hard cap. On the **same account** it is **fine and shows no
+  warning** (user direction 2026-12-21). When the signed-in CLI email and the
+  signed-in Desktop email are **different** (`freebuff_identity_warning`,
+  trimmed and ASCII case-insensitive), `ACCOUNT_MISMATCH_WARNING` says that a
+  different account on each platform is risky: sign in to the same account on
+  both, or use one at a time. `freebuff_account_warning_for` no longer depends
+  on the preset; only 2 Desktop accounts warn there. The Desktop monitor slot
+  is still **off by default**.
 - 2 or more distinct Desktop sign-in emails show **CAP EXCEEDED**. BuffDeck
   blocks launch/promotion and tells the user to sign out the extra account in
   Freebuff Desktop. BuffDeck never edits Desktop sign-in files and never signs
@@ -57,10 +62,11 @@ Total ceiling is 8 slots. The caps live in `src/account_limits/` and
 
 - `freebuff_ack` (default **false**): required before Freebuff launch/sign-in
   and before enabling risky automation. The card shows the fair-use warning
-  (one CLI account + one Desktop account only; extra free usage is unfair,
-  breaks Freebuff's terms, and can suspend the account; a third-party terminal
-  host may itself be viewed as a wrapper, so BuffDeck stays passive and
-  human-started).
+  (one CLI account + one Desktop account only; the same account on Desktop and
+  CLI is fine; a different account on each platform is risky; extra free usage
+  is unfair, breaks Freebuff's terms, and can suspend the account; a
+  third-party terminal host may itself be viewed as a wrapper, so BuffDeck
+  stays passive and human-started).
 - `freebuff_automation_ack` (default **false**): separate explicit acceptance of
   ban risk. All automatic Freebuff sends (away/night ticks, auto-dispatch,
   prompt queues, Fleet/agent injections) require **both** acks. Without them,

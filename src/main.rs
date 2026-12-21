@@ -71,6 +71,7 @@ mod threads;
 mod toolcall;
 mod tray;
 mod ui_state;
+mod use_pc;
 mod util;
 mod views_a2a;
 mod views_accounts;

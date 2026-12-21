@@ -1,7 +1,9 @@
 # BuffDeck project context (for coding agents)
 
-Read this first, then [TASKS.md](TASKS.md), [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md),
-and [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
+**Core spec:** [CORE-SPEC.md](CORE-SPEC.md) is the core direction (2026-12-21:
+many free agents, one unified workflow). Read it first, then [TASKS.md](TASKS.md),
+[docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md), and
+[docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
 updated after every wave.
 
 ## What BuffDeck is now (2026-12-20)
@@ -11,6 +13,18 @@ workflow** (user direction 2026-12-19, D20 in TASKS.md): the hosted zero-price
 Studio is a text-only helper (no computer use) that opens only under ASK.
 Revisit this only when the user names another AI that can really use the
 computer.
+
+- **Core direction (2026-12-21, [CORE-SPEC.md](CORE-SPEC.md)):** many free
+  agents, one unified workflow. Freebuff (~60% of a day before limits, user
+  report) + freecode.sh (freecode by Freecode Inc., a separate product) aim
+  for 100% uptime, with BuffDeck's own free vision+tool models as the third
+  engine. Urgent needs: project and change tracking, one reading place for
+  Freebuff Desktop + Freebuff CLI + freecode.sh, and other PCs' projects and
+  workflows as one unified workflow. Account rule: the same Freebuff account
+  on Desktop + CLI is fine and shows no warning; a different account on each
+  platform shows `ACCOUNT_MISMATCH_WARNING`; 2 Desktop accounts are never
+  allowed. Use the skills in github.com/Bindles/skills (`parallel-delivery`,
+  `agent2agent`).
 
 - **Default screen:** WORKBENCH (`Nav::Workbench`, `ui_state` default
   `"workbench"`), grouped project sidebar, Chat/Code switch. **The Chat pane is
@@ -138,6 +152,20 @@ computer.
   (`shrink_png`, scales 0.75 to 0.15) to fit the 2 MB limit. `tool` CLI help
   states that screenshots go to the model provider.
   Guide: [docs/NATIVE-TOOLS.md](docs/NATIVE-TOOLS.md).
+- **In-app computer-use agent (CORE-1, 2026-12-21):** WORKBENCH Freebuff
+  center header **Use this PC** (`fb-use-pc`) opens an opt-in computer-use
+  panel (`src/use_pc.rs`, `src/views_workbench/pc_agent.rs`). PC ACCESS,
+  WRITE FILES and SHELL default OFF; START requires PC ACCESS. Model picker
+  over verified zero-price vision+tool Kilo models (AUTO + listed candidates,
+  up to 4 fallback attempts per step; `list_free_vision_models` in
+  `src/toolcall/`, `freeVisionToolModels`/`listModels` in
+  `hosted/tool_agent.mjs`). Caps: 24 steps (hard limit 40), 10 minutes,
+  8,000-char task. `pc-stop` stops before the next step; `pctask` input
+  (`INPUT_IDS` is 76) + Enter or `pc-start`; log rows stream through
+  `wb_poll`. Screenshots go to the model provider; Freebuff is never driven.
+  `toolcall::run_loop_with` adds stop checks and live log callbacks.
+  Tests: `use_pc::` 8, `toolcall::` 16, `node --test hosted/tool_agent.test.mjs`
+  11. Limits: panel not viewed; no live vision/model or real input run yet.
 - **SP8 wave (2026-12-21):** eight more backlog files split into deep
   modules with the same public API, tests and comments: `src/msg_cli/autonomy.rs`
   -> `src/msg_cli/autonomy/` (5 files), `src/scan.rs` -> `src/scan/` (5 files;
@@ -319,8 +347,10 @@ computer.
   (`freebuff_center` default, `desktop_models`, `desktop_cli_same_account`),
   `Settings.workflow_preset` in `src/config/`, `capabilities(id)` /
   `ProviderCaps`, `role_order(preset, role)`, `target_for_role_for`,
-  `freebuff_account_warning_for` (same-account preset: 1 CLI + 1 Desktop no
-  warning; 2 Desktop always warns), `preset_summary`, `capabilities_line`,
+  `freebuff_account_warning_for` (preset no longer changes the warning; only
+  2 Desktop warns, 2026-12-21), `freebuff_identity_warning` (same-account
+  Desktop + CLI is fine; a different account on each platform warns),
+  `preset_summary`, `capabilities_line`,
   `isolated_env_vars` (Windows `APPDATA`/`LOCALAPPDATA`/`USERPROFILE`). CONFIG →
   PROVIDERS → WORKFLOW pills (`src/views_accounts.rs`). Routing honors the
   preset in `worker_queue::resolve_target_for` and `pick_auto_worker_for`
@@ -340,7 +370,7 @@ computer.
   `servers`) and read-only user `<home>/mcp.json` servers (env names only,
   never values), and adds or removes one project server after a CONFIRM click
   with symlink/path-scope guards and atomic writes. It never starts a server
-  and never changes the user file. `INPUT_IDS` is 75 now (`mcpname`, `mcpcmd`,
+  and never changes the user file. `INPUT_IDS` is 76 now (`mcpname`, `mcpcmd`, `pctask`,
   and `wbflow` for the Flowkit workflow box).
   The `code` e2e clicks the MCP tab, ADD SERVER twice, and REMOVE twice (one
   click only arms) and checks `.agents/mcp.json`; `BUFFDECK_DEV_CODE_MCP`
@@ -464,8 +494,11 @@ computer.
 - **Freebuff hard caps:** max 1 CLI account + 1 Desktop account per PC on every
   plan. `more_accounts`/paid uplift no longer raises caps. Two Desktop accounts
   are never allowed. Desktop monitor slot is off by default and BuffDeck never
-  launches Desktop or edits its sign-in files. CLI + Desktop signed in together
-  shows a warning and is not the default workflow.
+  launches Desktop or edits its sign-in files. Freebuff Desktop + Freebuff CLI
+  on the SAME account is fine and shows no warning (user direction
+  2026-12-21); a different Freebuff account on each platform shows
+  `ACCOUNT_MISMATCH_WARNING` (`freebuff_identity_warning`). Two Desktop
+  accounts still show CAP EXCEEDED.
 - **Freebuff safety gates:** launching/signing in to Freebuff needs
   `freebuff_ack`; all automatic sends (away, night, auto-dispatch, prompt
   queues, injections) also need `freebuff_automation_ack` (default false),
@@ -579,9 +612,9 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; 676 passed after the tray icon option, the SP refactor wave and the SP2 refactor wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
+cargo test --quiet          # 687 passed, 0 failed, 7 ignored (bin, 694 total; after the CORE wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
-node --test hosted/tool_agent.test.mjs  # 9 passed
+node --test hosted/tool_agent.test.mjs  # 11 passed
 python flowkit/test_flow.py             # 31 tests OK
 cargo build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows

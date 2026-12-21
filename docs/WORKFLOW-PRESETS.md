@@ -1,15 +1,20 @@
 # Workflow presets
 
 A **workflow preset** picks the main driver of the workflow and who does the
-automatic heavy and support work. It changes only three things: role routing
-(`target_for_role_for`), the Freebuff CLI + Desktop same-account warning, and
-the summary shown in CONFIG.
+automatic heavy and support work. It changes only two things: role routing
+(`target_for_role_for`) and the summary shown in CONFIG. The Freebuff account
+warning does **not** depend on the preset (user direction 2026-12-21): the
+same Freebuff account on Desktop + CLI shows no warning in every preset; a
+different account on each platform shows `ACCOUNT_MISMATCH_WARNING`.
 
 Hard caps, the human-started Freebuff gate, and automation opt-ins are the same
 in every preset:
 
 - At most **1 Freebuff CLI + 1 Freebuff Desktop** account. **2 Desktop accounts
   are never allowed.**
+- Freebuff Desktop + Freebuff CLI on the **same account** is fine and shows no
+  warning. Different accounts on each platform show
+  `ACCOUNT_MISMATCH_WARNING` (`freebuff_identity_warning`).
 - Freebuff CLI and Freebuff Desktop are **human-started only**. Automatic
   pickers (`human_present = false`) never return a Freebuff slot, and
   Freebuff Desktop is never returned at all.
@@ -22,19 +27,20 @@ in every preset:
 
 | Preset | `as_str()` | Main driver | Automatic heavy | Automatic support | CLI + Desktop warning |
 | --- | --- | --- | --- | --- | --- |
-| Freebuff center (default) | `freebuff_center` | Human-started Freebuff CLI | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | OpenCode → Junie Lite → Local BYOK → Kilo → Antigravity | 1 CLI + 1 Desktop warns (`SIMULTANEOUS_WARNING`) |
-| Desktop + models | `desktop_models` | Freebuff Desktop (human-driven, 1 max) + other models | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | Kilo → OpenCode → Junie Lite → Local BYOK → Antigravity | 1 CLI + 1 Desktop warns (`SIMULTANEOUS_WARNING`) |
-| Desktop + CLI (same account) | `desktop_cli_same_account` | Freebuff Desktop + Freebuff CLI on the same account (1 Desktop + 1 CLI max) | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | Kilo → OpenCode → Junie Lite → Local BYOK → Antigravity | 1 CLI + 1 Desktop does **not** warn (user attestation); more than 1 CLI still warns; 2 Desktop always warns |
+| Freebuff center (default) | `freebuff_center` | Human-started Freebuff CLI | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | OpenCode → Junie Lite → Local BYOK → Kilo → Antigravity | No warning when the same account is signed in on both; `ACCOUNT_MISMATCH_WARNING` when the accounts differ; 2 Desktop always warns |
+| Desktop + models | `desktop_models` | Freebuff Desktop (human-driven, 1 max) + other models | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | Kilo → OpenCode → Junie Lite → Local BYOK → Antigravity | Same as above (preset does not change the warning) |
+| Desktop + CLI (same account) | `desktop_cli_same_account` | Freebuff Desktop + Freebuff CLI on the same account (1 Desktop + 1 CLI max) | Kilo → Antigravity → OpenCode → Junie Lite → Local BYOK | Kilo → OpenCode → Junie Lite → Local BYOK → Antigravity | Same as above (preset does not change the warning) |
 
 In every order, **Freebuff CLI is last** in the desktop presets and is eligible
 only when `human_present` is true. With `human_present = false`, Freebuff CLI is
 skipped in every preset. `SlotRole::Monitor` has no target.
 
-`desktop_cli_same_account` is an attestation by the user that the signed-in CLI
-slot and Desktop slot are the **same** account. It does not raise any cap and
-does not make Freebuff automatic. If the account state has two Desktop accounts,
-`freebuff_account_warning_for` still returns `TWO_DESKTOP_WARNING` in every
-preset.
+`desktop_cli_same_account` keeps its name and routing for compatibility. It
+does not raise any cap and does not make Freebuff automatic. Since 2026-12-21
+the same-account rule applies in **every** preset: `freebuff_identity_warning`
+returns `None` for matching Desktop and CLI emails, `ACCOUNT_MISMATCH_WARNING`
+for different emails, and `TWO_DESKTOP_WARNING` for two Desktop accounts in
+every preset (`freebuff_account_warning_for` ignores the preset).
 
 Default preset: `freebuff_center`. `target_for_role(role, slots, human_present)`
 is kept as a wrapper for `freebuff_center`.

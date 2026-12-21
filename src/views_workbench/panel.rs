@@ -70,6 +70,13 @@ impl AppView {
                                 ))
                         })
                         .child(div().flex_1())
+                        .child(
+                            button_base("fb-use-pc", "Use this PC", p.amber, false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.wb_open_pc_agent(window, cx);
+                                }),
+                            ),
+                        )
                         .when(!narrow, |e| {
                             e.child(
                                 button_base("fb-ask", "Ask hosted helper", p.violet, false)

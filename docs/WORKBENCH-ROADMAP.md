@@ -1213,6 +1213,22 @@ Rules for waves:
   (`docs/screenshots/windows-*.png`) and the clipped CONFIG fair-use text was
   fixed (`src/views_accounts.rs`).
 
+- **Core spec + CORE wave (2026-12-21, user direction: start the in-app
+  computer-use agent and record the core spec):** new root
+  [CORE-SPEC.md](../CORE-SPEC.md) is the core direction (many free agents, one
+  unified workflow: Freebuff ~60% before limits + freecode.sh for 100%
+  uptime, BuffDeck free vision+tool models; urgent needs: project and change
+  tracking, one reading place for Freebuff Desktop + Freebuff CLI +
+  freecode.sh, multi-PC projects and workflows). CORE-1: **Use this PC**
+  panel in WORKBENCH (`src/use_pc.rs`, `src/views_workbench/pc_agent.rs`,
+  opt-in PC ACCESS / WRITE / SHELL, model picker + fallback over verified
+  free vision+tool models, 24 steps / 10 min, STOP, `pctask` input,
+  `INPUT_IDS` 76). CORE-2: account rule: same Freebuff account on Desktop +
+  CLI shows no warning in every preset; different accounts show
+  `ACCOUNT_MISMATCH_WARNING`; 2 Desktop still CAP EXCEEDED. Evidence in
+  TASKS.md CORE-0; next cards CORE-3…CORE-10 wait for user answers recorded
+  in CORE-SPEC.md §8.
+
 ## Risks and open questions
 
 | Risk | Mitigation | Owner |
@@ -1231,6 +1247,7 @@ when/whether to enable paid ChatGPT later; Hermes trial outcome from WB6.7.
 
 ## Links
 
+- Core direction: [CORE-SPEC.md](../CORE-SPEC.md)
 - Master board: [TASKS.md](../TASKS.md)
 - Provider research and sources:
   [PROVIDER-RESEARCH.md](PROVIDER-RESEARCH.md)

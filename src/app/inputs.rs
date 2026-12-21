@@ -368,6 +368,7 @@ impl AppView {
             }
             "newprojname" | "newprojidea" => self.newproj_create_clicked(window, cx),
             "studio" => self.studio_send(cx),
+            "pctask" => self.pc_start(cx),
             "wbprompt" => self.wb_prompt_submit(window, cx),
             id if id.starts_with("slot") => {
                 let idx = id[4..].parse::<usize>().ok();

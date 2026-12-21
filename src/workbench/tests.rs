@@ -56,6 +56,14 @@ fn provider_rows_cover_all_eight_slots_with_compact_states() {
     assert_eq!(rows[1].state, "read-only monitor");
     assert_eq!(rows[7].state, "reserved");
     assert!(rows[6].warning.is_none());
+    // Freebuff CLI keeps the fair-use warning; Desktop has no same-account warning.
+    assert!(
+        rows[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("different account on each platform"))
+    );
+    assert!(rows[1].warning.is_none());
 }
 
 #[test]

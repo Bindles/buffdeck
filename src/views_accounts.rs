@@ -60,6 +60,16 @@ impl AppView {
             .min(1);
         let desktop_emails = crate::account_limits::desktop_signed_in_emails();
         let desktop_signed = desktop_emails.len();
+        let cli_email = self
+            .profiles
+            .iter()
+            .filter(|pr| pr.logged_in)
+            .find_map(|pr| pr.email.as_deref())
+            .map(str::trim)
+            .filter(|e| !e.is_empty());
+        // Same Freebuff account on Desktop + CLI is fine (no warning); a
+        // different account on each platform is risky. 2 Desktop always warns.
+        let identity_warning = providers::freebuff_identity_warning(cli_email, &desktop_emails);
         let mut body = div().flex().flex_col().gap_2().w_full();
 
         // Fair use + Freebuff rules.
@@ -138,14 +148,9 @@ impl AppView {
                             if desktop_signed > 1 { desktop_signed } else { cli_signed.min(1) + desktop_signed }
                         )),
                 )
-                .when_some(
-                    providers::freebuff_account_warning_for(
-                        self.settings.workflow_preset,
-                        cli_signed,
-                        desktop_signed,
-                    ),
-                    |el, w| el.child(msg_row(w, p.rose)),
-                )
+                .when_some(identity_warning.clone(), |el, w| {
+                    el.child(msg_row(w, p.rose))
+                })
                 .child(
                     div()
                         .flex()
@@ -358,15 +363,9 @@ impl AppView {
             if slot.provider == ProviderId::FreebuffCli
                 || slot.provider == ProviderId::FreebuffDesktop
             {
-                let slot_warning = if slot.provider == ProviderId::FreebuffCli {
-                    if preset == providers::WorkflowPreset::DesktopCliSameAccount {
-                        "Same-account preset: 1 Freebuff CLI + 1 Freebuff Desktop on the same account, human-started only. Never 2 CLI or 2 Desktop.".to_string()
-                    } else {
-                        providers::SIMULTANEOUS_WARNING.to_string()
-                    }
-                } else {
-                    providers::TWO_DESKTOP_WARNING.to_string()
-                };
+                let slot_warning = identity_warning.clone().unwrap_or_else(|| {
+                    "Same Freebuff account on Desktop + CLI is fine. A different account on each platform is risky. 2 Desktop accounts are never allowed, human-started only.".to_string()
+                });
                 row = row.child(msg_row(slot_warning, p.amber));
             }
             if slot.provider != ProviderId::Reserved && slot.enabled {
@@ -509,7 +508,8 @@ impl AppView {
     }
 
     /// Select the main workflow preset (CONFIG → PROVIDERS → WORKFLOW).
-    /// Changes role routing and the same-account warning only; hard caps, the
+    /// Changes role routing only; hard caps, the account warning (same account
+    /// on Desktop + CLI is fine, different accounts are risky), the
     /// human-started Freebuff gate, and automation opt-ins stay unchanged.
     pub fn set_workflow_preset(
         &mut self,

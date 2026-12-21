@@ -171,9 +171,8 @@ pub fn provider_rows(
             };
             let warning = match s.provider {
                 ProviderId::FreebuffCli => Some(crate::providers::FAIR_USE_WARNING.to_string()),
-                ProviderId::FreebuffDesktop => {
-                    Some(crate::providers::SIMULTANEOUS_WARNING.to_string())
-                }
+                // Same-account Desktop + CLI is fine and needs no warning.
+                ProviderId::FreebuffDesktop => None,
                 _ => None,
             };
             ProviderRow {

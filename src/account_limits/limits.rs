@@ -53,8 +53,9 @@ pub fn limits(_settings: &Settings, _paid: bool) -> LoginLimits {
     }
 }
 
-/// Warning for the Freebuff workflow: CLI + Desktop signed in together is
-/// allowed but not the default; 2 Desktop accounts are never allowed.
+/// Warning for the Freebuff workflow: 2 Desktop accounts are never allowed.
+/// One CLI + one Desktop on the same account is fine and does not warn; use
+/// `freebuff_identity_warning` to flag different accounts on each platform.
 #[allow(dead_code)]
 pub fn freebuff_workflow_warning(cli_signed: usize, desktop_signed: usize) -> Option<String> {
     crate::providers::freebuff_account_warning(cli_signed, desktop_signed)

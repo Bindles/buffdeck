@@ -701,3 +701,137 @@ fn node_transport_round_trips_through_the_embedded_node_runner() {
     assert!(body["tools"].as_array().unwrap().len() >= 5);
     assert_eq!(body["max_tokens"], TOOL_MAX_TOKENS);
 }
+
+#[test]
+fn model_attempts_order_dedupe_limit_and_auto() {
+    let cands = vec![
+        "a/x:free".to_string(),
+        "b/y:free".to_string(),
+        "c/z:free".to_string(),
+        "d/w:free".to_string(),
+    ];
+    assert_eq!(
+        model_attempts("a/x:free", &cands, MAX_MODEL_ATTEMPTS),
+        vec!["a/x:free", "b/y:free", "c/z:free", "d/w:free"]
+    );
+    assert_eq!(
+        model_attempts("  ", &cands, 2),
+        vec!["a/x:free", "b/y:free"]
+    );
+    assert_eq!(model_attempts("", &[], 4), vec![""]);
+    assert_eq!(
+        model_attempts("m:free", &["m:free".to_string()], 4),
+        vec!["m:free"]
+    );
+    assert_eq!(MAX_MODEL_ATTEMPTS, 4);
+}
+
+#[test]
+fn try_models_falls_back_until_one_succeeds() {
+    let attempts = vec![
+        "first:free".to_string(),
+        "second:free".to_string(),
+        "third:free".to_string(),
+    ];
+    let mut seen: Vec<String> = Vec::new();
+    let ok = try_models(&attempts, |m| {
+        seen.push(m.to_string());
+        if m == "second:free" {
+            Ok("reply")
+        } else {
+            Err(format!("{m} busy"))
+        }
+    })
+    .unwrap();
+    assert_eq!(ok, "reply");
+    assert_eq!(seen, vec!["first:free", "second:free"]);
+
+    let mut calls = 0;
+    let err = try_models(&attempts, |m| -> Result<&str, String> {
+        calls += 1;
+        Err(format!("{m} down"))
+    })
+    .unwrap_err();
+    assert_eq!(calls, 3);
+    assert!(err.contains("third:free down"), "{err}");
+    assert!(try_models::<&str>(&[], |_| Ok("x")).is_err());
+}
+
+#[test]
+fn controlled_loop_streams_log_and_checks_each_boundary() {
+    let p = TempProject::new("controlled");
+    let ctx = p.ctx();
+
+    // Success path: on_log receives the tool entry as soon as it runs.
+    let mut calls = 0;
+    let mut transport = |_m: &[Value], _t: &[ToolSpec]| -> Result<Value, String> {
+        calls += 1;
+        if calls == 1 {
+            Ok(response_with_call("call_1", "list_dir", json!({})))
+        } else {
+            Ok(response_text("Done."))
+        }
+    };
+    let mut stream: Vec<ToolLogEntry> = Vec::new();
+    let out = run_loop_with(
+        &mut transport,
+        &ctx,
+        "list files",
+        5,
+        &mut || None,
+        &mut |e| stream.push(e.clone()),
+    )
+    .unwrap();
+    assert_eq!(out.steps, 2);
+    assert_eq!(stream.len(), 1);
+    assert_eq!(stream[0].tool, "list_dir");
+    assert_eq!(out.tool_log, stream);
+
+    // Stop before the first model call: the transport is never called.
+    let mut never_called = 0;
+    let mut t = |_m: &[Value], _t: &[ToolSpec]| -> Result<Value, String> {
+        never_called += 1;
+        Ok(response_text("no"))
+    };
+    let err = run_loop_with(
+        &mut t,
+        &ctx,
+        "x",
+        3,
+        &mut || Some("Stopped by user.".into()),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(err, "Stopped by user.");
+    assert_eq!(never_called, 0);
+
+    // Stop signalled from on_log after the first tool: no second model call runs.
+    let mut runs = 0;
+    let mut transport = |_m: &[Value], _t: &[ToolSpec]| -> Result<Value, String> {
+        runs += 1;
+        Ok(response_with_call("call_1", "list_dir", json!({})))
+    };
+    let stop = std::cell::Cell::new(false);
+    let mut logged = 0;
+    let err = run_loop_with(
+        &mut transport,
+        &ctx,
+        "loop",
+        5,
+        &mut || {
+            if stop.get() {
+                Some("Stopped by user.".into())
+            } else {
+                None
+            }
+        },
+        &mut |_| {
+            logged += 1;
+            stop.set(true);
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, "Stopped by user.");
+    assert_eq!(runs, 1);
+    assert_eq!(logged, 1);
+}

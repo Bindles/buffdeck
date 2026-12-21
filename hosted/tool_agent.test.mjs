@@ -6,8 +6,11 @@ import {
   authHeaders,
   buildRequestBody,
   clampMaxTokens,
+  freeToolModels,
+  freeVisionToolModels,
   hasImageContent,
   limitImages,
+  listModels,
   pickFreeToolModel,
   step,
   supportsVision,
@@ -74,6 +77,52 @@ test('helpers pick models and clamp request bodies', () => {
   assert.equal(plain.tool_choice, undefined);
   assert.equal(authHeaders({}).Authorization, undefined);
   assert.equal(authHeaders({ BUFFDECK_TOOL_API_KEY: 'k' }).Authorization, 'Bearer k');
+});
+
+test('free model lists keep only zero-price tool/vision models in catalog order', () => {
+  const vision = (id) => ({
+    ...freeModel(id, true),
+    architecture: { input_modalities: ['text', 'image'] },
+  });
+  const catalog = {
+    data: [
+      { id: 'acme/paid-vision:free', pricing: { prompt: '0.1', completion: '0' }, supported_parameters: ['tools'], architecture: { input_modalities: ['image'] } },
+      freeModel('acme/text:free', true),
+      vision('acme/vision:free'),
+      freeModel('acme/no-tools:free', false),
+      { ...freeModel('acme/no-price:free', true), pricing: { prompt: null, completion: '0' } },
+      vision('acme/vision-2:free'),
+    ],
+  };
+  assert.deepEqual(freeToolModels(catalog), ['acme/text:free', 'acme/vision:free', 'acme/vision-2:free']);
+  assert.deepEqual(freeVisionToolModels(catalog), ['acme/vision:free', 'acme/vision-2:free']);
+  assert.deepEqual(freeVisionToolModels(catalog, 1), ['acme/vision:free']);
+  assert.deepEqual(freeVisionToolModels(catalog, 0), []);
+  assert.deepEqual(freeVisionToolModels({}), []);
+  assert.deepEqual(freeToolModels(null), []);
+});
+
+test('listModels reads the verified catalog once and reports failures', async () => {
+  let calls = 0;
+  const fake = async (url, opts) => {
+    calls++;
+    assert.equal(url, DEFAULT_BASE + 'models');
+    assert.equal(opts.method, 'GET');
+    return json(200, {
+      data: [
+        freeModel('acme/tools:free', true),
+        { ...freeModel('acme/vision:free', true), capabilities: { vision: true } },
+      ],
+    });
+  };
+  const res = await listModels(fake, {});
+  assert.equal(calls, 1);
+  assert.deepEqual(res.tools, ['acme/tools:free', 'acme/vision:free']);
+  assert.deepEqual(res.vision_tools, ['acme/vision:free']);
+  const down = async () => {
+    throw new Error('offline');
+  };
+  await assert.rejects(() => listModels(down, {}), /Provider request failed/);
 });
 
 test('non-free models are refused before any chat call', async () => {

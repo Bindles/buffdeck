@@ -157,6 +157,7 @@ impl AppView {
     pub(super) fn wb_narrow_modes(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let hosted = self.wb_ui.hosted_open;
+        let pc = self.wb_ui.pc_open;
         let live_terminal = self.wb_ui.active_slot.is_some_and(|s| {
             self.wb_ui
                 .sessions
@@ -202,11 +203,11 @@ impl AppView {
                 chip(
                     "wb-narrow-freebuff".into(),
                     "FREEBUFF",
-                    !hosted && !live_terminal,
+                    !hosted && !pc && !live_terminal,
                     p.lime,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.wb_close_hosted(window, cx);
+                    this.wb_show_freebuff(window, cx);
                 })),
             )
             .child(
@@ -215,6 +216,17 @@ impl AppView {
                         this.wb_open_hosted(window, cx);
                     },
                 )),
+            )
+            .child(
+                chip(
+                    "wb-narrow-pc".into(),
+                    "USE PC",
+                    pc && !hosted && !live_terminal,
+                    p.amber,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.wb_open_pc_agent(window, cx);
+                })),
             );
         for idx in 0..providers::MAX_SLOTS {
             let Some(prow) = self.wb_provider_row(idx) else {

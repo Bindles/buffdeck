@@ -65,6 +65,10 @@ pub struct WorkbenchUi {
     pub workers_checked_ms: i64,
     /// True while the hosted helper panel (ASK) replaces the Freebuff center.
     pub hosted_open: bool,
+    /// True while the in-app computer-use agent panel replaces the center.
+    pub pc_open: bool,
+    /// In-app opt-in computer-use agent ("Use this PC").
+    pub use_pc: crate::use_pc::PcAgent,
     /// Open handoffs for Freebuff (computer-use requests from other agents).
     pub handoffs: Vec<crate::handoff::Handoff>,
     /// Last time the handoff queue file was checked (throttles disk reads).
@@ -104,6 +108,8 @@ impl WorkbenchUi {
             worker_pending: 0,
             workers_checked_ms: 0,
             hosted_open: false,
+            pc_open: false,
+            use_pc: Default::default(),
             handoffs: Vec::new(),
             handoffs_checked_ms: 0,
             mesh_unread: 0,
@@ -153,6 +159,7 @@ struct WbProviderRow {
 mod flow;
 mod narrow;
 mod panel;
+mod pc_agent;
 mod pty;
 mod sidebar;
 mod state;
@@ -280,6 +287,8 @@ impl AppView {
             self.wb_terminal_view(slot, window, cx)
         } else if self.wb_ui.hosted_open {
             self.studio_panel(window, cx)
+        } else if self.wb_ui.pc_open {
+            self.pc_agent_panel(window, cx)
         } else {
             self.wb_freebuff_panel(window, cx)
         };

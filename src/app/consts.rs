@@ -2,7 +2,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 75] = [
+pub const INPUT_IDS: [&str; 76] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -78,6 +78,7 @@ pub const INPUT_IDS: [&str; 75] = [
     "autolimdaily",
     "autonomy-goal-name",
     "autonomy-goal-text",
+    "pctask",
 ];
 
 /// Inputs that hold prompts or notes and are autosaved to drafts.json on every
@@ -103,5 +104,6 @@ pub fn is_draft_input(id: &str) -> bool {
             | "newprojidea"
             | "braintell"
             | "tpltext"
+            | "pctask"
     )
 }

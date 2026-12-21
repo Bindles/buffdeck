@@ -56,8 +56,11 @@ bar. Full cost policy: [`docs/COST.md`](COST.md).
 - **2 Freebuff Desktop accounts: NEVER.** BuffDeck shows CAP EXCEEDED and
   refuses launch; sign out the extra account in Freebuff Desktop yourself.
   BuffDeck never edits Desktop sign-in files.
-- **1 CLI + 1 Desktop at the same time:** allowed at the hard cap but shown
-  as a warning and not the default workflow. Prefer one at a time.
+- **1 CLI + 1 Desktop at the same time:** allowed at the hard cap. On the
+  **same account** it is fine and shows **no warning**. If the signed-in CLI
+  and Desktop accounts differ, `ACCOUNT_MISMATCH_WARNING` says that a different
+  account on each platform is risky; sign in to the same account on both, or
+  use one at a time (user direction 2026-12-21).
 - **Fair-use acknowledgement:** required before Freebuff launch/sign-in.
 - **Automatic sends are blocked by default** (away, night, auto-dispatch,
   prompt queues, Fleet/agent injections). Enabling the separate Freebuff
@@ -81,7 +84,10 @@ WORKBENCH is the default screen and Freebuff is its center workflow:
   the fair-use acknowledgement and the 1 CLI + 1 Desktop hard cap). The default
   Chat pane is the Freebuff center: state card with **Open Freebuff CLI** and
   **Open CONFIG**, the open Freebuff tabs (click one to jump to DECK), and
-  **Ask hosted helper**. Hosted agents are a text-only helper behind **ASK**;
+  **Ask hosted helper** and **Use this PC** (the opt-in computer-use agent:
+  free vision+tool models with fallback, 24 steps / 10 min, STOP; PC ACCESS,
+  WRITE FILES and SHELL default off; see [COMPUTER-USE.md](COMPUTER-USE.md)).
+  Hosted agents are a text-only helper behind **ASK**;
   they have no computer use. A **Freebuff** button returns from the helper.
   Below the tabs, **HANDOFFS · FOR FREEBUFF** lists computer-use requests from
   other agents (see below); the sidebar FREEBUFF block shows how many wait.
@@ -251,7 +257,8 @@ buffdeck-msg mesh sync [<peer>]   # pull LAN bus/mesh events now (needs app runn
   or `buffdeck-msg task dispatch`; away/night/autonomy auto-dispatch routes to
   enabled non-Freebuff worker slots when Freebuff automation is off. Freebuff
   stays double-ack gated and its brain loop is skipped while acks are off.
-  1 CLI + 1 Desktop signed in together is warned and non-default.
+  1 CLI + 1 Desktop on the same account shows no warning; different accounts
+  on each platform show `ACCOUNT_MISMATCH_WARNING`.
 
 ## Drafts: no lost prompts
 

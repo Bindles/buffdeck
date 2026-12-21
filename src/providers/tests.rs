@@ -76,15 +76,12 @@ fn caps_refuse_two_desktop_and_duplicate_providers() {
             .unwrap()
             .contains("CAP EXCEEDED")
     );
-    assert!(
-        freebuff_account_warning(1, 1)
-            .unwrap()
-            .contains("not the default workflow")
-    );
+    // Same account on CLI + Desktop is fine and needs no warning.
+    assert!(freebuff_account_warning(1, 1).is_none());
     assert!(freebuff_account_warning(1, 0).is_none());
     slots[1].enabled = true;
     assert!(slots_within_caps(&slots));
-    assert!(freebuff_account_warning(1, 1).is_some());
+    assert!(freebuff_account_warning(1, 1).is_none());
     slots.push(default_slot(ProviderId::Kilo));
     assert!(!slots_within_caps(&slots));
     let nine = vec![default_slot(ProviderId::OpenCode); 9];
@@ -448,17 +445,38 @@ fn preset_warnings_and_capabilities() {
                 .contains("CAP EXCEEDED")
         );
     }
-    for preset in [
-        WorkflowPreset::FreebuffCenter,
-        WorkflowPreset::DesktopModels,
-    ] {
-        assert!(freebuff_account_warning_for(preset, 1, 1).is_some());
+    for preset in WORKFLOW_PRESETS {
+        assert!(freebuff_account_warning_for(preset, 1, 1).is_none());
+        assert!(freebuff_account_warning_for(preset, 1, 0).is_none());
+        assert!(
+            freebuff_account_warning_for(preset, 2, 2)
+                .unwrap()
+                .contains("CAP EXCEEDED")
+        );
     }
-    assert!(freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 1, 1).is_none());
-    assert!(freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 1, 0).is_none());
-    assert!(freebuff_account_warning_for(WorkflowPreset::DesktopCliSameAccount, 2, 1).is_some());
-    assert!(freebuff_account_warning(1, 1).is_some());
+    assert!(freebuff_account_warning(1, 1).is_none());
     assert!(freebuff_account_warning(1, 0).is_none());
+    // Identity rule (user direction 2026-12-21): same account = no warning,
+    // different account on each platform = mismatch warning, 2 Desktop = cap.
+    let desk = |e: &str| vec![e.to_string()];
+    assert!(freebuff_identity_warning(Some("me@test"), &desk("me@test")).is_none());
+    assert!(freebuff_identity_warning(Some(" Me@Test "), &desk("me@test")).is_none());
+    assert!(freebuff_identity_warning(None, &desk("me@test")).is_none());
+    assert!(freebuff_identity_warning(Some("   "), &desk("me@test")).is_none());
+    assert!(freebuff_identity_warning(Some("me@test"), &[]).is_none());
+    assert!(
+        freebuff_identity_warning(Some("me@test"), &desk("other@test"))
+            .unwrap()
+            .contains("different accounts")
+    );
+    assert!(
+        freebuff_identity_warning(Some("me@test"), &["me@test".into(), "ME@TEST".into()]).is_none()
+    );
+    assert!(
+        freebuff_identity_warning(Some("me@test"), &["me@test".into(), "two@test".into()])
+            .unwrap()
+            .contains("CAP EXCEEDED")
+    );
     for p in [ProviderId::Kilo, ProviderId::LocalByok] {
         let c = capabilities(p);
         assert!(

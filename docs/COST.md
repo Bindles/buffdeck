@@ -39,6 +39,9 @@ budget.
   endpoint is opt-in (`--base-url` plus `BUFFDECK_TOOL_API_KEY`), so BYOK
   stays the user's choice. Screenshot images are sent only when a
   vision-capable model is chosen, and only the newest 2 stay in one request.
+  The in-app **Use this PC** panel uses the same zero-price vision+tool
+  candidates with fallback (up to 4 attempts per step), 24 steps and a
+  10-minute wall cap per run, and STOP; PC ACCESS stays off by default.
 - **Freebuff Desktop and Freebuff CLI** stay human-started and gated. They are
   never driven by automatic loops, away mode, or tool calls, so free quota is
   not burned by background automation. Hard caps stay 1 Freebuff CLI + 1
