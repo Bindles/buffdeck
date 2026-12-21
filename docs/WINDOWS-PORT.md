@@ -56,7 +56,7 @@ Core shape:
   loopback control HTTP server (`src/control/`, 17k lines), autonomy/brain
   ticks (`src/brain/`, `src/autonomy/`), notifications, and an instance
   lock (`src/instance.rs`).
-- **PTY tabs** (`src/pty_session.rs`): `portable-pty` sessions running the
+- **PTY tabs** (`src/pty_session/`): `portable-pty` sessions running the
   official Freebuff CLI and non-Freebuff provider CLIs; vt100 screen model in
   `src/terminal_buffer.rs`; rendering in `views_deck.rs` /
   `views_workbench.rs` / `views_terminal.rs`.
@@ -70,10 +70,10 @@ Core shape:
   project sidebar, hosted zero-price helper under ASK (`src/studio.rs`,
   Node 22+), durable worker queue `worker_jobs.json`, agent mesh
   (`src/agent_mesh.rs`), computer-use handoff queue (`src/handoff.rs`).
-- **CODE workspace** (`src/code.rs`, `src/views_code/`): file tree, safe
+- **CODE workspace** (`src/code/`, `src/views_code/`): file tree, safe
   editor, search, git diff, worktrees, MCP tab (`src/mcp.rs`), preview
-  (`src/preview.rs`), embedded shell terminal (`src/views_terminal.rs`).
-- **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build.rs`,
+  (`src/preview/`), embedded shell terminal (`src/views_terminal.rs`).
+- **Autonomy, build loop, tasks** (`src/autonomy/`, `src/build/`,
   `src/autopilot.rs`, `src/brain/`, `src/night.rs`, `src/plan.rs`,
   `src/goal_templates.rs`, `src/claims.rs`, `src/xpc.rs`): task board, builds
   with verify/review rounds, per-turn snapshots and undo (`src/snapshots.rs`),

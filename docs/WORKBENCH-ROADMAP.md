@@ -1043,15 +1043,18 @@ Rules for waves:
   only when closed), `code` OPEN IN BROWSER HTTP/HTTPS clicks retry; clean WSL
   `./scripts/e2e.sh all` = all 31 suites passed in 400.5 s. Evidence in
   TASKS.md RF-0.
-- **Still open (backlog):** visual Windows GUI check; tray icon in the system
-  tray; Open Interpreter slot; further architecture refactors
-  (`src/build.rs`, `src/code.rs`, `src/project.rs`, `src/preview.rs`,
-  `src/a2a.rs`, `src/pty_session.rs` wait for separate `flow-arch` tickets;
+- **Still open (backlog):** visual Windows GUI check (the windowed e2e opens
+  the window and checks it by handle/size, not by eye); Open Interpreter slot;
+  further architecture refactors (next candidates `src/views_a2a.rs`,
+  `src/views_chat.rs`, `src/snapshots.rs`, `src/config.rs`,
+  `src/views_prompts.rs` wait for separate `flow-arch` tickets;
   `src/toolcall/`, `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
   `src/autonomy/`, `src/control/`, `src/app/`, `src/views_code/`,
   `src/views_workbench/`, `src/desktop_pane/`, `src/brain/`,
-  `src/views_history/`, `src/views_overview/`, `src/views_fleet/`, and
-  `src/history/` are split).
+  `src/views_history/`, `src/views_overview/`, `src/views_fleet/`,
+  `src/history/`, `src/build/`, `src/code/`, `src/project/`, `src/preview/`,
+  `src/a2a/`, and `src/pty_session/` are split). The Windows tray icon option
+  shipped in the WIN-TRAY wave (2026-12-21).
 
 ## Risks and open questions
 

@@ -93,7 +93,7 @@ computer.
   `cmd.exe` with no `-l`; `config::cli_bin` Windows candidates plus
   `cli_invocation` for `.cmd/.bat` through `cmd.exe /C`; `desktop_home` also
   reads `%APPDATA%\freebuff-desktop`; ProjMap Windows discovery/launch/focus
-  (`src/project.rs`, `projmap-win/`); hidden `taskkill /PID`, native Windows
+  (`src/project/`, `projmap-win/`); hidden `taskkill /PID`, native Windows
   toast (WinRT `ToastText02`) with WinForms balloon fallback and an opt-in
   tray icon option (`Settings.notify_tray`, `src/tray/`, `Shell_NotifyIconW`),
   Windows `pid_is_freebuff_cli`, worker
@@ -487,7 +487,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs in a row on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
+cargo test --quiet          # 676 passed, 0 failed, 7 ignored (bin, 683 total; 676 passed after the tray icon option and the SP refactor wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
