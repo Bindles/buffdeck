@@ -524,7 +524,13 @@ audit fixes passed 30/31 in 412.8s, only the timing-flaky `ui` PLAN-mode
 check failed and `ui` passed alone right after (53.9s) on 2026-12-20. The RF
 wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0).
 The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). The BR wave clean run passed 31/31 in 400.1 s
-(TASKS.md BR-0). The SP2 wave clean run passed 31/31 in 403.9 s (TASKS.md SP2-0). Windows headless smoke
+(TASKS.md BR-0). The SP2 wave clean run passed 31/31 in 403.9 s (TASKS.md SP2-0).
+After the SP2 wave, the retry and poll loops of `ui`, `clicks`, `code` and
+`workbench` and the shared `take_shot`, `hover_until` and `wait_*` helpers use
+one `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins,
+exit 1 sleeps and retries, any other exit code is fatal; same state checks);
+the touched suites passed in WSL (`clicks` 35.7 s, `workbench` 18.8 s, `code`
+28.4 s, `ui` 54.6 s, TASKS.md E2E-RETRY). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
 -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
 Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,

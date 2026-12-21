@@ -106,6 +106,26 @@ fail() {
 
 now_ms() { date +%s%3N; }
 
+# Run one command up to <tries> times and stop at the first exit 0. Exit 1 from
+# the command means "not yet, try again" and sleeps <delay_secs> before the next
+# try; any other exit code stops the retry at once and is returned as is. The
+# try number (1..<tries>) is in RETRY_TRY for commands that need it.
+retry_until() { # retry_until <tries> <delay_secs> <cmd> [args...]
+  local tries="$1" delay="$2" rc try
+  shift 2
+  try=1
+  while [ "$try" -le "$tries" ]; do
+    RETRY_TRY="$try"
+    "$@"
+    rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    [ "$rc" -ne 1 ] && return "$rc"
+    [ "$try" -lt "$tries" ] && sleep "$delay"
+    try=$((try + 1))
+  done
+  return 1
+}
+
 # Kill every process this script started (apps, fake CLIs, sway). Never touches
 # processes outside this script's own tree.
 stop_all_procs() {
@@ -243,49 +263,37 @@ list_out() { # list_out <home> <cfg>
   msg_cmd "$1" "$2" list 2>/dev/null || true
 }
 
+ctl_ready() { # ctl_ready <cfg>: ctl.env has the loopback port and token
+  { grep -q '^BUFFDECK_CTL_PORT=[1-9]' "$1/ctl.env" 2>/dev/null \
+    && grep -q '^BUFFDECK_CTL_TOKEN=.' "$1/ctl.env" 2>/dev/null; } || return 1
+}
+
 wait_ctl() { # wait_ctl <cfg> <secs>
-  local cfg="$1" secs="$2"
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    if grep -q '^BUFFDECK_CTL_PORT=[1-9]' "$cfg/ctl.env" 2>/dev/null \
-      && grep -q '^BUFFDECK_CTL_TOKEN=.' "$cfg/ctl.env" 2>/dev/null; then
-      return 0
-    fi
-    sleep 0.05
-  done
-  return 1
+  retry_until "$(( $2 * 20 ))" 0.05 ctl_ready "$1"
+}
+
+ui_screen_is() { # ui_screen_is <cfg> <screen>: saved ui_state.json shows that screen
+  grep -Eq "\"screen\":[[:space:]]*\"$2\"" "$1/ui_state.json" 2>/dev/null || return 1
 }
 
 wait_ui_screen() { # wait_ui_screen <cfg> <screen> <secs>: ui_state.json is debounced (900 ms)
-  local cfg="$1" screen="$2" secs="$3" deadline
-  deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    grep -Eq "\"screen\":[[:space:]]*\"$screen\"" "$cfg/ui_state.json" 2>/dev/null && return 0
-    sleep 0.1
-  done
-  return 1
+  retry_until "$(( $3 * 10 ))" 0.1 ui_screen_is "$1" "$2"
+}
+
+log_has() { # log_has <logfile> <fixed string>
+  grep -Fq -- "$2" "$1" 2>/dev/null || return 1
 }
 
 wait_log_grep() { # wait_log_grep <logfile> <secs> <fixed string>
-  local log="$1" secs="$2" pat="$3"
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    grep -Fq -- "$pat" "$log" 2>/dev/null && return 0
-    sleep 0.1
-  done
-  return 1
+  retry_until "$(( $2 * 10 ))" 0.1 log_has "$1" "$3"
+}
+
+brain_status_has() { # brain_status_has <home> <cfg> <fixed string>
+  msg_cmd "$1" "$2" brain status 2>/dev/null | grep -Fq -- "$3" || return 1
 }
 
 wait_brain_status() { # wait_brain_status <home> <cfg> <secs> <fixed string>
-  local home="$1" cfg="$2" secs="$3" pat="$4"
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    if msg_cmd "$home" "$cfg" brain status 2>/dev/null | grep -Fq -- "$pat"; then
-      return 0
-    fi
-    sleep 0.1
-  done
-  return 1
+  retry_until "$(( $3 * 10 ))" 0.1 brain_status_has "$1" "$2" "$4"
 }
 
 queue_json() { # queue_json <home> <cfg>
@@ -299,13 +307,7 @@ queue_check() { # queue_check <home> <cfg> <python expr with d>
 }
 
 wait_queue() { # wait_queue <secs> <home> <cfg> <python expr with d>
-  local secs="$1" home="$2" cfg="$3" expr="$4"
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    if queue_check "$home" "$cfg" "$expr"; then return 0; fi
-    sleep 0.08
-  done
-  return 1
+  retry_until "$(( $1 * 100 / 8 ))" 0.08 queue_check "$2" "$3" "$4"
 }
 
 queue_last_id() { # queue_last_id <home> <cfg>: id of the last queued prompt in the active tab
@@ -330,31 +332,25 @@ print(n)
 PY
 }
 
+list_has() { # list_has <home> <cfg> <grep flags> <pattern>
+  local out
+  out="$(list_out "$1" "$2")"
+  # shellcheck disable=SC2086
+  printf '%s\n' "$out" | grep -q $3 -- "$4" || return 1
+}
+
 wait_in_list() { # wait_in_list <secs> <home> <cfg> <grep flags> <pattern>
-  local secs="$1" home="$2" cfg="$3" flags="$4" pat="$5" out
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    out="$(list_out "$home" "$cfg")"
-    # shellcheck disable=SC2086
-    if printf '%s\n' "$out" | grep -q $flags -- "$pat"; then
-      return 0
-    fi
-    sleep 0.12
-  done
-  return 1
+  retry_until "$(( $1 * 100 / 12 ))" 0.12 list_has "$2" "$3" "$4" "$5"
+}
+
+worker_status_has() { # worker_status_has <home> <cfg> <fixed pattern>
+  local out
+  out="$(msg_cmd "$1" "$2" worker status 2>/dev/null || true)"
+  printf '%s\n' "$out" | grep -Fq -- "$3" || return 1
 }
 
 wait_worker_status() { # wait_worker_status <secs> <home> <cfg> <fixed pattern>
-  local secs="$1" home="$2" cfg="$3" pat="$4" out
-  local deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    out="$(msg_cmd "$home" "$cfg" worker status 2>/dev/null || true)"
-    if printf '%s\n' "$out" | grep -Fq -- "$pat"; then
-      return 0
-    fi
-    sleep 0.12
-  done
-  return 1
+  retry_until "$(( $1 * 100 / 12 ))" 0.12 worker_status_has "$2" "$3" "$4"
 }
 
 dump_list() { # print the current list (for failure messages)
@@ -404,20 +400,24 @@ print(f"{w}x{h}, {len(data)} bytes")
 PY
 }
 
+shot_once() { # shot_once <file>: one grim capture; 0 when the PNG looks drawn, 2 when grim failed
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 "$1" || return 2
+  local size
+  size=$(wc -c < "$1" 2>/dev/null || echo 0)
+  size=${size//[!0-9]/}
+  [ "${size:-0}" -ge 4000 ]
+}
+
 take_shot() { # take_shot <file>
   # A capture can land before the first frame is drawn (a blank screen is
   # about 1-3 KB, while a drawn BuffDeck screen is usually 100 KB or more, so
   # 4000 bytes safely separates the two). Retake a tiny PNG a few times so a
   # slow first frame does not fail a suite; the last capture is kept for the
   # caller's check_png.
-  local i size
-  for i in 1 2 3 4 5 6; do
-    env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" grim -o HEADLESS-1 "$1" || return 1
-    size=$(wc -c < "$1" 2>/dev/null || echo 0)
-    size=${size//[!0-9]/}
-    [ "${size:-0}" -ge 4000 ] && return 0
-    sleep 0.25
-  done
+  local rc
+  retry_until 6 0.25 shot_once "$1"
+  rc=$?
+  [ "$rc" -eq 2 ] && return 1
   return 0
 }
 
@@ -524,29 +524,24 @@ move_pointer() { # move_pointer X Y: real pointer move without a click via $VPTR
   sleep 0.35
 }
 
+hover_once() { # hover_once <log> <x> <y> <secs> <pattern>: one pointer move, then wait for the log pattern
+  move_pointer "$2" "$3"
+  wait_log_grep "$1" "$4" "$5"
+}
+
 hover_until() { # hover_until <log> <x> <y> <secs> <pattern>: up to 3 pointer moves until the log shows pattern
-  local log="$1" x="$2" y="$3" secs="$4" pat="$5" try
-  for try in 1 2 3; do
-    move_pointer "$x" "$y"
-    if wait_log_grep "$log" "$secs" "$pat"; then
-      return 0
-    fi
-  done
-  return 1
+  retry_until 3 0 hover_once "$@"
+}
+
+window_mapped() { # window_mapped: a buffdeck window is mapped in sway
+  local sock
+  sock="$(ls "$SWAY_RT"/sway-ipc.*.sock 2>/dev/null | head -1)"
+  env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" SWAYSOCK="$sock" \
+    swaymsg -t get_tree 2>/dev/null | grep -Fq '"app_id": "buffdeck"' || return 1
 }
 
 wait_window() { # wait_window <secs>: wait until a buffdeck window is mapped in sway
-  local secs="$1" sock deadline
-  sock="$(ls "$SWAY_RT"/sway-ipc.*.sock 2>/dev/null | head -1)"
-  deadline=$(( $(now_ms) + secs * 1000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    if env XDG_RUNTIME_DIR="$SWAY_RT" WAYLAND_DISPLAY="$SWAY_WD" SWAYSOCK="$sock" \
-      swaymsg -t get_tree 2>/dev/null | grep -Fq '"app_id": "buffdeck"'; then
-      return 0
-    fi
-    sleep 0.05
-  done
-  return 1
+  retry_until "$(( $1 * 20 ))" 0.05 window_mapped
 }
 
 # ------------------------------------------------------------------ suites
@@ -2007,11 +2002,61 @@ Use small cards and one accent per screen.
 MD
 }
 
+ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png>: shot + size check; on the first blank or dead-sway miss relaunch with a fresh sway (updates main_pid in the caller) and return 1 to retry
+  take_shot "$6" || { fail "grim failed on screen $2"; return 2; }
+  info="$(check_png "$6" 10000 2>&1)" && return 0
+  [ "$RETRY_TRY" -eq 1 ] || return 1
+  # Blank capture or a dead sway: stop the app, start a fresh compositor,
+  # relaunch the same screen, and take the shot once more.
+  kill "$main_pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$main_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  kill -9 "$main_pid" 2>/dev/null || true
+  wait "$main_pid" 2>/dev/null || true
+  rm -f "$4/ctl.env"
+  if [ -n "${SWAY_PID:-}" ]; then
+    kill "$SWAY_PID" 2>/dev/null || true
+  fi
+  start_sway "$1/sway-$2" || return 2
+  if [ "$2" = "agents" ]; then
+    launch_app "$3" "$4" "$5" BUFFDECK_DEV_NAV="$2" A2A_HUB="$1/agents-hub"
+  else
+    launch_app "$3" "$4" "$5" BUFFDECK_DEV_NAV="$2"
+  fi
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$4" 12; then
+    fail "app did not start on screen $2: $(head -c 300 "$5" 2>/dev/null | tr '\n' ' ')"
+    return 2
+  fi
+  sleep 1.5
+  return 1
+}
+
+ui_plan_probe() { # ui_plan_probe <home> <cfg> <work>: one PLAN click + build-create probe; 0 when the PLAN gate refuses it (sets plan_out/plan_rc/plan_last in the caller)
+  click_at 151 614
+  sleep 0.6
+  plan_out="$(msg_cmd "$1" "$2" build create "Plan probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+  plan_rc=$?
+  plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+  [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"
+}
+
+ui_build_probe() { # ui_build_probe <home> <cfg> <work>: one BUILD click + build-create probe; 0 when the build is created (sets plan_out/plan_rc/build_last in the caller)
+  click_at 219 591
+  sleep 0.6
+  plan_out="$(msg_cmd "$1" "$2" build create "Build probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+  plan_rc=$?
+  build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+  [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"
+}
+
 suite_ui() {
   local D="$WORK/ui"
   mkdir -p "$D"
   start_sway "$D" || return 1
-  local screen hashes="" png info uniq main_pid shot_ok shot_try
+  local screen hashes="" png info uniq main_pid rc
   for screen in deck code fleet agents stats history settings messages prompts visual; do
     local h="$D/$screen-home" c="$D/$screen-cfg" log="$D/$screen.log"
     mkdir -p "$h" "$c"
@@ -2054,48 +2099,11 @@ JSON
       return 1
     fi
     png="$D/$screen.png"
-    shot_ok=""
-    for shot_try in 1 2; do
-      if ! take_shot "$png"; then
-        fail "grim failed on screen $screen"
-        return 1
-      fi
-      if info="$(check_png "$png" 10000 2>&1)"; then
-        shot_ok=1
-        break
-      fi
-      if [ "$shot_try" -eq 1 ]; then
-        # Blank capture or a dead sway: stop the app, start a fresh compositor,
-        # relaunch the same screen, and take the shot once more.
-        kill "$main_pid" 2>/dev/null || true
-        for _ in $(seq 1 30); do
-          kill -0 "$main_pid" 2>/dev/null || break
-          sleep 0.05
-        done
-        kill -9 "$main_pid" 2>/dev/null || true
-        wait "$main_pid" 2>/dev/null || true
-        rm -f "$c/ctl.env"
-        if [ -n "${SWAY_PID:-}" ]; then
-          kill "$SWAY_PID" 2>/dev/null || true
-        fi
-        start_sway "$D/sway-$screen" || return 1
-        if [ "$screen" = "agents" ]; then
-          launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen" A2A_HUB="$D/agents-hub"
-        else
-          launch_app "$h" "$c" "$log" BUFFDECK_DEV_NAV="$screen"
-        fi
-        main_pid="$LAST_PID"
-        if ! wait_ctl "$c" 12; then
-          fail "app did not start on screen $screen: $(head -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
-          return 1
-        fi
-        sleep 1.5
-      fi
-    done
-    if [ -z "$shot_ok" ]; then
-      fail "screenshot for $screen is not usable: $info"
+    retry_until 2 0 ui_capture_screen "$D" "$screen" "$h" "$c" "$log" "$png" || {
+      rc=$?
+      [ "$rc" -eq 1 ] && fail "screenshot for $screen is not usable: $info"
       return 1
-    fi
+    }
     printf '  %-9s %s\n' "$screen" "$info"
     hashes="$hashes $(sha256sum "$png" | cut -c1-16)"
     if [ "$screen" = "agents" ]; then
@@ -2251,22 +2259,12 @@ JSON
   # the control gate itself: retry the click and a build-create probe until
   # the gate refuses (PLAN) or allows (BUILD). Early probe builds only land in
   # the temp home ($ph/$pc/$pw).
-  local plan_on="" plan_try plan_last
-  for plan_try in 1 2 3 4; do
-    click_at 151 614
-    sleep 0.6
-    plan_out="$(msg_cmd "$ph" "$pc" build create "Plan probe $plan_try" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
-    plan_rc=$?
-    plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-    if [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
-      plan_on=1
-      break
-    fi
-  done
-  if [ -z "$plan_on" ]; then
-    fail "PLAN mode did not refuse a build write after 4 clicks at 151,614 ($plan_last)"
+  local plan_last
+  retry_until 4 0 ui_plan_probe "$ph" "$pc" "$pw" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "PLAN mode did not refuse a build write after 4 clicks at 151,614 ($plan_last)"
     return 1
-  fi
+  }
   if ! take_shot "$D/plan-on.png" || ! info="$(check_png "$D/plan-on.png" 10000 2>&1)"; then
     fail "PLAN mode screenshot is not usable: ${info:-grim failed}"
     return 1
@@ -2287,22 +2285,12 @@ JSON
     fail "PLAN prompt prefix did not reach the fake CLI: $(head -c 300 "$D/plan-turns.jsonl" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  local build_ok="" build_try build_last
-  for build_try in 1 2 3 4; do
-    click_at 219 591
-    sleep 0.6
-    plan_out="$(msg_cmd "$ph" "$pc" build create "Build probe $build_try" --goal "goal" --folder "$pw" --verify "true" 2>&1)"
-    plan_rc=$?
-    build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-    if [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"; then
-      build_ok=1
-      break
-    fi
-  done
-  if [ -z "$build_ok" ]; then
-    fail "BUILD mode did not allow a build write after 4 clicks at 219,591 ($build_last)"
+  local build_last
+  retry_until 4 0 ui_build_probe "$ph" "$pc" "$pw" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "BUILD mode did not allow a build write after 4 clicks at 219,591 ($build_last)"
     return 1
-  fi
+  }
   printf '  %-9s %s\n' "plan-mode" "PLAN click wrapped the prompt and refused build writes; BUILD click allowed them ($info)"
   kill "$main_pid" 2>/dev/null || true
   for _ in $(seq 1 30); do
@@ -4318,11 +4306,87 @@ suite_desktop() {
   return 0
 }
 
+clicks_rail_round() { # clicks_rail_round <dir> <cfg> <pid>: one MORE/STATS click round; 0 when ui_state shows stats, 2 when the app died
+  local d="$1" c="$2" pid="$3"
+  # Open the rail when the capture still matches the hovered baseline, then
+  # click STATS. A lost MORE click is retried; a lost STATS click leaves the
+  # rail open and the next round clicks STATS again without toggling MORE.
+  take_shot "$d/more-open.png"
+  if [ -s "$d/before-more.png" ] && cmp -s "$d/before-more.png" "$d/more-open.png"; then
+    click_at 32 490
+    sleep 0.5
+    take_shot "$d/more-open.png"
+  fi
+  if [ -s "$d/before-more.png" ] && cmp -s "$d/before-more.png" "$d/more-open.png"; then
+    return 1
+  fi
+  click_at 32 499
+  sleep 0.6
+  take_shot "$d/after-stats-click.png"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    fail "app exited after clicking MORE then STATS"
+    return 2
+  fi
+  wait_ui_screen "$c" stats 4
+}
+
+clicks_night_is() { # clicks_night_is <home> <cfg> <on|off>: 0 when `night status` shows that state (sets out in the caller)
+  out="$(msg_cmd "$1" "$2" night status 2>&1)"
+  printf '%s\n' "$out" | grep -Fq "night: $3"
+}
+
+clicks_night_round() { # clicks_night_round <home> <cfg> <on|off>: one NIGHT MODE click + up to 10 status polls
+  click_at 1110 50
+  retry_until 10 0.3 clicks_night_is "$1" "$2" "$3"
+}
+
+clicks_use_slot_round() { # clicks_use_slot_round <home> <cfg> <pid>: one USE THIS SLOT click on DECK; 0 when the live login is back, 2 when the app died
+  click_at 721 423
+  sleep 0.9
+  if ! kill -0 "$3" 2>/dev/null; then
+    fail "app exited after clicking USE THIS SLOT on DECK"
+    return 2
+  fi
+  [ -f "$1/.config/manicode/credentials.json" ] && [ ! -f "$2/held-accounts/account-1/credentials.json" ]
+}
+
+clicks_hold_round() { # clicks_hold_round <cfg> <pid>: CONFIG rail click + HOLD click; 0 when held-accounts has the account, 2 when the app died
+  click_at 32 443
+  sleep 0.5
+  click_at 974 332
+  sleep 0.9
+  if ! kill -0 "$2" 2>/dev/null; then
+    fail "app exited after clicking HOLD in Config"
+    return 2
+  fi
+  [ -f "$1/held-accounts/account-1/credentials.json" ]
+}
+
+clicks_logout_round() { # clicks_logout_round <home> <cfg> <pid>: one LOG OUT click; 0 when live and held credentials are gone, 2 when the app died
+  click_at 1194 332
+  sleep 0.7
+  if ! kill -0 "$3" 2>/dev/null; then
+    fail "app exited after clicking LOG OUT in Config"
+    return 2
+  fi
+  [ ! -f "$2/held-accounts/account-1/credentials.json" ] && [ ! -f "$1/.config/manicode/credentials.json" ]
+}
+
+clicks_logout_all_round() { # clicks_logout_all_round <cfg> <pid>: one LOG OUT ALL click; 0 when no held credentials remain, 2 when the app died
+  click_at 1179 679
+  sleep 0.7
+  if ! kill -0 "$2" 2>/dev/null; then
+    fail "app exited after clicking LOG OUT ALL in Config"
+    return 2
+  fi
+  ! find "$1/held-accounts" -name credentials.json 2>/dev/null | grep -q .
+}
+
 suite_clicks() {
   local D="$WORK/clicks"
   mkdir -p "$D"
   start_sway "$D" || return 1
-  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid png1 png2 info out
+  local h="$D/home" c="$D/cfg" log="$D/app.log" main_pid png1 png2 info out rc
   VPTR="$D/vptr"
   if ! build_vptr "$D"; then
     fail "could not build the virtual pointer click helper (need gcc, wayland-scanner and pkg-config wayland-client)"
@@ -4352,82 +4416,35 @@ suite_clicks() {
   # first so the baseline already has the hover state; MORE is open when the
   # rail pixels change, and then the STATS click is retried until the debounced
   # ui_state.json reports stats (about 900 ms).
-  local rail_ok="" rail_try
   move_pointer 32 490
   sleep 0.4
   take_shot "$D/before-more.png" || true
-  for rail_try in 1 2 3 4; do
-    # Open the rail when the capture still matches the hovered baseline, then
-    # click STATS. A lost MORE click is retried; a lost STATS click leaves the
-    # rail open and the next round clicks STATS again without toggling MORE.
-    take_shot "$D/more-open.png"
-    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
-      click_at 32 490
-      sleep 0.5
-      take_shot "$D/more-open.png"
+  retry_until 4 0 clicks_rail_round "$D" "$c" "$main_pid" || {
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
+      if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
+        fail "clicking MORE did not open the extra rail items (rail screen unchanged)"
+      else
+        fail "clicking MORE then STATS did not switch screen (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
+      fi
     fi
-    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
-      continue
-    fi
-    click_at 32 499
-    sleep 0.6
-    take_shot "$D/after-stats-click.png"
-    if ! kill -0 "$main_pid" 2>/dev/null; then
-      fail "app exited after clicking MORE then STATS"
-      return 1
-    fi
-    if wait_ui_screen "$c" stats 4; then
-      rail_ok=1
-      break
-    fi
-  done
-  if [ -z "$rail_ok" ]; then
-    if [ -s "$D/before-more.png" ] && cmp -s "$D/before-more.png" "$D/more-open.png"; then
-      fail "clicking MORE did not open the extra rail items (rail screen unchanged)"
-      return 1
-    fi
-    fail "clicking MORE then STATS did not switch screen (ui_state: $(head -c 200 "$c/ui_state.json" 2>/dev/null | tr '\n' ' '))"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "more-rail" "MORE opened, STATS selected (ui_state screen=stats)"
 
   # 2) NIGHT MODE chip in the top bar toggles night mode on and off. A click
   # can be dropped, so click once per round and poll the status after each
   # click; the loop stops at the round that confirms the change.
-  local night_ok="" night_try night_poll
-  for night_try in 1 2 3; do
-    click_at 1110 50
-    for night_poll in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 0.3
-      out="$(msg_cmd "$h" "$c" night status 2>&1)"
-      if printf '%s\n' "$out" | grep -Fq "night: on"; then
-        night_ok=1
-        break
-      fi
-    done
-    if [ -n "$night_ok" ]; then break; fi
-  done
-  if [ -z "$night_ok" ]; then
-    fail "clicking NIGHT MODE did not turn night mode on: $(printf '%s' "$out" | head -c 200)"
+  retry_until 3 0 clicks_night_round "$h" "$c" on || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "clicking NIGHT MODE did not turn night mode on: $(printf '%s' "$out" | head -c 200)"
     return 1
-  fi
-  night_ok=""
-  for night_try in 1 2 3; do
-    click_at 1110 50
-    for night_poll in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 0.3
-      out="$(msg_cmd "$h" "$c" night status 2>&1)"
-      if printf '%s\n' "$out" | grep -Fq "night: off"; then
-        night_ok=1
-        break
-      fi
-    done
-    if [ -n "$night_ok" ]; then break; fi
-  done
-  if [ -z "$night_ok" ]; then
-    fail "clicking NIGHT MODE again did not turn night mode off: $(printf '%s' "$out" | head -c 200)"
+  }
+  retry_until 3 0 clicks_night_round "$h" "$c" off || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "clicking NIGHT MODE again did not turn night mode off: $(printf '%s' "$out" | head -c 200)"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "night-chip" "NIGHT MODE click turned night on, second click turned it off"
   kill "$main_pid" 2>/dev/null || true
   for _ in $(seq 1 30); do
@@ -4532,90 +4549,40 @@ suite_clicks() {
   # USE THIS SLOT sits on the held-account card (y=423 at 1280x720). A click
   # can be dropped, so click once per round and check the files after each;
   # the loop stops at the round that restores the live login.
-  local use_ok="" use_try
-  for use_try in 1 2 3 4; do
-    click_at 721 423
-    sleep 0.9
-    if ! kill -0 "$main_pid" 2>/dev/null; then
-      fail "app exited after clicking USE THIS SLOT on DECK"
-      return 1
-    fi
-    if [ -f "$sh/.config/manicode/credentials.json" ] && [ ! -f "$sc/held-accounts/account-1/credentials.json" ]; then
-      use_ok=1
-      break
-    fi
-  done
-  if [ -z "$use_ok" ]; then
-    fail "USE THIS SLOT on DECK did not restore Account 1's live login"
+  retry_until 4 0 clicks_use_slot_round "$sh" "$sc" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "USE THIS SLOT on DECK did not restore Account 1's live login"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "deck-use" "USE THIS SLOT on DECK restored Account 1's live login"
   # Back to CONFIG; HOLD moves Account 1's live login to held-accounts. A rail
   # or HOLD click can be dropped, so retry both in a bounded loop (clicking
   # CONFIG while it is already shown is harmless).
-  local hold_ok="" hold_try
-  for hold_try in 1 2 3 4; do
-    click_at 32 443
-    sleep 0.5
-    click_at 974 332
-    sleep 0.9
-    if ! kill -0 "$main_pid" 2>/dev/null; then
-      fail "app exited after clicking HOLD in Config"
-      return 1
-    fi
-    if [ -f "$sc/held-accounts/account-1/credentials.json" ]; then
-      hold_ok=1
-      break
-    fi
-  done
-  if [ -z "$hold_ok" ]; then
-    fail "second HOLD click did not move Account 1 login back to held-accounts"
+  retry_until 4 0 clicks_hold_round "$sc" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "second HOLD click did not move Account 1 login back to held-accounts"
     return 1
-  fi
+  }
   # One CLI account is the hard cap: LOG OUT (rightmost button of the Account 1
   # row; two clicks LOG OUT -> CONFIRM LOG OUT) must delete the held copy.
   # A click can be dropped or land before CONFIRM LOG OUT is drawn, so click in
   # a bounded loop and check the files after every click (arm, confirm, arm,
   # confirm, ... up to 6 clicks); stop at the click that removes the login so a
   # confirmed logout never gets an extra click on the changed row.
-  local logout_ok="" logout_try
-  for logout_try in 1 2 3 4 5 6; do
-    click_at 1194 332
-    sleep 0.7
-    if ! kill -0 "$main_pid" 2>/dev/null; then
-      fail "app exited after clicking LOG OUT in Config"
-      return 1
-    fi
-    if [ ! -f "$sc/held-accounts/account-1/credentials.json" ] && [ ! -f "$sh/.config/manicode/credentials.json" ]; then
-      logout_ok=1
-      break
-    fi
-  done
-  if [ -z "$logout_ok" ]; then
-    fail "LOG OUT did not delete Account 1 live and held credentials"
+  retry_until 6 0 clicks_logout_round "$sh" "$sc" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "LOG OUT did not delete Account 1 live and held credentials"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "logout" "LOG OUT confirm click deleted the Account 1 held login"
   # LOG OUT ALL sits at the right of LOGIN LIMITS; repeated single clicks clear
   # the rest (the first arms CONFIRM, the next confirms; a dropped click is
   # retried, and the loop stops at the click that clears the list).
-  local logout_all_ok="" logout_all_try
-  for logout_all_try in 1 2 3 4 5 6; do
-    click_at 1179 679
-    sleep 0.7
-    if ! kill -0 "$main_pid" 2>/dev/null; then
-      fail "app exited after clicking LOG OUT ALL in Config"
-      return 1
-    fi
-    if ! find "$sc/held-accounts" -name credentials.json 2>/dev/null | grep -q .; then
-      logout_all_ok=1
-      break
-    fi
-  done
-  if [ -z "$logout_all_ok" ]; then
-    fail "LOG OUT ALL left held credentials behind"
+  retry_until 6 0 clicks_logout_all_round "$sc" "$main_pid" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "LOG OUT ALL left held credentials behind"
     return 1
-  fi
+  }
   take_shot "$D/settings-after-logout.png" || true
   printf '  %-12s %s\n' "logout-all" "LOG OUT ALL confirm click left no held logins behind"
   kill "$main_pid" 2>/dev/null || true
@@ -6445,6 +6412,29 @@ suite_autopilot() {
   return 0
 }
 
+code_diff_click() { # code_diff_click <dir>: click README.md in the changed list, shot + check; 0 when the diff view drew (sets info in the caller)
+  click_at 124 344
+  sleep 0.4
+  if ! take_shot "$1/diff.png"; then
+    fail "grim failed on the CODE diff view"
+    return 2
+  fi
+  if ! info="$(check_png "$1/diff.png" 5000 1280 720 2>&1)"; then
+    fail "CODE diff screenshot is not usable: $info"
+    return 2
+  fi
+  ! cmp -s "$1/changes.png" "$1/diff.png"
+}
+
+code_browser_click() { # code_browser_click <x> <y> <log> <secs> <pattern>: click OPEN IN BROWSER, then wait for the log line
+  click_at "$1" "$2"
+  wait_log_grep "$3" "$4" "$5"
+}
+
+port_ready() { # port_ready <port>: 0 when a TCP connect to 127.0.0.1:<port> works
+  python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.2); s.connect(("127.0.0.1", int(sys.argv[1]))); s.close()' "$1" 2>/dev/null
+}
+
 suite_code() {
   local D="$WORK/code"
   local REPO="$D/repo" WT="$D/cfg/worktrees/repo-wt1"
@@ -6576,27 +6566,11 @@ suite_code() {
   printf '  %-12s %s\n' "changes" "$info"
   # 5) Click README.md in the changed list to open its diff. A click can land
   # before the CHANGES list is hit-testable, so retry the click (up to 4).
-  local diff_ok="" diff_try
-  for diff_try in 1 2 3 4; do
-    click_at 124 344
-    sleep 0.4
-    if ! take_shot "$D/diff.png"; then
-      fail "grim failed on the CODE diff view"
-      return 1
-    fi
-    if ! info="$(check_png "$D/diff.png" 5000 1280 720 2>&1)"; then
-      fail "CODE diff screenshot is not usable: $info"
-      return 1
-    fi
-    if ! cmp -s "$D/changes.png" "$D/diff.png"; then
-      diff_ok=1
-      break
-    fi
-  done
-  if [ -z "$diff_ok" ]; then
-    fail "changed-file click did not open the diff view"
+  retry_until 4 0 code_diff_click "$D" || {
+    rc=$?
+    [ "$rc" -eq 1 ] && fail "changed-file click did not open the diff view"
     return 1
-  fi
+  }
   printf '  %-12s %s\n' "diff" "$info"
   # 6) RUN and WORKTREES tabs render after real clicks.
   click_at 282 250
@@ -7049,19 +7023,11 @@ HTML
   python3 -m http.server "$pvport" --bind 127.0.0.1 --directory "$pvsite" > "$D/preview-http.log" 2>&1 &
   pvhttp_pid=$!
   TRACKED_PIDS+=("$pvhttp_pid")
-  local pv_ready=""
-  for i in $(seq 1 40); do
-    if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.2); s.connect(("127.0.0.1", int(sys.argv[1]))); s.close()' "$pvport" 2>/dev/null; then
-      pv_ready=1
-      break
-    fi
-    sleep 0.1
-  done
-  if [ -z "$pv_ready" ]; then
+  retry_until 40 0.1 port_ready "$pvport" || {
     fail "temp preview HTTP server did not start: $(head -c 300 "$D/preview-http.log" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
-  local pvh="$D/preview-home" pvc="$D/preview-cfg" pvlog="$D/preview.log" pvpid pv_ok=""
+  }
+  local pvh="$D/preview-home" pvc="$D/preview-cfg" pvlog="$D/preview.log" pvpid
   mkdir -p "$pvh" "$pvc"
   seed_login "$pvh" "$pvc" "alpha"
   write_settings "$pvc" "{\"machine_name\":\"CODE-PREVIEW\",\"share_fleet\":false,\"last_cwd\":\"$REPO\"}"
@@ -7077,17 +7043,10 @@ SH
     fail "code preview app did not start: $(head -c 300 "$pvlog" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  for i in $(seq 1 50); do
-    if grep -Fq "dev preview evidence: target=http://127.0.0.1:$pvport/ kind=loopback-http ok=true status=200 title=LocalPreview" "$pvlog" 2>/dev/null; then
-      pv_ok=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [ -z "$pv_ok" ]; then
+  retry_until 50 0.2 log_has "$pvlog" "dev preview evidence: target=http://127.0.0.1:$pvport/ kind=loopback-http ok=true status=200 title=LocalPreview" || {
     fail "CODE PREVIEW did not load the loopback page: $(tail -c 500 "$pvlog" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
+  }
   sleep 0.6
   if ! take_shot "$D/preview.png"; then
     fail "grim failed on the CODE preview tab"
@@ -7105,22 +7064,11 @@ SH
   # 7d-browser) OPEN IN BROWSER hands the loopback HTTP URL to the browser
   #     program (a temp fake browser here), not an in-app fetch. A click can
   #     be dropped before the button is hit-testable, so retry it (up to 3).
-  local pv_open="" pv_try
-  for pv_try in 1 2 3; do
-    click_at 1200 288
-    if wait_log_grep "$pvlog" 3 "[code] preview open in browser ok=true url=http://127.0.0.1:$pvport/"; then
-      pv_open=1
-      break
-    fi
-  done
-  if [ -z "$pv_open" ]; then
+  retry_until 3 0 code_browser_click 1200 288 "$pvlog" 3 "[code] preview open in browser ok=true url=http://127.0.0.1:$pvport/" || {
     fail "OPEN IN BROWSER did not hand the HTTP URL to the browser: $(tail -c 400 "$pvlog" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
-  for i in $(seq 1 20); do
-    grep -Fq "http://127.0.0.1:$pvport/" "$D/browser.log" 2>/dev/null && break
-    sleep 0.1
-  done
+  }
+  retry_until 20 0.1 log_has "$D/browser.log" "http://127.0.0.1:$pvport/" || true
   if ! grep -Fq "http://127.0.0.1:$pvport/" "$D/browser.log" 2>/dev/null; then
     fail "fake browser did not receive the HTTP loopback URL"
     return 1
@@ -7150,22 +7098,11 @@ SH
     return 1
   fi
   sleep 0.5
-  local pv_open3="" pv_try
-  for pv_try in 1 2 3; do
-    click_at 1200 288
-    if wait_log_grep "$pvlog3" 3 "[code] preview open in browser ok=true url=https://localhost:$pvport/"; then
-      pv_open3=1
-      break
-    fi
-  done
-  if [ -z "$pv_open3" ]; then
+  retry_until 3 0 code_browser_click 1200 288 "$pvlog3" 3 "[code] preview open in browser ok=true url=https://localhost:$pvport/" || {
     fail "OPEN IN BROWSER did not hand the HTTPS URL to the browser: $(tail -c 400 "$pvlog3" 2>/dev/null | tr '\n' ' ')"
     return 1
-  fi
-  for i in $(seq 1 20); do
-    grep -Fq "https://localhost:$pvport/" "$D/browser.log" 2>/dev/null && break
-    sleep 0.1
-  done
+  }
+  retry_until 20 0.1 log_has "$D/browser.log" "https://localhost:$pvport/" || true
   if ! grep -Fq "https://localhost:$pvport/" "$D/browser.log" 2>/dev/null; then
     fail "fake browser did not receive the HTTPS loopback URL"
     return 1
@@ -7822,10 +7759,19 @@ PY
   return 0
 }
 
+hover_clear_count() { # hover_clear_count <log>: number of hover-clear lines in the log so far
+  grep -Fc "[workbench] hover: clear" "$1" 2>/dev/null || true
+}
+
+hover_cleared() { # hover_cleared <log> <before>: 0 when the hover-clear count is above <before> (sets clears_after in the caller)
+  clears_after=$(hover_clear_count "$1")
+  [ "${clears_after:-0}" -gt "$2" ]
+}
+
 suite_workbench() {
   local D="$WORK/workbench"
   mkdir -p "$D"
-  local side png info main_pid deadline pat VPTR_W VPTR_H clears_before clears_after
+  local side png info main_pid pat VPTR_W VPTR_H clears_before clears_after
   for side in wide narrow; do
     local sd="$D/$side" res="1280x720" minbytes=10000 root="$D/$side/projects"
     if [ "$side" = "narrow" ]; then res="420x800"; minbytes=5000; fi
@@ -7855,12 +7801,7 @@ suite_workbench() {
       return 1
     }
     pat=$'INPUT\tkilo\tsidebar working '"$side"
-    deadline=$(( $(now_ms) + 15000 ))
-    while [ "$(now_ms)" -lt "$deadline" ]; do
-      grep -Fq -- "$pat" "$sd/provider.log" 2>/dev/null && break
-      sleep 0.15
-    done
-    if ! grep -Fq -- "$pat" "$sd/provider.log" 2>/dev/null; then
+    if ! retry_until 100 0.15 log_has "$sd/provider.log" "$pat"; then
       fail "workbench $side provider session did not receive its worker job"
       return 1
     fi
@@ -7912,16 +7853,10 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-prov" "PROVIDERS row hover logged its per-slot provider hover card"
-      clears_before=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+      clears_before=$(hover_clear_count "$sd/app.log")
       move_pointer 800 300
       clears_after=$clears_before
-      deadline=$(( $(now_ms) + 6000 ))
-      while [ "$(now_ms)" -lt "$deadline" ]; do
-        clears_after=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
-        [ "$clears_after" -gt "$clears_before" ] && break
-        sleep 0.1
-      done
-      if [ "$clears_after" -le "$clears_before" ]; then
+      if ! retry_until 60 0.1 hover_cleared "$sd/app.log" "$clears_before"; then
         fail "moving the pointer away did not clear the provider hover card"
         return 1
       fi
@@ -7961,16 +7896,10 @@ suite_workbench() {
         return 1
       fi
       printf '  %-12s %s\n' "wb-hover-narrow-prov" "narrow provider chip hover logged and hover-prov-420x800.png taken ($info)"
-      clears_before=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
+      clears_before=$(hover_clear_count "$sd/app.log")
       move_pointer 300 500
       clears_after=$clears_before
-      deadline=$(( $(now_ms) + 6000 ))
-      while [ "$(now_ms)" -lt "$deadline" ]; do
-        clears_after=$(grep -Fc "[workbench] hover: clear" "$sd/app.log" 2>/dev/null || true)
-        [ "$clears_after" -gt "$clears_before" ] && break
-        sleep 0.1
-      done
-      if [ "$clears_after" -le "$clears_before" ]; then
+      if ! retry_until 60 0.1 hover_cleared "$sd/app.log" "$clears_before"; then
         fail "moving the pointer away did not clear the narrow provider hover card"
         return 1
       fi
@@ -8023,12 +7952,7 @@ suite_workbench() {
     return 1
   fi
   local lev=""
-  for _ in $(seq 1 60); do
-    if grep -Fq "dev launcher evidence: recent_projects=2 worktrees=1" "$llog" 2>/dev/null; then
-      break
-    fi
-    sleep 0.1
-  done
+  retry_until 60 0.1 log_has "$llog" "dev launcher evidence: recent_projects=2 worktrees=1" || true
   lev=$(grep "dev launcher evidence:" "$llog" 2>/dev/null | tail -1 || true)
   case "$lev" in
     *"recent_projects=2 worktrees=1"*) ;;

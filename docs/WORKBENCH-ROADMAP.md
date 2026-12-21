@@ -991,6 +991,14 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **E2E-RETRY (2026-12-21, after the SP2 wave):** `scripts/e2e.sh` has one
+  `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins, exit 1
+  retries after the delay, any other exit code stops at once, try number in
+  `RETRY_TRY`) for the retry and poll loops of `ui`, `clicks`, `code` and
+  `workbench` and their shared helpers (`take_shot`, `hover_until`, the eight
+  `wait_*` helpers), with the same clicks, delays, try counts, state checks
+  and failure messages. WSL: `clicks` PASS 35.7 s, `workbench` PASS 18.8 s,
+  `code` PASS 28.4 s, `ui` PASS 54.6 s. Evidence in TASKS.md E2E-RETRY.
 - **SP2 wave (2026-12-21, after the SP wave; user direction "/pd continue
   tasklist"):** six file-disjoint deep-module splits with the same public API,
   test names and comments: `src/views_a2a/` (7 files), `src/views_chat/`
