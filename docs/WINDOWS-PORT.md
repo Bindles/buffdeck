@@ -277,7 +277,7 @@ above are kept as the original study and baseline.
 | 15 Helper install outside BuffDeck | DONE (K9) | `helper_dir()` is `<buffdeck_home>/bin` on every OS; Windows writes `buffdeck-msg.cmd` via label-based `cmd_wrapper_script` (quoted exe, `%` doubled, `%errorlevel%` at run time). Documented: add `%USERPROFILE%\.config\buffdeck\bin` to PATH for cmd/PowerShell outside BuffDeck tabs. Nothing is copied to `%LOCALAPPDATA%\Microsoft\WindowsApps`. |
 | 16 Per-provider isolation | DONE (K8, best effort) | `isolated_env_vars` sets XDG vars on every OS and on Windows also `APPDATA`/`LOCALAPPDATA`/`USERPROFILE` under `<buffdeck_home>/providers/<alias>/win/{roaming,local,home}`. Documented as best effort: a provider that ignores these variables still shares the real profile. |
 | 17 Night sleep inhibit | DONE (K2) | Windows `spawn_inhibit` runs hidden PowerShell (`-EncodedCommand`) looping `SetThreadExecutionState(0x80000001)` every 25 s while the BuffDeck pid is alive, cleared on exit; `night_stop_inhibit` kills the child. Script builder unit-tested; the real power state was not observed. |
-| 18 Windows e2e | PARTIAL (K10, smoke extended in PW wave) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. The Linux e2e suites remain the UI regression gate in WSL. |
+| 18 Windows e2e | DONE (K10 headless smoke, PW wave 13 checks, windowed e2e 2026-12-21) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered by the smoke script: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. **Windowed e2e:** `scripts/e2e-windows.ps1` (2026-12-21) covers the visible window, single-instance lock, loopback control route, CODE TERMINAL shell, ProjMap launch/focus and shutdown with temp homes (11 passed, 0 failed, 0 skipped on PowerShell 5.1 and 7); see §9. Still not covered: mouse/keyboard clicks, pixel screenshots, the tray icon, real notifications. The Linux e2e suites remain the UI regression gate in WSL. |
 | 19 Fonts and titlebar | DONE (K10) | `src/widgets.rs`: Windows `Segoe UI` / `Cascadia Mono`; non-Windows keeps `Adwaita Sans` / `JetBrainsMono Nerd Font`; `widgets::` test passes. Font rendering in the Windows window was not viewed by eye. |
 | 20 Docs | DONE (K12) | `docs/CROSS-PC.md` Windows section refreshed; README has a Windows setup section and links to the new docs; AGENTS/PROJECT-CONTEXT/WORKBENCH-ROADMAP/KANBAN/CHANGELOG updated. |
 
@@ -351,3 +351,43 @@ launch/focus, a real notification (PW wave only ran the toast dry run; no
 toast or balloon was shown), a real `taskkill`, a live external CLI
 detection, a live model call through the tool loop, and real mouse/keyboard
 input or a real screenshot from the computer bridge.
+
+## 9. Windowed Windows e2e (2026-12-21)
+
+`scripts/e2e-windows.ps1` (PowerShell 5.1 and 7) covers what the headless
+`scripts/smoke-windows.ps1` cannot: it launches the real debug `buffdeck.exe`
+window with temp `BUFFDECK_HOME`, `BUFFDECK_DESKTOP_HOME` and `HOME`, so the
+real config folders are never read or written. The window opens on CODE with
+the debug startup hooks (`BUFFDECK_DEV_NAV=code`, `BUFFDECK_DEV_START=none`,
+`BUFFDECK_DEV_CODE_TERM=1`, `BUFFDECK_DEV_CODE_TERM_CMD="echo shell-ok &
+exit"`) and `BUFFDECK_PROJMAP_BIN` pointing at `projmap-win`'s debug exe. The
+window stays on screen for about 20-40 s; the script stops every process it
+started in its `finally` block.
+
+| Check | What it proves | Result (2026-12-21) |
+| --- | --- | --- |
+| `exe-exists`, `projmap-exe` | debug `buffdeck.exe` (hooks compiled in) and `projmap-win` `projmap.exe` are present | PASS |
+| `window` | a visible top-level window of the app PID has title `BuffDeck` and a real size | PASS (`1116x739`, seeded 1100x700 + frame) |
+| `lock-file` | `instance.lock` holds the app PID and the log has `starting (pid N)` | PASS |
+| `ctl-route` | `buffdeck msg targets` (loopback control route inside the running app) answers | PASS (354 chars) |
+| `temp-home` | `instance.lock`, `ctl.env`, `logs/buffdeck.log` are written under the temp home | PASS |
+| `single-instance` | a second `buffdeck.exe` exits 0 in 0.1 s, prints and logs `BuffDeck is already running (pid N)`; first window and lock stay | PASS |
+| `code-terminal` | CODE TERMINAL starts the default Windows shell (`%COMSPEC%`, `cmd.exe`) in the temp project, runs `echo shell-ok & exit`, shows `shell-ok` on the screen text and exits 0 | PASS (`shell tab 1 started ... in <temp project>`; screen text has `Microsoft Windows [Version 10.0.26300.10251] ... project>echo shell-ok & exit` then `shell-ok`; `dev shell evidence: exit=Some(0) saw_shell_ok=true tab=1`) |
+| `projmap-launch` | `buffdeck msg projmap` reaches the app's `/ctl/open-projmap` route, spawns `projmap.exe`, and a visible `ProjMap` window appears | PASS (`Opened ProjMap.`; window `ProjMap` `1256x899`) |
+| `projmap-focus` | a second `msg projmap` reports ProjMap is already open; exactly one `projmap.exe` exists | PASS (`ProjMap is already open.`) |
+| `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped`, removes `instance.lock` and `ctl.env`, and saves `ui_state.json` | PASS (exit 0 in 0.3 s; window 1100x700 saved) |
+
+Run on the debug build from HEAD `dee4c23` (`cargo build --bin buffdeck` exit
+0): PowerShell 5.1 gave 11 passed, 0 failed, 0 skipped, exit 0; PowerShell 7
+(`pwsh`, default exe path) gave 11 passed, 0 failed, 0 skipped, exit 0. No
+`buffdeck.exe` or `projmap.exe` process and no temp folder was left after
+either run.
+
+Limits: ProjMap is opened through the app's `/ctl/open-projmap` route
+(`buffdeck-msg projmap`), which calls the same `project::open_projmap` as the
+GUI MAP button; the button itself was not clicked. The script does not click
+controls with the mouse or keyboard, take pixel screenshots, or look at the
+screens by eye. It does not cover the tray icon, real notifications, a real
+Freebuff CLI login or live model call, or the GitHub Actions Windows job. The
+Windows GUI has still not been viewed by eye; the WSL e2e suites remain the
+UI regression gate.

@@ -1257,9 +1257,41 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   the wide-sidebar provider hover card was checked by log lines only (the
   narrow `hover-prov-420x800.png` was viewed).
 
+## Verified / not verified (Windows windowed e2e, 2026-12-21)
+
+- **Changed:** new `scripts/e2e-windows.ps1` (PowerShell 5.1/7) launches the
+  real debug `buffdeck.exe` window with temp `BUFFDECK_HOME`,
+  `BUFFDECK_DESKTOP_HOME` and `HOME`, on CODE with the CODE TERMINAL hook
+  (`BUFFDECK_DEV_NAV=code`, `BUFFDECK_DEV_START=none`,
+  `BUFFDECK_DEV_CODE_TERM=1`, `BUFFDECK_DEV_CODE_TERM_CMD="echo shell-ok &
+  exit"`) and `BUFFDECK_PROJMAP_BIN` pointing at `projmap-win`'s debug exe.
+  11 checks: exe-exists, projmap-exe, window (visible `BuffDeck` window
+  1116x739), lock-file (`instance.lock` holds the app PID + `starting (pid N)`
+  log), ctl-route (`msg targets` answered by the running app), temp-home
+  (`instance.lock`, `ctl.env`, `logs/buffdeck.log` under the temp home),
+  single-instance (second launch exit 0 in 0.1 s, prints and logs `BuffDeck is
+  already running (pid N)`, first window stays, lock kept), code-terminal
+  (`shell tab 1 started ... in <temp project>`; screen text shows `Microsoft
+  Windows [Version 10.0.26300.10251] ... project>echo shell-ok & exit` then
+  `shell-ok`; `dev shell evidence: exit=Some(0) saw_shell_ok=true tab=1`;
+  `shell tab 1 exited with code Some(0)`), projmap-launch (`msg projmap` ->
+  `Opened ProjMap.`, `projmap.exe` pid, visible `ProjMap` window 1256x899),
+  projmap-focus (second `msg projmap` -> `ProjMap is already open.`, one
+  projmap.exe), shutdown (WM_CLOSE -> exit 0 in 0.3 s, log has `BuffDeck
+  shutting down` + `BuffDeck stopped`, `instance.lock` and `ctl.env` removed,
+  `ui_state.json` saved window 1100x700). Debug build from HEAD `dee4c23`
+  (`cargo build --bin buffdeck` exit 0). PowerShell 5.1: 11 passed, 0 failed,
+  0 skipped, exit 0. PowerShell 7 (`pwsh`, default exe path): 11 passed, 0
+  failed, 0 skipped, exit 0. No leftover buffdeck/projmap process or temp
+  folder after either run.
+- **Not verified:** mouse/keyboard clicks on the window, pixel screenshots or
+  a look at the screens by eye, ProjMap launch through the GUI MAP button (the
+  control route calls the same `project::open_projmap`), a real Freebuff CLI
+  or live model call, tray icon, real toast, GitHub Actions Windows job.
+
 ## Known gaps / next work
 
-After the BR wave (2026-12-20): visual Windows GUI check; real model call and
+After the BR wave (2026-12-20) and the Windows windowed e2e (2026-12-21): visual Windows GUI check (the window is opened and checked by handle/size in `scripts/e2e-windows.ps1`, not viewed by eye); real model call and
 real computer input on a desktop; a real shown toast; tray icon; real npm
 install; remaining deep-module refactor candidates (`src/build.rs`,
 `src/code.rs`, `src/project.rs`, `src/preview.rs`, `src/a2a.rs`,

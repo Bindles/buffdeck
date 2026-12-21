@@ -101,8 +101,12 @@ computer.
   `buffdeck-msg.cmd` in `<buffdeck_home>/bin`; Windows fonts (`Segoe UI`,
   `Cascadia Mono`); night sleep inhibit via hidden PowerShell
   `SetThreadExecutionState`. Headless smoke test: `scripts/smoke-windows.ps1`
-  (13 checks, temp homes). The Windows GUI was not viewed by eye; the WSL e2e
-  suites remain the UI gate. See [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8.
+  (13 checks, temp homes). Windowed e2e: `scripts/e2e-windows.ps1` (real
+  debug app window with temp homes; 11 checks: window, instance lock, control
+  route, CODE terminal shell, ProjMap launch/focus, shutdown; 11 passed, 0
+  failed on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
+  viewed by eye; the WSL e2e suites remain the UI gate. See
+  [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8-§9.
 - **Native tool calling + computer-use (K7, 2026-12-20):** `src/toolcall/`
   (OpenAI-compatible `tools`/`tool_calls` loop, 9 project tools: `read_file`,
   `list_dir`, `search_files`, `git_status`, `git_diff`; gated `write_file`,
@@ -473,6 +477,7 @@ node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
 cargo build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 11 windowed checks (opens the real window briefly)
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
@@ -491,7 +496,11 @@ wave clean run after its polish pass passed 31/31 in 400.5 s (TASKS.md RF-0).
 The AR wave clean run passed 31/31 in 429.9 s (TASKS.md AR-0). The BR wave clean run passed 31/31 in 400.1 s
 (TASKS.md BR-0). Windows headless smoke
 (never touches real config folders): `powershell.exe -NoProfile
--ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks). PD4/PD5 hooks and checks:
+-ExecutionPolicy Bypass -File scripts/smoke-windows.ps1` (13 checks).
+Windowed Windows e2e (opens the real debug window for about 30 s, temp homes):
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+scripts/e2e-windows.ps1` (11 checks: window, instance lock, control route,
+CODE terminal shell, ProjMap launch/focus, shutdown; PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
 `code` e2e fake browser; the virtual pointer helper has a `move` mode for
 `workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
@@ -584,7 +593,9 @@ or control trust; the remote queue itself is not replicated.
   [docs/WORKFLOW-PRESETS.md](docs/WORKFLOW-PRESETS.md).
 - Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists
   what shipped for each gap and what is still unobserved; `scripts/smoke-windows.ps1`
-  is the headless Windows smoke test; `projmap-win/README.md` covers ProjMap.
+  is the headless Windows smoke test, `scripts/e2e-windows.ps1` is the
+  windowed Windows e2e (window, lock, CODE terminal, ProjMap, shutdown);
+  `projmap-win/README.md` covers ProjMap.
   State stays under `%USERPROFILE%\.config\buffdeck`; helper is
   `%USERPROFILE%\.config\buffdeck\bin\buffdeck-msg.cmd`; Windows fonts are
   `Segoe UI` / `Cascadia Mono`. Prompts only load into a
