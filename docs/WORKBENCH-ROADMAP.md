@@ -1228,6 +1228,20 @@ Rules for waves:
   `ACCOUNT_MISMATCH_WARNING`; 2 Desktop still CAP EXCEEDED. Evidence in
   TASKS.md CORE-0; next cards CORE-3…CORE-10 wait for user answers recorded
   in CORE-SPEC.md §8.
+- **CORE wave 2 (2026-12-21, user answers, "all three in one wave"):**
+  CORE-SPEC.md v2 records the answers. CORE-3: freecode reader (`src/freecode.rs`,
+  read-only SQLite `opencode.db` via existing `rusqlite`, `buffdeck-msg freecode
+  status|projects|sessions [--json]`); CORE-4: project + change index
+  (`src/project_index.rs`); CORE-5: WORKBENCH **ALL ENGINES** card
+  (`src/views_workbench/all_engines.rs`, HOME PC pill, projects + timeline,
+  cached every 8 s); CORE-6: signed `POST /workspace-index` + 30 s peer sync +
+  0600 `workspace_peers.json` (`src/workspace_sync.rs`,
+  `src/control/remote/workspace.rs`); CORE-8: live screenshot + free vision
+  model test found the 2 MB pre-check that skipped `fit_screenshot`; fixed and
+  tested. Freecode CLI + Desktop installed on Windows. Checks: fmt/check/
+  clippy 0, 734 tests passed / 7 ignored, node 11/11. Next: CORE-7 uptime
+  strip, CORE-9 freecode PTY automatic sends + handoff, show freecode account
+  state in CONFIG, verify ALL ENGINES on screen and across two PCs.
 
 ## Risks and open questions
 

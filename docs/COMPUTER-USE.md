@@ -125,12 +125,19 @@ open; **Freebuff** (`pc-back`) returns. Narrow mode has a **USE PC** chip.
 - **Caps:** 24 steps (hard limit 40), 10 minutes wall time, 8,000-char task,
   newest 2 screenshots at 2 MB each (same attach rules as the CLI).
 - **Privacy and limits:** screenshots go to the model provider (the free
-  gateway). Freebuff is never driven by this agent, and the panel never types
-  into any app by itself except through a model's `computer_action` while PC
-  ACCESS is on. Tests: `use_pc::` 8, `toolcall::` 16, `node --test
+  gateway). While PC ACCESS is on, the agent may click and type on vendor
+  desktop app windows (Freebuff Desktop, freecode Desktop) — user direction
+  2026-12-21. It never auto-types into Freebuff CLI terminal tabs, and the
+  panel sends input only through a model's `computer_action` while PC ACCESS
+  is on. Tests: `use_pc::` 8, `toolcall::` 16, `node --test
   hosted/tool_agent.test.mjs` 11. The panel was compile-checked and
-  unit-tested, not viewed on screen; no live vision model run and no real
-  mouse/keyboard input yet (CORE-8).
+  unit-tested, not viewed on screen; no real mouse/keyboard input yet. Live
+  test 2026-12-21: `buffdeck-msg tool run --allow-computer` took a real
+  1920x1080 screenshot and called a free vision model; the image was not
+  attached because a 2 MB pre-check skipped `fit_screenshot` (fixed in
+  `src/toolcall/mod.rs` and tested with the real PNG). Freecode automatic
+  sends are allowed (user direction 2026-12-21) through its interactive CLI
+  in a real PTY; not built yet (CORE-9).
 
 ## Alternatives that can really use a computer
 

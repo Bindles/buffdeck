@@ -149,21 +149,13 @@ fn screenshot_attachment_with_limit(tool_result: &str, max_bytes: u64) -> Result
         .and_then(|p| p.as_str())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "screenshot result has no path".to_string())?;
-    let meta = match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => m,
-        _ => return Err("screenshot file is missing".to_string()),
-    };
-    if meta.len() > max_bytes {
-        return Err(format!(
-            "screenshot is {} bytes (attach limit {} bytes)",
-            meta.len(),
-            max_bytes
-        ));
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("screenshot file is missing".to_string());
     }
     let mut bytes = std::fs::read(path).map_err(|e| format!("cannot read screenshot: {e}"))?;
-    if computer::png_dimensions(&bytes).is_none() {
+    let Some(dims) = computer::png_dimensions(&bytes) else {
         return Err("screenshot file is not a PNG".to_string());
-    }
+    };
     if bytes.len() as u64 > max_bytes {
         match fit_screenshot(Path::new(path), max_bytes) {
             Some(smaller) => bytes = smaller,
@@ -176,8 +168,7 @@ fn screenshot_attachment_with_limit(tool_result: &str, max_bytes: u64) -> Result
             }
         }
     }
-    let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-    let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+    let (width, height) = computer::png_dimensions(&bytes).unwrap_or(dims);
     let data_url = format!("data:image/png;base64,{}", computer::base64(&bytes));
     Ok(json!({
         "role": "user",

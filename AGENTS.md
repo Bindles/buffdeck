@@ -23,8 +23,8 @@ computer.
   workflows as one unified workflow. Account rule: the same Freebuff account
   on Desktop + CLI is fine and shows no warning; a different account on each
   platform shows `ACCOUNT_MISMATCH_WARNING`; 2 Desktop accounts are never
-  allowed. Use the skills in github.com/Bindles/skills (`parallel-delivery`,
-  `agent2agent`).
+  allowed. Use github.com/Bindles/skills `parallel-delivery` (user chose it
+  only, no `agent2agent` mailbox, 2026-12-21).
 
 - **Default screen:** WORKBENCH (`Nav::Workbench`, `ui_state` default
   `"workbench"`), grouped project sidebar, Chat/Code switch. **The Chat pane is
@@ -162,10 +162,41 @@ computer.
   `hosted/tool_agent.mjs`). Caps: 24 steps (hard limit 40), 10 minutes,
   8,000-char task. `pc-stop` stops before the next step; `pctask` input
   (`INPUT_IDS` is 76) + Enter or `pc-start`; log rows stream through
-  `wb_poll`. Screenshots go to the model provider; Freebuff is never driven.
+  `wb_poll`. Screenshots go to the model provider. While PC ACCESS is on,
+  the agent may click and type on vendor desktop app windows (Freebuff
+  Desktop, freecode Desktop); Freebuff CLI terminal tabs stay human-started.
   `toolcall::run_loop_with` adds stop checks and live log callbacks.
-  Tests: `use_pc::` 8, `toolcall::` 16, `node --test hosted/tool_agent.test.mjs`
-  11. Limits: panel not viewed; no live vision/model or real input run yet.
+  Tests: `use_pc::` 8, `toolcall::` 17, `node --test hosted/tool_agent.test.mjs`
+  11. Limits: panel not viewed; no real input run yet.
+- **CORE wave 2 (2026-12-21, user answers in CORE-SPEC.md v2; all three
+  urgent needs in one wave, parallel-delivery only):** installed freecode on
+  this Windows PC (CLI `0.1.0-rc.1993` via npm, Desktop `0.1.0-rc.2027` NSIS
+  `/S` to `%LOCALAPPDATA%\Programs\freecode`; not signed in). **CORE-3**
+  `src/freecode.rs`: read-only reader, roots `$FREECODE_HOME` /
+  `~/.freecode/native/<client>`, shared `data/opencode/opencode.db` decoded
+  with existing `rusqlite` (schema-tolerant `project`/`session`/`message`/
+  `part`; changed files, model; plain-JSON email only, no tokens), usage
+  caveat (daily allowance is API-only), `account_warning` (Desktop/CLI/web,
+  never compared with Freebuff); CLI `buffdeck-msg freecode
+  status|projects|sessions [--json]` works with the app closed. **CORE-4**
+  `src/project_index.rs`: `WorkspaceIndex` (projects + timeline, `pc`,
+  `remote`), local build (projects root + `.projmap.json`, git branch/dirty/
+  changed/last commit, Freebuff CLI chats, Freebuff Desktop threads, freecode
+  sessions), `merge_remote`, JSON helpers. **CORE-5**
+  `src/views_workbench/all_engines.rs`: **ALL ENGINES** card in the WORKBENCH
+  Freebuff center (HOME PC pill, project rows with PC chip + CLI/DESKTOP/
+  FREECODE tags + changed files, timeline rows, `ae-refresh`, `ae-more`,
+  cached every 8 s). **CORE-6** signed `POST /workspace-index` (agent trust,
+  30/min, 4 KB cap; `src/control/remote/workspace.rs` + `src/fleet.rs`
+  allowlist) and `src/workspace_sync.rs` (30 s non-blocking sync, 0600
+  `workspace_peers.json`, max 16 peers, `merged_index`). **CORE-8** live test:
+  real 1920x1080 screenshot plus free vision model call; found the 2 MB
+  pre-check that skipped `fit_screenshot`; fixed in `src/toolcall/mod.rs` and
+  tested with the real PNG via `BD_TEST_LARGE_PNG`. Checks: fmt/check/clippy
+  0, `cargo test --bin buffdeck` 734 passed / 0 failed / 7 ignored (741
+  total), node 11/11. Not verified: ALL ENGINES card on screen, two-PC sync,
+  real freecode data, real input, live vision rerun after the fix; app
+  rebuild blocked by running PID 7556.
 - **SP8 wave (2026-12-21):** eight more backlog files split into deep
   modules with the same public API, tests and comments: `src/msg_cli/autonomy.rs`
   -> `src/msg_cli/autonomy/` (5 files), `src/scan.rs` -> `src/scan/` (5 files;
@@ -598,7 +629,8 @@ computer.
 
 - Native tool loop and computer bridge stay opt-in: read-only by default;
   `--allow-write`, `--allow-shell`, `--allow-computer` are required for the
-  rest; never point them at Freebuff. Screenshot pixels go only to a
+  rest; never point them at Freebuff CLI terminals (vendor desktop app windows
+  may be clicked while PC ACCESS is on, user direction 2026-12-21). Screenshot pixels go only to a
   vision-capable model (verified free catalog entry or the user's BYOK
   endpoint); text-only models never receive pixels (the free gateway refuses
   the step once a screenshot is attached).
@@ -612,7 +644,7 @@ computer.
 ```sh
 cargo fmt                 # --check is clean
 cargo check
-cargo test --quiet          # 687 passed, 0 failed, 7 ignored (bin, 694 total; after the CORE wave, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
+cargo test --quiet          # 734 passed, 0 failed, 7 ignored (bin, 741 total; after the CORE wave 2, 2026-12-21; the two former flakes report_history cache and concurrent_reads are fixed in the AR wave; 5 clean full runs of the 671-test suite on Windows 2026-12-20: 3 AR + 2 BR) + 10 passed (helper)
 node --test hosted/providers.test.mjs   # 6 passed
 node --test hosted/tool_agent.test.mjs  # 11 passed
 python flowkit/test_flow.py             # 31 tests OK

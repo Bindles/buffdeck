@@ -87,6 +87,12 @@ pub struct WorkbenchUi {
     pub hover_card: Option<HoverCard>,
     /// Stable key of the hovered row (`project:...`, `working:...`, `settled:...`).
     pub hover_key: String,
+    /// Cached unified ALL ENGINES index (local engines + cached paired PCs).
+    pub ae_index: Option<crate::project_index::WorkspaceIndex>,
+    /// Last time the ALL ENGINES index was rebuilt (throttles the 8 s poll).
+    pub ae_checked_ms: i64,
+    /// True when the ALL ENGINES card lists every project (not just six).
+    pub ae_show_all: bool,
 }
 
 impl WorkbenchUi {
@@ -119,6 +125,9 @@ impl WorkbenchUi {
             details_checked_ms: 0,
             hover_card: None,
             hover_key: String::new(),
+            ae_index: None,
+            ae_checked_ms: 0,
+            ae_show_all: false,
         }
     }
 
@@ -156,6 +165,7 @@ struct WbProviderRow {
     pub(super) state: &'static str,
 }
 
+mod all_engines;
 mod flow;
 mod narrow;
 mod panel;

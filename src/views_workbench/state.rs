@@ -399,6 +399,16 @@ impl AppView {
             changed = true;
         }
         let now = now_ms();
+        // ALL ENGINES card: rebuild the unified project/timeline index at most
+        // every 8 s (local engines + cached indexes from paired PCs).
+        if now.saturating_sub(self.wb_ui.ae_checked_ms) >= super::all_engines::AE_REFRESH_MS {
+            self.wb_ui.ae_checked_ms = now;
+            let index = crate::workspace_sync::merged_index(now);
+            if self.wb_ui.ae_index.as_ref() != Some(&index) {
+                self.wb_ui.ae_index = Some(index);
+                changed = true;
+            }
+        }
         if now.saturating_sub(self.wb_ui.mesh_checked_ms) >= WB_MESH_CHECK_MS {
             self.wb_ui.mesh_checked_ms = now;
             let unread = crate::agent_mesh::unread_count(WB_MESH_ALIAS);

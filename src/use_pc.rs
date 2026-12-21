@@ -3,8 +3,10 @@
 //! Runs the native tool loop on a background thread with explicit permission
 //! switches, a roster of verified free vision+tool models with fallback, larger
 //! caps than the CLI default, and a STOP control. Everything is OFF by default:
-//! `allow_computer` must be switched on for a run to start. The agent never
-//! drives Freebuff; screenshots go only to vision-capable free models and are
+//! `allow_computer` must be switched on for a run to start. While PC ACCESS
+//! is on, the agent may click and type on vendor desktop app windows
+//! (Freebuff Desktop, freecode Desktop); Freebuff CLI terminal tabs stay
+//! human-started. Screenshots go only to vision-capable free models and are
 //! kept by the existing tool-loop limits (newest 2, 2 MB attach cap).
 
 use crate::toolcall::{self, AgentConfig, AgentOutcome, ToolContext, ToolLogEntry, ToolTransport};

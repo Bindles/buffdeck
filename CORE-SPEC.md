@@ -1,6 +1,6 @@
 # BuffDeck core spec: many free agents, one unified workflow
 
-Status: **v1 (2026-12-21)**. This file is the **core direction** of BuffDeck.
+Status: **v2 (2026-12-21, user answers recorded)**. This file is the **core direction** of BuffDeck.
 Read it first, then [TASKS.md](TASKS.md),
 [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) and
 [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md).
@@ -66,16 +66,24 @@ does not remove that rule.
     `ACCOUNT_MISMATCH_WARNING`.
   - Two Freebuff Desktop accounts: never allowed (`TWO_DESKTOP_WARNING`, launch
     blocked). Hard caps stay 1 CLI + 1 Desktop on every plan.
-  - freecode.sh has its own account (separate company): use one freecode
-    account across its web, Desktop and CLI. Never share credentials between
+  - **Unified account rule for Freebuff and freecode.sh (user direction
+    2026-12-21):** at most **2 accounts total** per product: **1 account
+    logged in** and **1 account held**. The logged-in account is the same on
+    every surface (Desktop, CLI, web; Freebuff Desktop + CLI) — never one
+    account on Desktop and a different one on CLI. Switch to the held account
+    one at a time; never both live. Never share credentials between
     products. BuffDeck never signs out or edits vendor sign-in files.
-- **R4 · Human-started vendor apps.** Freebuff stays human-started: nothing
-  types into it, handoffs only load the composer and the human presses Enter.
-  freecode.sh starts as a **read-only monitor** plus handoff; no automatic
-  sends until its terms are checked and a live test passes. Before sending
-  sensitive code, check its session-licensing setting: freecode's terms let it
-  license eligible coding sessions to AI-training partners, on by default in
-  some locations once accepted (verify in its current terms and privacy page).
+  - freecode.sh has its own account (separate company). Its account helpers
+    use the same rule once its login data is read (read-only).
+- **R4 · Vendor apps.** Freebuff CLI stays human-started: nothing types into
+  its terminal tabs; handoffs only load the composer and the human presses
+  Enter. **freecode.sh automatic sends are allowed** (user direction
+  2026-12-21): use its official interactive CLI in a real PTY (its docs say
+  piping input or scripting it is unsupported) or its composer as a human-like
+  terminal session, never a wrapper or API proxy. Before sending sensitive
+  code, check its session-licensing setting: freecode's terms let it license
+  eligible coding sessions to AI-training partners, on by default in some
+  locations once accepted (verify in its current terms and privacy page).
 - **R5 · One project, many engines, many PCs.** A project is a folder on a PC.
   BuffDeck shows which engines work on it, on which PC, and what changed last.
   Every PC keeps its own accounts and files; shared views are caches of the
@@ -88,15 +96,18 @@ does not remove that rule.
   are separate switches). Models come only from verified zero-price
   vision+tool models, with fallback. Caps: 24 steps (max 40), 10 minutes,
   newest 2 screenshots, 2 MB per image. STOP is always visible while running.
-  Screenshots go to the model provider. This agent never drives Freebuff.
+  Screenshots go to the model provider. While PC ACCESS is on, the agent may
+  click and type on vendor desktop app windows (Freebuff Desktop, freecode
+  Desktop) — user direction 2026-12-21. It never auto-types into Freebuff CLI
+  terminal tabs; Freebuff CLI stays human-started.
 - **R8 · No shortcuts, tell the truth.** No wrappers, API proxies, headless
   automation or account rotation for providers that forbid them. No new crates
   without a reason. Tests use temp homes and fake data. A status may say
   "unknown" or "not tested"; it must not show a green result that was not seen.
 - **R9 · How work is done.** Independent parts run as file-disjoint cards in
   flat waves with `parallel-delivery` (<https://github.com/Bindles/skills>);
-  one integrator checks the combined tree. Cross-PC agent notes use the
-  `agent2agent` mailbox (<https://github.com/Bindles/agent2agent>).
+  one integrator checks the combined tree. The user chose
+  `parallel-delivery` only (no `agent2agent` mailbox, 2026-12-21).
 
 ## 4. The urgent needs, turned into work
 
@@ -114,15 +125,16 @@ does not remove that rule.
 | --- | --- | --- | --- |
 | Freebuff CLI | Free, ad-funded coding agent in the terminal (`freebuff`) | PTY tabs, human-started; chats read in History/VISUAL; handoffs load the composer | 1 CLI account per PC; about 60% of a full day before limits (user report); never auto-typed |
 | Freebuff Desktop | Freebuff's desktop app (Electron) | Read-only monitor: project/thread data read from its state, never written; Desktop slot off by default | 1 Desktop account; never launched or signed out by BuffDeck; same account as CLI is fine |
-| freecode.sh (freecode) | Separate free coding agent by Freecode Inc.: web app, Desktop app (macOS Apple silicon, Windows x64, Linux x64), CLI `freecode` (`npm install -g freecode-sh`) | **Not integrated yet** | No API key or card; sponsor/ads-funded; daily 24 h window, separate 7-day Gemini Helium window, guests 3 prompts; local folder projects or cloud projects; Desktop has "Ask for approval" / "Full access"; terms license eligible sessions to AI-training partners (check before sensitive code) |
+| freecode.sh (freecode) | Separate free coding agent by Freecode Inc.: web app, Desktop app (macOS Apple silicon, Windows x64, Linux x64), CLI `freecode` (`npm install -g freecode-sh`) | Installed on this Windows PC 2026-12-21: CLI `freecode 0.1.0-rc.1993` (npm) and Desktop `0.1.0-rc.2027` (`%LOCALAPPDATA%\Programs\freecode`, NSIS silent `/S`). Not signed in yet; reader is wired (`src/freecode.rs`, read-only SQLite) | No API key or card; sponsor/ads-funded; daily 24 h window, separate 7-day Gemini Helium window, guests 3 prompts; local folder projects or cloud projects; Desktop has "Ask for approval" / "Full access"; CLI is interactive only (docs: piping input or scripting unsupported; commands: `freecode [folder]`, `freecode chat`, `freecode -s <ID>`, `freecode login|logout|update`); automatic sends allowed per user, through a real PTY; terms license eligible sessions to AI-training partners (check before sensitive code) |
 | BuffDeck native tool loop | `src/toolcall/` + `src/computer/` + `hosted/tool_agent.mjs` on verified zero-price Kilo models | CLI: `buffdeck-msg tool run --allow-computer ...` (6 steps). In-app: "Use this PC" panel (24 steps, 10 min, STOP, model picker + fallback) | Free vision+tool models found in the live catalog on 2026-12-21: `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`; no live run yet |
 | Studio / ASK | 9 free hosted text agents (Kilo + AI Horde) | ASK helper, text only | No tools, no screen, no computer use |
 | Provider slots | OpenCode, Kilo Code, Antigravity CLI, Junie Lite, Local/BYOK | Interactive PTYs, worker queue | Not computer-use agents |
 
-freecode.sh local data paths are not known yet: on this Windows PC there is
-no freecode folder in `%APPDATA%`, `%LOCALAPPDATA%`, `%LOCALAPPDATA%\Programs`
-or `~/.config`, and no `freecode` command on PATH. The user runs the app
-somewhere else, or on another PC. Finding the data is card CORE-3.
+freecode.sh data: the Linux PC is already set up (user answer). On this
+Windows PC the CLI and Desktop were installed on 2026-12-21 but nobody is
+signed in yet, so no freecode config folder exists there yet (checked
+`~/.config`, `%APPDATA%`, `%LOCALAPPDATA%` right after install). Finding the
+real data layout on the Linux PC and on this PC after sign-in is card CORE-3.
 
 ## 6. Built today (2026-12-21)
 
@@ -153,6 +165,15 @@ somewhere else, or on another PC. Finding the data is card CORE-3.
 
 ## 7. Work plan (next cards)
 
+**Status after CORE wave 2 (2026-12-21):** CORE-3, CORE-4, CORE-5 and CORE-6
+shipped a first working slice (freecode reader + CLI, project index, ALL
+ENGINES card in the WORKBENCH Freebuff center, signed `/workspace-index` peer
+sync with cache). CORE-8 ran one supervised live test: a real screenshot and a
+free vision model call worked, but the screenshot was not attached because of
+a size pre-check bug (now fixed and tested). Next: CORE-7 (uptime strip),
+CORE-9 (freecode automatic sends through a real PTY + handoff), freecode
+account state in CONFIG with the unified rule, and screens/live sync checks.
+
 | Card | Deliverable | Blocked by |
 | --- | --- | --- |
 | CORE-3 freecode reader | Read-only adapter: find freecode local data, list projects and chats, read changed files per turn; one engine module with tests on fake data | User answers: which PC, which surfaces, data folder |
@@ -164,27 +185,19 @@ somewhere else, or on another PC. Finding the data is card CORE-3.
 | CORE-9 freecode handoff | Load a prompt into freecode's composer for the human to press Enter (same rule as Freebuff handoffs); check its terms first | CORE-3, user answers |
 | CORE-10 Open Interpreter | Optional slot 7 after a supervised live test (see docs/COMPUTER-USE.md) | Not scheduled |
 
-## 8. Open questions for the user (asked 2026-12-21)
+## 8. User answers (recorded 2026-12-21, v2)
 
-1. Where does freecode.sh run? Which parts do you use: Desktop, CLI, web?
-   Is it on this Windows PC, the Linux PC, or another PC?
-2. What should BuffDeck read from freecode.sh first: project list, chats,
-   changed files, usage/allowance, all of them?
-3. Account check: should BuffDeck compare the freecode Desktop and CLI
-   signed-in emails the same way as Freebuff (no warning when same, warning
-   when different)?
-4. Human-started rule for freecode.sh: read-only monitor only; load prompts
-   into its composer for you to press Enter; or automatic sends (only if its
-   terms allow it)?
-5. Which urgent need comes first: track changes, one reading place, or
-   multi-PC?
-6. Desktop apps: should BuffDeck never launch them (like Freebuff Desktop
-   today), or may it show/focus them beside BuffDeck?
-7. Confirm the skills to use: `parallel-delivery` for work waves and
-   `agent2agent` for notes between PCs?
-8. When may I run the first supervised computer-use task on this PC?
-
-Answers go into this file as v2.
+| Question | Answer | Consequence |
+| --- | --- | --- |
+| Which freecode parts are used? | **All three: Desktop, CLI, web** | Reader, timeline and account rule cover all three surfaces; web/cloud projects are read where the account exposes them. |
+| Which PC runs freecode? | **The Linux PC is set up. This Windows PC needs the Desktop client and the CLI client.** | Installed on Windows 2026-12-21 (CLI `0.1.0-rc.1993`, Desktop `0.1.0-rc.2027`). Linux side is the first real data source for CORE-3. |
+| What to read from freecode? | **All of them**: projects + changed files, chats, usage/allowance | CORE-3 must cover projects, changes, chats and usage when readable; show "unknown" where a value is not exposed. |
+| May BuffDeck type into freecode? | **Automatic sends allowed** | Through the official interactive CLI in a real PTY (or its composer), never a wrapper/API proxy; check terms and session-licensing before sensitive code. |
+| Freecode account rule? | **Unified with Freebuff**: 1 account logged in at a time, 1 account held at a time, max 2 accounts total per product; the same account on every surface (never Desktop account A + CLI account B); switch the held account in one at a time, in unison across platforms | Apply to freecode account helpers; keep the Freebuff same-account rule; document where each product's sign-in state lives. |
+| First urgent need? | **All three in one wave** | One wave with file-disjoint cards: project index + change log, unified timeline (Freebuff Desktop + CLI + freecode), multi-PC sharing. |
+| Vendor desktop apps? | **The Use this PC agent may click them** | While PC ACCESS is on, Use this PC may click/type on Freebuff Desktop and freecode Desktop windows. Freebuff CLI terminal tabs stay human-started. |
+| Skills? | **parallel-delivery only** | Cards in flat waves; no agent2agent mailbox. |
+| Live Use this PC test? | **Next turn; user keeps hands off** | Run one short supervised test: real screenshot, free vision model reads it, one safe action, STOP. |
 
 ## 9. Pointers
 

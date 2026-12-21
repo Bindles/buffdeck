@@ -1,6 +1,8 @@
 //! WORKBENCH "Use this PC" panel: the in-app, opt-in computer-use agent.
 //! Permission switches default OFF; START requires PC ACCESS; STOP stays
-//! visible while a run is busy. Freebuff is never driven by this panel.
+//! visible while a run is busy. While PC ACCESS is on, the agent may click and
+//! type on vendor desktop app windows (Freebuff Desktop, freecode Desktop);
+//! Freebuff CLI terminal tabs stay human-started.
 
 use super::*;
 use crate::use_pc::{DEFAULT_MAX_STEPS, RUN_TIME_CAP_MS, TASK_MAX_CHARS};
@@ -282,7 +284,7 @@ impl AppView {
                             .text_color(hx(p.muted))
                             .whitespace_normal()
                             .child(
-                                "Screenshots go to the model provider. Freebuff is never driven by this agent. PC ACCESS lets the model see the screen and use the mouse and keyboard. STOP halts before the next step; one model call can take up to 2 minutes to return.",
+                                "Screenshots go to the model provider. While PC ACCESS is on, the model may click and type on desktop app windows, including Freebuff Desktop and freecode Desktop. It never auto-types into Freebuff CLI terminal tabs. STOP halts before the next step; one model call can take up to 2 minutes to return.",
                             ),
                     ),
             )

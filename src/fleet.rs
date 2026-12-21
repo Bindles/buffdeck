@@ -367,6 +367,7 @@ fn handle_fleet_conn(
         | ("POST", "/worker-send")
         | ("POST", "/worker-list")
         | ("POST", "/worker-cancel")
+        | ("POST", "/workspace-index")
         | ("POST", "/ctl-action")
         | ("POST", "/pair/complete")
         | ("POST", "/pair/auto") => {

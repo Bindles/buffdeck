@@ -27,6 +27,10 @@ impl AppView {
         }
         // Background task-board + peer-bus sync (carries LAN mesh notes too).
         self.control.ensure_task_board_sync(now);
+        // Background workspace-index pull from paired PCs (UI reads its cache).
+        if crate::workspace_sync::sync_tick(&self.control, now) {
+            dirty = true;
+        }
         // Deliver queued non-Freebuff provider worker jobs (never Freebuff).
         if self.deliver_worker_jobs(now, cx) {
             dirty = true;

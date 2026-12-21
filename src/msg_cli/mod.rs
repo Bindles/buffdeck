@@ -16,6 +16,7 @@ mod code;
 mod common;
 mod dispatch;
 mod flow;
+mod freecode;
 mod help;
 mod mail;
 mod mesh;

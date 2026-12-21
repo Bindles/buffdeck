@@ -210,10 +210,19 @@ computer-use agent. It runs the same tool loop on a background thread through
 - **STOP:** `pc-stop` sets an atomic flag checked before every model call and
   every tool call; the run ends with `Stopped by user.` at the next check
   point (a model call can take up to 120 s).
-- **Freebuff is never driven.** Screenshots go to the model provider.
-- **Tests:** `use_pc::` 8, `toolcall::` 16, `node --test
-  hosted/tool_agent.test.mjs` 11. Not verified: the panel on screen, a live
-  vision model run, real mouse/keyboard input.
+- **Vendor windows:** while PC ACCESS is on, the agent may click and type on
+  vendor desktop app windows (Freebuff Desktop, freecode Desktop); Freebuff
+  CLI terminal tabs stay human-started. Screenshots go to the model provider.
+- **Tests:** `use_pc::` 8, `toolcall::` 17, `node --test
+  hosted/tool_agent.test.mjs` 11. Live test 2026-12-21 (`tool run
+  --allow-computer` with `nvidia/nemotron-3.5-super-vl:free`): a real
+  1920x1080 screenshot (3,236,717 bytes) was saved, but the image was not
+  attached because a pre-check rejected files over the 2 MB limit before
+  `fit_screenshot` ran. Fixed in `src/toolcall/mod.rs` (shrink before
+  rejecting; text reports the shrunk size) and tested with the real PNG via
+  `oversized_screenshot_is_shrunk_and_attached_when_enabled`
+  (`BD_TEST_LARGE_PNG`). Not verified: the panel on screen, real
+  mouse/keyboard input, a full live vision rerun after the fix.
 
 ## Cost caps
 

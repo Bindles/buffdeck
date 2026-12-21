@@ -16,6 +16,7 @@ use super::code::code_cli;
 use super::code::worktree_cli;
 use super::common::read_ctl_env;
 use super::flow::flow_cli;
+use super::freecode::freecode_cli;
 use super::help::print_help;
 use super::mail::a2a_cli;
 use super::mail::mail_cli;
@@ -84,6 +85,11 @@ pub fn cli(args: &[String]) -> i32 {
     // work for every provider tab even when BuffDeck is closed.
     if cmd == "mesh" {
         return mesh_cli(rest);
+    }
+    // freecode.sh (freecode) reader is local and read-only, so it works even
+    // when BuffDeck is closed.
+    if cmd == "freecode" {
+        return freecode_cli(rest);
     }
     if cmd == "ask-free" {
         return crate::studio::cli(rest);

@@ -25,7 +25,12 @@ impl Control {
         // (or control). `messages` trust is passive only: mail and bus.
         if matches!(
             path,
-            "/msg" | "/task-assign" | "/worker-send" | "/worker-list" | "/worker-cancel"
+            "/msg"
+                | "/task-assign"
+                | "/worker-send"
+                | "/worker-list"
+                | "/worker-cancel"
+                | "/workspace-index"
         ) {
             let trust = self.peer_trust(&peer);
             if !trust.allows_chat() {
@@ -34,6 +39,7 @@ impl Control {
                     "/task-assign" => "remote task assign needs trust agent",
                     "/worker-send" => "remote worker jobs need trust agent",
                     "/worker-list" => "remote worker status needs trust agent",
+                    "/workspace-index" => "remote workspace index needs trust agent",
                     _ => "remote worker cancel needs trust agent",
                 };
                 return (
@@ -68,6 +74,12 @@ impl Control {
                         REMOTE_WORKER_PER_MIN,
                         "remote worker jobs",
                     ),
+                    // Read-only index pull shares the worker-admin bucket (30/min).
+                    "/workspace-index" => (
+                        g.worker_admin_rate.entry(peer.clone()).or_default(),
+                        REMOTE_WORKER_ADMIN_PER_MIN,
+                        "remote workspace index requests",
+                    ),
                     _ => (
                         g.worker_admin_rate.entry(peer.clone()).or_default(),
                         REMOTE_WORKER_ADMIN_PER_MIN,
@@ -101,6 +113,7 @@ impl Control {
             "/worker-send" => self.handle_remote_worker_send(&peer, body),
             "/worker-list" => self.handle_remote_worker_list(&peer, body),
             "/worker-cancel" => self.handle_remote_worker_cancel(&peer, body),
+            "/workspace-index" => self.handle_remote_workspace_index(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };

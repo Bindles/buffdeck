@@ -126,6 +126,15 @@ pub(super) fn print_help() {
     println!(
         "  buffdeck-msg mesh wait [--timeout N]       wait for the next note (exit 2 on timeout)"
     );
+    println!(
+        "  buffdeck-msg freecode status [--json]     show freecode.sh local data (projects, sessions, account, notes; works with BuffDeck closed)"
+    );
+    println!(
+        "  buffdeck-msg freecode projects [--json]   list freecode.sh projects found on this PC (works with BuffDeck closed)"
+    );
+    println!(
+        "  buffdeck-msg freecode sessions [--json]   list freecode.sh chats/sessions found on this PC (works with BuffDeck closed)"
+    );
     println!("  buffdeck-msg phone    restricted SSH command for iPhone Shortcuts");
     println!(
         "  buffdeck-msg worker send [--pc NAME] <alias|heavy|support> <text>   queue a prompt for a non-Freebuff provider; --pc sends it to a paired PC (signed agent trust, BuffDeck running)"

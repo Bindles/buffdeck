@@ -473,6 +473,45 @@ fn truncate_output_and_node_program_helpers() {
     assert_eq!(tool_log_json(&[]), json!([]));
 }
 
+/// Optional live check for the oversized-screenshot shrink path: set
+/// `BD_TEST_LARGE_PNG` to a PNG bigger than the 2 MB attach limit (for
+/// example a real full-screen capture) before running this test.
+#[test]
+fn oversized_screenshot_is_shrunk_and_attached_when_enabled() {
+    let Some(path) = std::env::var_os("BD_TEST_LARGE_PNG") else {
+        return;
+    };
+    let path = path.to_string_lossy().to_string();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return;
+    };
+    if meta.len() <= MAX_SCREENSHOT_ATTACH_BYTES {
+        return;
+    }
+    let result = json!({
+        "path": path,
+        "width": 1920,
+        "height": 1080,
+        "bytes": meta.len()
+    })
+    .to_string();
+    let msg =
+        screenshot_attachment(&result).expect("oversized screenshot should shrink and attach");
+    let url = msg["content"][1]["image_url"]["url"].as_str().unwrap();
+    let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
+    assert!(
+        b64.len() * 3 / 4 <= MAX_SCREENSHOT_ATTACH_BYTES as usize,
+        "{} base64 chars after shrink",
+        b64.len()
+    );
+    let note = msg["content"][0]["text"].as_str().unwrap();
+    assert!(
+        note.contains("Screenshot attached from computer_screenshot"),
+        "{note}"
+    );
+    assert!(!note.contains("(1920x1080)"), "{note}");
+}
+
 #[test]
 fn screenshot_attachment_reads_pngs_and_trims_old_images() {
     let p = TempProject::new("attach");

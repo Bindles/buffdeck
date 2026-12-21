@@ -5,3 +5,4 @@ mod bus;
 mod fleet;
 mod messages;
 mod state;
+mod workspace;
