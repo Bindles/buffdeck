@@ -279,7 +279,7 @@ above are kept as the original study and baseline.
 | 15 Helper install outside BuffDeck | DONE (K9) | `helper_dir()` is `<buffdeck_home>/bin` on every OS; Windows writes `buffdeck-msg.cmd` via label-based `cmd_wrapper_script` (quoted exe, `%` doubled, `%errorlevel%` at run time). Documented: add `%USERPROFILE%\.config\buffdeck\bin` to PATH for cmd/PowerShell outside BuffDeck tabs. Nothing is copied to `%LOCALAPPDATA%\Microsoft\WindowsApps`. |
 | 16 Per-provider isolation | DONE (K8, best effort) | `isolated_env_vars` sets XDG vars on every OS and on Windows also `APPDATA`/`LOCALAPPDATA`/`USERPROFILE` under `<buffdeck_home>/providers/<alias>/win/{roaming,local,home}`. Documented as best effort: a provider that ignores these variables still shares the real profile. |
 | 17 Night sleep inhibit | DONE (K2) | Windows `spawn_inhibit` runs hidden PowerShell (`-EncodedCommand`) looping `SetThreadExecutionState(0x80000001)` every 25 s while the BuffDeck pid is alive, cleared on exit; `night_stop_inhibit` kills the child. Script builder unit-tested; the real power state was not observed. |
-| 18 Windows e2e | DONE (K10 headless smoke, PW wave 13 checks, windowed e2e 2026-12-21) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered by the smoke script: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. **Windowed e2e:** `scripts/e2e-windows.ps1` (2026-12-21) covers the visible window, single-instance lock, loopback control route, CODE TERMINAL shell, ProjMap launch/focus and shutdown with temp homes (13 passed, 0 failed, 0 skipped on PowerShell 5.1 and 7, including the tray icon + balloon checks); see §9. Still not covered: mouse/keyboard clicks, pixel screenshots, the look of the tray balloon or a real toast on screen by eye. The Linux e2e suites remain the UI regression gate in WSL. |
+| 18 Windows e2e | DONE (K10 headless smoke, PW wave 13 checks, windowed e2e 2026-12-21) | `scripts/smoke-windows.ps1` (PS 5.1/7) runs 13 headless checks with temp homes: exe-exists, version, msg help, doctor, fleet-json, goal-cli, flow-cli, workflow-cli (`status --json`, `set desktop_models`, status again), tool-cli (`tool list` 9 tools), tool-help (`tool help` privacy note + `tool run` usage error), computer-cli (`computer status`), desktop-pane status, temp-home isolation → 13 passed, 0 failed on PowerShell 5.1 and 7. Not covered by the smoke script: visible GUI/WORKBENCH, single-instance lock (needs the GUI), CODE terminal, ProjMap launch, shutdown. **Windowed e2e:** `scripts/e2e-windows.ps1` (2026-12-21) covers the visible window, single-instance lock, loopback control route, CODE TERMINAL shell, ProjMap launch/focus and shutdown with temp homes (15 passed, 0 failed, 0 skipped on PowerShell 5.1 and 7, including the tray icon + balloon checks and the PrintWindow capture + drawn-pixel checks for the BuffDeck and ProjMap windows); see §9. Still not covered: mouse/keyboard clicks, the look of the windows, the tray balloon or a real toast on screen by eye. The Linux e2e suites remain the UI regression gate in WSL. |
 | 19 Fonts and titlebar | DONE (K10) | `src/widgets.rs`: Windows `Segoe UI` / `Cascadia Mono`; non-Windows keeps `Adwaita Sans` / `JetBrainsMono Nerd Font`; `widgets::` test passes. Font rendering in the Windows window was not viewed by eye. |
 | 20 Docs | DONE (K12) | `docs/CROSS-PC.md` Windows section refreshed; README has a Windows setup section and links to the new docs; AGENTS/PROJECT-CONTEXT/WORKBENCH-ROADMAP/KANBAN/CHANGELOG updated. |
 
@@ -366,8 +366,8 @@ exit"`) and `BUFFDECK_PROJMAP_BIN` pointing at `projmap-win`'s debug exe.
 `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `FREEBUFF_DESKTOP_STATE_PATH`
 also point under the temp root, because the started `projmap-win` looks for
 Freebuff Desktop state in the user profile. The
-window stays on screen for about 5 s when all checks pass (longer if a step
-times out; the runs below took about 4 s from start to stop). The script stops
+window stays on screen for about 6 s when all checks pass (longer if a step
+times out). The script stops
 every process it started in its `finally` block (the app process tree via
 `taskkill /F /T`), and the temp folder is removed even when setup or a check
 fails.
@@ -376,6 +376,7 @@ fails.
 | --- | --- | --- |
 | `exe-exists`, `projmap-exe` | debug `buffdeck.exe` (hooks compiled in) and `projmap-win` `projmap.exe` are present | PASS |
 | `window` | a visible top-level window of the app PID has title `BuffDeck` and a real size | PASS (`1116x739`, seeded 1100x700 + frame) |
+| `window-draw` | `PrintWindow` (`PW_RENDERFULLCONTENT`) captures the real BuffDeck window; the capture is exactly the window rect (>= 600x400) and its client area is drawn (>= 64 colors, >= 16 quantized colors, >= 5% pixels differ from the dominant color) | PASS (`1116x739`, client `8,31 1100x700`; 9009 colors (2684 quantized); non-bg 52.4%; luminance sd 26.5; BMP saved under the temp root with `-KeepTemp`) |
 | `lock-file` | `instance.lock` holds the app PID and the log has `starting (pid N)` | PASS |
 | `ctl-route` | `buffdeck msg targets` (loopback control route inside the running app) answers | PASS (354 chars) |
 | `temp-home` | `instance.lock`, `ctl.env`, `logs/buffdeck.log` are written under the temp home | PASS |
@@ -384,6 +385,7 @@ fails.
 | `single-instance` | a second `buffdeck.exe` exits 0 in 0.1 s, prints and logs `BuffDeck is already running (pid N)`; first window and lock stay | PASS |
 | `code-terminal` | CODE TERMINAL starts the default Windows shell (`%COMSPEC%`, `cmd.exe`) in the temp project, runs `echo shell-ok & exit`, shows `shell-ok` on the screen text and exits 0 | PASS (`shell tab 1 started ... in <temp project>`; screen text has `Microsoft Windows [Version 10.0.26300.10251] ... project>echo shell-ok & exit` then `shell-ok`; `dev shell evidence: exit=Some(0) saw_shell_ok=true tab=1`) |
 | `projmap-launch` | `buffdeck msg projmap` reaches the app's `/ctl/open-projmap` route, spawns `projmap.exe`, and a visible `ProjMap` window appears | PASS (`Opened ProjMap.`; window `ProjMap` `1256x899`) |
+| `projmap-draw` | the same `PrintWindow` capture + drawn-pixel check for the ProjMap window (exact window rect, min 1000x600); skipped when `projmap-launch` is skipped | PASS (`1256x899`, client `8,31 1240x860`; 2210 colors (1205 quantized); non-bg 46.0%; luminance sd 22.8) |
 | `projmap-focus` | a second `msg projmap` returns exactly `ProjMap is already open.` (a focus failure fails the check); exactly one `projmap.exe` exists | PASS (`ProjMap is already open.`) |
 | `shutdown` | WM_CLOSE on the real window exits 0, logs `BuffDeck shutting down` + `BuffDeck stopped` + `[tray] icon removed`, removes `instance.lock`, `ctl.env` and the tray window, and rewrites `ui_state.json` (content differs from the seed, mtime newer) with a valid window | PASS (exit 0 in 0.3 s; window 1100x700) |
 
@@ -412,11 +414,27 @@ failed, 0 skipped, exit 0; PowerShell 7 gave 13 passed, 0 failed, 0 skipped,
 exit 0; no `buffdeck.exe` or `projmap.exe` process and no temp folder was left
 after either run.
 
+**Window drawing (WIN-E2E-DRAW, 2026-12-21):** the script now captures both
+real windows with `PrintWindow` (`PW_RENDERFULLCONTENT` into a top-down 32-bit
+DIB; pure GDI in `BdWin32.Capture`/`Analyze`/`SaveBmp`, no `System.Drawing`,
+so PowerShell 5.1 and 7 both work) and checks that each capture is exactly
+the size of the window rect and that its client area is not blank (distinct
+colors, 15-bit quantized colors, the share of pixels that differ from the
+dominant color, luminance spread). The checks retry while the first frame
+draws; captures are saved as 32-bit BMP files under the temp root with
+`-KeepTemp`. Adds two checks (15 total): `window-draw` and `projmap-draw`
+(table above). Run on the debug build: PowerShell 5.1 gave 15 passed, 0
+failed, 0 skipped, exit 0; PowerShell 7 gave 15 passed, 0 failed, 0 skipped,
+exit 0; a repeat 5.1 run gave 15/0/0 too; the saved captures were converted
+to PNG and viewed (real CODE screen with the temp project path; real ProjMap
+"All projects" screen); no `buffdeck.exe` or `projmap.exe` process and no
+temp folder was left after any run.
+
 Limits: ProjMap is opened through the app's `/ctl/open-projmap` route
 (`buffdeck-msg projmap`), which calls the same `project::open_projmap` as the
 GUI MAP button; the button itself was not clicked. The script does not click
-controls with the mouse or keyboard, take pixel screenshots, or look at the
-screens by eye. The tray balloon is accepted by the shell (`ok=true`) and is
+controls with the mouse or keyboard or look at the screens by eye (it
+captures both windows with PrintWindow and checks size and drawn pixels). The tray balloon is accepted by the shell (`ok=true`) and is
 shown during the run, but it was not viewed by eye; the tray toggle button was
 not clicked with the mouse (the option is seeded in settings), the icon click
 (focus BuffDeck) and Explorer-restart re-add were not exercised, and the

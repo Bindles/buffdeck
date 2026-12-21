@@ -991,6 +991,16 @@ Rules for waves:
   hidden PowerShell dry-run test (`notify::` 6). Not verified: a real shown
   toast, a GitHub Actions run, a wide-sidebar provider hover screenshot (wide
   is log-checked only; narrow `hover-prov-420x800.png` was viewed).
+- **WIN-E2E-DRAW (2026-12-21, after the SP2 wave):** `scripts/e2e-windows.ps1`
+  captures the real BuffDeck and ProjMap windows with `PrintWindow`
+  (`PW_RENDERFULLCONTENT` into a top-down 32-bit DIB; pure GDI, works on
+  PowerShell 5.1 and 7) and adds two checks: `window-draw` and `projmap-draw`.
+  Each capture must be the size of the window rect (>= 600x400 BuffDeck, >=
+  1000x600 ProjMap) and the client area must not be blank (>= 64 colors, >=
+  16 quantized colors, >= 5% pixels that differ from the dominant color);
+  captures are saved as BMP under the temp root with `-KeepTemp`. PowerShell
+  5.1 and 7: 15 passed, 0 failed, 0 skipped, exit 0. Evidence in TASKS.md
+  WIN-E2E-DRAW.
 - **E2E-RETRY (2026-12-21, after the SP2 wave):** `scripts/e2e.sh` has one
   `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins, exit 1
   retries after the delay, any other exit code stops at once, try number in

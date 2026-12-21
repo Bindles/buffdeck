@@ -50,6 +50,12 @@
                     /ctl/open-projmap route, spawns projmap.exe, and a visible
                     "ProjMap" window appears (skipped when projmap.exe was
                     already running before the test)
+    window-draw     PrintWindow captures the real BuffDeck window; the capture
+                    is the size of the window rect and its client area is not
+                    blank (distinct colors, non-background pixels, luminance
+                    spread)
+    projmap-draw    the same capture + drawn-pixel check for the ProjMap
+                    window (skipped when projmap-launch is skipped)
     projmap-focus   a second `buffdeck msg projmap` reports ProjMap is already
                     open, and only one projmap.exe process exists
     shutdown        closing the app window (WM_CLOSE) exits 0, logs
@@ -58,12 +64,13 @@
                     window, and saves ui_state.json
 
   The real BuffDeck window, a ProjMap window and one tray balloon are on
-  screen during the run. Not covered here: clicking UI controls with the real
-  mouse or keyboard, pixel screenshots of the window, the look of the tray
-  balloon on screen, a real Freebuff CLI or live model calls, and the GitHub
-  Actions Windows job.
+  screen during the run. The windows are captured in memory with PrintWindow
+  and checked for size and drawn pixels, but nobody looks at them by eye. Not
+  covered here: clicking UI controls with the real mouse or keyboard, the look
+  of the tray balloon on screen, a real Freebuff CLI or live model calls, and
+  the GitHub Actions Windows job.
 
-  The app window is on screen for the duration of the run (about 5 s when all
+  The app window is on screen for the duration of the run (about 6 s when all
   checks pass; longer if a step times out). The script stops every process it
   started in its finally block.
 
@@ -217,17 +224,102 @@ function Get-LogTail {
     return (($rows | Select-Object -Last $Lines) -join " | ")
 }
 
+# Capture one window with PrintWindow and measure its client area. A drawn
+# window has many colors, a good share of pixels that differ from the
+# background, and a real luminance spread; a blank or all-black capture has
+# almost none of these. Returns a hashtable (PowerShell 5.1/7 friendly).
+function Get-WindowShot {
+    param([IntPtr]$Hwnd, [string]$Path = "")
+    $shot = [BdWin32]::Capture($Hwnd, [BdWin32]::PW_RENDERFULLCONTENT)
+    if (-not $shot.Ok) {
+        return @{ Ok = $false; Reason = "PrintWindow returned no pixels"; Width = 0; Height = 0; File = "" }
+    }
+    $st = [BdWin32]::Analyze($shot)
+    $saved = $false
+    if ($Path) { $saved = [BdWin32]::SaveBmp($shot, $Path) }
+    return @{
+        Ok      = $true
+        Width   = $shot.Width
+        Height  = $shot.Height
+        Region  = ("{0},{1} {2}x{3}" -f $st.RegionX, $st.RegionY, $st.RegionW, $st.RegionH)
+        Colors  = $st.Colors
+        QColors = $st.QColors
+        NonBg   = $st.NonBg
+        Sd      = $st.Sd
+        File    = $(if ($saved) { $Path } else { "" })
+    }
+}
+
+function Test-ShotDrawn {
+    param([hashtable]$Shot, [int[]]$WinSize, [int]$MinW, [int]$MinH)
+    if (-not $Shot -or -not $Shot.Ok) { return $false }
+    if ($Shot.Width -ne $WinSize[0] -or $Shot.Height -ne $WinSize[1]) { return $false }
+    if ($Shot.Width -lt $MinW -or $Shot.Height -lt $MinH) { return $false }
+    if ($Shot.Colors -lt 64 -or $Shot.QColors -lt 16) { return $false }
+    if ($Shot.NonBg -lt 0.05) { return $false }
+    return $true
+}
+
+# Capture until the window is drawn (first frames can be blank), the window
+# process is gone, or the timeout ends. Returns the last capture.
+function Wait-DrawnShot {
+    param(
+        [IntPtr]$Hwnd,
+        [string]$Path,
+        [int[]]$WinSize,
+        [int]$MinW,
+        [int]$MinH,
+        [scriptblock]$Gone = $null,
+        [int]$TimeoutSec = 15
+    )
+    $shot = @{ Ok = $false; Reason = "not captured"; Width = 0; Height = 0; File = "" }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $shot = Get-WindowShot -Hwnd $Hwnd -Path $Path
+        if (Test-ShotDrawn -Shot $shot -WinSize $WinSize -MinW $MinW -MinH $MinH) { return $shot }
+        if ($Gone -and (& $Gone)) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    return $shot
+}
+
+function Format-Shot {
+    param([hashtable]$Shot)
+    if (-not $Shot) { return "no capture" }
+    if (-not $Shot.Ok) { return ("capture failed: " + $Shot.Reason) }
+    $file = ""
+    if ($Shot.File) { $file = " -> " + $Shot.File }
+    return ("{0}x{1} client {2}; {3} colors ({4} quantized); non-bg {5:P1}; luminance sd {6:F1}{7}" -f $Shot.Width, $Shot.Height, $Shot.Region, $Shot.Colors, $Shot.QColors, $Shot.NonBg, $Shot.Sd, $file)
+}
+
+function Format-ShotWant {
+    param([hashtable]$Shot, [int[]]$WinSize, [int]$MinW, [int]$MinH)
+    return ("{0}; want the {1}x{2} window rect (min {3}x{4}) with drawn pixels (>= 64 colors, >= 16 quantized, >= 5% non-bg)" -f (Format-Shot $Shot), $WinSize[0], $WinSize[1], $MinW, $MinH)
+}
+
 # Win32 helpers: find a visible top-level window of one PID, read its title and
-# size, and post WM_CLOSE (the same message the window X button sends).
+# size, post WM_CLOSE (the same message the window X button sends), and capture
+# a window with PrintWindow (PW_RENDERFULLCONTENT) into a top-down 32-bit DIB so
+# the test can check the real drawing without System.Drawing (works on
+# PowerShell 5.1 and 7).
 if (-not ("BdWin32" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
 public static class BdWin32 {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER {
+        public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount;
+        public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter;
+        public uint biClrUsed; public uint biClrImportant;
+    }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -249,8 +341,19 @@ public static class BdWin32 {
     public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
     [DllImport("shell32.dll")]
     private static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT pt);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, IntPtr pbmi, uint usage, out IntPtr bits, IntPtr hSection, uint offset);
 
     public const uint WM_CLOSE = 0x0010;
+    public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
     public static IntPtr FindWindowW(string className, string title) {
         return FindWindow(className, title);
@@ -298,6 +401,130 @@ public static class BdWin32 {
         RECT r;
         if (!GetWindowRect(h, out r)) { return new int[] { 0, 0 }; }
         return new int[] { r.Right - r.Left, r.Bottom - r.Top };
+    }
+
+    // One PrintWindow capture: Bgra holds the top-down 32-bit pixels of the
+    // whole window rect; ClientX/Y/W/H is the client area inside that image.
+    public sealed class Shot {
+        public bool Ok;
+        public int Width, Height;
+        public int ClientX, ClientY, ClientW, ClientH;
+        public byte[] Bgra;
+    }
+
+    // Drawn-pixel measurements of the client area (or the whole image when the
+    // client rectangle is not inside it): distinct colors, 15-bit quantized
+    // colors, the share of pixels that differ from the dominant color, and the
+    // luminance mean and standard deviation.
+    public sealed class ShotStats {
+        public int RegionX, RegionY, RegionW, RegionH;
+        public int Colors, QColors;
+        public double NonBg, Mean, Sd;
+    }
+
+    public static Shot Capture(IntPtr hWnd, uint flags) {
+        Shot s = new Shot();
+        RECT wr;
+        if (!GetWindowRect(hWnd, out wr)) { return s; }
+        int w = wr.Right - wr.Left, h = wr.Bottom - wr.Top;
+        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) { return s; }
+        IntPtr screen = GetDC(IntPtr.Zero);
+        IntPtr dc = CreateCompatibleDC(screen);
+        IntPtr hdr = Marshal.AllocHGlobal(40);
+        IntPtr dib = IntPtr.Zero;
+        try {
+            BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+            bi.biSize = 40; bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32;
+            bi.biCompression = 0; bi.biSizeImage = (uint)(w * h * 4);
+            Marshal.StructureToPtr(bi, hdr, false);
+            IntPtr bits;
+            dib = CreateDIBSection(dc, hdr, 0, out bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero) { return s; }
+            IntPtr old = SelectObject(dc, dib);
+            bool ok = PrintWindow(hWnd, dc, flags);
+            SelectObject(dc, old);
+            if (ok && bits != IntPtr.Zero) {
+                s.Bgra = new byte[w * h * 4];
+                Marshal.Copy(bits, s.Bgra, 0, s.Bgra.Length);
+                s.Width = w; s.Height = h; s.Ok = true;
+                RECT cr;
+                if (GetClientRect(hWnd, out cr)) {
+                    POINT p = new POINT(); p.X = 0; p.Y = 0;
+                    ClientToScreen(hWnd, ref p);
+                    s.ClientX = p.X - wr.Left; s.ClientY = p.Y - wr.Top;
+                    s.ClientW = cr.Right - cr.Left; s.ClientH = cr.Bottom - cr.Top;
+                }
+            }
+            return s;
+        }
+        finally {
+            if (dib != IntPtr.Zero) { DeleteObject(dib); }
+            Marshal.FreeHGlobal(hdr);
+            DeleteDC(dc);
+            ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+
+    public static ShotStats Analyze(Shot s) {
+        ShotStats st = new ShotStats();
+        if (s == null || !s.Ok || s.Bgra == null) { return st; }
+        int x0 = s.ClientX, y0 = s.ClientY, w = s.ClientW, h = s.ClientH;
+        if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > s.Width || y0 + h > s.Height) {
+            x0 = 0; y0 = 0; w = s.Width; h = s.Height;
+        }
+        st.RegionX = x0; st.RegionY = y0; st.RegionW = w; st.RegionH = h;
+        Dictionary<int, int> counts = new Dictionary<int, int>();
+        long total = 0, lsum = 0, lsq = 0;
+        for (int y = y0; y < y0 + h; y++) {
+            int row = y * s.Width * 4;
+            for (int x = x0; x < x0 + w; x++) {
+                int i = row + x * 4;
+                int b = s.Bgra[i], g = s.Bgra[i + 1], r = s.Bgra[i + 2];
+                int c = (r << 16) | (g << 8) | b;
+                int n;
+                counts.TryGetValue(c, out n);
+                counts[c] = n + 1;
+                int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                lsum += lum; lsq += (long)lum * lum; total++;
+            }
+        }
+        int dom = 0;
+        foreach (int v in counts.Values) { if (v > dom) { dom = v; } }
+        HashSet<int> qs = new HashSet<int>();
+        foreach (int c in counts.Keys) {
+            int q = (((c >> 16) & 255) >> 3) << 10 | (((c >> 8) & 255) >> 3) << 5 | ((c & 255) >> 3);
+            qs.Add(q);
+        }
+        st.Colors = counts.Count;
+        st.QColors = qs.Count;
+        st.NonBg = total > 0 ? 1.0 - (double)dom / total : 0.0;
+        double mean = total > 0 ? (double)lsum / total : 0.0;
+        double var = total > 0 ? (double)lsq / total - mean * mean : 0.0;
+        st.Mean = mean;
+        st.Sd = var > 0 ? Math.Sqrt(var) : 0.0;
+        return st;
+    }
+
+    // Save the capture as a 32-bit BMP for debugging (-KeepTemp).
+    public static bool SaveBmp(Shot s, string path) {
+        if (s == null || !s.Ok || s.Bgra == null) { return false; }
+        try {
+            int w = s.Width, h = s.Height, stride = w * 4;
+            using (System.IO.FileStream fs = new System.IO.FileStream(path, System.IO.FileMode.Create)) {
+                using (System.IO.BinaryWriter bw = new System.IO.BinaryWriter(fs)) {
+                    bw.Write((byte)'B'); bw.Write((byte)'M');
+                    bw.Write(14 + 40 + stride * h);
+                    bw.Write(0); bw.Write(14 + 40);
+                    bw.Write(40); bw.Write(w); bw.Write(h);
+                    bw.Write((short)1); bw.Write((short)32);
+                    bw.Write(0); bw.Write(stride * h);
+                    bw.Write(0); bw.Write(0); bw.Write(0); bw.Write(0);
+                    for (int y = h - 1; y >= 0; y--) { bw.Write(s.Bgra, y * stride, stride); }
+                }
+            }
+            return true;
+        }
+        catch { return false; }
     }
 }
 "@
@@ -415,6 +642,17 @@ try {
         }
         else {
             Write-Fail "window" ("window too small: {0}x{1} title '{2}'" -f $sz[0], $sz[1], $title)
+        }
+
+        # 1b. Drawing check: PrintWindow (PW_RENDERFULLCONTENT) captures the
+        #     real window; the capture must match the window rect and its
+        #     client area must not be blank. Retry while the first frame draws.
+        $shot = Wait-DrawnShot -Hwnd $hwnd -Path (Join-Path $tempRoot "buffdeck-window.bmp") -WinSize $sz -MinW 600 -MinH 400 -Gone { $app.HasExited }
+        if (Test-ShotDrawn -Shot $shot -WinSize $sz -MinW 600 -MinH 400) {
+            Write-Pass "window-draw" (Format-Shot $shot)
+        }
+        else {
+            Write-Fail "window-draw" (Format-ShotWant -Shot $shot -WinSize $sz -MinW 600 -MinH 400)
         }
 
         # 2. Instance lock, control file, and startup log line.
@@ -564,10 +802,12 @@ try {
         # 7. ProjMap launch through the running app (/ctl/open-projmap).
         if (-not $projmapExePath) {
             Write-Skip "projmap-launch" "projmap.exe not found"
+            Write-Skip "projmap-draw" "projmap.exe not found"
             Write-Skip "projmap-focus" "projmap.exe not found"
         }
         elseif ($preProjPids.Count -gt 0) {
             Write-Skip "projmap-launch" ("projmap already running before the test (pid {0}); close it and rerun" -f ($preProjPids -join ","))
+            Write-Skip "projmap-draw" "projmap was already running"
             Write-Skip "projmap-focus" "projmap was already running"
         }
         else {
@@ -586,10 +826,12 @@ try {
             $projPid = 0
             if (-not $firstOk) {
                 Write-Fail "projmap-launch" ("msg projmap exit={0} timedOut={1} out='{2}'" -f $r.ExitCode, $r.TimedOut, $pOut)
+                Write-Skip "projmap-draw" "ProjMap did not start"
                 Write-Skip "projmap-focus" "ProjMap did not start"
             }
             elseif (-not $projProc) {
                 Write-Fail "projmap-launch" ("app answered '{0}' but no projmap.exe process appeared within 20 s" -f $pOut)
+                Write-Skip "projmap-draw" "ProjMap process not found"
                 Write-Skip "projmap-focus" "ProjMap process not found"
             }
             else {
@@ -605,11 +847,22 @@ try {
                 }
                 if ($phwnd -eq [IntPtr]::Zero) {
                     Write-Fail "projmap-launch" ("msg projmap said '{0}'; projmap.exe pid {1} started but no visible 'ProjMap' window within 25 s (exited={2})" -f $pOut, $projPid, $projProc.HasExited)
+                    Write-Skip "projmap-draw" "no ProjMap window"
                 }
                 else {
                     $psz = [BdWin32]::WindowSize($phwnd)
                     $ptitle = [BdWin32]::WindowTitle($phwnd)
                     Write-Pass "projmap-launch" ("msg projmap -> '{0}'; projmap.exe pid {1}; window '{2}' {3}x{4}" -f $pOut, $projPid, $ptitle, $psz[0], $psz[1])
+
+                    # 7b. Drawing check for the ProjMap window (same PrintWindow
+                    #     capture; ProjMap's minimum window is 1040x680).
+                    $pshot = Wait-DrawnShot -Hwnd $phwnd -Path (Join-Path $tempRoot "projmap-window.bmp") -WinSize $psz -MinW 1000 -MinH 600 -Gone { $projProc.HasExited }
+                    if (Test-ShotDrawn -Shot $pshot -WinSize $psz -MinW 1000 -MinH 600) {
+                        Write-Pass "projmap-draw" (Format-Shot $pshot)
+                    }
+                    else {
+                        Write-Fail "projmap-draw" (Format-ShotWant -Shot $pshot -WinSize $psz -MinW 1000 -MinH 600)
+                    }
                 }
 
                 # 8. Focus path: a second call must find the running ProjMap

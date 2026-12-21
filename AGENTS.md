@@ -103,9 +103,11 @@ computer.
   `Cascadia Mono`); night sleep inhibit via hidden PowerShell
   `SetThreadExecutionState`. Headless smoke test: `scripts/smoke-windows.ps1`
   (13 checks, temp homes). Windowed e2e: `scripts/e2e-windows.ps1` (real
-  debug app window with temp homes; 13 checks: window, instance lock, control
-  route, tray icon + balloon, CODE terminal shell, ProjMap launch/focus,
-  shutdown; 13 passed, 0 failed on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
+  debug app window with temp homes; 15 checks: window, window-draw (PrintWindow
+  capture, size + drawn pixels), instance lock, control route, tray icon +
+  balloon, CODE terminal shell, ProjMap launch, projmap-draw (PrintWindow
+  capture, size + drawn pixels), ProjMap focus, shutdown; 15 passed, 0 failed
+  on PowerShell 5.1 and 7, 2026-12-21). The Windows GUI was still not
   viewed by eye; the WSL e2e suites remain the UI gate. See
   [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8-§9.
 - **Native tool calling + computer-use (K7, 2026-12-20):** `src/toolcall/`
@@ -507,7 +509,7 @@ node --test hosted/tool_agent.test.mjs  # 9 passed
 python flowkit/test_flow.py             # 31 tests OK
 cargo build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1  # 13 checks on Windows
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 13 windowed checks (opens the real window briefly; one tray balloon)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-windows.ps1  # 15 windowed checks (opens the real window briefly; one tray balloon; PrintWindow captures of both windows)
 ```
 
 E2E (`scripts/e2e.sh`) needs headless sway/grim (`sway`, `swaymsg`, `grim`,
@@ -537,9 +539,11 @@ Windowed Windows e2e (opens the real debug window for about 5 s; temp homes,
 including USERPROFILE/APPDATA/LOCALAPPDATA, so projmap-win never reads the
 real Freebuff Desktop state):
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
-scripts/e2e-windows.ps1` (13 checks: window, instance lock, control route,
-tray icon + balloon, CODE terminal shell, ProjMap launch/focus, shutdown;
-PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
+scripts/e2e-windows.ps1` (15 checks: window, window-draw (PrintWindow capture
+of the BuffDeck window: size + non-blank pixels), instance lock, control route,
+tray icon + balloon, CODE terminal shell, ProjMap launch, projmap-draw
+(PrintWindow capture of the ProjMap window: size + non-blank pixels), ProjMap
+focus, shutdown; PowerShell 5.1 and 7). PD4/PD5 hooks and checks:
 `BUFFDECK_PREVIEW_BROWSER=<program>` overrides the browser opener for the
 `code` e2e fake browser; the virtual pointer helper has a `move` mode for
 `workbench` hover checks and reads `VPTR_W`/`VPTR_H` output extents (default
@@ -633,7 +637,7 @@ or control trust; the remote queue itself is not replicated.
 - Windows port notes: [docs/WINDOWS-PORT.md](docs/WINDOWS-PORT.md) §8 lists
   what shipped for each gap and what is still unobserved; `scripts/smoke-windows.ps1`
   is the headless Windows smoke test, `scripts/e2e-windows.ps1` is the
-  windowed Windows e2e (window, lock, tray icon + balloon, CODE terminal, ProjMap, shutdown);
+  windowed Windows e2e (window + window-draw, lock, tray icon + balloon, CODE terminal, ProjMap + projmap-draw, shutdown; PrintWindow captures checked for window size and drawn pixels);
   `projmap-win/README.md` covers ProjMap. Tray icon option: CONFIG →
   NOTIFICATIONS → TRAY ICON (`Settings.notify_tray`, default off; `src/tray/`):
   a hidden `BuffDeckTray` window on its own thread owns a `Shell_NotifyIconW`

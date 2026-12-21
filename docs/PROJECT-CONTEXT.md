@@ -27,6 +27,14 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
   `answer.rs`, `tests.rs`; 11 tests). e2e polish: `clicks` NIGHT MODE/USE THIS SLOT/HOLD
   retries, `autopilot` night schedule poll, third `scale` attempt, `workbench`
   hover retries (`hover_until`).
+- **Windows window drawing check (WIN-E2E-DRAW, 2026-12-21):**
+  `scripts/e2e-windows.ps1` captures the real BuffDeck and ProjMap windows
+  with `PrintWindow` (`PW_RENDERFULLCONTENT`, pure GDI DIB, PowerShell 5.1 and
+  7) and adds `window-draw` and `projmap-draw`: the capture must match the
+  window rect (>= 600x400 BuffDeck, >= 1000x600 ProjMap) and the client area
+  must be non-blank (>= 64 colors, >= 16 quantized colors, >= 5% non-bg
+  pixels); BMP captures go under the temp root with `-KeepTemp`; 15 passed, 0
+  failed, 0 skipped on PowerShell 5.1 and 7 (TASKS.md WIN-E2E-DRAW).
 - **E2E retry helper (E2E-RETRY, 2026-12-21):** `scripts/e2e.sh` adds one
   `retry_until <tries> <delay_secs> <cmd> [args...]` helper (exit 0 wins, exit 1
   retries after the delay, any other exit code stops at once, try number in
@@ -1341,7 +1349,7 @@ The **K wave** board is [KANBAN.md](KANBAN.md); per-card evidence is in TASKS.md
 
 ## Known gaps / next work
 
-After the BR wave (2026-12-20), the SP and SP2 refactor waves, the Windows windowed e2e and the tray icon option (2026-12-21): visual Windows GUI check (the window is opened and checked by handle/size in `scripts/e2e-windows.ps1`, not viewed by eye); real model call and
+After the BR wave (2026-12-20), the SP and SP2 refactor waves, the Windows windowed e2e and the tray icon option (2026-12-21): visual Windows GUI check by eye (the windows are opened, and `scripts/e2e-windows.ps1` captures them with PrintWindow and checks size + drawn pixels, but nobody has viewed them by eye); real model call and
 real computer input on a desktop; a real shown toast (by eye); real npm
 install; next deep-module refactor candidates (`src/control/messages.rs`,
 `src/control/http.rs`, `src/app/mod.rs`, `src/providers/mod.rs`,
