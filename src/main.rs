@@ -32,6 +32,7 @@ mod flowkit;
 mod folder;
 mod freebuff_queue;
 mod freecode;
+mod freecode_queue;
 mod goal_templates;
 mod handoff;
 mod history;
