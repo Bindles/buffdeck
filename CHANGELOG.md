@@ -8,6 +8,12 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **Chat activity feed (2026-12-22):** `src/chat_activity.rs` reads the
+  buffy-voice `speaker.log` + `read.json` / `active_persona.json` /
+  `speaker.pid` (read-only, `BUFFY_VOICE_DIR` override) and shows the newest
+  20 events (time, project or `Buffy thread`, chat, what happened) in the
+  WORKBENCH Freebuff center and the ONE HOME `CHAT ACTIVITY` card, refreshed
+  every 2 s by `wb_poll`. No toast, no new dependencies.
 - **Buffy Loop text control layer (v1, 2026-12-22):** new `src/buffy_ctl.rs`
   and `buffdeck ctl state` / `buffdeck ctl "<command>"` in the CLI. Control
   folder `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` overrides it for

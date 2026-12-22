@@ -1194,6 +1194,13 @@ impl AppView {
                     .into_any_element(),
             ))
             .child(unix_card(
+                "CHAT ACTIVITY",
+                "live · buffy-voice speaker · newest first · refreshes every 2s",
+                p.lime,
+                crate::views_chat_activity::activity_body(&self.wb_ui.activity)
+                    .into_any_element(),
+            ))
+            .child(unix_card(
                 "ASSISTANT",
                 "your helper · plain words",
                 p.violet,

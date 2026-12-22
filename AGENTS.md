@@ -683,6 +683,20 @@ result line (exit 0 ok, 1 fail). Local files only: zero network, zero paid
 calls, read-only on repos and chats (only tickets are read for the snapshot;
 the only writes are in the control folder). Tests: `buffy_ctl::tests` 6.
 
+## Chat activity feed (2026-12-22)
+
+Live read-only chat activity in the dashboard from the buffy-voice speaker.
+`src/chat_activity.rs` reads `speaker.log` (newest first, 20 rows), plus
+`read.json`, `active_persona.json` and `speaker.pid` in
+`BUFFY_VOICE_DIR` (default `<home>/Work/buffy-voice`). Each row has the time,
+project (or `Buffy thread`, other chats map to a known project name from the
+local Freebuff chats), chat title and what happened (`reply read aloud`,
+`line read aloud`, `chat opened`, `waiting line dropped`, `speaker started`).
+It never writes to buffy-voice and makes no network or model calls. The
+panel shows in the WORKBENCH Freebuff center under the uptime strip
+(`wb_render_chat_activity`) and on ONE HOME (`CHAT ACTIVITY` card); `wb_poll`
+refreshes it every 2 s. No toast. Tests: `chat_activity::tests` 5.
+
 ## Agent mailbox
 
 - Hub: `https://github.com/bindles/agent2agent` (clone `~/agent2agent`, CLI

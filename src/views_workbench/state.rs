@@ -434,6 +434,15 @@ impl AppView {
             }
             self.wb_ui.ae_index = Some(index);
         }
+        // CHAT ACTIVITY feed: read the speaker log at most every 2 s.
+        if now.saturating_sub(self.wb_ui.activity_checked_ms) >= crate::chat_activity::REFRESH_MS {
+            self.wb_ui.activity_checked_ms = now;
+            let feed = crate::chat_activity::scan();
+            if feed != self.wb_ui.activity {
+                self.wb_ui.activity = feed;
+                changed = true;
+            }
+        }
         // CORE-7 uptime strip: rebuild rows from real facts at most every 8 s.
         if now.saturating_sub(self.wb_ui.up_checked_ms) >= super::uptime::UP_REFRESH_MS {
             self.wb_ui.up_checked_ms = now;

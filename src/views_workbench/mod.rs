@@ -113,6 +113,10 @@ pub struct WorkbenchUi {
     /// Cached uptime strip rows (CORE-7) and last refresh time.
     pub up_statuses: Vec<crate::uptime::EngineStatus>,
     pub up_checked_ms: i64,
+    /// Cached chat activity feed from the buffy-voice speaker log.
+    pub activity: crate::chat_activity::ActivityFeed,
+    /// Last time the chat activity feed was read (throttles disk reads).
+    pub activity_checked_ms: i64,
 }
 
 impl WorkbenchUi {
@@ -151,6 +155,8 @@ impl WorkbenchUi {
             ae_show_all: false,
             up_statuses: Vec::new(),
             up_checked_ms: 0,
+            activity: Default::default(),
+            activity_checked_ms: 0,
         }
     }
 
