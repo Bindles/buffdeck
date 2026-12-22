@@ -24,6 +24,8 @@ pub struct AppView {
     /// Per-tab ticket of the live refresh request in flight (0 = none).
     pub live_inflight: [u64; MAX_CHAT_TABS],
     pub nav: Nav,
+    /// ONE thin-slice layout state (4 rail buttons, BOARD selection, walk report).
+    pub one: crate::views_one::OneUi,
     /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],

@@ -8,6 +8,21 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE v4 + Slice S0 (2026-12-22):** `docs/ONE-SPEC.md` v4 (directory truth
+  §5.8, crew alongside §5.9, busy-session blocker in §8, D15–D18, slice
+  acceptance §14, reasoning decision §15), `docs/ONE-KANBAN.md` v4 (Slice S0
+  first, 10-stream roadmap, parked card table), new
+  `docs/REASONING-ONE.md`. **Slice S0 code:** `src/folder.rs`
+  (`directory_of`, `directory_of_chat`, `ensure_layout`, tickets, `walktest`),
+  `src/board.rs` (`board_from_folder`), `src/fallback.rs` (picker detect,
+  policy never picking a paid plan, training consent, keys, `SessionBusy`
+  blocker → `Reroute` only), `src/views_one/mod.rs` (rail HOME / BOARD / TEAM
+  / SETTINGS, BOARD from the folder, LINT FOLDER walk report, OLD LAYOUT),
+  `buffdeck-msg one walktest|board|fallback --dry [--json]`, fixtures
+  `tests/fixtures/one/**` (27 files, incl. the session-busy screenshot text),
+  `Settings.one_ui` (default ON), `auto_model_fallback`,
+  `allow_training_free_models`, `INPUT_IDS` 77 (`onedir`). Full suite:
+  807 passed / 0 failed / 7 ignored.
 - **ONE spec + kanban (2026-12-22, docs only):** `docs/ONE-SPEC.md` and
   `docs/ONE-KANBAN.md`: the plan to make BuffDeck at least 60% simpler
   (counted baselines: 11 rail destinations -> 4, 45 settings fields -> <= 8

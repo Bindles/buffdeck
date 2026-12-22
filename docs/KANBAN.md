@@ -25,21 +25,27 @@ per project. It keeps the agent behind the wheel, takeover when the user is
 away, automatic model fallback on "run out", the 1–2 Freebuff account flow
 (active on both, 2nd held, switch both at once) and intertwines the two
 reference talks (Matt Pocock's idea-to-ship workflow on Jake Van Clief's
-folder-first ICM brain). The full board, spec, contracts and 25 `/pd` cards
-live in [docs/ONE-KANBAN.md](ONE-KANBAN.md) and
-[docs/ONE-SPEC.md](ONE-SPEC.md).
+folder-first ICM brain). **ONE v4** (2026-12-22): the project directory is the one source of truth
+(one folder = one project; every chat and project `belongs_to` it); **Slice
+S0** is built (4 rail buttons + BOARD from `docs/tickets/`, folder walk
+test, picker fallback incl. the session-busy reroute); nothing else is built
+until the user tries the slice and picks from the parked streams. Full board,
+roadmap, contracts and parked cards: [docs/ONE-KANBAN.md](ONE-KANBAN.md) and
+[docs/ONE-SPEC.md](ONE-SPEC.md); reasoning evidence:
+[docs/REASONING-ONE.md](REASONING-ONE.md).
 
-- **In progress:** none (waiting on user go / N1 defaults).
-- **Ready:** W0 C0 contracts + F0 fixtures; W1 BRAIN-1, FALL-1, ENGINE-1,
-  TAKE-1, ORCH-1, TEAM-1; W1b FACT-1; W2 UI-SHELL, UI-HOME, UI-PROJECT,
-  UI-TEAM, UI-SETTINGS, UI-FALLBACK; W3 I1 wire, ACCT-1, CLI-1, PERF-1,
-  E2E-1, ENG-2; W4 REL-1, STAGE-ONE, HOT-1, GUIDE-1.
-- **Needs you:** confirm ONE-SPEC §13 defaults D1–D14 (defaults apply on "go"),
-  including the screen names HOME/PROJECT/TEAM/SETTINGS, Buffy + Assistant
-  defaults (`Auto — free first`), factories in motion (4 slots, hot > lite,
-  pin up to 4, home PC per project).
+- **In progress:** none (Slice S0 code done; release build + user walk next).
+- **Ready:** S0c FALL-WIRE-1 (live picker/blocker tick) + SLICE-REL-1
+  (release + user walk of ONE-KANBAN §6.1); after the user decision (N2):
+  parked streams in ONE-KANBAN §2.3 (ENG-1, TEAM-1, CREW-1, UI-*, ORCH-1,
+  BRAIN-2, REVIEW-1, TAKE-1, FACT-*, DIR-INDEX, USAGE-1, SYNC-1, LINUX-1,
+  E2E-1, PERF-1, ACCT-1, SPIKE-EFFORT, ...).
+- **Needs you:** N1 confirm ONE-SPEC §13 defaults D1–D18 (defaults apply on
+  "go"); N2 after trying the slice, say which parked streams are worth
+  building.
 - **Done:** DOC-ONE (`4c4affd`), DOC-ACC (`558e165`), DOC-ONE2 (`90691f3`),
-  DOC-ONE3 (v3 spec + kanban, docs only).
+  DOC-ONE3, **DOC-ONE4 + Slice S0** (ONE v4 docs, `folder.rs`, `board.rs`,
+  `fallback.rs`, `views_one`, `buffdeck-msg one`, fixtures; 807 tests pass).
 
 ## Done
 

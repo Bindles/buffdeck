@@ -21,6 +21,13 @@ pub(super) const TOOL_HELP: [&str; 6] = [
     "                                             opt-in computer-use bridge (Windows PowerShell; Linux grim/wtype/ydotool)",
 ];
 
+/// Help lines for the ONE thin slice (`one`).
+pub(super) const ONE_HELP: [&str; 3] = [
+    "  buffdeck-msg one walktest <dir> [--json]  run the folder walk test on a project directory (works with BuffDeck closed)",
+    "  buffdeck-msg one board <dir> [--json]      show the board read from docs/tickets/*.md in a project directory",
+    "  buffdeck-msg one fallback --dry <file> [--json]  read a CLI screen text (picker or session-busy blocker), print the free pick + keys, send nothing",
+];
+
 /// Help lines for the main workflow preset (`workflow`).
 pub(super) const WORKFLOW_HELP: [&str; 2] = [
     "  buffdeck-msg workflow status [--json]      show the main workflow preset, role routing, capabilities and Freebuff caps (works with BuffDeck closed)",
@@ -268,6 +275,9 @@ pub(super) fn print_help() {
         println!("{}", line);
     }
     for line in WORKFLOW_HELP {
+        println!("{}", line);
+    }
+    for line in ONE_HELP {
         println!("{}", line);
     }
     println!(

@@ -133,6 +133,19 @@ pub struct Settings {
     /// the account suspended; use non-Freebuff providers for away mode.
     #[serde(default)]
     pub freebuff_automation_ack: bool,
+    /// ONE thin-slice layout: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS) and
+    /// the folder-first BOARD. Default ON for the slice build; turn it off in
+    /// SETTINGS → OLD LAYOUT (or CONFIG → ONE LAYOUT) to use the old screens.
+    #[serde(default = "default_true")]
+    pub one_ui: bool,
+    /// Allow the picker fallback to type keys into a Freebuff CLI tab (still
+    /// needs `freebuff_ack` + `freebuff_automation_ack`). Off by default.
+    #[serde(default)]
+    pub auto_model_fallback: bool,
+    /// Allow free models that show a training notice to be auto-picked after
+    /// the user consents on TEAM. Off by default.
+    #[serde(default)]
+    pub allow_training_free_models: bool,
 }
 
 pub const DEFAULT_BRAIN_INTERVAL_SECS: u64 = 45;
@@ -216,6 +229,9 @@ impl Default for Settings {
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
+            one_ui: true,
+            auto_model_fallback: false,
+            allow_training_free_models: false,
         }
     }
 }

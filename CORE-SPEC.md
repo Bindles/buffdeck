@@ -8,17 +8,28 @@ Read it first, then [TASKS.md](TASKS.md),
 **ONE (2026-12-22, current direction on top of this core):**
 [docs/ONE-SPEC.md](docs/ONE-SPEC.md) and
 [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md) make BuffDeck at least 60%
-simpler (v3): 4 screens (HOME, PROJECT, TEAM, SETTINGS) with one job, one
-primary button, ≤ 3 blocks and ≤ 12 controls each; HOME = Start / Open /
-Continue + Assistant + 4 factories in motion; PROJECT = flow ribbon + board
-+ work pane; TEAM = the only place for agents, models and fallbacks (Buffy
-the manager + an Assistant, free-first; crew = engines); **factories in
-motion** (hot list from the existing token estimate > lite, pin up to 4,
-those 4 always in development, one home PC per project); one unified engine layer;
-a folder-first brain from the two reference talks (idea -> grill -> spec ->
-tickets -> fresh-context implement -> two-axis review, run on
-`AGENTS.md` + `.agents/` + `docs/` with a walk test), "Takeover when I'm
-away", and automatic model fallback for the CLI "choose model" picker. The
+simpler (v4): **the project directory is the one source of truth** — one
+folder = one project, and every chat, ticket, run and token count
+`belongs_to` that directory (ONE-SPEC §5.8); prove the simplicity first with
+**one thin slice** — 4 rail buttons (HOME / BOARD / TEAM / SETTINGS), BOARD
+read from `docs/tickets/`, the folder walk test, and the picker fallback —
+then the user decides what else is worth building (ONE-KANBAN §2.3 parked
+streams). The target stays: 4 screens with one job, one primary button, ≤ 3
+blocks and ≤ 12 controls each; HOME = Start / Open / Continue + Assistant +
+4 factories in motion; PROJECT (rail label BOARD) = flow ribbon + board +
+work pane; TEAM = the only place for agents, models and fallbacks (Buffy the
+manager + an Assistant, free-first; crew = engines); **lead + companion + two
+fallbacks** work alongside the user at all times, auto-selected, with **zero
+Freebuff dependence** — the Freebuff "paid session is in use elsewhere /
+take over" screen is detected and rerouted, never auto-pressed (§5.9);
+**factories in motion** (hot list from token use, pin ≤ 4, one home PC per
+project); one unified engine layer; a folder-first brain (idea -> grill ->
+spec -> tickets -> fresh-context implement -> two-axis review, on `AGENTS.md`
++ `.agents/` + `docs/` with a walk test), "Takeover when I'm away", automatic
+picker fallback, and reasoning effort only if `SPIKE-EFFORT` shows a real
+cost win (`docs/REASONING-ONE.md`). **Slice S0 is built** on `main`
+(`src/folder.rs`, `src/board.rs`, `src/fallback.rs`, `src/views_one/`,
+`buffdeck-msg one ...`); the rest is parked until the user tries it. The
 rules in this file (Freebuff human-started and gated, no wrappers) still
 hold, except the account caps now follow the new flow below.
 

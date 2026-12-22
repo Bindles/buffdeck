@@ -20,6 +20,7 @@ mod freecode;
 mod help;
 mod mail;
 mod mesh;
+mod one;
 mod queue;
 mod task;
 mod team;

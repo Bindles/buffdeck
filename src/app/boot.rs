@@ -36,7 +36,11 @@ impl AppView {
         let saved_ui = ui_state::load_ui_state();
         // Tabs that were running at the last clean exit; offered on the Deck.
         let restore_offer = restore::load();
-        let start_nav = Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Workbench);
+        let start_nav = if settings.one_ui {
+            Nav::Workbench
+        } else {
+            Nav::from_key(&saved_ui.screen).unwrap_or(Nav::Workbench)
+        };
         let mut start_tab = saved_ui.tab.min(MAX_CHAT_TABS - 1);
         // On launch, prefer a signed-in account over a signed-out or held one
         // so the first screen is ready to use (any slot can still be opened).
@@ -138,6 +142,7 @@ impl AppView {
             scan_live_ticket: 0,
             live_inflight: [0; MAX_CHAT_TABS],
             nav: start_nav,
+            one: crate::views_one::OneUi::default(),
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
             incognito_tabs: Default::default(),

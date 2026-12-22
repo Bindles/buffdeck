@@ -21,6 +21,7 @@ use super::help::print_help;
 use super::mail::a2a_cli;
 use super::mail::mail_cli;
 use super::mesh::mesh_cli;
+use super::one::one_cli;
 use super::queue::queue_cli;
 use super::task::task_cli;
 use super::team::team_cli;
@@ -90,6 +91,11 @@ pub fn cli(args: &[String]) -> i32 {
     // when BuffDeck is closed.
     if cmd == "freecode" {
         return freecode_cli(rest);
+    }
+    // ONE thin-slice checks read the folder and text files only, so they work
+    // with BuffDeck closed.
+    if cmd == "one" {
+        return one_cli(rest);
     }
     if cmd == "ask-free" {
         return crate::studio::cli(rest);

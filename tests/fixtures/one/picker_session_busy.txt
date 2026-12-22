@@ -1,0 +1,3 @@
+Your paid session is in use elsewhere. Take over to move it here and stop its current instance.
+Enter: take over   Esc: back to draft
+Beam 1.0 · ~/Work · /model to change · Chat: New chat

@@ -111,6 +111,7 @@ impl AppView {
         scroll = scroll.child(self.fleet_card(window, cx));
         scroll = scroll.child(self.agent_messages_card());
         scroll = scroll.child(self.notifications_card(cx));
+        scroll = scroll.child(self.one_layout_card(cx));
         scroll = scroll.child(self.appearance_card(cx));
         scroll = scroll.child(self.prompt_queue_card(cx));
         scroll = scroll.child(self.advanced_card(cx));

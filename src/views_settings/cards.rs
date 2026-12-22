@@ -426,6 +426,65 @@ impl AppView {
         .into_any_element()
     }
 
+    /// ONE layout card: switch between the thin-slice layout and the old screens.
+    pub(super) fn one_layout_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let on = self.settings.one_ui;
+        let body = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .child("ONE LAYOUT (4 rail buttons: HOME, BOARD, TEAM, SETTINGS)"),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("On: the thin-slice layout reads the project folder. Off: these old screens."),
+                    ),
+            )
+            .child(if on {
+                button_base("one-layout-toggle", "ON", p.lime, true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.one_ui = false;
+                        this.save_settings();
+                        cx.notify();
+                    },
+                ))
+            } else {
+                button_base("one-layout-toggle", "OFF", p.muted, false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.one_ui = true;
+                        this.save_settings();
+                        cx.notify();
+                    },
+                ))
+            });
+        card(
+            "ONE LAYOUT",
+            "thin slice: board + walk test + picker fallback",
+            p.cyan,
+            body.into_any_element(),
+        )
+        .into_any_element()
+    }
+
     /// PROMPT QUEUE card: opt-in queue switch, queued count, panel button.
     pub(super) fn prompt_queue_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();

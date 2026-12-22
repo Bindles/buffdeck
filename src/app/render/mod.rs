@@ -20,18 +20,23 @@ impl Render for AppView {
         let vp = window.viewport_size();
         let vw = f32::from(vp.width);
 
-        let content = match self.nav {
-            Nav::Workbench => self.render_workbench(window, cx).into_any_element(),
-            Nav::Deck => self.render_deck(window, cx).into_any_element(),
-            Nav::Code => self.render_code(window, cx).into_any_element(),
-            Nav::Fleet => self.render_fleet(window, cx).into_any_element(),
-            Nav::A2a => self.render_a2a(window, cx).into_any_element(),
-            Nav::Stats => self.render_stats(window, cx).into_any_element(),
-            Nav::History => self.render_history(window, cx).into_any_element(),
-            Nav::Settings => self.render_settings(window, cx).into_any_element(),
-            Nav::Messages => self.render_messages(window, cx).into_any_element(),
-            Nav::Prompts => self.render_prompts(window, cx).into_any_element(),
-            Nav::Visual => self.render_visual(window, cx).into_any_element(),
+        let one_on = self.settings.one_ui;
+        let content = if one_on {
+            self.render_one(window, cx)
+        } else {
+            match self.nav {
+                Nav::Workbench => self.render_workbench(window, cx).into_any_element(),
+                Nav::Deck => self.render_deck(window, cx).into_any_element(),
+                Nav::Code => self.render_code(window, cx).into_any_element(),
+                Nav::Fleet => self.render_fleet(window, cx).into_any_element(),
+                Nav::A2a => self.render_a2a(window, cx).into_any_element(),
+                Nav::Stats => self.render_stats(window, cx).into_any_element(),
+                Nav::History => self.render_history(window, cx).into_any_element(),
+                Nav::Settings => self.render_settings(window, cx).into_any_element(),
+                Nav::Messages => self.render_messages(window, cx).into_any_element(),
+                Nav::Prompts => self.render_prompts(window, cx).into_any_element(),
+                Nav::Visual => self.render_visual(window, cx).into_any_element(),
+            }
         };
 
         let bell_open = self.bell_open;
@@ -83,7 +88,11 @@ impl Render for AppView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_rail(cx))
+                    .child(if one_on {
+                        self.render_one_rail(cx)
+                    } else {
+                        self.render_rail(cx).into_any_element()
+                    })
                     .child(
                         div()
                             .flex()

@@ -2,7 +2,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 76] = [
+pub const INPUT_IDS: [&str; 77] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -79,6 +79,7 @@ pub const INPUT_IDS: [&str; 76] = [
     "autonomy-goal-name",
     "autonomy-goal-text",
     "pctask",
+    "onedir",
 ];
 
 /// Inputs that hold prompts or notes and are autosaved to drafts.json on every

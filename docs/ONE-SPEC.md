@@ -1,21 +1,49 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
-Status: **spec v3 (2026-12-22, third pass)** — v2 plus the user's follow-up:
-factories in motion (a hot list from recent token use, pin up to 4, those 4
-always in development), one home PC per project, and less UI (≤ 3 blocks per
-screen). Ready for review; wave W0 (contracts) can start now.
+Status: **spec v4 (2026-12-22, fourth pass)** — v3 plus the user's follow-up:
+the project directory is the one source of truth (every chat and project
+belongs_to one directory); prove the simplicity first with one thin slice
+(4 rail buttons + BOARD, folder walk test, picker fallback) before building
+anything else; a companion agent + two fallbacks so a busy-session screen
+never blocks the user; reasoning effort only if the cost is worth it.
+Slice S0 code is on `main` (tests 807/0/7); release build + user try next.
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
 ## 1. The promise in one line
 
-**Open BuffDeck. Start or continue a project with one click. Say what you
-want. Buffy (the manager) and your Assistant run the show with a crew of free
-agents. You never pick a provider to start; every model and fallback lives in
-one place: TEAM. Up to 4 projects — your factories, pinned or hot from recent
-token use — stay in development on their home PC.**
+**Your project directory is the one source of truth: one folder = one project,
+and every chat, ticket, spec, run and token count belongs_to that directory.
+Open BuffDeck. Start or continue a project with one click. Say what you want.
+Buffy (the manager) and your Assistant run the show, with a companion agent
+and two fallbacks working alongside you at all times. You never pick a
+provider to start; every model and fallback lives in one place: TEAM. Up to 4
+projects — your factories, pinned or hot from recent token use — stay in
+development on their home PC. Prove the simplicity first with one thin slice;
+then decide what else is worth building.**
 
 ## 2. User direction
+
+### 2026-12-22 (fourth pass — the reason for v4)
+
+- "Lets make project directory much much more important, the ultimate source
+  of truth, each chat and project belongs_to one; this should be simple,
+  elegant and efficient."
+- "Before building all 23 cards, prove the simplicity with one thin slice
+  first: BOARD with 4 rail buttons, the folder walk test, and the picker
+  fallback. Then decide what else is worth building."
+- "Make sure the roadmap is fully planned and revised, and the new folder
+  structure, usage token, and multiplatform never running out; don't lean on
+  Freebuff — model is fully in place, locked and loaded."
+- "I should never have to get this screenshot" (Freebuff CLI: "Your paid
+  session is in use elsewhere. Take over to move it here and stop its current
+  instance. Enter: take over / Esc: back to draft"). "It should be having a
+  2nd agent working alongside me at all times plus a fallback model plus
+  another, and automatically select the right one."
+- "If it could change the reasoning it would be more efficient and not just
+  cost more tokens overall — medium reasoning navigating code, max reasoning
+  implementing code or something similar. Use /pd to find the best reasoning
+  solutions. ONLY IMPLEMENT IT IF IT'S WORTH THE COST."
 
 ### 2026-12-22 (third pass — the reason for v3)
 
@@ -139,6 +167,10 @@ separate screen or a card: they are the app.
 | Primary buttons per screen | not defined | **exactly 1** on HOME, PROJECT, TEAM, SETTINGS | e2e `one-primary-button` |
 | Steps to start a project | pick project, pick folder, worry about providers, pick workflow, open a chat | **Start → type one sentence → Go** (no provider question) | e2e `one-start` |
 | Clicks to continue | open app, find project, find the right screen, find the right tab | **1** (HOME → Continue) | e2e `one-home` |
+| Identity of a project | project name / per-screen path strings; chats and projects linked by name | **one canonical directory root**; every chat and project `belongs_to` it (`folder::directory_of`, `directory_of_chat`); no project record keyed by name | tests + e2e `one-dir` |
+| Delivery order | 25 cards up front | **Slice S0 first**: 4 rail buttons + BOARD from the folder, walk test, picker fallback; then the user decides what else is worth building | slice tests + user try |
+| Live options at all times | 1 working agent | **lead + companion + 2 fallbacks** (≥ 3 engines when ready, zero Freebuff needed); auto model select on limit, picker or busy; the busy-session screen is detected and never blocks | tests `crew_plan`, `detect_blocker` |
+| Reasoning effort | one fixed default | **only if worth it**: medium default, high for implement/retry, never max; no per-turn re-picking; `SPIKE-EFFORT` decides (§15) | `docs/REASONING-ONE.md` |
 | Projects kept in motion | **0** (nothing runs unless you drive it) | **4 factory slots**, filled by pinned projects (≤ 4) + hot projects (recent use > lite tokens, §5.7); each ready factory has a ticket BUILDING or queued; extra hot projects wait on Next up | e2e `one-factories` |
 | Where a project runs | not defined (open the folder on whichever PC) | **1 home PC per factory** (auto: the PC with the most recent token use); never 2 PCs on one factory | e2e `one-home-pc` |
 | Blocks on a screen by default | not defined (dashboards of cards and tabs) | **≤ 3**; extra panels only when needed (work pane after a card is selected, digest after an away trip, consent only when required) | screen audit |
@@ -148,7 +180,7 @@ separate screen or a card: they are the app.
 | Palette actions in default use | 50 | **≤ 12** visible; rest under Advanced | palette audit |
 | Settings fields the user sees by default | 45 settings fields across CONFIG | **≤ 8 controls** (4 rows); rest under **Advanced** | default SETTINGS screen audit |
 | Inputs/forms with fixed ids | 76 | not removed in v3 (hidden, not deleted) | `INPUT_IDS` stays 76 |
-| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **6**: Project (Factory), Idea/Ticket, Buffy (manager), Assistant, Team (crew), Takeover | `ONE-GUIDE.md` glossary (6 entries) |
+| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **6**: Project (Directory = Factory), Idea/Ticket, Buffy (manager), Assistant, Team (crew), Takeover | `ONE-GUIDE.md` glossary (6 entries) |
 | Files the user must know | many | **2** (`AGENTS.md`, `context.md`); everything else is the model's job | `ONE-GUIDE.md` |
 
 Removal plan: old screens (DECK, CODE, AGENTS, HISTORY, MORE, STATS, MESSAGES,
@@ -206,6 +238,8 @@ screens. Everything else is one click away under `…` or **Advanced**.
   project index); no new account or provider is needed to read them.
 
 ### 5.2 PROJECT — "What is happening, and what do I do next?" (board + work in one screen)
+
+The rail label is **BOARD** in the thin slice; this is that screen.
 
 - Top: project name, one small **pin** toggle, a home PC chip (`Runs on
   <PC>`), and a plain **flow ribbon**: `1 Idea → 2 Plan → 3 Build → 4
@@ -376,6 +410,78 @@ project hot on their own.
 - The folder stays portable: git syncs it. The home PC is a placement rule,
   not a file in the project.
 
+### 5.8 Project directory = the one source of truth (v4)
+
+One folder = one project = one **directory**. A directory is the only top-level
+identity in the app; everything else `belongs_to` it.
+
+- **Identity**: `folder::directory_of(path)` = canonical absolute folder path
+  (Windows `\\?\` prefix stripped) + folder name. The board, tickets, specs,
+  runs, walk test, token usage, factory pin and home PC are all keyed by that
+  root. No table, screen or feature links projects by display name.
+- **Chats belong_to one directory**: `folder::directory_of_chat(chat)` =
+  `chat.project_root`, else `chat.project` when it is an absolute path. A chat
+  with neither is a loose chat: it stays in History and is not on any board.
+- **Files are the truth**: tickets (`docs/tickets/*.md`), specs, reviews and
+  run logs live in the directory; `.buffdeck/` holds caches and evidence only.
+  Deleting `.buffdeck/board.json` loses nothing (`board_from_folder` rebuilds
+  from the tickets). `ensure_layout` adds missing brain files and never
+  overwrites a user file.
+- **The walk test** (`folder::walktest`) is the entry gate: start here
+  (`AGENTS.md` ≤ 60 lines), current state (`context.md`), tickets readable,
+  prompts catalog (`.agents/README.md` + sequence), evidence
+  (`.buffdeck/runs/`). Report: `Walk test: N of 5 checks passed` + one line
+  per check.
+- **Efficiency**: one pure lookup per chat/board build; the UI opens a
+  directory once (`Settings.last_cwd`) and reads its board from files; no
+  per-screen project index.
+- **Where per-PC choices live**: model picks, pins, home PC, consent and
+  `last_cwd` stay in `Settings` (per PC), never in the project folder.
+- **Token usage is per directory**: `ChatSummary.prompt_tokens` grouped by
+  `directory_of_chat` root (the grouping behind `projects_rank` and the hot
+  list, §5.7); later usage rows go under `<root>/.buffdeck/` so every PC sees
+  the same numbers per directory.
+
+### 5.9 Always a team alongside: lead + companion + 2 fallbacks (v4)
+
+The screenshot the user never wants to see again: the Freebuff CLI says
+"Your paid session is in use elsewhere. Take over to move it here and stop its
+current instance. Enter: take over / Esc: back to draft". It is a dead end for
+the user. The rule: **someone else is always working, and the next free model
+is picked automatically.**
+
+- **Crew plan** (`engine::crew_plan(step, engines, preset, now)`): returns
+  `[lead, companion, fallback_1, fallback_2]`.
+  - **Lead**: the first ready crew member for the step (free first).
+  - **Companion**: a second, different crew member working *alongside* at all
+    times (different engine when one is ready): reviews, prepares the next
+    ticket, or takes over the moment the lead stalls. Benchmarks show agent
+    teams cost 1.8–5.1× a single agent with rare gains, so the companion does
+    a distinct job (review + prep + failover), never a duplicate build.
+  - **Fallback 1 and 2**: two more ordered options from other engines, so
+    there are always at least 3 live choices (zero Freebuff needed).
+- **Auto-select** (`engine::next_crew`): on limit, a picker with no free row,
+  `SessionBusy`, or a stopped run, the ticket moves to the next member of the
+  plan with no question and no dead screen; the card shows
+  `moved to <crew> (<reason>)`. When every option is out: NEEDS YOU with the
+  reset time when known.
+- **The busy-session screen is a blocker, not a question**
+  (`fallback::detect_blocker` → `BlockerKind::SessionBusy` → `BlockerAction::
+  Reroute`): BuffDeck never auto-presses `Enter: take over`, because that
+  stops another live instance (maybe the user's Desktop or the other PC). It
+  marks that engine `Busy`, keeps the session where it is, and reroutes to the
+  companion/fallback. Only the user may move the session by hand.
+- **Locked and loaded**: on app start `team::boot_crew()` resolves Buffy, the
+  Assistant, lead, companion and both fallbacks from `Settings` + `engine::
+  discover`; the first ticket can start with no setup screen. The crew order
+  works with **zero Freebuff accounts** (freecode + hosted + enabled
+  providers); Freebuff is an optional extra only with its acks and switch.
+- **Multiplatform never running out**: Windows and Linux run the same rules;
+  the crew plan draws from every ready engine on the home PC, and paired PCs
+  can lend an idle engine through the factory lease (§5.7); usage per account
+  (`today_tokens`) feeds account choice so the lowest-used ready account goes
+  first.
+
 ## 6. Unified engine layer ("run them all as one app")
 
 New `src/engine.rs` is the only code that knows about engines. The user sees
@@ -500,10 +606,24 @@ non-event for the user. All switches live on TEAM.
   shows a plain limit message instead, Layer 2 handles it. No automation can
   create quota; it can only use the next free option.
 
+### Blocker 2 — "session is in use elsewhere" (v4)
+
+The Freebuff CLI can show `Your paid session is in use elsewhere. Take over to
+move it here and stop its current instance. Enter: take over · Esc: back to
+draft`. `fallback::detect_blocker(text)` detects it (`session is in use
+elsewhere` + `take over`/`back to draft`) and returns
+`SessionBlocker { kind: SessionBusy, signature }`; `blocker_action` is always
+`Reroute`. BuffDeck never types `Enter` (take over) by itself: that stops
+another live instance and can break the other chat. Instead the engine is
+marked `Busy` and Layer 2 moves the ticket to the companion / next fallback
+(§5.9). Covered by fixture `tests/fixtures/one/picker_session_busy.txt` and
+`cargo test --bin buffdeck fallback::`.
+
 ### Layer 2 — engine fallback (Buffy, `src/engine.rs` + `src/team.rs` + `src/one/plan.rs`)
 
-- When an engine's free capacity is gone (picker has no free row, or Crew
-  state is `Limit`), Buffy re-queues the current ticket to the next crew
+- When an engine's free capacity is gone (picker has no free row, Crew state
+  is `Limit`, or the session is busy elsewhere), Buffy re-queues the current
+  ticket to the next crew
   member in `engine::order_for`, with the same folder (the folder is the
   memory, so a fresh context loses nothing). The card shows `moved to
   freecode (freebuff limit)`. Freebuff is skipped unless its gates are on.
@@ -626,6 +746,15 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
   runs the app.
 - Every automatic action writes a plain-language line the user can find
   (activity feed, log, folder run file).
+- **No Freebuff dependency (v4):** the model layer — Buffy, the Assistant,
+  the lead, the companion and two fallbacks — is complete and loaded without
+  Freebuff (freecode + hosted + enabled providers; Linux + Windows). Freebuff
+  stays an optional extra behind its acks and switch.
+- **Never auto-press "take over" on a busy session.** Detect it, mark the
+  engine `Busy`, reroute to the companion/fallback; only the user moves a live
+  session by hand.
+- **Reasoning effort is cost-gated:** no per-turn effort re-picking; see §15
+  and `docs/REASONING-ONE.md`.
 - The team prefers free models; Buffy's and the Assistant's model choices are
   replaceable and never hard-coded; no action of Buffy, the Assistant or the
   crew can spend money.
@@ -648,45 +777,98 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D12 | Hot list + 4 factory slots | Window 72 h; lite = 50,000 estimated prompt tokens; up to 4 pins (5th refused); slots = pinned first, then hottest; rest on Next up |
 | D13 | Factories in motion | ON while present (up to 4 runs, one per factory, round-robin); away only with the Takeover switch (D1); TEAM switch to turn motion off; gates and Freebuff acks unchanged |
 | D14 | Home PC | One per factory; auto = PC with the most recent token use; pinned/cold defaults to this PC; changeable; second PC shows `Runs on <PC>` and cannot start it |
+| D15 | Directory identity | One folder = one project; the canonical root is the only project key; every chat and project belongs_to it; loose chats (no absolute path) stay off boards |
+| D16 | Always a team alongside | Lead + companion + 2 fallbacks (≥ 3 engines when ready, zero Freebuff needed); auto model select; `SessionBusy` → reroute, never auto "take over"; Freebuff optional |
+| D17 | Reasoning effort | Step map only if the cost is worth it: medium default, high for implement + first retry, never max; `SPIKE-EFFORT` first; `adaptive_reasoning` default OFF; no per-turn re-picking |
+| D18 | Delivery order | Thin slice S0 first (4 rail buttons + BOARD, walk test, picker fallback); after the user tries it, decide what else is worth building (`ONE-KANBAN` §2 parked streams) |
 
-## 14. Acceptance for "ONE v3" (what the user will do)
+## 14. Acceptance
 
-1. Open the app: **4 rail buttons** (HOME, PROJECT, TEAM, SETTINGS); HOME
-   shows **Start a new project**, **Open a project**, and **Continue** when a
-   project exists. No setup wizard, no provider question.
-2. Start: click **Start a new project**, type one sentence, press Go. The
-   folder and first card appear and the first step starts; the provider was
-   never asked. Open: pick a recent project or a folder; its board appears
-   from the files. Continue: one click on the HOME card.
-3. PROJECT shows the ribbon `Idea → Plan → Build → Review → Done`, one
-   primary button, the board, and the work pane for the selected card (the
-   pane stays hidden until a card is picked). You always know the next step.
-4. **Factories in motion:** HOME shows up to 4 factory slots with state, pin
-   and home PC chip. Use more than 4 projects so that at least 5 used recent
-   tokens: the hottest 4 are in the slots and in development (a ticket
-   BUILDING each, or the next step running); the rest show as `+N next up`.
-   `one-factories` check passes.
-5. **Pin + home PC:** pin a cold project; it takes a slot and stays. The 5th
-   pin is refused with the plain message. Each factory shows one home PC; a
-   second paired PC shows `Runs on <PC>` and does not start it.
-   `one-home-pc` check passes.
-6. The agent sizes the idea, asks 1–5 questions, writes the spec; you click
-   **Approve spec**. Tickets appear; the crew builds them in fresh contexts,
-   checks run, a second crew member reviews, the work commits; you click
-   **Review OK**. One activity line; no logs to read.
-7. TEAM is the only place with agents, models and fallbacks: Buffy (manager)
-   and the Assistant are free-first and can be pinned to other models; Crew
-   rows show readiness; fallback switches and the training consent live here.
-   Elsewhere you never choose a provider.
-8. Walk away with the TEAM switch on: Buffy (takeover) finishes the approved
-   tickets; you come back to **While you were gone** on HOME and the digest
-   on TEAM.
-9. Let a CLI run out: the picker picks the next free model by itself, or
-   Buffy moves the ticket to the next crew member; you never pick from a
-   model list unless you want to.
-10. Accounts: add a 2nd Freebuff account; the app says it is held (not logged
-   in); switch to it and CLI + Desktop both use it at once; the first account
-   becomes held.
-11. Verdict: the user says "this is simpler; I can focus on DEV — and it feels
-   like a real team, and my 4 factories keep moving".
-12. Simplicity scorecard (§4) all green; perf budgets (§10) hit.
+### 14.1 Slice S0 — walk this FIRST (the proof)
+
+1. Open the app: the rail shows exactly **4 buttons** — HOME, BOARD, TEAM,
+   SETTINGS. No setup wizard, no provider question.
+2. HOME: type a project folder and press **OPEN FOLDER** (or pick the demo
+   fixture `tests/fixtures/one/demo-app`). Missing brain files are added;
+   existing files are untouched. One click opens the **BOARD**.
+3. BOARD: 4 tickets appear in the right columns from the folder files; the
+   `NEEDS YOU` ticket is marked; click a card to see its spec/engine detail.
+   Press **LINT FOLDER**: `Walk test: 5 of 5 checks passed` with one line per
+   check. (CLI: `buffdeck-msg one walktest <dir>`, `buffdeck-msg one board
+   <dir>`.)
+4. Picker fallback: `buffdeck-msg one fallback --dry
+   tests/fixtures/one/picker_freebuff_limit.txt` prints the current model,
+   the next free pick (never a Paid plan) and the keys (`Up Enter`, dry run);
+   the session-busy screenshot prints `reroute ... never auto-press take
+   over`. Unit tests cover paid rows, training consent, cooling, blockers.
+5. SETTINGS → **OLD LAYOUT** returns to the old screens; CONFIG → **ONE
+   LAYOUT** turns the slice back on. TEAM is read-only in the slice.
+6. **Then stop and decide:** tell me which parked streams (ONE-KANBAN §2) are
+   worth building next. Nothing else is built until you choose.
+
+### 14.2 Full ONE v4 — only the streams kept after S0
+
+1. TEAM is the only place with agents, models and fallbacks: Buffy, the
+   Assistant, crew rows, lead + companion + two fallbacks locked and loaded at
+   start; zero Freebuff needed. Elsewhere you never choose a provider.
+2. Always a team alongside: with one engine limited, one picker out of free
+   rows, or the "session is in use elsewhere" screen, the ticket keeps moving
+   to the companion or a fallback; you never see a dead screen and the app
+   never presses "take over" for you.
+3. PROJECT ("BOARD") shows the ribbon `Idea → Plan → Build → Review → Done`,
+   one primary button, the board, and the work pane hidden until a card is
+   picked. The agent sizes the idea, asks 1–5 questions, writes the spec; you
+   click **Approve spec**; the crew builds in fresh contexts; a second crew
+   member reviews; you click **Review OK**.
+4. Factories in motion (§5.7): HOME shows up to 4 slots (pinned, then hot from
+   recent tokens), the rest `+N next up`; 4 in motion = all 4 in development;
+   each factory has one home PC; the 5th pin is refused with a plain message.
+5. Walk away with the TEAM switch on: Buffy (takeover) finishes the approved
+   tickets; you come back to **While you were gone** on HOME and the digest.
+6. Accounts: add a 2nd Freebuff account; the app says it is held (not logged
+   in); switch to it and CLI + Desktop both use it at once.
+7. Reasoning effort (`adaptive_reasoning`) exists only if `SPIKE-EFFORT` shows
+   a real cost win on our own tickets; if it is built, the card shows the
+   effort used and it never defaults to max.
+8. Verdict: the user says "this is simpler; I can focus on DEV — it feels like
+   a real team, and my 4 factories keep moving".
+9. Simplicity scorecard (§4) all green; perf budgets (§10) hit.
+
+## 15. Reasoning effort: is changing it worth the cost? (v4)
+
+User question: could the team change reasoning by step — medium for
+navigating code, max for implementing — so it is *more efficient overall and
+not just more tokens*? "Only implement it if it's worth the cost." Evidence
+gathered with `/pd` is in [docs/REASONING-ONE.md](REASONING-ONE.md); short
+version:
+
+- **Max is not insurance.** In an 820-run coding benchmark, max effort was
+  worst or tied-worst for 5 of 7 models, often by timing out, at 1.6×–13.9×
+  the cost of the cheapest effort that solved within one task of the best
+  (OptiFlume, 2026-11). Lower effort was never significantly worse in 63
+  paired comparisons.
+- **Medium is the safe default.** Vals AI: lowering effort cuts cost much more
+  than score (e.g. 16–18% of leaderboard cost for 86–88% of the score on some
+  models). A production study found high → medium cut cost 17–40%.
+- **Laddering pays: start lower, escalate on failure.** Starting at a lower
+  effort and retrying higher on failure matched or improved success over fixed
+  top effort and saved ~15.5% on SWE-Bench Pro (25–41% on math), including
+  retry cost (arXiv 2610.34491).
+- **Per-turn effort re-picking and prompt-level model downgrades did not pay**
+  — a production coding agent measured both and turned them off (arXiv
+  2612.11850). So do NOT build dynamic per-turn reasoning machinery.
+- **Teams cost 1.8–5.1× for rare gains** (Vals AI, multi-agent bench) → the
+  companion must do a distinct job (review, prep, failover), never a duplicate
+  build.
+
+**Decision (D17):** the policy is a tiny static map, not an engine:
+`effort_for(step, attempt)`: `medium` for everything (navigate, read, grill,
+plan, review); `high` for `Implement` and for a first retry after a failed
+check; escalate one level after a second failure; **never max by default**.
+Apply only where the engine/CLI exposes an effort control (provider CLIs /
+API models); official freecode/Freebuff CLIs keep their own defaults. Gate:
+card `SPIKE-EFFORT` first measures cost per solved ticket on our own logs and
+10 real tickets; only if it shows ≥ 15% lower cost per solved ticket with no
+success drop does `EFFORT-1` ship (a pure `effort_for` + one switch,
+`Settings.adaptive_reasoning`, default OFF). Otherwise the answer is "not
+worth the cost" and nothing is built.

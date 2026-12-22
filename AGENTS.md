@@ -6,16 +6,23 @@ many free agents, one unified workflow). Read it first, then [TASKS.md](TASKS.md
 [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
 updated after every wave.
 
-**ONE (2026-12-22, spec v3; current direction on top of the core):**
-[docs/ONE-SPEC.md](docs/ONE-SPEC.md) and [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md)
-plan 4 screens (HOME, PROJECT, TEAM, SETTINGS) with one job, one primary
-button and ≤ 3 blocks / ≤ 12 controls each: HOME = Start / Open / Continue +
-4 factories in motion; PROJECT = flow ribbon + board + work pane; TEAM = the
-only place for agents, models and fallbacks (Buffy the manager + an Assistant,
-free-first; crew = engines); SETTINGS = accounts + a few rows. Factories in
-motion (hot list from the existing token estimate, pin up to 4, one home PC
-per project), folder-first brain, takeover, auto model fallback and the 1–2
-account flow stay. Docs only so far: 25 `/pd` cards, no code yet.
+**ONE (2026-12-22, spec v4; current direction on top of the core):**
+[docs/ONE-SPEC.md](docs/ONE-SPEC.md) and [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md):
+**the project directory is the one source of truth** (one folder = one
+project; every chat and project `belongs_to` it — `folder::directory_of` /
+`directory_of_chat`, §5.8). **Slice S0 is built** (on `main`): 4 rail buttons
+HOME / BOARD / TEAM / SETTINGS, BOARD read from `docs/tickets/`, the folder
+walk test (`folder::walktest`), and the picker fallback (`fallback.rs`:
+never picks a paid plan, training models need consent, the "session is in use
+elsewhere / take over" screen is a blocker → reroute, never auto-press take
+over). CLI: `buffdeck-msg one walktest|board|fallback --dry`. Settings
+`one_ui` defaults ON; CONFIG → ONE LAYOUT / SETTINGS → OLD LAYOUT toggle it.
+Nothing else is built until the user tries the slice and picks from the
+parked streams (ONE-KANBAN §2.3): lead + companion + two fallbacks alongside
+(zero Freebuff needed), TEAM as the only model place, factories in motion
+(hot list, pin ≤ 4, one home PC), folder-first brain, takeover, 1–2 account
+flow, multiplatform never running out, and reasoning effort only if
+`SPIKE-EFFORT` shows a cost win (`docs/REASONING-ONE.md`).
 
 ## What BuffDeck is now (2026-12-20)
 
