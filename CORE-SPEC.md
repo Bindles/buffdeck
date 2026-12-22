@@ -29,7 +29,9 @@ spec -> tickets -> fresh-context implement -> two-axis review, on `AGENTS.md`
 picker fallback, and reasoning effort only if `SPIKE-EFFORT` shows a real
 cost win (`docs/REASONING-ONE.md`). **Slice S0 is built** on `main`
 (`src/folder.rs`, `src/board.rs`, `src/fallback.rs`, `src/views_one/`,
-`buffdeck-msg one ...`); the rest is parked until the user tries it. The
+`buffdeck-msg one ...`); defaults D1–D18 are **approved** (2026-12-22), and
+`one_ui` defaults **OFF** (the old screens stay the default; CONFIG → ONE
+LAYOUT turns the slice on). The rest is parked until the user tries it. The
 rules in this file (Freebuff human-started and gated, no wrappers) still
 hold, except the account caps now follow the new flow below.
 

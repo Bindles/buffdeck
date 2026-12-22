@@ -34,18 +34,22 @@ roadmap, contracts and parked cards: [docs/ONE-KANBAN.md](ONE-KANBAN.md) and
 [docs/ONE-SPEC.md](ONE-SPEC.md); reasoning evidence:
 [docs/REASONING-ONE.md](REASONING-ONE.md).
 
-- **In progress:** none (Slice S0 code done; release build + user walk next).
-- **Ready:** S0c FALL-WIRE-1 (live picker/blocker tick) + SLICE-REL-1
-  (release + user walk of ONE-KANBAN §6.1); after the user decision (N2):
+- **In progress:** none. W0 (contracts + fixtures) is done; `one_ui` defaults
+  **OFF** (old screens stay the default; CONFIG → ONE LAYOUT turns the slice
+  on).
+- **Ready:** S0c FALL-WIRE-1 (live picker/blocker tick); the user's slice walk
+  (ONE-KANBAN §6.1, after CONFIG → ONE LAYOUT) and the N2 decision; after N2:
   parked streams in ONE-KANBAN §2.3 (ENG-1, TEAM-1, CREW-1, UI-*, ORCH-1,
   BRAIN-2, REVIEW-1, TAKE-1, FACT-*, DIR-INDEX, USAGE-1, SYNC-1, LINUX-1,
   E2E-1, PERF-1, ACCT-1, SPIKE-EFFORT, ...).
-- **Needs you:** N1 confirm ONE-SPEC §13 defaults D1–D18 (defaults apply on
-  "go"); N2 after trying the slice, say which parked streams are worth
-  building.
+- **Decisions:** N1 **approved** by the user (2026-12-22): ONE-SPEC defaults
+  D1–D18 stand. N2 **open**: after trying the slice, say which parked streams
+  are worth building.
 - **Done:** DOC-ONE (`4c4affd`), DOC-ACC (`558e165`), DOC-ONE2 (`90691f3`),
-  DOC-ONE3, **DOC-ONE4 + Slice S0** (ONE v4 docs, `folder.rs`, `board.rs`,
-  `fallback.rs`, `views_one`, `buffdeck-msg one`, fixtures; 807 tests pass).
+  DOC-ONE3, **DOC-ONE4 + Slice S0 + W0** (ONE v4 docs, contracts
+  `folder.rs`, `board.rs`, `fallback.rs`, `views_one`, `buffdeck-msg one`,
+  fixtures 27 files; N1 approved; `one_ui` default set to OFF; 808 tests
+  pass).
 
 ## Done
 

@@ -16,9 +16,10 @@ walk test (`folder::walktest`), and the picker fallback (`fallback.rs`:
 never picks a paid plan, training models need consent, the "session is in use
 elsewhere / take over" screen is a blocker → reroute, never auto-press take
 over). CLI: `buffdeck-msg one walktest|board|fallback --dry`. Settings
-`one_ui` defaults ON; CONFIG → ONE LAYOUT / SETTINGS → OLD LAYOUT toggle it.
-Nothing else is built until the user tries the slice and picks from the
-parked streams (ONE-KANBAN §2.3): lead + companion + two fallbacks alongside
+Defaults D1–D18 are **approved** (N1, 2026-12-22). `one_ui` defaults **OFF**:
+the old screens stay the default, and CONFIG → ONE LAYOUT turns the slice on
+(SETTINGS → OLD LAYOUT turns it off). Nothing else is built until the user
+tries the slice and picks from the parked streams (ONE-KANBAN §2.3): lead + companion + two fallbacks alongside
 (zero Freebuff needed), TEAM as the only model place, factories in motion
 (hot list, pin ≤ 4, one home PC), folder-first brain, takeover, 1–2 account
 flow, multiplatform never running out, and reasoning effort only if

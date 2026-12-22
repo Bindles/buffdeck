@@ -134,9 +134,11 @@ pub struct Settings {
     #[serde(default)]
     pub freebuff_automation_ack: bool,
     /// ONE thin-slice layout: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS) and
-    /// the folder-first BOARD. Default ON for the slice build; turn it off in
-    /// SETTINGS → OLD LAYOUT (or CONFIG → ONE LAYOUT) to use the old screens.
-    #[serde(default = "default_true")]
+    /// the folder-first BOARD. Default OFF: the old screens stay the default
+    /// until the user turns the slice on in CONFIG → ONE LAYOUT (and back off
+    /// in SETTINGS → OLD LAYOUT). The default flips ON only after the user OK
+    /// (ONE-SPEC D8).
+    #[serde(default)]
     pub one_ui: bool,
     /// Allow the picker fallback to type keys into a Freebuff CLI tab (still
     /// needs `freebuff_ack` + `freebuff_automation_ack`). Off by default.
@@ -229,7 +231,7 @@ impl Default for Settings {
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
-            one_ui: true,
+            one_ui: false,
             auto_model_fallback: false,
             allow_training_free_models: false,
         }

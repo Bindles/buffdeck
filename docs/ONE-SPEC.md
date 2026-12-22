@@ -6,7 +6,9 @@ belongs_to one directory); prove the simplicity first with one thin slice
 (4 rail buttons + BOARD, folder walk test, picker fallback) before building
 anything else; a companion agent + two fallbacks so a busy-session screen
 never blocks the user; reasoning effort only if the cost is worth it.
-Slice S0 code is on `main` (tests 807/0/7); release build + user try next.
+Defaults D1–D18 are **approved** (N1, 2026-12-22). Slice S0 contracts +
+fixtures are on `main` (tests 808/0/7); `one_ui` defaults **OFF** (old screens
+stay default; CONFIG → ONE LAYOUT turns the slice on).
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
@@ -786,8 +788,9 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 
 ### 14.1 Slice S0 — walk this FIRST (the proof)
 
-1. Open the app: the rail shows exactly **4 buttons** — HOME, BOARD, TEAM,
-   SETTINGS. No setup wizard, no provider question.
+1. The app opens on the old screens (`one_ui` is off by default). Open CONFIG
+   and press **ONE LAYOUT**: the rail now shows exactly **4 buttons** — HOME,
+   BOARD, TEAM, SETTINGS. No setup wizard, no provider question.
 2. HOME: type a project folder and press **OPEN FOLDER** (or pick the demo
    fixture `tests/fixtures/one/demo-app`). Missing brain files are added;
    existing files are untouched. One click opens the **BOARD**.
@@ -802,7 +805,8 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
    the session-busy screenshot prints `reroute ... never auto-press take
    over`. Unit tests cover paid rows, training consent, cooling, blockers.
 5. SETTINGS → **OLD LAYOUT** returns to the old screens; CONFIG → **ONE
-   LAYOUT** turns the slice back on. TEAM is read-only in the slice.
+   LAYOUT** turns the slice back on (the choice is saved). TEAM is read-only
+   in the slice.
 6. **Then stop and decide:** tell me which parked streams (ONE-KANBAN §2) are
    worth building next. Nothing else is built until you choose.
 

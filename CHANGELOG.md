@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE defaults approved, `one_ui` off by default (2026-12-22):** the user
+  approved ONE-SPEC v4 defaults D1–D18 (N1) and asked for W0 (contracts +
+  fixtures) with `one_ui` off. `Settings.one_ui` now defaults to **false**:
+  the old screens stay the default, CONFIG → ONE LAYOUT turns the slice on,
+  SETTINGS → OLD LAYOUT turns it off (planned default ON only in the M1 beta
+  after the user OK, D8). W0 contracts (`src/folder.rs`, `src/board.rs`,
+  `src/fallback.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs`) and
+  fixtures (`tests/fixtures/one/**`, 27 files) are in place; new test
+  `config::tests::one_ui_is_off_by_default_and_slice_flags_stay_off`.
 - **ONE v4 + Slice S0 (2026-12-22):** `docs/ONE-SPEC.md` v4 (directory truth
   §5.8, crew alongside §5.9, busy-session blocker in §8, D15–D18, slice
   acceptance §14, reasoning decision §15), `docs/ONE-KANBAN.md` v4 (Slice S0

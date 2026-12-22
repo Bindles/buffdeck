@@ -16,26 +16,33 @@ Spec: [ONE-SPEC.md](ONE-SPEC.md). Reasoning evidence:
 [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md). History: [KANBAN.md](KANBAN.md).
 Evidence: [TASKS.md](../TASKS.md).
 
+**N1 approved (user, 2026-12-22):** defaults D1–D18 stand. **`one_ui` stays
+OFF by default** — the old screens are the default, and the slice is opt-in
+via CONFIG → ONE LAYOUT. W0 = contracts + fixtures (S0-C0 + S0-F0), done.
+
 ## 1. Kanban board (now)
 
-### NEEDS YOU (user decision — one line each, defaults apply if you say "go")
+### DECISIONS
 
-| # | Decision | Default |
+| # | Decision | State |
 | --- | --- | --- |
-| N1 | Confirm defaults D1–D18 in [ONE-SPEC.md](ONE-SPEC.md) §13 | Takeover OFF until switched on (TEAM); Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens stay until user OK; 7 columns + NEEDS YOU; reviewer on another crew member; HOME/BOARD/TEAM/SETTINGS; Buffy + Assistant `Auto — free first`; factories in motion ON while present (4 slots, hot = > 50,000 estimated prompt tokens in 72 h, pin ≤ 4, next up); home PC = PC with the most recent token use; directory identity D15; lead + companion + 2 fallbacks, busy-session → reroute (never auto "take over"), zero Freebuff needed D16; reasoning step map only if `SPIKE-EFFORT` wins, default OFF D17; **slice S0 first** D18 |
-| N2 | After Slice S0: which parked streams (§2) are worth building? | Nothing else is built until you choose; the slice is the proof |
+| N1 | Confirm defaults D1–D18 in [ONE-SPEC.md](ONE-SPEC.md) §13 | **Approved by the user (2026-12-22).** Takeover OFF until switched on (TEAM); Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens stay the default (`one_ui` OFF) until the user OK (D8); 7 columns + NEEDS YOU; reviewer on another crew member; HOME/BOARD/TEAM/SETTINGS; Buffy + Assistant `Auto — free first`; factories in motion ON while present (4 slots, hot = > 50,000 estimated prompt tokens in 72 h, pin ≤ 4, next up); home PC = PC with the most recent token use; directory identity D15; lead + companion + 2 fallbacks, busy-session → reroute (never auto "take over"), zero Freebuff needed D16; reasoning step map only if `SPIKE-EFFORT` wins, default OFF D17; **slice S0 first** D18 |
+| N2 | **Open:** after Slice S0, which parked streams (§2) are worth building? | Nothing else is built until the user chooses; the slice is the proof |
 
 ### IN PROGRESS
 
-Nothing in flight. Slice S0 code is on the working tree (see DONE below);
-next is the release build + the user walk of §6.
+Nothing in flight. W0 (contracts + fixtures) is done and pushed (`a35e4b7`).
+`one_ui` defaults OFF, so the old screens stay default and the old tests stay
+green; the user can turn the slice on in CONFIG → ONE LAYOUT at any time
+(§6.1). Next: the user's slice verdict + N2.
 
 ### DONE this pass (Slice S0 — code + docs)
 
 | Card | What | Evidence |
 | --- | --- | --- |
+| N1 + W0 | User approved ONE-SPEC defaults D1–D18 (N1); `Settings.one_ui` default set to **OFF** (old screens stay default; CONFIG → ONE LAYOUT turns the slice on; D8); W0 contracts + fixtures confirmed in place (`src/folder.rs`, `src/board.rs`, `src/fallback.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs`; `tests/fixtures/one/**`, 27 files) | `config::tests::one_ui_is_off_by_default_and_slice_flags_stay_off`; full `cargo test --bin buffdeck` **808 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean |
 | DOC-ONE4 | ONE-SPEC v4 (directory truth §5.8, crew alongside §5.9, blocker 2 in §8, D15–D18, §14 slice acceptance, §15 reasoning), ONE-KANBAN v4, `docs/REASONING-ONE.md`, pointers | this push |
-| S0-C0 | Contracts + shell wiring: `src/folder.rs`, `src/board.rs`, `src/fallback.rs` stubs; `src/views_one/mod.rs` (4 rail buttons, HOME, BOARD, TEAM, SETTINGS); `Settings.one_ui` (default ON), `auto_model_fallback`, `allow_training_free_models`; `INPUT_IDS` 77 (`onedir`); render rail/content switch; CONFIG → ONE LAYOUT and SETTINGS → OLD LAYOUT switches | `cargo check --all-targets` 0 |
+| S0-C0 | Contracts + shell wiring: `src/folder.rs`, `src/board.rs`, `src/fallback.rs` stubs; `src/views_one/mod.rs` (4 rail buttons, HOME, BOARD, TEAM, SETTINGS); `Settings.one_ui` (default **OFF** since 2026-12-22: opt-in via CONFIG → ONE LAYOUT), `auto_model_fallback`, `allow_training_free_models`; `INPUT_IDS` 77 (`onedir`); render rail/content switch; CONFIG → ONE LAYOUT and SETTINGS → OLD LAYOUT switches | `cargo check --all-targets` 0 |
 | S0-F0 | Fixtures `tests/fixtures/one/**` (27 files): `demo-app/` (4 tickets, walk test passes), `picker_freebuff_limit.txt`, `picker_no_free.txt`, `picker_promo.txt`, `picker_no_picker.txt`, `picker_session_busy.txt` (screenshot), README | `find` 27 files, AGENTS.md 28 lines |
 | S0-FOLDER | FOLDER-1: `src/folder.rs` (directory_of, directory_of_chat, ensure_layout, tickets, walktest) + `src/board.rs` (board_from_folder) | `folder::` 27 + `board::` 5 tests pass |
 | S0-FALL | FALL-1: `src/fallback.rs` (picker detect, policy, keys, session-busy blocker, dry CLI in `src/msg_cli/one.rs`) | `fallback::` 21 + `msg_cli::one::` 5 tests pass |
@@ -225,8 +232,9 @@ factory_slots, home_pc, motion_order}`, `one::plan::plan_ready`,
 
 ### 3.3 Settings, inputs and fixtures
 
-- Settings added in the slice: `one_ui: bool` (default **true** for the slice
-  build; CONFIG → ONE LAYOUT turns it on, SETTINGS → OLD LAYOUT turns it off),
+- Settings added in the slice: `one_ui: bool` (default **false**: the old
+  screens stay default; CONFIG → ONE LAYOUT turns the slice on, SETTINGS → OLD
+  LAYOUT turns it off; default ON only in the M1 beta after the user OK, D8),
   `auto_model_fallback: bool` (default false; Freebuff keys still need
   `freebuff_ack` + `freebuff_automation_ack`), `allow_training_free_models:
   bool` (default false). Planned: `last_project`, `team_manager_model`,
@@ -293,12 +301,12 @@ suite 807 passed / 0 failed / 7 ignored.
 
 | # | Step | Pass looks like |
 | --- | --- | --- |
-| 1 | Open the app | Rail has exactly 4 buttons: HOME, BOARD, TEAM, SETTINGS; app opens on HOME; no wizard, no provider question |
+| 1 | Turn the slice on (once) | App opens on the old screens (`one_ui` is off by default). CONFIG → press **ONE LAYOUT** → rail has exactly 4 buttons: HOME, BOARD, TEAM, SETTINGS; app opens on HOME; no wizard, no provider question |
 | 2 | Open a folder | HOME: type a project folder (or `tests/fixtures/one/demo-app`) → OPEN FOLDER → BOARD opens; missing brain files added; existing files untouched |
 | 3 | BOARD | 4 tickets in the right columns read from `docs/tickets/`; NEEDS YOU marked on ticket 002; click a card → spec/engine detail |
 | 4 | Walk test | LINT FOLDER → `Walk test: 5 of 5 checks passed` + 5 lines (CLI `buffdeck-msg one walktest <dir>` same) |
 | 5 | Picker fallback | `buffdeck-msg one fallback --dry tests/fixtures/one/picker_freebuff_limit.txt` → next free model + keys, never a Paid plan; session-busy text → reroute, never auto "take over" |
-| 6 | Back and forth | SETTINGS → OLD LAYOUT shows the old screens; CONFIG → ONE LAYOUT returns; TEAM is read-only |
+| 6 | Back and forth | SETTINGS → OLD LAYOUT shows the old screens; CONFIG → ONE LAYOUT returns (saved); TEAM is read-only |
 | 7 | Verdict | "this is simpler" — or a short list of what to change; then decide the parked streams (§2.3) |
 
 ### 6.2 After the decision (M1/M2, only kept streams)
@@ -321,7 +329,7 @@ suite 807 passed / 0 failed / 7 ignored.
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Slice still feels complex | core goal missed again | slice is 4 rail buttons + one board + one walk test + one fallback; nothing else on screen; user walks §6.1 before anything else is built |
-| `one_ui` default ON breaks old windowed e2e | red builds until scripts catch up | old checks run with `one_ui=false` (E2E-1 updates `scripts/e2e-windows.ps1`); smoke is headless CLI (13/0/0 expected); CONFIG → ONE LAYOUT round-trip |
+| Slice is opt-in (`one_ui` default OFF): old e2e stays green, but the slice is easy to miss | slice unseen; new `one-*` checks need the switch | CONFIG → ONE LAYOUT turns it on (saved), SETTINGS → OLD LAYOUT turns it off; E2E-1 seeds `one_ui=true` for the new `one-*` checks and keeps old checks on the default OFF; default flips ON only after user OK (D8) |
 | Directory identity drifts (moved/renamed folder, Windows path prefix) | chats/boards split or lost | canonical root via `directory_of`, `\\?\` stripped, re-resolve on open; pins keyed by root; loose chats excluded; tests on both path forms |
 | Chat with a relative/missing project path | wrongly lands on a board | `directory_of_chat` requires `project_root` or an absolute `project`; loose bucket only |
 | Busy session ("in use elsewhere") auto-takeover would stop the other chat | data loss / broken session | `detect_blocker` → `Reroute` only; zero bytes written on busy; tests assert no Enter; only the user moves a session |
@@ -362,6 +370,18 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ## 10. Log
 
+- 2026-12-22 (fifth pass — N1 + W0): user said: "Go — approve the ONE-SPEC
+  defaults and start W0: write the contracts and fixtures, keep one_ui off,
+  and confirm the old tests still pass." Recorded: **N1 approved** (D1–D18
+  stand); **W0 done** = contracts (`src/folder.rs`, `src/board.rs`,
+  `src/fallback.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs`) + fixtures
+  (`tests/fixtures/one/**`, 27 files), already pushed in `a35e4b7`;
+  **`Settings.one_ui` default changed to OFF** (old screens stay default;
+  CONFIG → ONE LAYOUT turns the slice on, SETTINGS → OLD LAYOUT turns it off;
+  D8 unchanged for the later beta default ON). New test
+  `config::tests::one_ui_is_off_by_default_and_slice_flags_stay_off`; full
+  `cargo test --bin buffdeck` **808 passed / 0 failed / 7 ignored**; clippy
+  `-D warnings` and fmt clean; old windowed e2e not re-run.
 - 2026-12-22 (fourth pass): user said: make the project directory much more
   important — the ultimate source of truth, each chat and project belongs_to
   one directory, simple/elegant/efficient; prove the simplicity with one thin

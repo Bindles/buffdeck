@@ -9,6 +9,27 @@ fn settings_from(json: &str) -> Settings {
 }
 
 #[test]
+fn one_ui_is_off_by_default_and_slice_flags_stay_off() {
+    let s = Settings::default();
+    assert!(
+        !s.one_ui,
+        "the old screens stay the default until the user turns ONE LAYOUT on"
+    );
+    assert!(!s.auto_model_fallback);
+    assert!(!s.allow_training_free_models);
+    // Old settings files without the key also keep the old screens.
+    let old = settings_from(r#"{"theme":"neon"}"#);
+    assert!(!old.one_ui);
+    // The slice stays reachable: turning it on survives a JSON round trip.
+    let on = Settings {
+        one_ui: true,
+        ..Settings::default()
+    };
+    let text = serde_json::to_string(&on).unwrap();
+    assert!(settings_from(&text).one_ui);
+}
+
+#[test]
 fn workflow_preset_defaults_round_trips_and_old_files_load() {
     use crate::providers::WorkflowPreset;
     assert_eq!(
