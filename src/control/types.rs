@@ -617,6 +617,8 @@ pub(crate) struct Control {
     /// Build loop background step: one run at a time, throttled.
     pub(crate) build_inflight: AtomicBool,
     pub(crate) build_last_ms: AtomicI64,
+    /// True when the last build step found nothing to do (slows the next one).
+    pub(crate) build_idle: AtomicBool,
     /// Serializes verify/build steps across CLI, UI, and background ticks.
     pub(crate) build_step_lock: Mutex<()>,
     /// A2A auto-import background run: one at a time, throttled.

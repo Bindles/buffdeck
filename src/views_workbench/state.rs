@@ -422,10 +422,17 @@ impl AppView {
         if now.saturating_sub(self.wb_ui.ae_checked_ms) >= super::all_engines::AE_REFRESH_MS {
             self.wb_ui.ae_checked_ms = now;
             let index = crate::workspace_sync::merged_index(now);
-            if self.wb_ui.ae_index.as_ref() != Some(&index) {
-                self.wb_ui.ae_index = Some(index);
+            // `generated_ms` changes on every rebuild; redraw only when the data
+            // itself differs, or the ALL ENGINES card would redraw every 8 s.
+            let same = self
+                .wb_ui
+                .ae_index
+                .as_ref()
+                .is_some_and(|old| crate::project_index::same_content(old, &index));
+            if !same {
                 changed = true;
             }
+            self.wb_ui.ae_index = Some(index);
         }
         // CORE-7 uptime strip: rebuild rows from real facts at most every 8 s.
         if now.saturating_sub(self.wb_ui.up_checked_ms) >= super::uptime::UP_REFRESH_MS {

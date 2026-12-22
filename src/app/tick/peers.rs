@@ -10,10 +10,19 @@ impl AppView {
         if now - self.last_peers_copy_ms > 900 {
             self.last_peers_copy_ms = now;
             let states = self.peers.states();
+            // `last_ok_ms` moves on every peer poll. Only a visible change (online,
+            // error, address) or a viewer of the "last seen" rows needs a redraw;
+            // otherwise the app would redraw every ~2 s while idling.
             let changed = states.len() != self.peer_states.len()
-                || states.iter().zip(self.peer_states.iter()).any(|(a, b)| {
-                    a.ok != b.ok || a.last_ok_ms != b.last_ok_ms || a.error != b.error
-                });
+                || states
+                    .iter()
+                    .zip(self.peer_states.iter())
+                    .any(|(a, b)| a.ok != b.ok || a.error != b.error || a.addr != b.addr);
+            let seen_changed = changed
+                || states
+                    .iter()
+                    .zip(self.peer_states.iter())
+                    .any(|(a, b)| a.last_ok_ms != b.last_ok_ms);
             let mut offline_events: Vec<(String, String)> = Vec::new();
             let mut seen: HashMap<String, bool> = HashMap::new();
             for st in &states {
@@ -41,6 +50,11 @@ impl AppView {
             if changed {
                 self.peer_states = states;
                 dirty = true;
+            } else if seen_changed {
+                self.peer_states = states;
+                if matches!(self.nav, Nav::Fleet | Nav::Settings) {
+                    dirty = true;
+                }
             }
             for (name, addr) in offline_events {
                 self.notify_event(

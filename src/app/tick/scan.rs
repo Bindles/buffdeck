@@ -114,7 +114,9 @@ impl AppView {
         let scan_every = if cli_working || desktop_working {
             2200
         } else if self.desktop.found {
-            3500
+            // Nothing is working: a calm cadence keeps idle CPU low while a new
+            // desktop thread still shows within a few seconds.
+            5000
         } else {
             6000
         };

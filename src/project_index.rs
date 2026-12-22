@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const INDEX_VERSION: u32 = 1;
@@ -227,9 +227,12 @@ pub fn build_index_from(
     rows.truncate(MAX_TIMELINE);
 
     // 3. One project entry per existing folder, with git info and engines.
+    // Rows are grouped once so each entry does not rescan every row and
+    // recompute its path key (87 projects x 101 rows on every 8 s poll).
+    let lookup = RowLookup::new(&rows);
     let mut projects: Vec<ProjectEntry> = dirs
         .iter()
-        .map(|d| project_entry(d, &pc, now_ms, &rows, freecode, desktop))
+        .map(|d| project_entry(d, &pc, now_ms, &lookup, freecode, desktop))
         .collect();
     sort_projects(&mut projects);
     projects.truncate(MAX_PROJECTS);
@@ -284,6 +287,12 @@ pub fn merge_remote(local: &mut WorkspaceIndex, remote: &WorkspaceIndex) {
         .timeline
         .retain(|r| seen.insert((r.pc.to_ascii_lowercase(), r.id.clone())));
     local.timeline.truncate(MAX_TIMELINE);
+}
+
+/// True when two indexes carry the same data. `generated_ms` is left out so a
+/// periodic rebuild with no changes does not force a redraw.
+pub fn same_content(a: &WorkspaceIndex, b: &WorkspaceIndex) -> bool {
+    a.version == b.version && a.pc == b.pc && a.projects == b.projects && a.timeline == b.timeline
 }
 
 #[allow(dead_code)] // contract helper used by the sync layer
@@ -359,15 +368,38 @@ fn push_project_dir(raw: &Path, dirs: &mut Vec<PathBuf>, seen: &mut HashSet<Stri
 /// Canonical-ish display path: resolved when possible, Windows `\\?\` prefix
 /// stripped, no trailing separator.
 fn display_path(p: &Path) -> String {
+    // Canonicalizing costs tens of microseconds per call on Windows and the
+    // same project folders come back on every poll; remember the result.
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let raw = p.to_string_lossy().to_string();
+    let cached = {
+        let cache = match CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        cache.get(&raw).cloned()
+    };
+    if let Some(hit) = cached {
+        return hit;
+    }
     let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let cleaned = crate::platform::strip_win_prefix(canon);
     let s = cleaned.to_string_lossy();
     let trimmed = s.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() && !s.is_empty() {
+    let out = if trimmed.is_empty() && !s.is_empty() {
         s.to_string()
     } else {
         trimmed.to_string()
+    };
+    let mut cache = match CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if cache.len() >= 1024 {
+        cache.clear();
     }
+    cache.insert(raw, out.clone());
+    out
 }
 
 /// Comparison key for a folder path: Windows prefix stripped, slashes unified,
@@ -606,11 +638,52 @@ fn sort_projects(projects: &mut [ProjectEntry]) {
 // Project entries and git
 // ---------------------------------------------------------------------------
 
+/// Activity rows grouped by project folder key and by project name, built once
+/// per index build.
+struct RowLookup<'a> {
+    by_path: HashMap<String, Vec<&'a ActivityRow>>,
+    by_name: HashMap<String, Vec<&'a ActivityRow>>,
+}
+
+impl<'a> RowLookup<'a> {
+    fn new(rows: &'a [ActivityRow]) -> Self {
+        let mut by_path: HashMap<String, Vec<&'a ActivityRow>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<&'a ActivityRow>> = HashMap::new();
+        for r in rows {
+            let rk = path_key(&r.path);
+            if !rk.is_empty() {
+                by_path.entry(rk).or_default().push(r);
+            } else {
+                let name = r.project.trim().to_ascii_lowercase();
+                if !name.is_empty() {
+                    by_name.entry(name).or_default().push(r);
+                }
+            }
+        }
+        Self { by_path, by_name }
+    }
+
+    /// Rows that belong to the folder with `key` and display `name`: rows that
+    /// carry a folder path match by path key, path-less rows match by name.
+    fn matched(&self, key: &str, name: &str) -> Vec<&'a ActivityRow> {
+        let mut out: Vec<&'a ActivityRow> = self
+            .by_path
+            .get(key)
+            .map(|v| v.to_vec())
+            .unwrap_or_default();
+        let nk = name.trim().to_ascii_lowercase();
+        if let Some(v) = self.by_name.get(&nk) {
+            out.extend(v.iter().copied());
+        }
+        out
+    }
+}
+
 fn project_entry(
     dir: &Path,
     pc: &str,
     now_ms: i64,
-    rows: &[ActivityRow],
+    rows: &RowLookup<'_>,
     freecode: &FreecodeData,
     desktop: &DesktopData,
 ) -> ProjectEntry {
@@ -631,17 +704,7 @@ fn project_entry(
         .iter()
         .find(|p| !p.path.trim().is_empty() && path_key(&p.path) == key);
 
-    let matched: Vec<&ActivityRow> = rows
-        .iter()
-        .filter(|r| {
-            let rk = path_key(&r.path);
-            if !rk.is_empty() {
-                rk == key
-            } else {
-                !r.project.trim().is_empty() && r.project.trim().eq_ignore_ascii_case(&name)
-            }
-        })
-        .collect();
+    let matched = rows.matched(&key, &name);
 
     let mut engines: Vec<EngineSlice> = Vec::new();
     let specs: [(&str, &str, i64); 3] = [
@@ -873,7 +936,7 @@ fn parse_git_status_z(text: &str) -> (String, Vec<(String, String)>) {
 /// How long a directory's git summary is reused before git is asked again.
 /// Branch/commit changes refresh at once through the cache stamp; working-tree
 /// edits (which do not touch HEAD or the branch ref) show within this window.
-const GIT_CACHE_TTL_MS: i64 = 30_000;
+const GIT_CACHE_TTL_MS: i64 = 120_000;
 
 type GitCacheEntry = (u64, i64, GitInfo);
 
@@ -932,31 +995,90 @@ fn git_stamp(git_path: &Path, folder_ms: i64) -> u64 {
     h.finish()
 }
 
-fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
+fn real_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn cache_git(dir: &Path, stamp: u64, now_ms: i64, info: GitInfo) {
+    let mut cache = match git_cache().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if cache.len() >= 512 && !cache.contains_key(dir) {
+        cache.clear();
+    }
+    cache.insert(dir.to_path_buf(), (stamp, now_ms, info));
+}
+
+fn git_pending() -> &'static (Mutex<Vec<PathBuf>>, Condvar) {
+    static PENDING: OnceLock<(Mutex<Vec<PathBuf>>, Condvar)> = OnceLock::new();
+    PENDING.get_or_init(|| (Mutex::new(Vec::new()), Condvar::new()))
+}
+
+/// One background thread refreshes stale git summaries, so a poll on the UI
+/// thread never waits for `git status` (17 repos take ~1.5 s).
+fn git_worker() {
+    let (lock, cv) = git_pending();
+    loop {
+        let batch: Vec<PathBuf> = {
+            let mut q = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            while q.is_empty() {
+                q = match cv.wait(q) {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+            std::mem::take(&mut *q)
+        };
+        for dir in batch {
+            let git_path = dir.join(".git");
+            if fs::symlink_metadata(&git_path).is_err() {
+                continue;
+            }
+            let now = real_now_ms();
+            // Read the stamp before git runs: `git status` must not move it.
+            let stamp = git_stamp(&git_path, folder_mtime_ms(&dir));
+            if let Some(info) = read_git(&dir, now) {
+                cache_git(&dir, stamp, now, info);
+            }
+        }
+    }
+}
+
+fn queue_git_refresh(dir: &Path) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("git-refresh".into())
+            .spawn(git_worker);
+    });
+    let (lock, cv) = git_pending();
+    {
+        let mut q = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !q.iter().any(|p| p == dir) {
+            q.push(dir.to_path_buf());
+        }
+    }
+    cv.notify_one();
+}
+
+/// Run `git status` and `git log` for one work tree. None when git fails or
+/// prints nothing useful.
+fn read_git(dir: &Path, now_ms: i64) -> Option<GitInfo> {
     let mut info = GitInfo {
         folder_ms: folder_mtime_ms(dir),
         ..Default::default()
     };
-    let git_path = dir.join(".git");
-    // Not a work tree (no `.git` folder or worktree file): do not spawn git.
-    // Most project folders found through chats and the desktop app are plain folders.
-    if fs::symlink_metadata(&git_path).is_err() {
-        return info;
-    }
-    let stamp = git_stamp(&git_path, info.folder_ms);
-    {
-        let cache = match git_cache().lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some((saved_stamp, saved_at, cached)) = cache.get(dir)
-            && *saved_stamp == stamp
-            && now_ms.saturating_sub(*saved_at) < GIT_CACHE_TTL_MS
-        {
-            return cached.clone();
-        }
-    }
-    let Some(text) = git_out(
+    let text = git_out(
         dir,
         &[
             "status",
@@ -966,12 +1088,10 @@ fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
             "--untracked-files=normal",
         ],
         GIT_TIMEOUT_MS,
-    ) else {
-        return info;
-    };
+    )?;
     let (branch, entries) = parse_git_status_z(&text);
     if branch.is_empty() && entries.is_empty() {
-        return info;
+        return None;
     }
     info.branch = branch;
     info.dirty = entries.len();
@@ -1014,17 +1134,46 @@ fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
             }
         }
     }
+    Some(info)
+}
+
+fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
+    let info = GitInfo {
+        folder_ms: folder_mtime_ms(dir),
+        ..Default::default()
+    };
+    let git_path = dir.join(".git");
+    // Not a work tree (no `.git` folder or worktree file): do not spawn git.
+    // Most project folders found through chats and the desktop app are plain folders.
+    if fs::symlink_metadata(&git_path).is_err() {
+        return info;
+    }
+    let stamp = git_stamp(&git_path, info.folder_ms);
     {
-        let mut cache = match git_cache().lock() {
+        let cache = match git_cache().lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if cache.len() >= 512 && !cache.contains_key(dir) {
-            cache.clear();
+        if let Some((saved_stamp, saved_at, cached)) = cache.get(dir) {
+            if *saved_stamp == stamp && now_ms.saturating_sub(*saved_at) < GIT_CACHE_TTL_MS {
+                return cached.clone();
+            }
+            // Stale summary: show what we have and refresh it off the UI
+            // thread. A commit still shows on the next poll after the worker
+            // finishes, without a 1-2 s freeze on the UI thread.
+            let stale = cached.clone();
+            drop(cache);
+            queue_git_refresh(dir);
+            return stale;
         }
-        cache.insert(dir.to_path_buf(), (stamp, now_ms, info.clone()));
     }
-    info
+    // First look at this folder: read it now so the first index is complete.
+    let fresh = match read_git(dir, now_ms) {
+        Some(fresh) => fresh,
+        None => info,
+    };
+    cache_git(dir, stamp, now_ms, fresh.clone());
+    fresh
 }
 
 #[cfg(test)]
@@ -1116,6 +1265,23 @@ mod tests {
         assert_eq!(idx.generated_ms, 1_234);
         assert!(idx.projects.is_empty());
         assert!(idx.timeline.is_empty());
+    }
+
+    #[test]
+    fn same_content_ignores_generated_ms_only() {
+        let a = build_index_from(
+            "test-pc",
+            1_000,
+            &[],
+            &FreecodeData::default(),
+            &[],
+            &DesktopData::default(),
+        );
+        let mut b = a.clone();
+        b.generated_ms = 9_000;
+        assert!(same_content(&a, &b));
+        b.pc = "other-pc".into();
+        assert!(!same_content(&a, &b));
     }
 
     #[test]
@@ -1299,13 +1465,19 @@ mod tests {
                 "second commit",
             ]
         ));
-        let two = build(10_500, std::slice::from_ref(&repo));
-        let p2 = two.projects.iter().find(|p| !p.remote).unwrap();
-        assert!(
-            p2.last_commit.contains("second commit"),
-            "{}",
-            p2.last_commit
-        );
+        // The next poll still shows the cached summary and queues a background
+        // refresh; the new commit shows up once the worker has run git.
+        let mut p2 = None;
+        for step in 0..200 {
+            let two = build(10_500 + step, std::slice::from_ref(&repo));
+            let p = two.projects.iter().find(|p| !p.remote).unwrap();
+            if p.last_commit.contains("second commit") {
+                p2 = Some(p.clone());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let p2 = p2.expect("background refresh picks up the new commit");
         assert_eq!(p2.dirty, 0, "changed: {:?}", p2.changed);
         // Plain folder (no `.git`): no git call, no branch or changed files.
         let idx = build(10_500, std::slice::from_ref(&plain));

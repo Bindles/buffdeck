@@ -153,7 +153,7 @@ pub fn open_direct_count(snapshot: &Snapshot) -> usize {
 }
 
 /// Throttled `open_direct_count` for status ticks. The mailbox scan runs at
-/// most once per 5 s per hub instead of on every 250 ms UI tick.
+/// most once per 15 s per hub instead of on every UI tick.
 pub fn open_direct_count_cached(now: i64) -> usize {
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -165,7 +165,7 @@ pub fn open_direct_count_cached(now: i64) -> usize {
         && let Some((at, cached_hub, count)) = cache.as_ref()
         && *cached_hub == hub
         && now >= *at
-        && now.saturating_sub(*at) < 5000
+        && now.saturating_sub(*at) < 15_000
     {
         return *count;
     }

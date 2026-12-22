@@ -654,7 +654,14 @@ impl Control {
     /// per 1.2 s, and only one thread at a time. Returns true when spawned.
     pub fn build_step_in_background(self: &Arc<Self>) -> bool {
         let now = now_ms();
-        if now.saturating_sub(self.build_last_ms.load(Ordering::Relaxed)) < 1200 {
+        // A quiet board has nothing to step: check less often than the 1.2 s
+        // cadence so the idle app does not scan task/build files every tick.
+        let gap = if self.build_idle.load(Ordering::Relaxed) {
+            4_000
+        } else {
+            1_200
+        };
+        if now.saturating_sub(self.build_last_ms.load(Ordering::Relaxed)) < gap {
             return false;
         }
         if self.build_inflight.swap(true, Ordering::AcqRel) {
@@ -665,6 +672,7 @@ impl Control {
         thread::spawn(move || {
             let out = ctl.handle_build_step();
             let action = out.get("action").and_then(|x| x.as_str()).unwrap_or("idle");
+            ctl.build_idle.store(action == "idle", Ordering::Relaxed);
             if action != "idle" {
                 let events = out
                     .get("events")

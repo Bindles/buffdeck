@@ -402,7 +402,11 @@ impl AppView {
         changed: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if changed || now - self.brain_status_ms >= 250 {
+        // The status JSON reads the task and build files behind it, so keep the
+        // idle refresh slow. Actions publish at once and a real change (`changed`)
+        // still publishes on this tick.
+        const STATUS_PUBLISH_MS: i64 = 5_000;
+        if changed || now - self.brain_status_ms >= STATUS_PUBLISH_MS {
             self.publish_brain_status();
             self.brain_status_ms = now;
         }

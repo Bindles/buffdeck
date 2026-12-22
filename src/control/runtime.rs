@@ -35,6 +35,7 @@ impl Control {
             nonces: Mutex::new(peers::NonceCache::new()),
             build_inflight: AtomicBool::new(false),
             build_last_ms: AtomicI64::new(0),
+            build_idle: AtomicBool::new(false),
             build_step_lock: Mutex::new(()),
             a2a_inflight: AtomicBool::new(false),
             a2a_last_ms: AtomicI64::new(0),
