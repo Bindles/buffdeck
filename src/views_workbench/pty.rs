@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// Freecode CLI startup wait (CORE-9): the npm bootstrap and engine boot take
+/// several seconds before the TUI draws its prompt, and bytes typed before the
+/// TUI is ready can be dropped. Wait for 1.5 s of quiet output after at least
+/// 4 s, with a hard cap so a slow or chatty start still gets the text.
+const FREECODE_MIN_AGE_MS: i64 = 4_000;
+const FREECODE_QUIET_MS: i64 = 1_500;
+const FREECODE_MAX_WAIT_MS: i64 = 15_000;
+
+/// True when the freecode TUI has most likely drawn its prompt: past the
+/// hard cap, or past the minimum age with no output for the quiet window.
+pub(super) fn freecode_prompt_ready(age: i64, last_output_ms: i64, now: i64) -> bool {
+    age >= FREECODE_MAX_WAIT_MS
+        || (age >= FREECODE_MIN_AGE_MS && now.saturating_sub(last_output_ms) >= FREECODE_QUIET_MS)
+}
+
 impl AppView {
     /// Start one non-Freebuff provider PTY and store its session. Shared by
     /// the sidebar launch button and the automatic worker queue launcher.
@@ -245,8 +260,11 @@ impl AppView {
             return true;
         };
         let age = now.saturating_sub(started_at_ms);
-        let bytes = session.bytes_since();
-        if age < 1_500 || (bytes == 0 && age < 6_000) {
+        let quiet_from = session
+            .last_output_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(started_at_ms);
+        if !freecode_prompt_ready(age, quiet_from, now) {
             // Wait for the freecode TUI to draw its prompt before typing.
             return false;
         }
@@ -425,7 +443,19 @@ impl AppView {
             };
             let age = now.saturating_sub(run.started_at_ms);
             let bytes = run.session.bytes_since();
-            if age < 1_500 || (bytes == 0 && age < 6_000) {
+            if freecode {
+                let quiet_from = run
+                    .session
+                    .last_output_ms
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .max(run.started_at_ms);
+                if !freecode_prompt_ready(age, quiet_from, now) {
+                    // The real freecode CLI needs several seconds to boot its
+                    // engine and draw the prompt; bytes sent too early can be
+                    // dropped, so wait for quiet output after the minimum age.
+                    continue;
+                }
+            } else if age < 1_500 || (bytes == 0 && age < 6_000) {
                 // Wait for the TUI to draw its prompt before typing.
                 continue;
             }

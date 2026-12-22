@@ -221,7 +221,11 @@ typed the prompt, and the CLI answered `OK` in a new session
 (`C:/Users/B1NDL/Projects/misc2`, `session_v2`). Known gap: freecode
 0.1.0-rc.1993 uses `session_v2` / `session_message` / `session_part`, so the
 Windows reader still shows 0 sessions (schema fallback on linux-buffy's
-branch not merged).
+branch not merged). Cold-start fix (2026-12-21): the fresh CLI takes ~4 s to
+boot its engine, so early bytes can be dropped; worker and handoff type-in now
+wait for 4 s age + 1.5 s quiet output (cap 15 s, `freecode_prompt_ready`).
+Re-tested on the real CLI after a fresh BuffDeck start: new session got the
+prompt and answered `OK`.
 Next: CORE-7 (uptime strip), screens/live sync
 checks, Linux integration of the dual-OS branch, and the CORE-8 rerun when
 Nvidia image screening is back.

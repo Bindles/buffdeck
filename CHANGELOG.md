@@ -46,6 +46,14 @@ release tags use semantic versioning (`vX.Y.Z`).
   writes chats to `session_v2` / `session_message` / `session_part`; the
   reader still reads only the old `session` table, so `msg freecode sessions`
   shows 0 on Windows (schema fallback on linux-buffy's branch not merged).
+  Cold-start fix: a fresh freecode CLI can take several seconds to boot its
+  engine and draw its prompt, and bytes typed before then can be dropped (seen
+  once with the real CLI). `deliver_worker_jobs` and `deliver_freecode_handoff`
+  now wait for the freecode terminal to be at least 4 s old with 1.5 s of
+  quiet output (hard cap 15 s; helper `freecode_prompt_ready` in
+  `src/views_workbench/pty.rs`, unit test in
+  `views_workbench::freecode_prompt_tests`) before typing; verified on the
+  real CLI after a fresh BuffDeck start (new session answered `OK`).
 
 ### Added
 

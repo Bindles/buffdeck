@@ -486,3 +486,23 @@ mod flow_action_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod freecode_prompt_tests {
+    use super::pty::freecode_prompt_ready;
+
+    #[test]
+    fn freecode_waits_for_quiet_output_after_bootstrap() {
+        // Fresh spawn: never ready before the minimum age, even with no output.
+        assert!(!freecode_prompt_ready(1_500, 0, 1_500));
+        assert!(!freecode_prompt_ready(3_999, 0, 3_999));
+        // Bootstrap still writing at 4 s: wait for 1.5 s of quiet.
+        assert!(!freecode_prompt_ready(4_000, 3_900, 4_000));
+        assert!(!freecode_prompt_ready(5_000, 4_200, 5_000));
+        // TUI drew its prompt at 4.2 s and went quiet: ready at 5.7 s.
+        assert!(freecode_prompt_ready(5_700, 4_200, 5_700));
+        // Chatty start: the hard cap still sends the text.
+        assert!(!freecode_prompt_ready(14_999, 14_900, 14_999));
+        assert!(freecode_prompt_ready(15_000, 14_900, 15_000));
+    }
+}
