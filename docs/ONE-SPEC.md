@@ -14,6 +14,20 @@ layout is the **default** (`one_ui` default ON; old screens behind SETTINGS →
 Advanced), HOME opens on the `What do you want to build?` box with **Start**
 (creates `~/Projects/<slug>`, brain files, card 001 in GRILLING) and shows at
 most 4 projects from `Settings.known_dirs` plus one search line. Tests 819/0/7.
+**v6 correction (2026-12-22, sixth pass):** the old screens are the
+**default** again (`Settings.one_ui` default OFF). All old features stay. The
+new core features sit up front: a bright **ONE** button in the top bar opens
+the 4-button layout from any old screen, and the ONE screens are full, not
+stubs — HOME = start box + up to 4 factories (pin, status, this PC) + search
+line + Assistant panel (`oneask`); BOARD = flow ribbon, one main next-action
+button, 7 columns, ticket detail, note composer (writes `context.md`),
+Archive/Unarchive, Open old workbench; TEAM = Buffy and Assistant model
+picks, live crew rows from real local data, free supply count, START NEXT,
+switches (factories in motion, auto model fallback with both acks, training
+consent), home PCs line; SETTINGS = Accounts, Privacy & consent, Appearance,
+Advanced, Models. `SUPPLY-1` includes paired-PC engine lending. Tests
+823/0/7.
+
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
@@ -34,6 +48,21 @@ Prove the simplicity first with one thin slice; then decide what else is
 worth building.**
 
 ## 2. User direction
+
+### 2026-12-22 (sixth pass — v6 correction)
+
+- "You simplified it way too much. It seems like you got rid of everything.
+  Let's make it simple and elegant while still full-featured and not completely
+  gutted. Let's revisit these decisions and ask clarifiers."
+- Answers: keep **all old features**, with the new core features up front and
+  easy to see, and old features still there where they make sense; **keep the
+  old layout as the default**; HOME = Start + 4 factories + search + Assistant;
+  restore full features in the ONE screens first; `SUPPLY-1` adds paired-PC
+  borrowing.
+
+What this changes: `Settings.one_ui` is opt-in again (top bar ONE button or
+CONFIG → ONE LAYOUT); D8 and D22 are updated; the ONE screens are full
+features, not stubs; old screens are the default and stay reachable always.
 
 ### 2026-12-22 (fifth pass — the reason for v5)
 
@@ -934,7 +963,7 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D5 | Folder layout | `.agents/` (sequence, shelf, catalog) + `docs/` artifacts + `.buffdeck/` state; existing flowkit docs still read |
 | D6 | Board columns | 7 + NEEDS YOU lane |
 | D7 | Reviewer engine | Different crew member when one is ready; else fresh context with only spec + standards + diff |
-| D8 | ONE UI rollout | `Settings.one_ui` flag; default **ON** since START-1 (2026-12-22); an explicit `false` (SETTINGS → Advanced) is kept |
+| D8 | ONE UI rollout | `Settings.one_ui` flag; default **OFF** (v6 correction, 2026-12-22): old screens are the default; the top bar **ONE** button or CONFIG → ONE LAYOUT opens the 4-screen layout; SETTINGS → Advanced → OPEN OLD SCREENS goes back |
 | D9 | Four screens | HOME (default), PROJECT, TEAM, SETTINGS |
 | D10 | Buffy (manager) default model | `Auto — free first`; `Built-in rules (no model)` if nothing is free; her model and fallbacks are set on TEAM only |
 | D11 | Assistant default model | `Auto — free first`, a different model from Buffy when one is ready; set on TEAM only |
@@ -948,18 +977,19 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D19 | Free supply guarantee (v5) | One free pool across engines + paired PCs; target ≥ 3 ready sources on different engines (zero Freebuff); refill, rotate in the same tick, `Cooling` with reset time, auto-resume when a source returns; never a paid row; no "ran out" question on default screens |
 | D20 | Other PCs with one click (v5) | `Runs on <PC>` chip on every factory row and PROJECT header: menu of this PC + paired PCs; one click moves the home PC and runs there; `Open on <PC>`, `Stop`, `Take over here`; signed peer actions only; an offline PC waits, no silent move |
 | D21 | Never overwhelmed by projects (v5) | HOME lists ≤ 4 factory slots + one `+N more · Find a project` line; all projects live in one searchable list (≤ 8 rows, `Older (archive)` fold); `Archive` hides without deleting |
-| D22 | Obvious start (v5) | HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout is the default (built in START-1, 2026-12-22), old screens under SETTINGS → Advanced |
+| D22 | Obvious start (v5, v6) | ONE HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout is one click away from every old screen (top bar **ONE** button); old screens are the default |
 | D23 | Directory power (v5) | The directory is the unit of work: start/open/list/archive/unarchive/run are directory-root actions in UI and CLI; portable folder; small `Settings.known_dirs` registry for listing only; archive never deletes |
 
 ## 14. Acceptance
 
 ### 14.1 Slice S0 — walk this FIRST (the proof)
 
-1. The app opens in the ONE layout (default since START-1): the rail shows
-   exactly **4 buttons** — HOME, BOARD, TEAM, SETTINGS — and HOME opens on the
-   `What do you want to build?` box. No setup wizard, no provider question.
-   (Old screens: SETTINGS → Advanced → OPEN OLD SCREENS; CONFIG → ONE LAYOUT
-   turns ONE back on.)
+1. The app opens on the old screens (default again, v6 correction). The top
+   bar **ONE** button opens the ONE layout: the rail shows exactly **4 buttons**
+   — HOME, BOARD, TEAM, SETTINGS — and HOME opens on the `What do you want to
+   build?` box. No setup wizard, no provider question. (Back to the old
+   screens: SETTINGS → Advanced → OPEN OLD SCREENS; CONFIG → ONE LAYOUT turns
+   ONE on too.)
 2. HOME: type `tests/fixtures/one/demo-app` in the Open folder line and press
    **OPEN FOLDER** (or click a project row). Missing brain files are added;
    existing files are untouched. One click opens the **BOARD**. For a new
@@ -975,9 +1005,9 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
    the next free pick (never a Paid plan) and the keys (`Up Enter`, dry run);
    the session-busy screenshot prints `reroute ... never auto-press take
    over`. Unit tests cover paid rows, training consent, cooling, blockers.
-5. SETTINGS → **OLD LAYOUT** returns to the old screens; CONFIG → **ONE
-   LAYOUT** turns the slice back on (the choice is saved). TEAM is read-only
-   in the slice.
+5. SETTINGS → Advanced → **OPEN OLD SCREENS** returns to the old screens;
+   CONFIG → **ONE LAYOUT** or the top bar **ONE** button opens ONE again (the
+   choice is saved). TEAM shows live crew rows, model picks and the switches.
 6. **Then stop and decide:** tell me which parked streams (ONE-KANBAN §2) are
    worth building next. Nothing else is built until you choose.
 

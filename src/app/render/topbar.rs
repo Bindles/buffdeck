@@ -90,6 +90,42 @@ impl AppView {
                     }),
             );
 
+        // ONE layout button: always visible, one click from any old screen to
+        // the new HOME, BOARD, TEAM and SETTINGS (v6: new core features up front).
+        let one_on = self.settings.one_ui;
+        bar = bar.child(
+            div()
+                .id("top-one")
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_1()
+                .bg(if one_on {
+                    hxa(p.lime, 0.18)
+                } else {
+                    hxa(p.lime, 0.08)
+                })
+                .border_color(hxa(p.lime, if one_on { 0.7 } else { 0.45 }))
+                .hover(|s| s.bg(hxa(p.lime, 0.22)).border_color(hxa(p.lime, 0.85)))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(10.5))
+                .text_color(hx(p.lime))
+                .child(icon(IconName::Sparkles, p.lime, 13.))
+                .child("ONE")
+                .when(!compact, |el| el.child(pill("HOME", p.lime, 0.10, p.lime)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.one_ui = true;
+                    this.one.screen = crate::views_one::OneScreen::Home;
+                    this.save_settings();
+                    cx.notify();
+                })),
+        );
+
         // PC, live status and peer chips stay on wide windows only, so the
         // top bar keeps one quiet row on a narrow window.
         if !compact {

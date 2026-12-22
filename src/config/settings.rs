@@ -133,17 +133,29 @@ pub struct Settings {
     /// the account suspended; use non-Freebuff providers for away mode.
     #[serde(default)]
     pub freebuff_automation_ack: bool,
-    /// ONE layout (default ON since v5, D8/D22): 4 rail buttons (HOME, BOARD,
-    /// TEAM, SETTINGS) and HOME's start box. Off: the old screens, behind
-    /// SETTINGS → Advanced (CONFIG → ONE LAYOUT turns it back on). An explicit
-    /// `false` in settings.json is kept.
-    #[serde(default = "default_true")]
+    /// ONE layout (default OFF since the 2026-12-22 v6 correction, D8): the
+    /// old screens stay the default, and the top bar ONE button or CONFIG →
+    /// ONE LAYOUT opens the 4-button layout (HOME, BOARD, TEAM, SETTINGS).
+    #[serde(default)]
     pub one_ui: bool,
     /// Remembered project folders for HOME and the search line (root, last
     /// used, archived). Only a small registry for listing; board and all
     /// project state always come from the folder itself (ONE-SPEC §5.8, D23).
     #[serde(default)]
     pub known_dirs: Vec<crate::folder::KnownDir>,
+    /// ONE TEAM: Buffy's model pick (`auto` = Auto — free first, `builtin` =
+    /// Built-in rules, no model).
+    #[serde(default = "default_manager_model")]
+    pub team_manager_model: String,
+    /// ONE TEAM: the Assistant's model pick (`auto` = Auto — free first).
+    #[serde(default = "default_assistant_model")]
+    pub team_assistant_model: String,
+    /// ONE TEAM: keep 4 factories in motion (default ON).
+    #[serde(default = "default_true")]
+    pub factories_in_motion: bool,
+    /// Pinned factory folders (up to 4). Per PC, never in the project folder.
+    #[serde(default)]
+    pub factory_pins: Vec<String>,
     /// Allow the picker fallback to type keys into a Freebuff CLI tab (still
     /// needs `freebuff_ack` + `freebuff_automation_ack`). Off by default.
     #[serde(default)]
@@ -164,6 +176,14 @@ fn default_brain_interval_secs() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_manager_model() -> String {
+    "auto".into()
+}
+
+fn default_assistant_model() -> String {
+    "auto".into()
 }
 
 pub const MIN_AUTONOMY_PARALLEL: u32 = 1;
@@ -235,8 +255,12 @@ impl Default for Settings {
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
-            one_ui: true,
+            one_ui: false,
             known_dirs: Vec::new(),
+            team_manager_model: default_manager_model(),
+            team_assistant_model: default_assistant_model(),
+            factories_in_motion: true,
+            factory_pins: Vec::new(),
             auto_model_fallback: false,
             allow_training_free_models: false,
         }

@@ -370,6 +370,8 @@ impl AppView {
             "oneidea" => self.one_start_project(cx),
             "onedir" => self.one_open_dir_from_input(cx),
             "onefind" => self.one_find_submit(cx),
+            "oneask" => self.one_assistant_submit(cx),
+            "onecompose" => self.one_note_submit(cx),
             "studio" => self.studio_send(cx),
             "pctask" => self.pc_start(cx),
             "wbprompt" => self.wb_prompt_submit(window, cx),

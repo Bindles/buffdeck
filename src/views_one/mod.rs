@@ -1,17 +1,20 @@
-//! ONE thin slice: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS), the folder-first
-//! BOARD, the walk test and the picker fallback entry points.
+//! ONE layout: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS), the folder-first
+//! BOARD, the start box, the factory list, the Assistant panel and the full
+//! TEAM and SETTINGS screens. The old screens stay one click away and are the
+//! default layout (v6 correction, 2026-12-22).
 //!
-//! Every screen reads the project directory (`Settings.last_cwd`). Project truth
-//! lives in the folder's files; the UI keeps only selection state (`OneUi`).
+//! Project truth lives in the folder's files; the UI keeps only selection state
+//! (`OneUi`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::AppView;
-use crate::board::{Board, COLUMNS};
+use crate::app::{AppView, Nav};
+use crate::board::{Board, COLUMNS, TicketStage};
 use crate::folder::{self, WalkTest};
 use crate::theme::{hx, hxa, pal};
+use crate::uptime::{EngineAction, EngineState};
 use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, card, page_header};
 use crate::widgets::*;
 
@@ -39,6 +42,8 @@ pub struct OneUi {
     pub walk_report: Option<WalkTest>,
     /// Directory root the last walk test ran on.
     pub linted_root: String,
+    /// Last reply from the Assistant panel on HOME.
+    pub assistant_reply: String,
 }
 
 impl Default for OneUi {
@@ -48,7 +53,199 @@ impl Default for OneUi {
             selected_ticket: None,
             walk_report: None,
             linted_root: String::new(),
+            assistant_reply: String::new(),
         }
+    }
+}
+
+/// What the Assistant panel on HOME does with one plain sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssistantIntent {
+    Start(String),
+    Open(String),
+    Digest,
+    Explain(String),
+    Help,
+}
+
+fn strip_any<'a>(text: &'a str, lower: &str, prefixes: &[&str]) -> Option<&'a str> {
+    for p in prefixes {
+        if lower.starts_with(p) {
+            return Some(text[p.len()..].trim());
+        }
+    }
+    None
+}
+
+/// Parse one Assistant sentence. Pure and whitelisted: start, open, digest,
+/// explain or help. It never edits code or changes a spec.
+pub fn assistant_intent(raw: &str) -> AssistantIntent {
+    let text = raw.trim();
+    if text.is_empty() {
+        return AssistantIntent::Help;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower == "help" || lower == "?" || lower.starts_with("what can you do") {
+        return AssistantIntent::Help;
+    }
+    if let Some(rest) = strip_any(
+        text,
+        &lower,
+        &["start a project for ", "start a project ", "start "],
+    ) {
+        let cleaned = rest.trim();
+        let lower_clean = cleaned.to_ascii_lowercase();
+        let idea = strip_any(
+            cleaned,
+            &lower_clean,
+            &[
+                "a project for ",
+                "a project called ",
+                "a project ",
+                "project ",
+            ],
+        )
+        .unwrap_or(cleaned)
+        .trim();
+        if idea.is_empty() {
+            return AssistantIntent::Help;
+        }
+        return AssistantIntent::Start(idea.to_string());
+    }
+    if let Some(rest) = strip_any(text, &lower, &["new project ", "build "]) {
+        if rest.is_empty() {
+            return AssistantIntent::Help;
+        }
+        return AssistantIntent::Start(rest.to_string());
+    }
+    if let Some(rest) = strip_any(text, &lower, &["open project ", "open "]) {
+        if rest.is_empty() {
+            return AssistantIntent::Help;
+        }
+        return AssistantIntent::Open(rest.to_string());
+    }
+    if lower == "digest"
+        || lower == "summary"
+        || lower.starts_with("summarize")
+        || lower.contains("what happened")
+        || lower.contains("while i was away")
+    {
+        return AssistantIntent::Digest;
+    }
+    if lower.starts_with("explain")
+        || lower.starts_with("what does ")
+        || lower.starts_with("what is ")
+    {
+        return AssistantIntent::Explain(text.to_string());
+    }
+    AssistantIntent::Help
+}
+
+/// Short plain-words explanation of a board step (or the whole flow).
+pub fn explain_step(question: &str) -> String {
+    let l = question.to_ascii_lowercase();
+    let pairs = [
+        (
+            "grill",
+            "GRILLING: Buffy asks 1 to 5 questions and writes your answers into docs/specs.",
+        ),
+        (
+            "spec",
+            "SPEC: the destination and how we know it is done. You approve it once.",
+        ),
+        (
+            "ticket",
+            "TICKETS: the spec split into small cards. Each card is one fresh agent run.",
+        ),
+        (
+            "build",
+            "BUILDING: the crew works one card at a time and leaves evidence in .buffdeck/runs.",
+        ),
+        (
+            "review",
+            "REVIEW: a second crew member checks the work against the spec and the standards.",
+        ),
+        (
+            "walk",
+            "WALK TEST: checks that a cold reader can start, act and report state from the folder alone.",
+        ),
+        (
+            "done",
+            "DONE: the card passed review and its evidence is in the folder.",
+        ),
+    ];
+    for (key, text) in pairs {
+        if l.contains(key) {
+            return text.to_string();
+        }
+    }
+    "The board moves left to right: Idea, Grilling, Spec, Tickets, Building, Review, Done. Pick a card to see its details, or press the main button for the next step.".to_string()
+}
+
+/// Index 0..4 of the lit flow step: Idea, Plan, Build, Review, Done.
+pub fn ribbon_step(board: &Board) -> usize {
+    if board.tickets.is_empty() {
+        return 0;
+    }
+    if board.tickets.iter().all(|t| t.stage == TicketStage::Done) {
+        return 4;
+    }
+    let has = |st: TicketStage| board.tickets.iter().any(|t| t.stage == st);
+    if has(TicketStage::Building) {
+        return 2;
+    }
+    if has(TicketStage::Review) {
+        return 3;
+    }
+    1
+}
+
+/// The one main action for the board, and the card it points at (if any).
+pub fn next_action(board: &Board) -> (&'static str, Option<String>) {
+    let find = |st: TicketStage| {
+        board
+            .tickets
+            .iter()
+            .find(|t| t.stage == st)
+            .map(|t| t.id.clone())
+    };
+    if let Some(id) = board
+        .needs_you
+        .first()
+        .and_then(|&i| board.tickets.get(i))
+        .map(|t| t.id.clone())
+    {
+        return ("ANSWER QUESTIONS", Some(id));
+    }
+    if let Some(id) = find(TicketStage::Grilling).or_else(|| find(TicketStage::Inbox)) {
+        return ("ANSWER QUESTIONS", Some(id));
+    }
+    if let Some(id) = find(TicketStage::Spec) {
+        return ("APPROVE SPEC", Some(id));
+    }
+    if let Some(id) = find(TicketStage::Tickets) {
+        return ("START BUILDING", Some(id));
+    }
+    if let Some(id) = find(TicketStage::Building) {
+        return ("WATCH BUILDING", Some(id));
+    }
+    if let Some(id) = find(TicketStage::Review) {
+        return ("REVIEW & FINISH", Some(id));
+    }
+    if board.tickets.is_empty() {
+        return ("ADD AN IDEA", None);
+    }
+    ("ALL DONE", None)
+}
+
+fn state_color(state: EngineState) -> u32 {
+    let p = pal();
+    match state {
+        EngineState::Ready => p.lime,
+        EngineState::Working => p.cyan,
+        EngineState::Cooling => p.amber,
+        EngineState::Limit => p.rose,
+        EngineState::Unknown => p.muted,
     }
 }
 
@@ -142,8 +339,31 @@ impl AppView {
         self.one_open_dir(&path, cx);
     }
 
-    /// START on HOME: one sentence -> folder, brain files, first card in
+    /// Shared Start: one sentence -> folder, brain files, first card in
     /// GRILLING (the first step). No provider, model or engine question.
+    fn one_start_idea(
+        &mut self,
+        idea: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<folder::StartedProject, String> {
+        let projects_dir = crate::config::home_dir().join("Projects");
+        let started = crate::folder::start_project(&projects_dir, idea)?;
+        let root = started.root.to_string_lossy().to_string();
+        self.settings.last_cwd = root.clone();
+        crate::folder::touch_known_dir(
+            &mut self.settings.known_dirs,
+            &root,
+            crate::folder::known_now(),
+            crate::folder::KNOWN_DIRS_CAP,
+        );
+        self.save_settings();
+        self.one_reset_selection();
+        self.one.screen = OneScreen::Board;
+        cx.notify();
+        Ok(started)
+    }
+
+    /// START on HOME.
     pub(crate) fn one_start_project(&mut self, cx: &mut Context<Self>) {
         let idea = self.input_text("oneidea").trim().to_string();
         if idea.is_empty() {
@@ -151,21 +371,9 @@ impl AppView {
             cx.notify();
             return;
         }
-        let projects_dir = crate::config::home_dir().join("Projects");
-        match crate::folder::start_project(&projects_dir, &idea) {
+        match self.one_start_idea(&idea, cx) {
             Ok(started) => {
-                let root = started.root.to_string_lossy().to_string();
-                self.settings.last_cwd = root.clone();
-                crate::folder::touch_known_dir(
-                    &mut self.settings.known_dirs,
-                    &root,
-                    crate::folder::known_now(),
-                    crate::folder::KNOWN_DIRS_CAP,
-                );
-                self.save_settings();
                 self.clear_input("oneidea");
-                self.one_reset_selection();
-                self.one.screen = OneScreen::Board;
                 self.toast(
                     format!(
                         "{} is started · card 001 is in {} (the first step)",
@@ -194,6 +402,172 @@ impl AppView {
             self.toast("No project matches that name.", pal().amber);
             cx.notify();
         }
+    }
+
+    /// Pin or unpin a factory on HOME (up to 4 pins).
+    fn one_toggle_pin(&mut self, root: &str, cx: &mut Context<Self>) {
+        match crate::folder::toggle_pin(&mut self.settings.factory_pins, root) {
+            Ok(true) => {
+                self.save_settings();
+                self.toast("Factory pinned.", pal().lime);
+            }
+            Ok(false) => {
+                self.save_settings();
+                self.toast("Factory unpinned.", pal().cyan);
+            }
+            Err(e) => self.toast(e, pal().amber),
+        }
+        cx.notify();
+    }
+
+    /// Archive or unarchive the open project. Archive never deletes the folder.
+    fn one_archive_toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.one_dir() else {
+            self.toast("Open a project folder first.", pal().amber);
+            cx.notify();
+            return;
+        };
+        let raw = root.to_string_lossy().to_string();
+        let archived = self
+            .settings
+            .known_dirs
+            .iter()
+            .find(|k| crate::folder::same_root(&k.root, &raw))
+            .map(|k| k.archived)
+            .unwrap_or(false);
+        let next = !archived;
+        crate::folder::touch_known_dir(
+            &mut self.settings.known_dirs,
+            &raw,
+            crate::folder::known_now(),
+            crate::folder::KNOWN_DIRS_CAP,
+        );
+        crate::folder::set_known_archived(&mut self.settings.known_dirs, &raw, next);
+        self.save_settings();
+        self.toast(
+            if next {
+                "Archived — the folder and its files stay."
+            } else {
+                "Unarchived — the project is back in the lists."
+            },
+            pal().cyan,
+        );
+        cx.notify();
+    }
+
+    /// Save a note from BOARD's composer into the folder's `context.md`.
+    pub(crate) fn one_note_submit(&mut self, cx: &mut Context<Self>) {
+        let text = self.input_text("onecompose").trim().to_string();
+        if text.is_empty() {
+            self.toast("Type a note or change first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.one_dir() else {
+            self.toast("Open a project folder first.", pal().amber);
+            cx.notify();
+            return;
+        };
+        match crate::folder::add_note(&root, &text) {
+            Ok(()) => {
+                self.clear_input("onecompose");
+                self.toast("Note saved to context.md", pal().lime);
+            }
+            Err(e) => self.toast(e, pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Cycle the theme from SETTINGS.
+    fn one_theme_next(&mut self, cx: &mut Context<Self>) {
+        let themes = crate::config::THEMES;
+        let idx = themes
+            .iter()
+            .position(|(id, _)| *id == self.settings.theme)
+            .unwrap_or(0);
+        let (id, label) = themes[(idx + 1) % themes.len()];
+        self.apply_theme(id, cx);
+        self.toast(format!("Theme: {}", label), pal().cyan);
+    }
+
+    /// Leave the ONE layout for an old screen.
+    fn one_open_old(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        self.settings.one_ui = false;
+        self.save_settings();
+        self.nav = nav;
+        cx.notify();
+    }
+
+    /// Enter in the Assistant box on HOME. Whitelisted intents only.
+    pub(crate) fn one_assistant_submit(&mut self, cx: &mut Context<Self>) {
+        let raw = self.input_text("oneask").trim().to_string();
+        if raw.is_empty() {
+            self.toast("Type a question for the Assistant.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let intent = assistant_intent(&raw);
+        let (reply, color) = match intent {
+            AssistantIntent::Start(idea) => match self.one_start_idea(&idea, cx) {
+                Ok(started) => (
+                    format!(
+                        "Started {} — card 001 is in {} (the first step). I opened BOARD.",
+                        started.name,
+                        started.ticket.stage.label()
+                    ),
+                    pal().lime,
+                ),
+                Err(e) => (e, pal().rose),
+            },
+            AssistantIntent::Open(name) => {
+                let rows = crate::folder::home_known(&self.settings.known_dirs, &name, 1).0;
+                if let Some(root) = rows.first().map(|k| k.root.clone()) {
+                    let label = crate::folder::directory_of(std::path::Path::new(&root))
+                        .map(|d| d.name)
+                        .unwrap_or_else(|_| root.clone());
+                    self.one_open_dir(&root, cx);
+                    (format!("Opened {}.", label), pal().lime)
+                } else {
+                    (
+                        format!("I found no project matching {}.", name),
+                        pal().amber,
+                    )
+                }
+            }
+            AssistantIntent::Digest => match self.one_dir() {
+                Some(root) => {
+                    let board = crate::board::board_from_folder(&root);
+                    let (act, _) = next_action(&board);
+                    let mut line = format!(
+                        "{} ticket{}, {} need you. Next step: {}.",
+                        board.tickets.len(),
+                        if board.tickets.len() == 1 { "" } else { "s" },
+                        board.needs_you.len(),
+                        act
+                    );
+                    let takeover = root.join(".buffdeck/takeover.md");
+                    if let Ok(text) = std::fs::read_to_string(takeover)
+                        && let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty())
+                    {
+                        line.push_str(&format!(" Digest: {}", first));
+                    }
+                    (line, pal().lime)
+                }
+                None => (
+                    "No project is open yet. Type an idea in the Start box above.".to_string(),
+                    pal().amber,
+                ),
+            },
+            AssistantIntent::Explain(q) => (explain_step(&q), pal().cyan),
+            AssistantIntent::Help => (
+                "I can start a project (start a todo app), open one (open my app), explain a step (explain grilling), or tell you what happened (digest).".to_string(),
+                pal().cyan,
+            ),
+        };
+        self.clear_input("oneask");
+        self.one.assistant_reply = reply.clone();
+        self.toast(reply, color);
+        cx.notify();
     }
 
     /// The 4-button rail for the ONE layout.
@@ -254,8 +628,8 @@ impl AppView {
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.one.screen {
             OneScreen::Home => self.render_one_home(window, cx),
-            OneScreen::Board => self.render_one_board(cx),
-            OneScreen::Team => self.render_one_team(),
+            OneScreen::Board => self.render_one_board(window, cx),
+            OneScreen::Team => self.render_one_team(window, cx),
             OneScreen::Settings => self.render_one_settings(cx),
         }
     }
@@ -315,7 +689,7 @@ impl AppView {
             )
             .into_any_element();
 
-        // Block 2: at most 4 projects, then one search line.
+        // Block 2: at most 4 factories (pinned first), then one search line.
         let find = self.input_text("onefind").trim().to_string();
         let searching = !find.is_empty();
         let limit = if searching {
@@ -323,9 +697,14 @@ impl AppView {
         } else {
             crate::folder::HOME_PROJECTS
         };
-        let (rows, total) = crate::folder::home_known(&self.settings.known_dirs, &find, limit);
-        let rows: Vec<crate::folder::KnownDir> = rows.into_iter().cloned().collect();
+        let (rows, total) = crate::folder::home_factories(
+            &self.settings.known_dirs,
+            &self.settings.factory_pins,
+            &find,
+            limit,
+        );
         let cur = self.settings.last_cwd.trim().to_string();
+        let pins = self.settings.factory_pins.clone();
 
         let mut list = div().flex().flex_col().gap_1().w_full();
         if rows.is_empty() {
@@ -341,11 +720,34 @@ impl AppView {
                 .unwrap_or_else(|_| kd.root.clone());
             let current = !kd.archived && crate::folder::same_root(&kd.root, &cur);
             let root_click = kd.root.clone();
+            let root_pin = kd.root.clone();
+            let pinned = crate::folder::is_pinned(&pins, &kd.root);
             let status = if kd.archived {
                 "Archived".to_string()
             } else {
                 Self::one_project_status(&kd.root)
             };
+            let pin_el = div()
+                .id(format!("one-pin-{}", name))
+                .flex_none()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(hxa(if pinned { p.lime } else { p.border_hi }, 0.6))
+                .bg(hxa(if pinned { p.lime } else { p.text }, 0.08))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(8.5))
+                .text_color(hx(if pinned { p.lime } else { p.muted }))
+                .hover(|s| s.border_color(hxa(p.lime, 0.8)))
+                .child(if pinned { "UNPIN" } else { "PIN" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let root = root_pin.clone();
+                    this.one_toggle_pin(&root, cx);
+                }));
             let row = div()
                 .id(format!("one-proj-{}", name))
                 .w_full()
@@ -381,12 +783,19 @@ impl AppView {
                         .min_w_0()
                         .child(
                             div()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(11.5))
-                                .text_color(hx(p.text))
-                                .truncate()
-                                .child(name),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(11.5))
+                                        .text_color(hx(p.text))
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .when(pinned, |el| el.child(pill("PINNED", p.lime, 0.12, p.lime))),
                         )
                         .child(
                             div()
@@ -405,10 +814,13 @@ impl AppView {
                         .flex_none()
                         .child(status),
                 )
+                .child(if kd.archived {
+                    pill("ARCHIVED", p.muted, 0.12, p.muted)
+                } else {
+                    pill("this PC", p.muted, 0.1, p.muted)
+                })
                 .when(current, |el| el.child(pill("OPEN", p.cyan, 0.12, p.cyan)))
-                .when(kd.archived, |el| {
-                    el.child(pill("ARCHIVED", p.muted, 0.12, p.muted))
-                });
+                .child(pin_el);
             list = list.child(row);
         }
 
@@ -465,6 +877,52 @@ impl AppView {
                     ),
             );
 
+        // Block 3: the Assistant panel — plain words, whitelisted actions.
+        let mut assistant_body = div().flex().flex_col().gap_2().w_full();
+        if !self.one.assistant_reply.is_empty() {
+            assistant_body = assistant_body.child(
+                div()
+                    .w_full()
+                    .p(px(9.))
+                    .rounded(px(9.))
+                    .bg(hx(p.bg_deep))
+                    .border_1()
+                    .border_color(hx(p.border))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .text_color(hx(p.text_soft))
+                            .whitespace_normal()
+                            .child(self.one.assistant_reply.clone()),
+                    ),
+            );
+        }
+        assistant_body = assistant_body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(self.input_box(
+                        "oneask",
+                        "Ask the Assistant — start a project, open one, explain a step",
+                        window,
+                        cx,
+                    )))
+                    .child(
+                        button_base("one-assistant", "ASK", p.violet, false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.one_assistant_submit(cx);
+                            }),
+                        ),
+                    ),
+            )
+            .child(help_line(
+                "Your helper. It can start or open a project, explain a step, and tell you what happened. It cannot edit code or change a spec.",
+            ));
+
         let body = div()
             .id("one-home-scroll")
             .flex_1()
@@ -484,10 +942,23 @@ impl AppView {
                 start_body,
             ))
             .child(card(
-                "PROJECTS",
-                "up to 4 in view · one search line · archive hides, never deletes",
+                "FACTORIES",
+                "up to 4 in view · pin any project · one search line · archive hides, never deletes",
                 p.lime,
                 projects_body.into_any_element(),
+            ))
+            .child(card(
+                "FREEBUFF · CHATS & QUEUE",
+                "read-only · Desktop + CLI · local state only, no API or model calls",
+                p.amber,
+                crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
+                    .into_any_element(),
+            ))
+            .child(card(
+                "ASSISTANT",
+                "your helper · plain words",
+                p.violet,
+                assistant_body.into_any_element(),
             ));
 
         div()
@@ -539,7 +1010,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_one_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_one_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let Some(root) = self.one_dir() else {
             return self.render_one_empty_board(cx);
@@ -554,6 +1025,13 @@ impl AppView {
             Board::default()
         };
         let root_key = root.display().to_string();
+        let archived = self
+            .settings
+            .known_dirs
+            .iter()
+            .find(|k| folder::same_root(&k.root, &root_key))
+            .map(|k| k.archived)
+            .unwrap_or(false);
         let walk = if self.one.linted_root == root_key {
             self.one.walk_report.clone()
         } else {
@@ -565,7 +1043,25 @@ impl AppView {
             .items_center()
             .gap_2()
             .child(
-                button_base("one-lint", "LINT FOLDER", p.cyan, true).on_click(cx.listener(
+                button_base(
+                    "one-archive",
+                    if archived { "UNARCHIVE" } else { "ARCHIVE" },
+                    p.amber,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.one_archive_toggle(cx);
+                })),
+            )
+            .child(
+                button_base("one-old-board", "OPEN OLD WORKBENCH", p.violet, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.one_open_old(Nav::Workbench, cx);
+                    }),
+                ),
+            )
+            .child(
+                button_base("one-lint", "LINT FOLDER", p.cyan, false).on_click(cx.listener(
                     |this, _, _, cx| {
                         let raw = this.settings.last_cwd.trim().to_string();
                         let root = std::path::PathBuf::from(raw);
@@ -597,6 +1093,70 @@ impl AppView {
             top = top.child(walk_report_view(w));
         }
 
+        // Flow ribbon + the one main action for the whole project.
+        let step = ribbon_step(&board);
+        let ribbon_labels = ["1 Idea", "2 Plan", "3 Build", "4 Review", "Done"];
+        let mut ribbon = div().flex().items_center().gap_1().flex_wrap();
+        for (i, label) in ribbon_labels.iter().enumerate() {
+            let lit = i == step;
+            ribbon = ribbon.child(
+                div()
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if lit { hxa(p.cyan, 0.7) } else { hx(p.border) })
+                    .bg(if lit {
+                        hxa(p.cyan, 0.16)
+                    } else {
+                        hx(p.bg_deep)
+                    })
+                    .font_family(FONT_MONO)
+                    .font_weight(if lit {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_size(px(9.5))
+                    .text_color(hx(if lit { p.cyan } else { p.muted }))
+                    .child(*label),
+            );
+        }
+        let (action_label, action_ticket) = next_action(&board);
+        let action_ticket_click = action_ticket.clone();
+        let ribbon_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(ribbon)
+            .child(div().flex_1())
+            .child(
+                button_base("one-next", action_label, p.lime, true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let id = action_ticket_click.clone();
+                        match id {
+                            Some(tid) => {
+                                this.one.selected_ticket = Some(tid.clone());
+                                this.toast(format!("Selected card #{}.", tid), pal().cyan);
+                            }
+                            None => {
+                                if action_label == "ALL DONE" {
+                                    this.toast("All cards are done.", pal().lime);
+                                } else {
+                                    this.toast(
+                                        "No cards yet. Type a note below to add one, or start with the Start box on HOME.",
+                                        pal().amber,
+                                    );
+                                }
+                            }
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+
         let mut page = div()
             .id("one-board-scroll")
             .flex_1()
@@ -614,6 +1174,12 @@ impl AppView {
                 &root.display().to_string(),
                 p.cyan,
                 Some(header_right),
+            ))
+            .child(card(
+                "FLOW",
+                "where this project is · one main action",
+                p.cyan,
+                ribbon_row.into_any_element(),
             ))
             .child(card(
                 "WALK TEST",
@@ -737,10 +1303,31 @@ impl AppView {
                         .clone()
                         .unwrap_or_else(|| "Buffy picks one on TEAM".into()),
                     p.text_soft,
-                ));
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .pt(px(4.))
+                        .child(div().flex_1().min_w_0().child(self.input_box(
+                            "onecompose",
+                            "What do you want to change? (saved as a note in context.md)",
+                            window,
+                            cx,
+                        )))
+                        .child(
+                            button_base("one-note", "SAVE NOTE", p.cyan, false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.one_note_submit(cx);
+                                }),
+                            ),
+                        ),
+                );
             page = page.child(card(
                 "SELECTED TICKET",
-                "read from the folder",
+                "read from the folder · notes go into context.md",
                 p.violet,
                 detail.into_any_element(),
             ));
@@ -756,14 +1343,39 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_one_team(&self) -> AnyElement {
+    fn render_one_team(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let row = |name: &str, role: &str, model: &str| -> AnyElement {
-            div()
+        let statuses = self.wb_ui.up_statuses.clone();
+        let ready = statuses
+            .iter()
+            .filter(|s| s.state == EngineState::Ready && s.action != EngineAction::None)
+            .count();
+        let picked = crate::uptime::pick_next_engine(&statuses).cloned();
+
+        // One live line: what Buffy sees right now.
+        let live_line = match self.one_dir() {
+            Some(root) if root.is_dir() => {
+                let board = crate::board::board_from_folder(&root);
+                let (act, _) = next_action(&board);
+                format!(
+                    "Buffy: {} ticket{}, {} need you, next step: {}. Free sources ready: {}.",
+                    board.tickets.len(),
+                    if board.tickets.len() == 1 { "" } else { "s" },
+                    board.needs_you.len(),
+                    act,
+                    ready
+                )
+            }
+            _ => format!("Buffy: no project open yet. Free sources ready: {}.", ready),
+        };
+
+        let model_row = |name: &str, role: &str, active: &str, options: Vec<AnyElement>| -> Div {
+            let mut row = div()
                 .flex()
                 .items_center()
                 .gap_3()
                 .w_full()
+                .flex_wrap()
                 .py(px(4.))
                 .child(
                     div()
@@ -778,55 +1390,405 @@ impl AppView {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(180.))
                         .font_family(FONT_MONO)
                         .text_size(px(10.))
                         .text_color(hx(p.text_soft))
                         .whitespace_normal()
                         .child(role.to_string()),
                 )
-                .child(pill(model, p.cyan, 0.1, p.cyan))
-                .into_any_element()
+                .child(pill(active, p.cyan, 0.1, p.cyan));
+            for opt in options {
+                row = row.child(opt);
+            }
+            row
         };
-        let body = div()
+
+        let mgr_builtin = self.settings.team_manager_model == "builtin";
+        let buffy_opts = vec![
+            button_base("one-buffy-auto", "AUTO — FREE FIRST", p.lime, !mgr_builtin)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.team_manager_model = "auto".into();
+                    this.save_settings();
+                    this.toast("Buffy uses Auto — free first.", pal().lime);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            button_base("one-buffy-rules", "BUILT-IN RULES", p.cyan, mgr_builtin)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.team_manager_model = "builtin".into();
+                    this.save_settings();
+                    this.toast("Buffy uses built-in rules (no model).", pal().cyan);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        let assistant_model = if self.settings.team_assistant_model == "auto" {
+            "Auto — free first".to_string()
+        } else {
+            self.settings.team_assistant_model.clone()
+        };
+        let assistant_opts = vec![
+            button_base("one-assistant-auto", "AUTO — FREE FIRST", p.lime, true)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.team_assistant_model = "auto".into();
+                    this.save_settings();
+                    this.toast("The Assistant uses Auto — free first.", pal().lime);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        let team_body = div()
             .flex()
             .flex_col()
             .gap_2()
             .w_full()
-            .child(row(
-                "Buffy",
-                "Manager. Runs the board and picks the next step.",
-                "Auto — free first",
-            ))
-            .child(row(
-                "Assistant",
-                "Your helper. Explains and answers questions.",
-                "Auto — free first",
-            ))
-            .child(row(
-                "Crew",
-                "freecode · Freebuff CLI · free providers · hosted free models",
-                "Free first",
-            ))
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.muted))
+                    .text_size(px(10.))
+                    .text_color(hx(p.text_soft))
                     .whitespace_normal()
-                    .child(
-                        "Slice build: full TEAM controls (model picks, fallbacks, companion, motion) come in the next slice. The crew never depends on one engine.",
+                    .child(live_line),
+            )
+            .child(model_row(
+                "Buffy",
+                "Manager. Runs the board, picks the next step and moves to the next free source.",
+                if mgr_builtin {
+                    "Built-in rules"
+                } else {
+                    "Auto — free first"
+                },
+                buffy_opts,
+            ))
+            .child(model_row(
+                "Assistant",
+                "Your helper. Answers you on HOME and uses a different model from Buffy when one is ready.",
+                &assistant_model,
+                assistant_opts,
+            ));
+
+        // Crew rows from real local uptime facts.
+        let mut crew = div().flex().flex_col().gap_2().w_full();
+        let supply_color = if ready >= 3 {
+            p.lime
+        } else if ready > 0 {
+            p.cyan
+        } else {
+            p.amber
+        };
+        crew = crew.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(pill(
+                    format!(
+                        "FREE SUPPLY · {} READY SOURCE{}",
+                        ready,
+                        if ready == 1 { "" } else { "S" }
                     ),
+                    supply_color,
+                    0.12,
+                    supply_color,
+                ))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .child("never picks a paid plan"),
+                )
+                .child(div().flex_1())
+                .child(
+                    button_base("one-up-refresh", "REFRESH", p.cyan, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.wb_uptime_refresh_now(cx);
+                        },
+                    )),
+                )
+                .child(
+                    button_base(
+                        "one-start-next",
+                        match &picked {
+                            Some(e) => format!("START NEXT · {}", e.label.to_uppercase()),
+                            None => "NO READY ENGINE".to_string(),
+                        },
+                        if picked.is_some() { p.lime } else { p.muted },
+                        picked.is_some(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.wb_uptime_next(window, cx);
+                    })),
+                ),
+        );
+        if statuses.is_empty() {
+            crew = crew.child(help_line("Checking engines…"));
+        }
+        for s in &statuses {
+            let color = state_color(s.state);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(9.))
+                .bg(hx(p.bg_deep))
+                .border_1()
+                .border_color(hxa(color, 0.3))
+                .child(
+                    div()
+                        .w(px(120.))
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text))
+                        .child(s.label),
+                )
+                .child(pill(s.state.label().to_uppercase(), color, 0.1, color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(s.detail.clone()),
+                );
+            if s.id == "freebuff-cli" {
+                let on = self
+                    .settings
+                    .provider_slots
+                    .first()
+                    .is_some_and(|sl| sl.enabled);
+                row = row.child(
+                    button_base(
+                        "one-fb-toggle",
+                        if on { "ON" } else { "OFF" },
+                        if on { p.lime } else { p.muted },
+                        on,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(slot) = this.settings.provider_slots.first_mut() {
+                            slot.enabled = !slot.enabled;
+                            let on = slot.enabled;
+                            this.save_settings();
+                            this.last_snapshot_ms = 0;
+                            this.toast(
+                                if on {
+                                    "Freebuff CLI slot is on (you still start each tab)."
+                                } else {
+                                    "Freebuff CLI slot is off."
+                                },
+                                if on { pal().lime } else { pal().cyan },
+                            );
+                        }
+                        cx.notify();
+                    })),
+                );
+            } else {
+                row = row.child(pill("AUTO", p.muted, 0.08, p.muted));
+            }
+            crew = crew.child(row);
+        }
+
+        // Switches: factories in motion, Freebuff key fallback, training consent.
+        let motion_on = self.settings.factories_in_motion;
+        let fallback_on = self.settings.auto_model_fallback;
+        let training_on = self.settings.allow_training_free_models;
+        let motion_line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child("Keep 4 factories in motion. Projects used recently or pinned stay active; gates and acks never change."),
+            )
+            .child(
+                button_base(
+                    "one-motion-toggle",
+                    if motion_on { "ON" } else { "OFF" },
+                    if motion_on { p.lime } else { p.muted },
+                    motion_on,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.factories_in_motion = !this.settings.factories_in_motion;
+                    let on = this.settings.factories_in_motion;
+                    this.save_settings();
+                    this.toast(
+                        if on {
+                            "Factories in motion: ON"
+                        } else {
+                            "Factories in motion: OFF (board only)"
+                        },
+                        pal().cyan,
+                    );
+                    cx.notify();
+                })),
             );
+        let fallback_line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child("Auto model fallback: let Buffy pick the next free row on a limit. Freebuff keys still need both fair-use acks and the slot switch; a Paid plan row is never picked."),
+            )
+            .child(
+                button_base(
+                    "one-auto-fallback",
+                    if fallback_on { "ON" } else { "OFF" },
+                    if fallback_on { p.lime } else { p.muted },
+                    fallback_on,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.settings.auto_model_fallback
+                        && !(this.settings.freebuff_ack && this.settings.freebuff_automation_ack)
+                    {
+                        this.toast(
+                            "Turn on both Freebuff fair-use acks in CONFIG → ACCOUNTS first.",
+                            pal().amber,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    this.settings.auto_model_fallback = !this.settings.auto_model_fallback;
+                    let on = this.settings.auto_model_fallback;
+                    this.save_settings();
+                    this.toast(
+                        if on {
+                            "Auto model fallback: ON"
+                        } else {
+                            "Auto model fallback: OFF"
+                        },
+                        pal().cyan,
+                    );
+                    cx.notify();
+                })),
+            );
+        let training_line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child("Allow free models that show a training notice when no clean free row is left. Consent is saved once and can be turned off here."),
+            )
+            .child(
+                button_base(
+                    "one-training-toggle",
+                    if training_on { "ON" } else { "OFF" },
+                    if training_on { p.lime } else { p.muted },
+                    training_on,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.allow_training_free_models =
+                        !this.settings.allow_training_free_models;
+                    let on = this.settings.allow_training_free_models;
+                    this.save_settings();
+                    this.toast(
+                        if on {
+                            "Training-notice free models: allowed"
+                        } else {
+                            "Training-notice free models: need consent again"
+                        },
+                        pal().cyan,
+                    );
+                    cx.notify();
+                })),
+            );
+
+        // Home PCs: this PC plus paired PCs with their online state.
+        let own = if self.settings.machine_name.trim().is_empty() {
+            crate::config::hostname()
+        } else {
+            self.settings.machine_name.clone()
+        };
+        let online = self
+            .peer_states
+            .iter()
+            .filter(|s| s.ok)
+            .filter_map(|s| s.snapshot.as_ref())
+            .map(|m| {
+                if m.machine_name.trim().is_empty() {
+                    m.hostname.clone()
+                } else {
+                    m.machine_name.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        let offline = self
+            .peer_states
+            .len()
+            .saturating_sub(self.peer_states.iter().filter(|s| s.ok).count());
+        let pcs_line = if online.is_empty() && offline == 0 {
+            format!("Home PCs: {} (this PC) · no paired PCs yet", own)
+        } else {
+            format!(
+                "Home PCs: {} (this PC) · online: {} · offline: {} · paired-PC lending comes next",
+                own,
+                if online.is_empty() {
+                    "none".to_string()
+                } else {
+                    online.join(", ")
+                },
+                offline
+            )
+        };
+
+        let crew_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(crew)
+            .child(motion_line)
+            .child(fallback_line)
+            .child(training_line)
+            .child(help_line(&pcs_line))
+            .child(help_line(
+                "States come from real local data only: live tabs, the quota guard, the Desktop scan, the freecode reader and the Use this PC model list. START NEXT opens the first ready engine with a start action; Freebuff tabs stay human-started.",
+            ));
+
         div()
+            .id("one-team-scroll")
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
+            .pb(px(22.))
             .child(page_header(
                 "TEAM",
                 "who is on your team · the one place for models and fallbacks",
@@ -834,17 +1796,22 @@ impl AppView {
                 None,
             ))
             .child(card(
-                "BUFFY · ASSISTANT · CREW",
+                "BUFFY · ASSISTANT",
                 "free first, always a spare",
                 p.violet,
-                body.into_any_element(),
+                team_body.into_any_element(),
+            ))
+            .child(card(
+                "CREW & FACTORIES",
+                "who builds · live engine state · free supply",
+                p.cyan,
+                crew_body.into_any_element(),
             ))
             .into_any_element()
     }
 
     fn render_one_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let accounts = self.profiles.iter().filter(|x| x.logged_in).count();
         let row = |title: &str, line: &str| -> AnyElement {
             div()
                 .flex()
@@ -870,53 +1837,198 @@ impl AppView {
                 )
                 .into_any_element()
         };
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w_full()
-            .child(row(
-                "Accounts",
-                &format!(
-                    "{accounts} signed in · 1–2 accounts per PC; switch on CLI + Desktop at once"
-                ),
-            ))
-            .child(row(
-                "Privacy & consent",
-                "Freebuff stays human-started; automatic keys need both acks; training models need consent",
-            ))
-            .child(row(
-                "Appearance",
-                &format!("Theme: {}", self.settings.theme),
-            ))
-            .child(
+
+        // Accounts: real slots from this PC.
+        let accounts = self.profiles.iter().filter(|x| x.logged_in).count();
+        let mut account_rows = div().flex().flex_col().gap_1().w_full();
+        for prof in &self.profiles {
+            let name = if prof.name.trim().is_empty() {
+                format!("Account {}", prof.slot + 1)
+            } else {
+                prof.name.clone()
+            };
+            let state = if prof.logged_in {
+                "Active"
+            } else if prof.held {
+                "Held"
+            } else {
+                "Off"
+            };
+            let color = if prof.logged_in {
+                p.lime
+            } else if prof.held {
+                p.amber
+            } else {
+                p.muted
+            };
+            account_rows = account_rows.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .w_full()
-                    .pt(px(4.))
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(p.muted))
-                            .whitespace_normal()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Advanced: the old screens, for a while. The ONE layout is the default."),
+                            .text_size(px(10.))
+                            .text_color(hx(p.text_soft))
+                            .child(name),
                     )
-                    .child(
-                        button_base("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.one_ui = false;
-                                this.save_settings();
-                                this.nav = crate::app::Nav::Workbench;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
+                    .child(div().flex_1())
+                    .child(pill(state.to_uppercase(), color, 0.1, color)),
             );
+        }
+        let accounts_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.text_soft))
+                    .child(format!(
+                        "{accounts} signed in · 1–2 accounts per PC; switch on CLI + Desktop at once"
+                    )),
+            )
+            .child(account_rows)
+            .child(
+                button_base("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.cyan, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.one_open_old(Nav::Settings, cx);
+                    }),
+                ),
+            )
+            .into_any_element();
+
+        let privacy_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(row(
+                "Freebuff fair-use acknowledgement",
+                if self.settings.freebuff_ack {
+                    "On. Freebuff sign-in and launch are allowed; you still start each tab."
+                } else {
+                    "Off. Freebuff stays manual and gated; set it in CONFIG → ACCOUNTS."
+                },
+            ))
+            .child(row(
+                "Freebuff automatic sends",
+                if self.settings.freebuff_automation_ack {
+                    "On (opt-in). Automatic sends can break Freebuff terms; use non-Freebuff providers for away work."
+                } else {
+                    "Off. Automatic sends to Freebuff stay blocked."
+                },
+            ))
+            .child(row(
+                "Training-notice free models",
+                if self.settings.allow_training_free_models {
+                    "Allowed after consent. Auto-pick may choose a free model that may train on data."
+                } else {
+                    "Consent off. A training-notice model is never auto-picked."
+                },
+            ))
+            .child(
+                button_base("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.cyan, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.one_open_old(Nav::Settings, cx);
+                    }),
+                ),
+            )
+            .into_any_element();
+
+        let theme_label = crate::config::THEMES
+            .iter()
+            .find(|(id, _)| *id == self.settings.theme)
+            .map(|(_, l)| *l)
+            .unwrap_or("NEON");
+        let motion_off = self.settings.reduce_motion;
+        let appearance_body = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child(format!(
+                        "Theme: {}. Reduce motion: {}.",
+                        theme_label,
+                        if motion_off { "on" } else { "off" }
+                    )),
+            )
+            .child(
+                button_base(
+                    "one-theme",
+                    format!("THEME: {}", theme_label),
+                    p.cyan,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.one_theme_next(cx);
+                })),
+            )
+            .child(
+                button_base(
+                    "one-reduce-motion",
+                    if motion_off {
+                        "MOTION: LOW"
+                    } else {
+                        "MOTION: FULL"
+                    },
+                    if motion_off { p.lime } else { p.muted },
+                    motion_off,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.reduce_motion = !this.settings.reduce_motion;
+                    let on = this.settings.reduce_motion;
+                    this.save_settings();
+                    this.toast(
+                        if on {
+                            "Reduce motion: ON"
+                        } else {
+                            "Reduce motion: OFF"
+                        },
+                        pal().cyan,
+                    );
+                    cx.notify();
+                })),
+            )
+            .into_any_element();
+
+        let advanced_body = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .flex_1()
+                    .min_w_0()
+                    .child("The old screens stay here: WORKBENCH, DECK, CODE, FLEET, HISTORY, CONFIG and MORE. The ONE layout is one click away from the top bar."),
+            )
+            .child(
+                button_base("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.one_open_old(Nav::Workbench, cx);
+                    }),
+                ),
+            )
+            .into_any_element();
+
         let models = div()
             .flex()
             .items_center()
@@ -936,16 +2048,21 @@ impl AppView {
                         cx.notify();
                     }),
                 ),
-            );
+            )
+            .into_any_element();
+
         div()
+            .id("one-settings-scroll")
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
+            .pb(px(22.))
             .child(page_header(
                 "SETTINGS",
                 "accounts and the few things you own",
@@ -953,24 +2070,75 @@ impl AppView {
                 None,
             ))
             .child(card(
-                "SETTINGS",
-                "4 rows + advanced",
+                "ACCOUNTS",
+                "1–2 accounts per PC · active on both platforms or held",
                 p.lime,
-                body.into_any_element(),
+                accounts_body,
             ))
             .child(card(
-                "MODELS",
-                "one place",
+                "PRIVACY & CONSENT",
+                "what is allowed, and what stays manual",
                 p.violet,
-                models.into_any_element(),
+                privacy_body,
             ))
+            .child(card(
+                "APPEARANCE",
+                "theme and motion",
+                p.cyan,
+                appearance_body,
+            ))
+            .child(card(
+                "ADVANCED",
+                "old screens, for a while",
+                p.amber,
+                advanced_body,
+            ))
+            .child(card("MODELS", "one place", p.violet, models))
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ONE_NAV, OneScreen, OneUi};
+    use super::{
+        AssistantIntent, ONE_NAV, OneScreen, OneUi, assistant_intent, explain_step, next_action,
+        ribbon_step,
+    };
+    use crate::board::{Board, TicketStage};
+    use crate::folder::TicketFile;
+
+    fn ticket(id: &str, stage: TicketStage) -> TicketFile {
+        TicketFile {
+            id: id.into(),
+            title: format!("Card {}", id),
+            stage,
+            spec: None,
+            depends_on: Vec::new(),
+            engine: None,
+            run: None,
+            attempts: 0,
+            needs_human: false,
+        }
+    }
+
+    fn board_with(stages: &[TicketStage]) -> Board {
+        let tickets: Vec<TicketFile> = stages
+            .iter()
+            .enumerate()
+            .map(|(i, st)| ticket(&format!("{:03}", i + 1), *st))
+            .collect();
+        let mut columns: [Vec<usize>; 7] = Default::default();
+        for (i, t) in tickets.iter().enumerate() {
+            if let Some(ci) = crate::board::COLUMNS.iter().position(|s| *s == t.stage) {
+                columns[ci].push(i);
+            }
+        }
+        Board {
+            tickets,
+            columns,
+            needs_you: Vec::new(),
+        }
+    }
 
     #[test]
     fn one_nav_has_exactly_four_destinations() {
@@ -985,11 +2153,86 @@ mod tests {
         assert_eq!(ui.screen, OneScreen::Home);
         assert!(ui.selected_ticket.is_none());
         assert!(ui.walk_report.is_none());
+        assert!(ui.assistant_reply.is_empty());
     }
 
     #[test]
     fn home_shows_four_projects_and_one_search_of_eight() {
         assert_eq!(crate::folder::HOME_PROJECTS, 4);
         assert_eq!(crate::folder::SEARCH_PROJECTS, 8);
+        assert_eq!(crate::folder::FACTORY_PINS_MAX, 4);
+    }
+
+    #[test]
+    fn assistant_intent_parses_start_open_digest_explain_and_help() {
+        assert_eq!(
+            assistant_intent("start a todo app for my team"),
+            AssistantIntent::Start("a todo app for my team".into())
+        );
+        assert_eq!(
+            assistant_intent("start a project for dark mode"),
+            AssistantIntent::Start("dark mode".into())
+        );
+        assert_eq!(
+            assistant_intent("new project budget tracker"),
+            AssistantIntent::Start("budget tracker".into())
+        );
+        assert_eq!(
+            assistant_intent("open my app"),
+            AssistantIntent::Open("my app".into())
+        );
+        assert_eq!(
+            assistant_intent("open project demo-app"),
+            AssistantIntent::Open("demo-app".into())
+        );
+        assert_eq!(
+            assistant_intent("what happened while I was away?"),
+            AssistantIntent::Digest
+        );
+        assert_eq!(assistant_intent("digest"), AssistantIntent::Digest);
+        assert_eq!(
+            assistant_intent("explain grilling"),
+            AssistantIntent::Explain("explain grilling".into())
+        );
+        assert_eq!(assistant_intent("help"), AssistantIntent::Help);
+        assert_eq!(assistant_intent("   "), AssistantIntent::Help);
+        // Unknown sentences never start work by accident.
+        assert_eq!(assistant_intent("make it prettier"), AssistantIntent::Help);
+        assert!(explain_step("explain grilling").contains("GRILLING"));
+        assert!(explain_step("what is a ticket").contains("TICKETS"));
+    }
+
+    #[test]
+    fn ribbon_and_next_action_follow_the_board() {
+        let empty = board_with(&[]);
+        assert_eq!(ribbon_step(&empty), 0);
+        assert_eq!(next_action(&empty).0, "ADD AN IDEA");
+
+        let plan = board_with(&[TicketStage::Grilling]);
+        assert_eq!(ribbon_step(&plan), 1);
+        assert_eq!(next_action(&plan), ("ANSWER QUESTIONS", Some("001".into())));
+
+        let spec = board_with(&[TicketStage::Spec]);
+        assert_eq!(next_action(&spec).0, "APPROVE SPEC");
+
+        let build = board_with(&[TicketStage::Tickets, TicketStage::Building]);
+        assert_eq!(ribbon_step(&build), 2);
+        assert_eq!(next_action(&build).0, "START BUILDING");
+
+        let review = board_with(&[TicketStage::Review]);
+        assert_eq!(ribbon_step(&review), 3);
+        assert_eq!(next_action(&review).0, "REVIEW & FINISH");
+
+        let done = board_with(&[TicketStage::Done, TicketStage::Done]);
+        assert_eq!(ribbon_step(&done), 4);
+        assert_eq!(next_action(&done), ("ALL DONE", None));
+
+        // NEEDS YOU outranks other cards and points at that card.
+        let mut needs = board_with(&[TicketStage::Building, TicketStage::Done]);
+        needs.needs_you = vec![0];
+        assert_eq!(
+            next_action(&needs),
+            ("ANSWER QUESTIONS", Some("001".into()))
+        );
     }
 }

@@ -87,7 +87,7 @@ impl AppView {
     }
 
     /// `up-refresh`: rebuild the strip now.
-    pub(super) fn wb_uptime_refresh_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn wb_uptime_refresh_now(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         self.wb_ui.up_checked_ms = now;
         self.wb_refresh_uptime(now);
@@ -97,7 +97,7 @@ impl AppView {
     /// `up-next`: start the next task on the first ready engine with a start
     /// action. Freebuff tabs stay human-started; freecode opens its real CLI
     /// PTY; Use this PC opens the opt-in panel.
-    pub(super) fn wb_uptime_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn wb_uptime_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = crate::uptime::pick_next_engine(&self.wb_ui.up_statuses).cloned();
         let Some(engine) = picked else {
             self.toast(

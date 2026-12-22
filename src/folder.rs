@@ -289,10 +289,12 @@ pub struct StartedProject {
 
 /// Cap on remembered folders in `Settings.known_dirs`.
 pub const KNOWN_DIRS_CAP: usize = 200;
-/// HOME shows at most this many projects.
+/// HOME shows at most this many projects (factories).
 pub const HOME_PROJECTS: usize = 4;
 /// The All projects search list shows at most this many rows.
 pub const SEARCH_PROJECTS: usize = 8;
+/// Up to 4 pinned factories; the 5th pin is refused.
+pub const FACTORY_PINS_MAX: usize = 4;
 
 /// Current time for `KnownDir.last_used` (milliseconds since the Unix epoch).
 pub fn known_now() -> u64 {
@@ -351,6 +353,77 @@ pub fn touch_known_dir(known: &mut Vec<KnownDir>, root: &str, now_ms: u64, cap: 
     *known != before
 }
 
+/// Pin or unpin a factory. Returns `Ok(true)` when pinned now, `Ok(false)`
+/// when unpinned, and an error when a 5th pin is requested.
+pub fn toggle_pin(pins: &mut Vec<String>, root: &str) -> Result<bool, String> {
+    let root = root.trim();
+    if root.is_empty() {
+        return Err("No project folder is open.".to_string());
+    }
+    if let Some(i) = pins.iter().position(|p| same_root(p, root)) {
+        pins.remove(i);
+        return Ok(false);
+    }
+    if pins.len() >= FACTORY_PINS_MAX {
+        return Err(format!(
+            "{} factories max — unpin one first.",
+            FACTORY_PINS_MAX
+        ));
+    }
+    pins.push(root.to_string());
+    Ok(true)
+}
+
+/// True when `root` is pinned.
+pub fn is_pinned(pins: &[String], root: &str) -> bool {
+    pins.iter().any(|p| same_root(p, root))
+}
+
+/// Order HOME rows: pinned factories first (in pin order), then the given order.
+pub fn order_factories<'a>(rows: Vec<&'a KnownDir>, pins: &[String]) -> Vec<&'a KnownDir> {
+    let mut pinned: Vec<&'a KnownDir> = Vec::new();
+    let mut rest: Vec<&'a KnownDir> = Vec::new();
+    for k in rows {
+        if is_pinned(pins, &k.root) {
+            pinned.push(k);
+        } else {
+            rest.push(k);
+        }
+    }
+    pinned.sort_by_key(|k| {
+        pins.iter()
+            .position(|p| same_root(p, &k.root))
+            .unwrap_or(usize::MAX)
+    });
+    pinned.extend(rest);
+    pinned
+}
+
+/// Append a user note to `context.md` under a `## Notes` section. Never
+/// overwrites existing text; creates the file if the folder has none.
+pub fn add_note(root: &Path, text: &str) -> Result<(), String> {
+    if !root.is_dir() {
+        return Err(format!("not a folder: {}", root.display()));
+    }
+    let note = one_line(text);
+    if note.is_empty() {
+        return Err("Type a note first.".to_string());
+    }
+    let note: String = note.chars().take(2000).collect();
+    let path = root.join("context.md");
+    let mut body = fs::read_to_string(&path).unwrap_or_default();
+    if body.trim().is_empty() {
+        body = CONTEXT_MD.to_string();
+    }
+    let trimmed = body.trim_end().to_string();
+    let mut out = trimmed;
+    if !out.lines().any(|l| l.trim() == "## Notes") {
+        out.push_str("\n\n## Notes");
+    }
+    out.push_str(&format!("\n- {}\n", note));
+    fs::write(&path, out).map_err(|e| format!("cannot write {}: {}", path.display(), e))
+}
+
 /// Archive or unarchive a folder. Returns true when an entry matched.
 pub fn set_known_archived(known: &mut [KnownDir], root: &str, archived: bool) -> bool {
     let mut hit = false;
@@ -398,6 +471,58 @@ pub fn home_known<'a>(
         .collect();
     let total = matched.len() + archived.len();
     let rows = matched.into_iter().chain(archived).take(limit).collect();
+    (rows, total)
+}
+
+/// HOME rows with pins: pinned active projects first (in pin order), then the
+/// newest active projects, up to `limit`; search adds active matches first,
+/// then archived matches. Pinned items are chosen before the `limit` cut, so a
+/// pinned factory never drops off HOME. Returns `(rows, total)` like `home_known`.
+pub fn home_factories<'a>(
+    known: &'a [KnownDir],
+    pins: &[String],
+    find: &str,
+    limit: usize,
+) -> (Vec<&'a KnownDir>, usize) {
+    let q = find.trim().to_ascii_lowercase();
+    let hits = |k: &&KnownDir| {
+        name_of(Path::new(&k.root))
+            .to_ascii_lowercase()
+            .contains(&q)
+            || k.root.to_ascii_lowercase().contains(&q)
+    };
+    let is_active = |k: &&KnownDir| !k.archived && Path::new(&k.root).is_dir();
+    let mut active: Vec<&KnownDir> = known.iter().filter(is_active).collect();
+    active.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.root.cmp(&b.root))
+    });
+    if q.is_empty() {
+        let total = active.len();
+        let rows = order_factories(active, pins)
+            .into_iter()
+            .take(limit)
+            .collect();
+        return (rows, total);
+    }
+    let mut archived: Vec<&KnownDir> = known
+        .iter()
+        .filter(|k| k.archived && Path::new(&k.root).is_dir())
+        .filter(hits)
+        .collect();
+    archived.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.root.cmp(&b.root))
+    });
+    let active: Vec<&KnownDir> = active.into_iter().filter(hits).collect();
+    let total = active.len() + archived.len();
+    let rows = order_factories(active, pins)
+        .into_iter()
+        .chain(archived)
+        .take(limit)
+        .collect();
     (rows, total)
 }
 
@@ -1297,6 +1422,76 @@ mod known_tests {
         assert_eq!(rows.len(), 1);
         let (rows, total) = home_known(&known, "does-not-exist", SEARCH_PROJECTS);
         assert!(rows.is_empty() && total == 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pins_put_four_factories_first_and_refuse_a_fifth() {
+        let base = temp_dir("pins");
+        let mut known = Vec::new();
+        let mut roots = Vec::new();
+        for i in 0..6u64 {
+            let dir = base.join(format!("proj-{}", i));
+            fs::create_dir_all(&dir).unwrap();
+            let root = dir.to_string_lossy().to_string();
+            touch_known_dir(&mut known, &root, 100 + i, KNOWN_DIRS_CAP);
+            roots.push(root);
+        }
+        let mut pins = Vec::new();
+        // Pin the oldest project: it moves into the 4 HOME slots, above newer rows.
+        assert!(toggle_pin(&mut pins, &roots[0]).unwrap());
+        let (ordered, total) = home_factories(&known, &pins, "", HOME_PROJECTS);
+        assert_eq!(total, 6);
+        assert_eq!(ordered.len(), 4);
+        assert_eq!(
+            ordered[0].root, roots[0],
+            "a pinned factory never drops off HOME"
+        );
+        assert_eq!(
+            ordered[1].root, roots[5],
+            "the newest unpinned rows follow the pin"
+        );
+        assert!(
+            ordered
+                .iter()
+                .all(|k| k.root != roots[1] && k.root != roots[2]),
+            "unpinned older rows stay below the 4-slot cut"
+        );
+        assert!(is_pinned(&pins, &roots[0]));
+        // Search also finds an archived match after active matches.
+        let (hits, _) = home_factories(&known, &pins, "proj", SEARCH_PROJECTS);
+        assert_eq!(hits.len(), 6);
+        assert_eq!(hits[0].root, roots[0]);
+        // Toggle once more unpins.
+        assert!(!toggle_pin(&mut pins, &roots[0]).unwrap());
+        assert!(!is_pinned(&pins, &roots[0]));
+        // Four pins fit; the fifth is refused with a plain message.
+        for root in &roots[..4] {
+            assert!(toggle_pin(&mut pins, root).unwrap());
+        }
+        let err = toggle_pin(&mut pins, &roots[4]).unwrap_err();
+        assert!(err.contains("4 factories max"), "{err}");
+        assert_eq!(pins.len(), 4);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn add_note_appends_under_notes_and_keeps_existing_text() {
+        let base = temp_dir("note");
+        let root = base.join("app");
+        let brain = ensure_layout(&root).unwrap();
+        let before = fs::read_to_string(&brain.context).unwrap();
+        add_note(&root, "make the header blue").unwrap();
+        let after = fs::read_to_string(&brain.context).unwrap();
+        assert!(after.starts_with(before.trim_end()), "existing text kept");
+        assert!(after.contains("## Notes"), "{after}");
+        assert!(after.contains("- make the header blue"));
+        // A second note goes into the same Notes section.
+        add_note(&root, "add dark mode").unwrap();
+        let twice = fs::read_to_string(&brain.context).unwrap();
+        assert_eq!(twice.matches("## Notes").count(), 1);
+        assert!(twice.contains("- add dark mode"));
+        assert!(add_note(&root, "   ").is_err());
         let _ = fs::remove_dir_all(&base);
     }
 

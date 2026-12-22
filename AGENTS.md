@@ -16,15 +16,24 @@ walk test (`folder::walktest`), and the picker fallback (`fallback.rs`:
 never picks a paid plan, training models need consent, the "session is in use
 elsewhere / take over" screen is a blocker → reroute, never auto-press take
 over). CLI: `buffdeck-msg one walktest|board|fallback --dry`. Settings
-Defaults D1–D18 are **approved** (N1, 2026-12-22). **START-1 + CALM-1 are
-built (2026-12-22, v5.1):** `one_ui` defaults **ON** — the ONE layout is the
-default; SETTINGS → Advanced → OPEN OLD SCREENS turns the old screens on and
-CONFIG → ONE LAYOUT turns ONE back on (an explicit `false` is kept; legacy
-e2e seeds `one_ui=false`). HOME opens on the `What do you want to build?` box
-with START (`oneidea`: `folder::start_project` makes `~/Projects/<slug>`,
-brain files, card 001 in GRILLING, then BOARD) and lists at most 4 projects
-from `Settings.known_dirs` with one search line (`onefind`) and an Open
-folder line (`onedir`). Next: the user tries the default HOME and picks from
+Defaults D1–D18 are **approved** (N1, 2026-12-22). **v6 correction
+(2026-12-22, FULL-ONE-1):** the user said the app was simplified too much;
+all old features stay and the **old screens are the default** again
+(`Settings.one_ui` default **OFF**, explicit `true` kept). A bright **ONE**
+button in the top bar (`top-one`) opens the 4-button layout from any old
+screen; SETTINGS → Advanced → OPEN OLD SCREENS and CONFIG → ONE LAYOUT still
+switch both ways. The ONE screens are full features: HOME = start box
+(`oneidea` → `~/Projects/<slug>`, brain files, card 001 in GRILLING, then
+BOARD) + up to 4 factories from `Settings.known_dirs`/`factory_pins` (pins
+first, ≤ 4; pin toggle, status, `this PC`) + search line (`onefind`) + Open
+folder (`onedir`) + Assistant panel (`oneask`: start, open, digest, explain,
+help); BOARD = flow ribbon, one next-action button, 7 columns, ticket detail,
+note composer (`onecompose` writes `context.md`), Archive/Unarchive, Open old
+workbench; TEAM = Buffy/Assistant model picks, live crew rows, free supply
+count, REFRESH, START NEXT, switches (factories in motion, auto fallback,
+training consent), home PCs; SETTINGS = Accounts, Privacy & consent,
+Appearance, Advanced, Models. Next: `SUPPLY-1` (free pool across engines and
+paired PCs, incl. paired-PC lending), then the remaining parked streams:
 the parked streams (ONE-KANBAN §2.3): `DIR-POWER`, `REMOTE-1`, `SUPPLY-1`, lead + companion + two fallbacks alongside
 (zero Freebuff needed), TEAM as the only model place, factories in motion
 (hot list, pin ≤ 4, one home PC), folder-first brain, takeover, 1–2 account

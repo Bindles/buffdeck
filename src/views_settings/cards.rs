@@ -456,7 +456,7 @@ impl AppView {
                             .text_size(px(9.5))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
-                            .child("On: the thin-slice layout reads the project folder. Off: these old screens."),
+                            .child("Off: these old screens (default). On: the 4-button ONE layout (HOME, BOARD, TEAM, SETTINGS) with the start box and the full team screen."),
                     ),
             )
             .child(if on {
@@ -478,7 +478,7 @@ impl AppView {
             });
         card(
             "ONE LAYOUT",
-            "thin slice: board + walk test + picker fallback",
+            "HOME start box, factories, board, TEAM and SETTINGS",
             p.cyan,
             body.into_any_element(),
         )

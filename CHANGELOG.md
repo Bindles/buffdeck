@@ -8,6 +8,26 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **v6 correction — full ONE screens, old layout default, new core up front
+  (2026-12-22):** the user said the app was simplified too much; all old
+  features stay and the **old screens are the default again**
+  (`Settings.one_ui` default OFF; an explicit `true` is kept). A bright **ONE**
+  button in the top bar (`top-one`) opens the 4-button layout from any old
+  screen. The ONE screens are now full features: **HOME** = Start box + up to
+  4 factories (pinned first, up to 4 pins, status, `this PC`) + one search
+  line + Assistant panel (`oneask`: start, open, digest, explain, help — never
+  edits code or a spec); **BOARD** = flow ribbon, one main next-action button,
+  7 columns, ticket detail, note composer that writes `context.md`
+  (`onecompose`), Archive/Unarchive, Open old workbench; **TEAM** = Buffy and
+  Assistant model picks, live crew rows from real local data, free supply
+  count, REFRESH, START NEXT, switches (factories in motion, auto model
+  fallback gated by both Freebuff acks, training consent), home PCs line;
+  **SETTINGS** = Accounts, Privacy & consent, Appearance (theme cycle, reduce
+  motion), Advanced, Models. New settings: `team_manager_model`,
+  `team_assistant_model`, `factories_in_motion`, `factory_pins`; new folder
+  helpers `toggle_pin`, `is_pinned`, `order_factories`, `home_factories`,
+  `add_note`; `INPUT_IDS` 81. Tests: full `cargo test --bin buffdeck` 823
+  passed / 0 failed / 7 ignored; clippy and fmt clean. UI not viewed.
 - **START-1 + CALM-1: ONE layout by default, HOME starts a project, ≤ 4 projects
   and one search line (2026-12-22):** `Settings.one_ui` now defaults to
   **true** (serde default too; an explicit `"one_ui": false` is kept, and the

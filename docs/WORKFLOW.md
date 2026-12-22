@@ -1,5 +1,20 @@
 # Flowkit workflow
 
+## Work split (free Buffy chat vs BuffDeck Code chat)
+
+- The **free Buffy chat** does reading, triage, specs, drafts and the queue.
+  It explores the repo, checks history, writes or updates specs and tickets,
+  and queues work in a calm order. It does not push code.
+- A **BuffDeck Code chat** gets **one clear hands-on job**: code, tests,
+  checks and push for that job. It owns its files, keeps its commits
+  separate, and reports short results (what changed, checks run, what is
+  left).
+- One job per Code chat. If a job needs a second part, the Buffy chat queues
+  it as the next separate job instead of widening the current one.
+- Parallel Code chats stay file-disjoint where possible. Each rebases on the
+  latest `main` before push and never overwrites another chat's work.
+
+
 Flowkit is the standalone version of the workflow from NetworkChuck's video
 *How to Actually Code with AI (ft. Matt Pocock)*
 (<https://www.youtube.com/watch?v=mU8WKII1gpk>). It turns one idea into shipped,
