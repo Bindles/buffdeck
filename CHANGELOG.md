@@ -22,7 +22,13 @@ release tags use semantic versioning (`vX.Y.Z`).
   `scripts/dual-os-watch.sh` (Linux watcher draft: pull, release build,
   `--version` smoke, keep `buffdeck.prev`, install, restart, a2a report).
   Windows now runs the release exe (`target/release/buffdeck.exe`, 39.5 MB;
-  window opened 323 ms after start) instead of the debug exe.
+  window opened 323 ms after start) instead of the debug exe. The release exe
+  was rebuilt from the merged `e543929` (5m01s) and restarted: `window
+  opened` 312 ms after `starting`, 86 MB, responding. WORKBENCH viewed with
+  the CORE-7 **UPTIME · NEXT TASK** strip (freecode WORKING) and **ALL
+  ENGINES** `142 projects · 120 activity` plus `1 PEER ONLINE`;
+  `buffdeck-msg freecode sessions` reads real Windows data (`4 project(s) · 5
+  session(s)`), so the `session_v2` gap is closed on Windows.
 - **CORE-9: freecode automatic sends + handoff through the official interactive
   CLI.** WORKBENCH has a **freecode CLI** terminal tab (virtual slot outside
   the fixed 8 provider slots; sidebar row `wb-freecode`, narrow chip

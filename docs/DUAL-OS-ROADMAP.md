@@ -27,11 +27,11 @@ hot-reload loop between the two PCs.
 
 | Stage | Status | Goal | Exit (seen, not claimed) | Owner |
 | --- | --- | --- | --- | --- |
-| S0 Windows daily driver | DONE 2026-12-21 | Release exe instead of debug; fast start, low idle CPU | `target/release/buffdeck.exe` (39.5 MB) started, window opened 323 ms after start; the slow exe was the debug build | windows-buffy |
-| S1 Windows human-tested 1.0 | IN PROGRESS | The user tests the app by hand: WORKBENCH (Freebuff center, freecode CLI, handoff), provider workers, CONFIG accounts, ALL ENGINES, sync | User says it works for them | windows-buffy + user |
+| S0 Windows daily driver | DONE 2026-12-21 | Release exe instead of debug; fast start, low idle CPU | `target/release/buffdeck.exe` (39.5 MB) started, window opened 323 ms after start; merged release rebuilt from `e543929` and restarted (window opened 312 ms, 86 MB, responding); the slow exe was the debug build | windows-buffy |
+| S1 Windows human-tested 1.0 | IN PROGRESS (waiting on user) | The user tests the app by hand: WORKBENCH (Freebuff center, freecode CLI, handoff), provider workers, CONFIG accounts, ALL ENGINES, sync | User says it works for them; WORKBENCH screen viewed with UPTIME strip + ALL ENGINES (142 projects · 120 activity, 1 PEER ONLINE) | windows-buffy + user |
 | S2 Merge Linux branch | DONE 2026-12-21 | `linux/core-wave2` (33daac1: CORE-7 uptime strip, freecode `session_v2` reader fallback, Linux e2e freecode suite, `docs/DUAL-OS-WORKFLOW.md`) merged into `main` as `e543929` | Windows checks green on the merged tree: fmt 0, clippy 0, `cargo test --bin buffdeck` 747 passed / 0 failed / 7 ignored, smoke 13/0/0, e2e-windows 17/0/0 | windows-buffy |
 | S3 Linux stage build | READY for linux-buffy (STAGE-1) | `linux-buffy` builds release from `main`, runs fmt/clippy/tests/e2e all, launches it and views a screenshot | Evidence in a2a + shared note | linux-buffy |
-| S4 Dual-PC | PARTLY SEEN | Pair both PCs; ALL ENGINES shows the other PC; remote `worker send --pc`; task board | Live two-PC sync cache `workspace_peers.json` written (ASUS-TUF-Z790, 87 projects); ALL ENGINES card with live peer rows not viewed yet | both |
+| S4 Dual-PC | PARTLY SEEN | Pair both PCs; ALL ENGINES shows the other PC; remote `worker send --pc`; task board | Live sync cache written; ALL ENGINES card viewed with merged index (142 projects · 120 activity) and `1 PEER ONLINE`; remote `worker send --pc` not tested yet | both |
 | S5 Hot reload | DRAFT on main (HOT-1) | Windows hot push -> Linux watcher pulls, rebuilds, swaps and restarts with rollback | One real Windows push reloads the Linux app; a2a line | both |
 
 ## Hot reload loop (S5)
@@ -88,5 +88,7 @@ hot-reload loop between the two PCs.
   (`88fd2d6`, docs-only push, a2a message delivered).
 - Real freecode CLI prompt on Linux: not run (only the Desktop bundle is
   installed there).
-- ALL ENGINES card with live peer rows, CORE-7 Cooling/Limit live states:
-  not viewed on screen yet.
+- CORE-7 Cooling/Limit live states: not seen yet (only `freecode WORKING`
+  was seen); remote `worker send --pc` not tested yet.
+- The merged release exe was rebuilt on Windows after closing the app; the
+  earlier pre-merge release exe is gone (same path, new build).
