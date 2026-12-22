@@ -26,7 +26,15 @@ release tags use semantic versioning (`vX.Y.Z`).
   flow ribbon + board + work pane, TEAM = the only place for agents, models
   and fallbacks (Buffy the manager + an Assistant, free-first; crew =
   engines), `src/team.rs` (TEAM-1), BRAIN-1 = folder + board; and 24 `/pd`
-  cards in waves W0-W5. Not implemented yet.
+  cards in waves W0-W5. **v3** (2026-12-22, user follow-up): **factories in
+  motion** — the existing token estimate (old STATS screen) feeds a hot list
+  (> 50,000 estimated prompt tokens in 72 h), you can pin up to 4 projects,
+  the 4 factory slots (pinned first, then hottest; rest on Next up) always
+  stay in development (one run per factory, 4 max, round-robin), and each
+  factory has one home PC (auto = PC with the most recent token use; another
+  PC shows `Runs on <PC>`); less UI (≤ 3 blocks, ≤ 12 controls per screen,
+  panels collapsed until needed); new `src/factory.rs`, FACT-1 in W1b, 25
+  cards, defaults D12–D14. Not implemented yet.
 - **Dual-OS stage (2026-12-21):** merged `linux/core-wave2` (`33daac1`) into
   `main` as `e543929`: CORE-7 uptime strip (`src/uptime.rs`,
   `src/views_workbench/uptime.rs`), freecode `session_v2` / `session_message`

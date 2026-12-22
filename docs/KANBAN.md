@@ -13,29 +13,33 @@ scheduled. Status values: `DONE`, `REVIEW`, `IN PROGRESS`, `READY`,
 
 ## ONE wave (current, 2026-12-22)
 
-The **ONE wave** (spec **v2**) makes BuffDeck at least 60% simpler and easier
-to start: **4 screens** with one job and one primary button each — **HOME**
-(Start / Open / Continue + Assistant), **PROJECT** (flow ribbon + kanban +
-work pane), **TEAM** (the only place for agents, models and fallbacks:
-Buffy the manager + an Assistant, free-first; crew = engines), **SETTINGS**
-(accounts + a few rows, Advanced). It keeps the agent behind the wheel,
-takeover when the user is away, automatic model fallback on "run out", the
-1–2 Freebuff account flow (active on both, 2nd held, switch both at once) and
-intertwines the two reference talks (Matt Pocock's idea-to-ship workflow on
-Jake Van Clief's folder-first ICM brain). The full board, spec, contracts and
-24 `/pd` cards live in [docs/ONE-KANBAN.md](ONE-KANBAN.md) and
+The **ONE wave** (spec **v3**) makes BuffDeck at least 60% simpler and easier
+to start: **4 screens** with one job, one primary button and ≤ 3 blocks /
+≤ 12 controls each — **HOME** (Start / Open / Continue + Assistant + 4
+factories in motion), **PROJECT** (flow ribbon + kanban + work pane), **TEAM**
+(the only place for agents, models and fallbacks: Buffy the manager + an
+Assistant, free-first; crew = engines), **SETTINGS** (accounts + a few rows,
+Advanced). **Factories in motion** = a hot list from the existing token
+estimate (> lite), pin up to 4, those 4 always in development, one home PC
+per project. It keeps the agent behind the wheel, takeover when the user is
+away, automatic model fallback on "run out", the 1–2 Freebuff account flow
+(active on both, 2nd held, switch both at once) and intertwines the two
+reference talks (Matt Pocock's idea-to-ship workflow on Jake Van Clief's
+folder-first ICM brain). The full board, spec, contracts and 25 `/pd` cards
+live in [docs/ONE-KANBAN.md](ONE-KANBAN.md) and
 [docs/ONE-SPEC.md](ONE-SPEC.md).
 
 - **In progress:** none (waiting on user go / N1 defaults).
 - **Ready:** W0 C0 contracts + F0 fixtures; W1 BRAIN-1, FALL-1, ENGINE-1,
-  TAKE-1, ORCH-1, TEAM-1; W2 UI-SHELL, UI-HOME, UI-PROJECT, UI-TEAM,
-  UI-SETTINGS, UI-FALLBACK; W3 I1 wire, ACCT-1, CLI-1, PERF-1, E2E-1, ENG-2;
-  W4 REL-1, STAGE-ONE, HOT-1, GUIDE-1.
-- **Needs you:** confirm ONE-SPEC §13 defaults D1–D11 (defaults apply on "go"),
-  including the screen names HOME/PROJECT/TEAM/SETTINGS and Buffy + Assistant
-  defaults (`Auto — free first`).
-- **Done:** DOC-ONE (`4c4affd`), DOC-ACC (`558e165`), DOC-ONE2 (v2 spec +
-  kanban, docs only).
+  TAKE-1, ORCH-1, TEAM-1; W1b FACT-1; W2 UI-SHELL, UI-HOME, UI-PROJECT,
+  UI-TEAM, UI-SETTINGS, UI-FALLBACK; W3 I1 wire, ACCT-1, CLI-1, PERF-1,
+  E2E-1, ENG-2; W4 REL-1, STAGE-ONE, HOT-1, GUIDE-1.
+- **Needs you:** confirm ONE-SPEC §13 defaults D1–D14 (defaults apply on "go"),
+  including the screen names HOME/PROJECT/TEAM/SETTINGS, Buffy + Assistant
+  defaults (`Auto — free first`), factories in motion (4 slots, hot > lite,
+  pin up to 4, home PC per project).
+- **Done:** DOC-ONE (`4c4affd`), DOC-ACC (`558e165`), DOC-ONE2 (`90691f3`),
+  DOC-ONE3 (v3 spec + kanban, docs only).
 
 ## Done
 

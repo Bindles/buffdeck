@@ -6,14 +6,16 @@ many free agents, one unified workflow). Read it first, then [TASKS.md](TASKS.md
 [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md). Keep those records
 updated after every wave.
 
-**ONE (2026-12-22, spec v2; current direction on top of the core):**
+**ONE (2026-12-22, spec v3; current direction on top of the core):**
 [docs/ONE-SPEC.md](docs/ONE-SPEC.md) and [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md)
-plan 4 screens (HOME, PROJECT, TEAM, SETTINGS) with one job and one primary
-button each: HOME = Start / Open / Continue + Assistant; PROJECT = flow ribbon
-+ board + work pane; TEAM = the only place for agents, models and fallbacks
-(Buffy the manager + an Assistant, free-first; crew = engines); SETTINGS =
-accounts + a few rows. Folder-first brain, takeover, auto model fallback and
-the 1–2 account flow stay. Docs only so far: 24 `/pd` cards, no code yet.
+plan 4 screens (HOME, PROJECT, TEAM, SETTINGS) with one job, one primary
+button and ≤ 3 blocks / ≤ 12 controls each: HOME = Start / Open / Continue +
+4 factories in motion; PROJECT = flow ribbon + board + work pane; TEAM = the
+only place for agents, models and fallbacks (Buffy the manager + an Assistant,
+free-first; crew = engines); SETTINGS = accounts + a few rows. Factories in
+motion (hot list from the existing token estimate, pin up to 4, one home PC
+per project), folder-first brain, takeover, auto model fallback and the 1–2
+account flow stay. Docs only so far: 25 `/pd` cards, no code yet.
 
 ## What BuffDeck is now (2026-12-20)
 

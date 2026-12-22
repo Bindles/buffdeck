@@ -1,9 +1,9 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
-Status: **spec v2 (2026-12-22, second pass)** — v1 plus the user's follow-up:
-start or continue a project in one click, provider choice only on TEAM, an
-obvious flow, and a team (Buffy the manager + an Assistant). Ready for
-review; wave W0 (contracts) can start now.
+Status: **spec v3 (2026-12-22, third pass)** — v2 plus the user's follow-up:
+factories in motion (a hot list from recent token use, pin up to 4, those 4
+always in development), one home PC per project, and less UI (≤ 3 blocks per
+screen). Ready for review; wave W0 (contracts) can start now.
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
@@ -12,9 +12,22 @@ Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 **Open BuffDeck. Start or continue a project with one click. Say what you
 want. Buffy (the manager) and your Assistant run the show with a crew of free
 agents. You never pick a provider to start; every model and fallback lives in
-one place: TEAM.**
+one place: TEAM. Up to 4 projects — your factories, pinned or hot from recent
+token use — stay in development on their home PC.**
 
 ## 2. User direction
+
+### 2026-12-22 (third pass — the reason for v3)
+
+- "Start putting any tools that have incurred recent > lite token usage on a
+  list to expect they want to be worked on constantly. Can also pin ur 4
+  factories."
+- "UI is way too complex. Abstract more stuff away."
+- "Heavy tool usage to us know to keep certain projects on certain PCs: oh
+  there's a screen that estimates token usage and stuff like that — use that
+  to know that projects that have recently used tokens should be staying in
+  motion. If 4 projects are in motion, those 4 should always be in
+  development."
 
 ### 2026-12-22 (second pass — the reason for v2)
 
@@ -73,7 +86,7 @@ one place: TEAM.**
 | "You don't want the prompts to go to the model, you want the model to navigate the prompts" | Stop hard-coding which prompt goes where; let the model read the folder | BuffDeck stops injecting hard-coded step prompts. The project has `.agents/sequence/`, `.agents/shelf/`, `.agents/catalog/`; every crew member reads the map and opens what it needs |
 | `AGENTS.md` is a map, never a wall | The entry file stays short and points to everything else | `AGENTS.md` hard cap **60 lines**, generated and checked by BuffDeck |
 | ICM: sequence, shelf, catalog, walk test | Files as the system: steps in order, knowledge on a shelf, a catalog of when to open what; a cold reader must orient, act and report status from the files alone | Folder layout in §7; product test `walktest`: a fresh reader must answer "where do I start, what is next, what state is each ticket in, where is the evidence" |
-| "Software factory" folder, shared | One shared folder runs the work; people and models read and write it | One folder per project works on both PCs; git syncs it; board state is derived from files |
+| "Software factory" folder, shared | One shared folder runs the work; people and models read and write it | A project is a **factory**. Up to 4 factories are in motion (§5.7); git syncs the folder; one home PC runs it; board state is derived from files |
 | Model navigates; connectors, not custom agents | Prefer the folder + the real tool over a stack of custom agents | One generic crew layer wraps the official CLIs; no per-provider UI in the app |
 | Human judgment and taste matter | More agents do not replace the person's opinion at key moments | Explicit gates: grill answers, spec approval, review taste, push. Buffy queues these; she never invents the user's opinion |
 | Augmenting human intellect (Engelbart) | The tool should amplify the person, not add chores | Everything mechanical is hidden: 4 screens, 1 primary button per screen, 1 composer, 1 team page |
@@ -126,13 +139,16 @@ separate screen or a card: they are the app.
 | Primary buttons per screen | not defined | **exactly 1** on HOME, PROJECT, TEAM, SETTINGS | e2e `one-primary-button` |
 | Steps to start a project | pick project, pick folder, worry about providers, pick workflow, open a chat | **Start → type one sentence → Go** (no provider question) | e2e `one-start` |
 | Clicks to continue | open app, find project, find the right screen, find the right tab | **1** (HOME → Continue) | e2e `one-home` |
+| Projects kept in motion | **0** (nothing runs unless you drive it) | **4 factory slots**, filled by pinned projects (≤ 4) + hot projects (recent use > lite tokens, §5.7); each ready factory has a ticket BUILDING or queued; extra hot projects wait on Next up | e2e `one-factories` |
+| Where a project runs | not defined (open the folder on whichever PC) | **1 home PC per factory** (auto: the PC with the most recent token use); never 2 PCs on one factory | e2e `one-home-pc` |
+| Blocks on a screen by default | not defined (dashboards of cards and tabs) | **≤ 3**; extra panels only when needed (work pane after a card is selected, digest after an away trip, consent only when required) | screen audit |
 | Engine kinds the user must know | 4 (Freebuff CLI, freecode CLI, hosted helper, provider slots 0–7) + aliases + presets | **0** (crew rows on TEAM, optional to look) | TEAM screen audit |
 | Terminal tabs to manage | 9 (8 provider slots + freecode) | **0** (one work pane; raw terminal behind "Show terminal") | e2e |
 | FLOWKIT buttons to run | 10 | **0** (Buffy runs steps) | e2e |
 | Palette actions in default use | 50 | **≤ 12** visible; rest under Advanced | palette audit |
 | Settings fields the user sees by default | 45 settings fields across CONFIG | **≤ 8 controls** (4 rows); rest under **Advanced** | default SETTINGS screen audit |
-| Inputs/forms with fixed ids | 76 | not removed in v2 (hidden, not deleted) | `INPUT_IDS` stays 76 |
-| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **6**: Project, Idea/Ticket, Buffy (manager), Assistant, Team (crew), Takeover | `ONE-GUIDE.md` glossary (6 entries) |
+| Inputs/forms with fixed ids | 76 | not removed in v3 (hidden, not deleted) | `INPUT_IDS` stays 76 |
+| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **6**: Project (Factory), Idea/Ticket, Buffy (manager), Assistant, Team (crew), Takeover | `ONE-GUIDE.md` glossary (6 entries) |
 | Files the user must know | many | **2** (`AGENTS.md`, `context.md`); everything else is the model's job | `ONE-GUIDE.md` |
 
 Removal plan: old screens (DECK, CODE, AGENTS, HISTORY, MORE, STATS, MESSAGES,
@@ -147,6 +163,12 @@ to TEAM in one place; no duplicate model controls stay in SETTINGS.
 primary button. Model and provider words appear only on TEAM (plus a small
 read-only "who is working" chip you can click to open TEAM).
 
+**Less on screen (v3):** each screen shows at most **3 blocks** by default.
+Extra panels appear only when needed: the work pane after you select a card,
+the digest after an away trip, fallback switches after you open a crew row, a
+consent prompt only when a model needs it. No stats, counts or IDs on default
+screens. Everything else is one click away under `…` or **Advanced**.
+
 ### 5.1 HOME — "What do I do now?" (default screen)
 
 - **Continue `<last project>`**: one big card with the single next action,
@@ -158,11 +180,16 @@ read-only "who is working" chip you can click to open TEAM).
   creates the folder and the brain files, adds the first card from your
   sentence, and starts the first step. **No provider, model, engine or
   workflow question.** The crew is picked silently (TEAM settings, free first).
-- **Open a project**: recent projects (up to 6, each with a one-line status
-  such as `Building · 2 of 5` or `Needs you: 1 question`) or `Choose folder…`.
-  An existing folder gets the brain files added if missing (nothing is
+- **Open a project**: `Choose folder…` or any row in **Factories in motion**
+  below. An existing folder gets the brain files added if missing (nothing is
   overwritten); the board is built from its docs/tickets/specs; old Flowkit
   docs still read.
+- **Factories in motion** (4 slots; §5.7): one compact row per slot — project
+  name, state (`Building ticket 2 of 5`, `Queued`, `Needs you: 1 question`,
+  `Waiting`), a **pin** toggle, and a home PC chip (`this PC` or `Runs on
+  <PC>`). Below: one line `+N next up` (opens the rest of the hot list) and
+  `Start a new project`. The 4 slots come first (pinned, then hottest); this
+  area replaces the old recent list, so it is not a new screen.
 - **Assistant panel**: your helper, always on HOME (and one click away on
   PROJECT). You can type plain words: "start a project for my todo app",
   "what happened while I was away?", "what does this step mean?", "make a
@@ -180,24 +207,25 @@ read-only "who is working" chip you can click to open TEAM).
 
 ### 5.2 PROJECT — "What is happening, and what do I do next?" (board + work in one screen)
 
-- Top: project name and a plain **flow ribbon**: `1 Idea → 2 Plan → 3 Build →
-  4 Review → Done`. The current step is lit. The one primary button on this
+- Top: project name, one small **pin** toggle, a home PC chip (`Runs on
+  <PC>`), and a plain **flow ribbon**: `1 Idea → 2 Plan → 3 Build → 4
+  Review → Done`. The current step is lit. The one primary button on this
   screen is the next action of the whole project (`Answer questions`,
   `Approve spec`, `Start building`, `Review & finish`), the same action HOME
   shows on Continue.
 - Board: `INBOX · GRILLING · SPEC · TICKETS · BUILDING · REVIEW · DONE`, with
   a pinned **NEEDS YOU** lane. A card shows: title, column, a "who is
   working" chip, one-line status, elapsed time, and a `NEEDS YOU` mark.
-- Work pane (when a card is selected): the live agent on that ticket —
+- Work pane (hidden until a card is selected): the live agent on that ticket —
   chat/terminal, `Files`, `Diff`, `Checks`, `Review`, `Stop`, `Take over`
   (you type directly to the agent; takeover pauses while you do), and `Show
   terminal` for the raw official CLI. This merges the old WORKBENCH, DECK
   grid, CODE tabs and ALL ENGINES into one place.
-- Composer: `What do you want to change?` + `Go`; a small mode chip `Auto`
-  (default) / `Plan` / `Ask`. `Plan` stops after the spec is approved; `Ask`
-  is chat only.
-- A `Why?` link on every step asks the Assistant to explain in one sentence.
-  `Lint folder` runs the walk test and shows the report in plain words.
+- Composer: one box, `What do you want to change?` + `Go`; the mode chip
+  `Auto` (default) / `Plan` / `Ask` sits inside the box menu. `Plan` stops
+  after the spec is approved; `Ask` is chat only.
+- `Why?` (one sentence from the Assistant) and `Lint folder` (walk test in
+  plain words) sit in one `…` menu, not on the board.
 - No model or provider controls here. The only "who" hint is a read-only
   chip ("Buffy assigned this to a free worker"); clicking it opens TEAM.
 
@@ -215,19 +243,23 @@ read-only "who is working" chip you can click to open TEAM).
   notes." Row shows: model picker (`Auto — free first` default; pick another
   model if you like — it should differ from Buffy's when one is ready), a
   fallback list, status.
-- **Crew — Who builds**: one row per engine (freecode, Freebuff CLI, free
-  providers, hosted free models) with state `Ready` / `Working` / `Cooling` /
-  `Limit` / `Unknown`, the active account line, and an on/off switch. Buffy
-  assigns each ticket from this list; the two-axis review always uses a
-  different crew member when one is ready. Slot numbers, aliases and acks are
-  folded under `Advanced` (old CONFIG rows) and never appear here by default.
-- **Fallbacks** (on this screen only): auto model fallback for each crew row
-  (never picks a `Paid plan`; training-notice models need the one-time consent
-  prompt shown here), and engine re-queue when every free model of one engine
-  is out. The switch that lets Buffy type keys into the Freebuff CLI lives
-  here too (still needs both Freebuff acks; default OFF).
-- **While you were gone**: the digest card (done, commits, waiting items,
-  `Retry` / `Discard` / `Keep going`).
+- **Crew & factories — Who builds**: one row per engine (freecode, Freebuff
+  CLI, free providers, hosted free models) with state `Ready` / `Working` /
+  `Cooling` / `Limit` / `Unknown`, the active account line, and an on/off
+  switch. Opening a row shows its fallback switches: auto model fallback
+  (never picks a `Paid plan`; a training-notice model asks for consent once),
+  engine re-queue when every free model of one engine is out, and — for the
+  Freebuff row only — the switch that lets Buffy type keys into the Freebuff
+  CLI (still needs both Freebuff acks; default OFF). At the bottom of this
+  block: one line **Keep 4 factories in motion** with a switch (default ON),
+  the rule in plain words ("Projects that used more than lite tokens in the
+  last 3 days join automatically; pin any project to keep it"), and the list
+  of home PCs. Buffy assigns each ticket from this list; the two-axis review
+  always uses a different crew member when one is ready. Slot numbers,
+  aliases and acks are folded under `Advanced` and never appear here by
+  default.
+- **While you were gone** (only when a digest exists): the digest card (done,
+  commits, waiting items, `Retry` / `Discard` / `Keep going`).
 - One live line at the top: "Buffy: ticket 3 is with freecode; review by
   hosted. 2 waiting for you."
 - This screen is the single source of truth for model choices. Choices are
@@ -248,11 +280,12 @@ read-only "who is working" chip you can click to open TEAM).
 Provider slots and aliases, workflow presets, fair-use acknowledgements
 (asked once when needed, inline on TEAM), handoff queues (become NEEDS YOU
 cards), prompt queues and recovery (become the activity line), uptime cards
-(become Crew rows on TEAM), ALL ENGINES (becomes the project list + recent
-list on HOME), the hosted roster (becomes Crew rows and "Ask any model" on
-TEAM), flowkit step buttons (become Buffy + the ribbon), and the MESSAGES /
-PROMPTS / HISTORY / STATS screens (become the ticket history and activity
-line).
+(become Crew rows on TEAM), ALL ENGINES (becomes the 4 factory slots on
+HOME), the hosted roster (becomes Crew rows and "Ask any model" on TEAM),
+flowkit step buttons (become Buffy + the ribbon), device/fleet lists (become
+the home PC chip on a factory), and the MESSAGES / PROMPTS / HISTORY / STATS
+screens. **STATS is no longer a destination**: its token estimate becomes the
+hot list behind the 4 factory slots (§5.7); its charts stay under Advanced.
 
 ### 5.6 The team: roles, models and rules
 
@@ -265,6 +298,9 @@ line).
 - The **flow is always shown in three places only**: HOME's Continue card
   ("what next"), PROJECT's ribbon (where am I), and the primary button (do
   it). Nothing else needs to be learned.
+- **Factories keep the team busy**: up to 4 projects in motion at once
+  (pinned or hot); Buffy gives each one a ready ticket, round-robin, and
+  never lets a runnable slot sit idle while a ready ticket exists (§5.7).
 - **Fun but calm**: team cards with names and one-line roles; live activity
   in short present-tense lines; a small win line when a ticket or a project
   finishes ("Ticket 3 of 5 done — review passed"). No confetti, no noise, no
@@ -273,6 +309,72 @@ line).
 - **Free-ish by default**: both Buffy and the Assistant prefer the app's free
   models and free gateways; if no model is free or ready, Buffy falls back to
   `Built-in rules` (the flow still works) and the Assistant says so plainly.
+
+### 5.7 Factories in motion: hot list, 4 slots, home PC
+
+A **factory** is a project that stays in development. The app keeps **4
+factory slots**. A slot is filled by a **pinned** project (you pin it, up to
+4) or a **hot** project (it used more than lite tokens recently). The user
+sees this as one strip on HOME; there is no new screen and no new word to
+learn beyond "factory".
+
+**Where the numbers come from (no new measuring).** The token estimate that
+the old STATS screen already shows (`stats::compute_stats`: per-project
+`projects_rank`, and `ChatSummary.prompt_tokens` + `updated_at` per
+`project_root`) is the source. Other paired PCs add a coarse signal from the
+fleet snapshot (`MachineSnapshot`: account `today_tokens` + `project`,
+`desktop.active_project`). Desktop chats show 0 local tokens and never make a
+project hot on their own.
+
+**Hot list (new `src/factory.rs`, FACT-1).**
+- Defaults: window **72 h**, lite threshold **50,000** estimated prompt
+  tokens. A project is **hot** when the chats updated in the window sum to
+  more than `LITE_TOKENS`; it leaves the list when its window use drops to
+  lite or below. A project at or below the threshold is **cold**.
+- `hot_projects(uses, pins, now)` returns every hot project plus every pinned
+  project, hottest first (tokens, then last use). Pins are added even when
+  cold: a pin is a promise that the factory keeps its slot.
+- **Pin up to 4** (`toggle_pin`): the 5th pin is refused with a plain
+  message: "4 factories max — unpin one first." Pins live in
+  `Settings.factory_pins` (per PC, never in the project folder).
+- **4 slots** (`factory_slots`): pinned projects first (in pin order), then
+  the hottest projects, up to 4. Any other hot project is **Next up**, shown
+  as `+N next up` on HOME and worked when a slot is not in motion.
+- Slot state, from the project's board and `team::project_next`: `Building`
+  (a ticket is in BUILDING or REVIEW), `Queued` (a ready ticket exists),
+  `NeedsYou` (the board needs you and nothing is building), `Waiting` (no
+  ready ticket), `Empty`.
+
+**Always in development.** While the app is open and the user is present
+(the normal Auto mode), Buffy keeps every runnable factory moving:
+- one live run per factory, **4 runs max** (parallel cap 4), round-robin over
+  runnable slots so no factory starves;
+- when a ticket finishes, the next ready ticket of that factory starts in
+  the same tick cycle; no runnable slot sits idle while a ready ticket
+  exists in any factory;
+- a factory at a gate (`Needs you`) does not block the others: Buffy starts
+  the next ready ticket, or the next Next-up factory, in the free run;
+- gates, Freebuff acks, paid-model bans and the account rules are unchanged;
+  a factory never answers a gate for the user;
+- **Away:** motion stops starting new runs when the user is away, unless
+  **Takeover when I'm away** is ON (D1, default OFF; §9). With takeover ON,
+  Buffy keeps the same 4 slots moving while away;
+- **Off switch:** TEAM → Crew & factories → **Keep 4 factories in motion**
+  (`Settings.factories_in_motion`, default ON). OFF = the board only (the old
+  manual way).
+
+**Home PC (keep the right project on the right PC).**
+- Each factory has exactly **one home PC**. Default: the PC with the most
+  recent token use for that project (local token estimate first; peer fleet
+  snapshot for other PCs); a pinned project with no token history defaults
+  to this PC. The user can change it on the factory row or PROJECT header
+  (`Settings.factory_home_pc`: project root → PC name).
+- Buffy starts runs for a factory **only on its home PC**. Another paired PC
+  shows the factory as `Runs on <PC>` and cannot start it. A per-factory
+  lease (signed fleet call, renewed every tick) guarantees that two PCs
+  never run the same factory at once; the lease ends when the run ends.
+- The folder stays portable: git syncs it. The home PC is a placement rule,
+  not a file in the project.
 
 ## 6. Unified engine layer ("run them all as one app")
 
@@ -294,6 +396,8 @@ the word **Crew** on TEAM; nothing else in the app names an engine.
 - Freebuff stays human-started: `start(Freebuff)` only types when
   `freebuff_ack && freebuff_automation_ack` and the TEAM switch allows it;
   otherwise Freebuff is listed as "manual" in Crew and the order skips it.
+- Motion (§5.7) runs `order_for` once per runnable factory (max 4 runs, one
+  per factory) and only on the factory's home PC.
 
 ## 7. Folder-first brain (the contract with Talk B)
 
@@ -338,8 +442,9 @@ Rules:
    `.agents/`; Buffy passes only the map path and the ticket. No hard-coded
    prompt text per step in UI code (flowkit becomes the seed for `.agents/`;
    `flowkit/` stays as the standalone kit).
-5. **Shared factory.** Git syncs the folder; one PC's crew can pick up a
-   ticket another PC's crew left; the Linux stage build reads the same layout.
+5. **Shared factory, one home PC.** Git syncs the folder; each factory has
+   one home PC that runs its crew (§5.7), so another PC's crew never runs the
+   same factory at the same time; the Linux stage build reads the same layout.
 6. **Opening an old project** adds missing brain files and never overwrites
    a user file; existing `docs/specs`, `docs/tickets` and Flowkit files are
    read as they are.
@@ -433,9 +538,9 @@ action) + `src/takeover.rs` (presence and driving).
     pick paid models, use engines with gates off (Freebuff unless both acks
     + the TEAM switch), touch accounts or secrets, start work not on the
     board.
-  - Caps: 6 hours max (`NIGHT_MAX_MS` reused), 1 ticket at a time (2 with
-    the existing parallel limit), stop after 2 identical failures and move
-    the card to NEEDS YOU, stop on any gate.
+  - Caps: 6 hours max (`NIGHT_MAX_MS` reused), 4 runs max (one per factory
+    slot, §5.7), stop after 2 identical failures and move the card to NEEDS
+    YOU, stop on any gate.
   - Evidence: every run appends `.buffdeck/runs/<id>.md`; on return the
     digest is written to `.buffdeck/takeover.md` and shown on TEAM.
 - **When the user comes back** (any input, or the window regains focus):
@@ -540,8 +645,11 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D9 | Four screens | HOME (default), PROJECT, TEAM, SETTINGS |
 | D10 | Buffy (manager) default model | `Auto — free first`; `Built-in rules (no model)` if nothing is free; her model and fallbacks are set on TEAM only |
 | D11 | Assistant default model | `Auto — free first`, a different model from Buffy when one is ready; set on TEAM only |
+| D12 | Hot list + 4 factory slots | Window 72 h; lite = 50,000 estimated prompt tokens; up to 4 pins (5th refused); slots = pinned first, then hottest; rest on Next up |
+| D13 | Factories in motion | ON while present (up to 4 runs, one per factory, round-robin); away only with the Takeover switch (D1); TEAM switch to turn motion off; gates and Freebuff acks unchanged |
+| D14 | Home PC | One per factory; auto = PC with the most recent token use; pinned/cold defaults to this PC; changeable; second PC shows `Runs on <PC>` and cannot start it |
 
-## 14. Acceptance for "ONE v2" (what the user will do)
+## 14. Acceptance for "ONE v3" (what the user will do)
 
 1. Open the app: **4 rail buttons** (HOME, PROJECT, TEAM, SETTINGS); HOME
    shows **Start a new project**, **Open a project**, and **Continue** when a
@@ -551,25 +659,34 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
    never asked. Open: pick a recent project or a folder; its board appears
    from the files. Continue: one click on the HOME card.
 3. PROJECT shows the ribbon `Idea → Plan → Build → Review → Done`, one
-   primary button, the board, and the work pane for the selected card. You
-   always know the next step.
-4. The agent sizes the idea, asks 1–5 questions, writes the spec; you click
+   primary button, the board, and the work pane for the selected card (the
+   pane stays hidden until a card is picked). You always know the next step.
+4. **Factories in motion:** HOME shows up to 4 factory slots with state, pin
+   and home PC chip. Use more than 4 projects so that at least 5 used recent
+   tokens: the hottest 4 are in the slots and in development (a ticket
+   BUILDING each, or the next step running); the rest show as `+N next up`.
+   `one-factories` check passes.
+5. **Pin + home PC:** pin a cold project; it takes a slot and stays. The 5th
+   pin is refused with the plain message. Each factory shows one home PC; a
+   second paired PC shows `Runs on <PC>` and does not start it.
+   `one-home-pc` check passes.
+6. The agent sizes the idea, asks 1–5 questions, writes the spec; you click
    **Approve spec**. Tickets appear; the crew builds them in fresh contexts,
    checks run, a second crew member reviews, the work commits; you click
    **Review OK**. One activity line; no logs to read.
-5. TEAM is the only place with agents, models and fallbacks: Buffy (manager)
+7. TEAM is the only place with agents, models and fallbacks: Buffy (manager)
    and the Assistant are free-first and can be pinned to other models; Crew
    rows show readiness; fallback switches and the training consent live here.
    Elsewhere you never choose a provider.
-6. Walk away with the TEAM switch on: Buffy (takeover) finishes the approved
+8. Walk away with the TEAM switch on: Buffy (takeover) finishes the approved
    tickets; you come back to **While you were gone** on HOME and the digest
    on TEAM.
-7. Let a CLI run out: the picker picks the next free model by itself, or
+9. Let a CLI run out: the picker picks the next free model by itself, or
    Buffy moves the ticket to the next crew member; you never pick from a
    model list unless you want to.
-8. Accounts: add a 2nd Freebuff account; the app says it is held (not logged
+10. Accounts: add a 2nd Freebuff account; the app says it is held (not logged
    in); switch to it and CLI + Desktop both use it at once; the first account
    becomes held.
-9. Verdict: the user says "this is simpler; I can focus on DEV — and it feels
-   like a real team".
-10. Simplicity scorecard (§4) all green; perf budgets (§10) hit.
+11. Verdict: the user says "this is simpler; I can focus on DEV — and it feels
+   like a real team, and my 4 factories keep moving".
+12. Simplicity scorecard (§4) all green; perf budgets (§10) hit.
