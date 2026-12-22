@@ -44,11 +44,7 @@ pub struct FreebuffView {
 /// Plain sentence for the slot line.
 pub fn slots_line(data: &FreebuffQueueData) -> String {
     match data.slots.capacity {
-        Some(cap) => format!(
-            "SLOTS · {} OF {} IN USE",
-            data.slots.in_use.min(cap),
-            cap
-        ),
+        Some(cap) => format!("SLOTS · {} OF {} IN USE", data.slots.in_use.min(cap), cap),
         None => format!(
             "SLOTS · {} IN USE · cap not exposed locally",
             data.slots.in_use
@@ -66,7 +62,12 @@ fn queue_line(q: &crate::freebuff_queue::FreebuffQueueItem) -> String {
 }
 
 fn row_for(chat: &FreebuffChat) -> FreebuffRow {
-    let shown = chat.queue.iter().take(MAX_QUEUE_LINES).map(queue_line).collect();
+    let shown = chat
+        .queue
+        .iter()
+        .take(MAX_QUEUE_LINES)
+        .map(queue_line)
+        .collect();
     let hidden_queue = chat.queue.len().saturating_sub(MAX_QUEUE_LINES);
     FreebuffRow {
         source: chat.source().label(),
@@ -142,9 +143,17 @@ pub fn freebuff_panel(data: &FreebuffQueueData) -> Div {
         .flex_wrap()
         .child(pill(
             view.slots_line.clone(),
-            if data.slots.in_use > 0 { p.lime } else { p.muted },
+            if data.slots.in_use > 0 {
+                p.lime
+            } else {
+                p.muted
+            },
             0.12,
-            if data.slots.in_use > 0 { p.lime } else { p.muted },
+            if data.slots.in_use > 0 {
+                p.lime
+            } else {
+                p.muted
+            },
         ))
         .child(pill(
             format!("DESKTOP · {}", data.desktop_threads),
@@ -198,7 +207,12 @@ pub fn freebuff_panel(data: &FreebuffQueueData) -> Div {
             .gap_2()
             .w_full()
             .flex_wrap()
-            .child(pill(row.source, source_color(row.source), 0.1, source_color(row.source)))
+            .child(pill(
+                row.source,
+                source_color(row.source),
+                0.1,
+                source_color(row.source),
+            ))
             .child(pill(row.state, sc, 0.12, sc))
             .child(
                 div()
@@ -240,7 +254,13 @@ pub fn freebuff_panel(data: &FreebuffQueueData) -> Div {
                     .gap_2()
                     .w_full()
                     .pl(px(6.))
-                    .child(div().w(px(2.)).h(px(10.)).rounded(px(999.)).bg(hxa(qc, 0.8)))
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px(10.))
+                            .rounded(px(999.))
+                            .bg(hxa(qc, 0.8)),
+                    )
                     .child(
                         div()
                             .font_family(FONT_MONO)
@@ -289,8 +309,11 @@ pub fn freebuff_panel(data: &FreebuffQueueData) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::freebuff_queue::{FreebuffQueueItem, FreebuffSlots};
+    use super::{MAX_QUEUE_LINES, MAX_ROWS, build_view, slots_line};
+    use crate::freebuff_queue::{
+        ChatState, FreebuffChat, FreebuffQueueData, FreebuffQueueItem, FreebuffSlots,
+        QueueItemState,
+    };
 
     fn chat(id: &str, source: u8, state: ChatState, queue: Vec<FreebuffQueueItem>) -> FreebuffChat {
         FreebuffChat {
@@ -319,43 +342,52 @@ mod tests {
 
     #[test]
     fn slots_line_states_in_use_and_the_missing_cap() {
-        let mut data = FreebuffQueueData::default();
-        data.slots = FreebuffSlots {
-            in_use: 2,
-            capacity: None,
-            holders: vec!["a".into(), "b".into()],
+        let mut data = FreebuffQueueData {
+            slots: FreebuffSlots {
+                in_use: 2,
+                capacity: None,
+                holders: vec!["a".into(), "b".into()],
+            },
+            ..Default::default()
         };
-        assert_eq!(slots_line(&data), "SLOTS · 2 IN USE · cap not exposed locally");
+        assert_eq!(
+            slots_line(&data),
+            "SLOTS · 2 IN USE · cap not exposed locally"
+        );
         data.slots.capacity = Some(4);
         assert_eq!(slots_line(&data), "SLOTS · 2 OF 4 IN USE");
     }
 
     #[test]
     fn view_lists_state_queue_project_title_and_notes() {
-        let mut data = FreebuffQueueData::default();
-        data.desktop_found = true;
-        data.cli_found = true;
-        data.desktop_threads = 2;
-        data.cli_chats = 1;
-        data.chats = vec![
-            chat(
-                "run",
-                0,
-                ChatState::Running,
-                vec![item("Run the tests", QueueItemState::Waiting)],
-            ),
-            chat("wait", 0, ChatState::Waiting, vec![]),
-            chat("cli", 1, ChatState::Done, vec![]),
-        ];
-        for i in 0..MAX_QUEUE_LINES + 2 {
-            data.chats[0].queue.push(item(&format!("job {}", i), QueueItemState::Done));
-        }
-        data.slots = FreebuffSlots {
-            in_use: 1,
-            capacity: None,
-            holders: vec!["run".into()],
+        let mut data = FreebuffQueueData {
+            desktop_found: true,
+            cli_found: true,
+            desktop_threads: 2,
+            cli_chats: 1,
+            chats: vec![
+                chat(
+                    "run",
+                    0,
+                    ChatState::Running,
+                    vec![item("Run the tests", QueueItemState::Waiting)],
+                ),
+                chat("wait", 0, ChatState::Waiting, vec![]),
+                chat("cli", 1, ChatState::Done, vec![]),
+            ],
+            slots: FreebuffSlots {
+                in_use: 1,
+                capacity: None,
+                holders: vec!["run".into()],
+            },
+            notes: vec!["Concurrency cap is not stored locally.".into()],
+            ..Default::default()
         };
-        data.notes = vec!["Concurrency cap is not stored locally.".into()];
+        for i in 0..MAX_QUEUE_LINES + 2 {
+            data.chats[0]
+                .queue
+                .push(item(&format!("job {}", i), QueueItemState::Done));
+        }
         let view = build_view(&data);
         assert_eq!(view.rows.len(), 3);
         assert_eq!(view.hidden_rows, 0);
@@ -369,7 +401,7 @@ mod tests {
         assert_eq!(first.model, "glm-5.3-flash");
         assert_eq!(first.queue_lines.len(), MAX_QUEUE_LINES);
         assert_eq!(first.queue_lines[0], "WAITING · Run the tests");
-        assert_eq!(first.hidden_queue, 2);
+        assert_eq!(first.hidden_queue, 3);
         assert_eq!(view.rows[2].source, "CLI");
         assert_eq!(view.rows[2].state, "DONE");
         assert_eq!(view.notes, data.notes);
@@ -378,7 +410,10 @@ mod tests {
     #[test]
     fn view_caps_rows_and_shows_empty_line() {
         let mut data = FreebuffQueueData::default();
-        assert_eq!(build_view(&data).empty_line, "No Freebuff chats found on this PC yet.");
+        assert_eq!(
+            build_view(&data).empty_line,
+            "No Freebuff chats found on this PC yet."
+        );
         data.chats = (0..MAX_ROWS + 3)
             .map(|i| chat(&format!("c{}", i), 1, ChatState::Idle, vec![]))
             .collect();

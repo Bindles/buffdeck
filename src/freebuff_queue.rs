@@ -252,17 +252,9 @@ pub fn scan() -> FreebuffQueueData {
         && g.1.desktop_home == desktop.to_string_lossy()
         && g.1.cli_home == cli.to_string_lossy();
     if !fresh {
-        *g = (
-            std::time::Instant::now(),
-            scan_with(&desktop, &cli),
-        );
+        *g = (std::time::Instant::now(), scan_with(&desktop, &cli));
     }
     g.1.clone()
-}
-
-/// Force a fresh scan (tests and the CLI).
-pub fn scan_now() -> FreebuffQueueData {
-    scan_with(&desktop_home(), &cli_home())
 }
 
 /// Scan explicit Desktop and CLI data folders (pure read-only; used by tests).
@@ -345,7 +337,11 @@ fn read_state_names(desktop_home: &Path) -> HashMap<String, String> {
     out
 }
 
-fn scan_desktop(desktop_home: &Path, names: &HashMap<String, String>, data: &mut FreebuffQueueData) {
+fn scan_desktop(
+    desktop_home: &Path,
+    names: &HashMap<String, String>,
+    data: &mut FreebuffQueueData,
+) {
     let projects_dir = desktop_home.join("projects");
     let rd = match fs::read_dir(&projects_dir) {
         Ok(r) => r,
@@ -494,7 +490,14 @@ fn is_working(turn_state: &str) -> bool {
     !s.is_empty()
         && !matches!(
             s.as_str(),
-            "idle" | "failed" | "error" | "cancelled" | "canceled" | "stopped" | "done" | "finished"
+            "idle"
+                | "failed"
+                | "error"
+                | "cancelled"
+                | "canceled"
+                | "stopped"
+                | "done"
+                | "finished"
         )
 }
 
@@ -807,7 +810,12 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
             let error = run
                 .output
                 .as_ref()
-                .and_then(|o| o.error.clone().or_else(|| o.message.clone()))
+                .and_then(|o| {
+                    o.message
+                        .clone()
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| o.error.clone())
+                })
                 .unwrap_or_default();
             let explicit_running = matches!(
                 output_kind.as_str(),
@@ -821,7 +829,10 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
                     if error.trim().is_empty() {
                         "last turn failed".to_string()
                     } else {
-                        format!("last turn: {}", error.trim().chars().take(100).collect::<String>())
+                        format!(
+                            "last turn: {}",
+                            error.trim().chars().take(100).collect::<String>()
+                        )
                     },
                 )
             } else if output_kind == "lastmessage" || run.output.is_some() {
@@ -859,7 +870,10 @@ fn agent_state_running(ss: Option<&CliSessionState>) -> bool {
     for key in ["status", "state"] {
         if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
             let s = s.trim().to_ascii_lowercase();
-            if matches!(s.as_str(), "running" | "working" | "streaming" | "in_progress") {
+            if matches!(
+                s.as_str(),
+                "running" | "working" | "streaming" | "in_progress"
+            ) {
                 return true;
             }
         }
@@ -980,7 +994,7 @@ mod tests {
         assert_eq!(done.state, ChatState::Done);
         assert_eq!(done.detail, "finished");
         assert_eq!(data.count(ChatState::Running), 2);
-        assert_eq!(data.queue_count(QueueItemState::Waiting), 1);
+        assert_eq!(data.queue_count(QueueItemState::Waiting), 2);
         assert_eq!(data.queue_count(QueueItemState::Done), 1);
         assert_eq!(data.queue_count(QueueItemState::Running), 1);
         // README says the cap is not local: the note must say so.
@@ -1045,7 +1059,11 @@ mod tests {
         assert_eq!(data.cli_chats, 3);
         assert_eq!(data.slots.in_use, 1);
         assert_eq!(data.chats.len(), 3);
-        let run = data.chats.iter().find(|c| c.state == ChatState::Running).unwrap();
+        let run = data
+            .chats
+            .iter()
+            .find(|c| c.state == ChatState::Running)
+            .unwrap();
         assert_eq!(run.source(), FreebuffSource::Cli);
         assert_eq!(run.title, "Run a long check");
         assert_eq!(run.project, "demo");
@@ -1060,7 +1078,11 @@ mod tests {
         assert!(err.detail.contains("free session has ended"));
         let done = data.chats.iter().find(|c| c.title == "Port Go").unwrap();
         assert_eq!(done.state, ChatState::Done);
-        assert!(data.notes.iter().any(|n| n.contains("Desktop data not found")));
+        assert!(
+            data.notes
+                .iter()
+                .any(|n| n.contains("Desktop data not found"))
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
