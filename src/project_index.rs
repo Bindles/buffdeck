@@ -872,8 +872,8 @@ fn parse_git_status_z(text: &str) -> (String, Vec<(String, String)>) {
 
 /// How long a directory's git summary is reused before git is asked again.
 /// Branch/commit changes refresh at once through the cache stamp; working-tree
-/// edits (which do not touch `.git`) show within this window.
-const GIT_CACHE_TTL_MS: i64 = 20_000;
+/// edits (which do not touch HEAD or the branch ref) show within this window.
+const GIT_CACHE_TTL_MS: i64 = 30_000;
 
 type GitCacheEntry = (u64, i64, GitInfo);
 
@@ -901,18 +901,33 @@ fn stamp_file(h: &mut std::collections::hash_map::DefaultHasher, path: &Path) {
     }
 }
 
-/// Cheap stamp of a work tree: folder mtime plus the `.git` entry (or, for a
-/// normal repository, HEAD / index / packed-refs metadata). A commit or branch
-/// switch changes it at once; in-place file edits are bounded by the TTL.
+/// Cheap stamp of a work tree: folder mtime plus `.git/HEAD`, the loose ref
+/// HEAD points at, and `packed-refs`. A commit or branch switch changes it at
+/// once; in-place file edits are bounded by the TTL.
+///
+/// `.git/index` and the `.git` folder metadata are left out on purpose:
+/// `git status` refreshes and rewrites the index, which would make the stamp
+/// change on every call and the cache would never hit.
 fn git_stamp(git_path: &Path, folder_ms: i64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     folder_ms.hash(&mut h);
-    stamp_file(&mut h, git_path);
-    if git_path.is_dir() {
+    let is_dir = git_path.is_dir();
+    is_dir.hash(&mut h);
+    if is_dir {
         stamp_file(&mut h, &git_path.join("HEAD"));
-        stamp_file(&mut h, &git_path.join("index"));
         stamp_file(&mut h, &git_path.join("packed-refs"));
+        if let Ok(head) = fs::read_to_string(git_path.join("HEAD"))
+            && let Some(r) = head.trim().strip_prefix("ref:")
+        {
+            let rel = r.trim();
+            if !rel.is_empty() && !rel.contains("..") {
+                stamp_file(&mut h, &git_path.join(rel));
+            }
+        }
+    } else {
+        // Worktree or submodule: `.git` is a file that points at the real git dir.
+        stamp_file(&mut h, git_path);
     }
     h.finish()
 }
@@ -1261,9 +1276,13 @@ mod tests {
             "{}",
             p1.last_commit
         );
-        // A new commit changes `.git` and the index, so the cache stamp is new
-        // and the summary refreshes at once (no TTL wait).
+        // Within the TTL an uncommitted edit reuses the cached summary.
         fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let cached = build(10_100, std::slice::from_ref(&repo));
+        let pc = cached.projects.iter().find(|p| !p.remote).unwrap();
+        assert_eq!(pc.dirty, 0, "cached summary: {:?}", pc.changed);
+        // A new commit changes HEAD's ref, so the cache stamp is new and the
+        // summary refreshes at once (no TTL wait).
         assert!(run_git(&repo, &["add", "a.txt"]));
         assert!(run_git(
             &repo,
