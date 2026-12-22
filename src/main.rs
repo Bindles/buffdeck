@@ -28,7 +28,6 @@ mod effort;
 mod fleet;
 mod flowkit;
 mod freecode;
-mod freecode_pty;
 mod goal_templates;
 mod handoff;
 mod history;

@@ -471,8 +471,6 @@ impl AppView {
         // Unified reading place: projects, changed files and recent activity
         // from Freebuff CLI, Freebuff Desktop and freecode (plus paired PCs).
         col = col.child(self.wb_render_all_engines(cx));
-        // CORE-9 freecode automatic sends + handoff through the real CLI PTY.
-        col = col.child(self.wb_render_freecode_panel(cx));
         col = col.child(div().flex_1());
         // Narrow already has the ASK HOSTED chip in the strip above and needs a
         // short note to fit 420x800 without clipping; wide keeps the full text.

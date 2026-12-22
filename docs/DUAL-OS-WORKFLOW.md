@@ -141,11 +141,15 @@ direct question at once.
 
 ## Current wave (2026-12-21)
 
-- Linux (`linux/core-wave2`): CORE-7 uptime strip, CORE-9 freecode PTY
-  sends + handoff, live two-PC sync timeout fix, Linux e2e helpers, freecode
-  rc2027 schema fix, Windows shell path test fix, this runbook. Status and
-  exact checks are in [TASKS.md](../TASKS.md) and the a2a note
+- Linux (`linux/core-wave2`, rebased on `origin/main` `6699730`): CORE-9 is
+  unified on the Windows implementation (one freecode CLI tab at slot 8, one
+  `worker send freecode`, one `handoff send --to freecode` + **Use in
+  freecode**; the duplicate Linux PTY module and `freecode send` CLI were
+  removed). CORE-7 uptime strip, live sync timeout 20 s, Linux e2e helpers,
+  freecode rc2027 schema fix, portable Windows CORE-9 test, this runbook.
+  Status and exact checks are in [TASKS.md](../TASKS.md) and the a2a note
   `buffdeck-dual-os-2026-12-21`.
-- Windows: CORE-8 rerun when Nvidia image screening is back, freecode account
-  state in CONFIG (done on `origin/main` `f11e01a`), integration to
-  `origin/main`, Windows half of the live two-PC sync check.
+- Windows: integrate `linux/core-wave2` into `origin/main` (or cherry-pick
+  CORE-7 + sync timeout + schema/test fixes), Windows half of the live two-PC
+  sync check, CORE-8 rerun when Nvidia image screening is back, a real
+  freecode CLI prompt after `freecode login` on both PCs.

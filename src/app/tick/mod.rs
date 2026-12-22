@@ -35,10 +35,6 @@ impl AppView {
         if self.deliver_worker_jobs(now, cx) {
             dirty = true;
         }
-        // Deliver queued freecode jobs into the real freecode CLI PTY (CORE-9).
-        if self.deliver_freecode_jobs(now, cx) {
-            dirty = true;
-        }
 
         // Named teams can change from the helper CLI at any time; keep the copy in
         // step so pickers and saves never drop a team. Checking once a second

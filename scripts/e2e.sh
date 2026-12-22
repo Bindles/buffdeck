@@ -7998,13 +7998,12 @@ hover_cleared() { # hover_cleared <log> <before>: 0 when the hover-clear count i
 suite_freecode() {
   local D="$WORK/freecode"
   local proj="$D/proj" bin="$D/bin" home="$D/home" cfg="$D/cfg" log="$D/fc.log"
-  mkdir -p "$proj" "$bin" "$home/.freecode/native/terminal" "$cfg"
-  printf '{"email":"me@example.com"}' > "$home/.freecode/native/terminal/session.json"
-  ln -sf "$ROOT/scripts/fake-provider" "$bin/freecode"
+  mkdir -p "$proj" "$bin" "$home" "$cfg" "$D/projects"
+  ln -sf "$ROOT/scripts/fake-freecode-cli" "$bin/freecode"
   start_sway "$D" "1280x1600" || return 1
   write_settings "$cfg" "{\"machine_name\":\"FC-PC\",\"last_cwd\":\"$proj\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
-  launch_app "$home" "$cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$D/projects" "PATH=$bin:$PATH" FAKE_PROVIDER_LOG="$log" FAKE_PROVIDER_PIDFILE="$cfg/fake-pids"
-  local main_pid="$LAST_PID" out rc
+  launch_app "$home" "$cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$D/projects" "PATH=$bin:$PATH" FAKE_FREECODE_LOG="$log" FAKE_FREECODE_PIDFILE="$cfg/fake-pids"
+  local main_pid="$LAST_PID" out rc info
   if ! wait_ctl "$cfg" 12; then
     fail "freecode app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
@@ -8014,82 +8013,87 @@ suite_freecode() {
     fail "freecode CLI started before any job: $(head -c 200 "$log" | tr '\n' ' ')"
     return 1
   fi
-  # Without a real freecode CLI on PATH the send is refused, nothing queues.
-  out="$(env HOME="$home" BUFFDECK_HOME="$cfg" PATH="/usr/bin:/bin" "$BIN" msg freecode send "must not queue" 2>&1)"
-  rc=$?
-  if [ "$rc" -eq 0 ] || ! printf '%s\n' "$out" | grep -Fq "freecode CLI not found on PATH"; then
-    fail "freecode send without a CLI should refuse clearly, got rc=$rc: $(printf '%s' "$out" | head -c 200)"
+  # Screen check 1: tall capture of the WORKBENCH center (uptime strip included).
+  if ! take_shot "$D/workbench.png" || ! out="$(check_png "$D/workbench.png" 8000 1280 1600 2>&1)"; then
+    fail "workbench freecode screenshot is not usable: ${out:-grim failed}"
     return 1
   fi
-  fcmsg() { env HOME="$home" BUFFDECK_HOME="$cfg" PATH="$bin:$PATH" "$BIN" msg "$@"; }
-  out="$(fcmsg freecode jobs 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "0 pending"; then
-    fail "refused freecode send must not queue a job: $(printf '%s' "$out" | head -c 200)"
-    return 1
-  fi
-
-  # Automatic send: queued with BuffDeck closed? No: the app is running and
-  # types the prompt into the real CLI PTY (fake freecode for the test).
-  fcmsg freecode send --cwd "$proj" "fix failing tests" >/dev/null 2>&1 || {
-    fail "freecode send failed"
+  # Worker job for freecode: auto-launch the fake CLI in its PTY, type, Enter.
+  msg_cmd "$home" "$cfg" worker send freecode "freecode-e2e-check-one" >/dev/null 2>&1 || {
+    fail "worker send freecode failed"
     return 1
   }
-  local pat=$'INPUT\tfreecode\tfix failing tests'
-  if ! retry_until 120 0.15 log_has "$log" "$pat"; then
-    fail "freecode send never reached the CLI PTY: $(tail -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+  if ! retry_until 120 0.15 log_has "$log" $'SENT:freecode-e2e-check-one'; then
+    fail "freecode worker job never reached the CLI PTY: $(tail -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
+  log_has "$D/app.log" "freecode CLI started in" || { fail "app log has no freecode CLI started line"; return 1; }
   local deadline=$(( $(now_ms) + 12000 ))
   while [ "$(now_ms)" -lt "$deadline" ]; do
-    fcmsg freecode jobs 2>/dev/null | grep -Fq "sent  send  fix failing tests" && break
-    sleep 0.15
+    out="$(msg_cmd "$home" "$cfg" worker status 2>/dev/null)"
+    printf '%s\n' "$out" | grep -Fq -e "-> freecode" && printf '%s\n' "$out" | grep -Fq "sent to freecode CLI" && break
+    sleep 0.2
   done
-  if ! fcmsg freecode jobs 2>/dev/null | grep -Fq "sent  send  fix failing tests"; then
-    fail "freecode job did not become sent: $(fcmsg freecode jobs 2>&1 | tr '\n' ' ')"
-    return 1
-  fi
-  grep -Fq $'START\tfreecode\t' "$log" || { fail "missing freecode START log"; return 1; }
-  grep -Fq "\"cwd\": \"$proj\"" "$log" || { fail "freecode CLI did not start in the job folder"; return 1; }
-  grep -Fq '"term": "BuffDeck"' "$log" || { fail "freecode PTY did not set TERM_PROGRAM"; return 1; }
-
-  # Handoff: the text is typed but Enter is NOT pressed, so the job is loaded.
-  fcmsg freecode handoff --cwd "$proj" "write a plan" >/dev/null 2>&1 || {
-    fail "freecode handoff failed"
-    return 1
-  }
-  deadline=$(( $(now_ms) + 12000 ))
-  while [ "$(now_ms)" -lt "$deadline" ]; do
-    fcmsg freecode jobs 2>/dev/null | grep -Fq "loaded  handoff  write a plan" && break
-    sleep 0.15
-  done
-  if ! fcmsg freecode jobs 2>/dev/null | grep -Fq "loaded  handoff  write a plan"; then
-    fail "freecode handoff job did not load: $(fcmsg freecode jobs 2>&1 | tr '\n' ' ')"
-    return 1
-  fi
-  if grep -Fq $'INPUT\tfreecode\twrite a plan' "$log" 2>/dev/null; then
-    fail "freecode handoff pressed Enter by itself"
+  if ! printf '%s\n' "$out" | grep -Fq -e "-> freecode" || ! printf '%s\n' "$out" | grep -Fq "sent to freecode CLI"; then
+    fail "worker status does not show the freecode job sent: $(printf '%s' "$out" | tr '\n' ' ' | head -c 240)"
     return 1
   fi
   if ! kill -0 "$main_pid" 2>/dev/null; then
-    fail "freecode app exited: $(tail -c 300 "$D/app.log" | tr '\n' ' ')"
+    fail "freecode app exited after the worker job: $(tail -c 300 "$D/app.log" | tr '\n' ' ')"
     return 1
   fi
-  fcmsg freecode clear >/dev/null 2>&1 || { fail "freecode clear failed"; return 1; }
-  out="$(fcmsg freecode jobs 2>&1)"
-  if ! printf '%s\n' "$out" | grep -Fq "0 pending · 0 kept"; then
-    fail "freecode clear did not remove finished jobs: $(printf '%s' "$out" | head -c 200)"
+  # Screen check 2: the freecode terminal tab is active and drawn.
+  sleep 0.8
+  if ! take_shot "$D/term.png" || ! info="$(check_png "$D/term.png" 8000 1280 1600 2>&1)"; then
+    fail "freecode terminal screenshot is not usable: ${info:-grim failed}"
     return 1
   fi
-  # Tall capture shows the uptime strip and the freecode card on screen.
-  if ! take_shot "$D/workbench.png" || ! out="$(check_png "$D/workbench.png" 8000 1280 1600 2>&1)"; then
-    fail "freecode workbench screenshot is not usable: ${out:-grim failed}"
-    return 1
-  fi
-  grep -Fq "[freecode] spawned freecode CLI PTY" "$D/app.log" || {
-    fail "app log has no freecode PTY spawn line"
+  stop_all_procs
+
+  # Handoff: seed one with the app closed, launch with the dev hook that presses
+  # "Use in freecode", check the text is typed WITHOUT Enter (DRAFT, no SENT).
+  local H="$D/handoff"
+  local hhome="$H/home" hcfg="$H/cfg" hlog="$H/fc.log"
+  mkdir -p "$H/projects" "$hhome" "$hcfg"
+  out="$(msg_cmd "$hhome" "$hcfg" handoff send --to freecode --from e2e "freecode-e2e-handoff-two" 2>&1)" || {
+    fail "handoff send --to freecode failed: $(printf '%s' "$out" | head -c 200)"
     return 1
   }
-  printf '  %-12s %s\n' "freecode" "send + handoff through the freecode CLI PTY ($out)"
+  local hid
+  hid="$(printf '%s\n' "$out" | sed -n 's/^Handoff \([^ ]*\) saved for freecode.*/\1/p' | head -1)"
+  if [ -z "$hid" ]; then
+    fail "could not read the freecode handoff id: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  start_sway "$H" "1280x720" || return 1
+  write_settings "$hcfg" "{\"machine_name\":\"FC-PC\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  launch_app "$hhome" "$hcfg" "$H/app.log" BUFFDECK_DEV_NAV=workbench BUFFDECK_DEV_HANDOFF_FC="$hid" PROJMAP_ROOT="$H/projects" "PATH=$bin:$PATH" FAKE_FREECODE_LOG="$hlog" FAKE_FREECODE_PIDFILE="$hcfg/fake-pids"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$hcfg" 12; then
+    fail "handoff app did not start: $(head -c 300 "$H/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local hdeadline=$(( $(now_ms) + 20000 )) saw_draft=0 saw_sent=0 settled=0
+  while [ "$(now_ms)" -lt "$hdeadline" ]; do
+    if grep -Fq $'DRAFT:freecode-e2e-handoff-two' "$hlog" 2>/dev/null; then
+      saw_draft=1
+      settled=$((settled + 1))
+      if [ "$settled" -ge 6 ]; then break; fi
+    fi
+    if grep -Eq '^SENT:' "$hlog" 2>/dev/null; then saw_sent=1; fi
+    sleep 0.2
+  done
+  out="$(msg_cmd "$hhome" "$hcfg" handoff list 2>&1)"
+  if [ "$saw_draft" -ne 1 ] || [ "$saw_sent" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "loaded freecode" || ! printf '%s\n' "$out" | grep -Fq "freecode-e2e-handoff-two"; then
+    fail "freecode handoff was not typed without Enter (draft=$saw_draft sent=$saw_sent list=$(printf '%s' "$out" | tr '\n' ' ' | head -c 200) log=$(tail -c 200 "$hlog" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  # Screen check 3: the handoff text sits in the freecode terminal composer (no Enter sent).
+  if ! take_shot "$H/handoff.png" || ! info="$(check_png "$H/handoff.png" 8000 1280 720 2>&1)"; then
+    fail "freecode handoff screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-12s %s\n' "freecode" "worker send freecode sent; handoff typed without Enter ($out; $info)"
   return 0
 }
 

@@ -388,57 +388,9 @@ pub fn read_freecode_from(base: &Path) -> FreecodeData {
     finalize(data)
 }
 
-/// Path of a real `freecode` CLI command (npm `freecode-sh` or a native
-/// install), or `None` when only the Desktop app is installed. On Linux the
-/// Desktop app installs `/usr/bin/freecode -> /opt/freecode/freecode`
-/// (Electron); that bundle is not the CLI and cannot take PTY sends.
-pub fn cli_path() -> Option<PathBuf> {
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            for name in ["freecode.exe", "freecode.cmd", "freecode.bat", "freecode"] {
-                let cand = dir.join(name);
-                if !cand.is_file() {
-                    continue;
-                }
-                if cfg!(not(windows)) {
-                    let real = fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
-                    let disp = real.to_string_lossy();
-                    if disp == "/opt/freecode/freecode" || disp.starts_with("/opt/freecode/") {
-                        continue;
-                    }
-                }
-                return Some(cand);
-            }
-        }
-    }
-    let home = crate::config::home_dir();
-    let local_bin = home.join(".local").join("bin").join("freecode");
-    if local_bin.is_file() {
-        return Some(local_bin);
-    }
-    if cfg!(windows) {
-        if let Some(roam) = std::env::var_os("APPDATA") {
-            let npm = PathBuf::from(roam).join("npm").join("freecode.cmd");
-            if npm.is_file() {
-                return Some(npm);
-            }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let base = PathBuf::from(local);
-            for rel in ["Freecode", "freecode"] {
-                let exe = base.join(rel).join("bin").join("freecode.exe");
-                if exe.is_file() {
-                    return Some(exe);
-                }
-            }
-        }
-    }
-    None
-}
-
 /// True when a real `freecode` CLI command is on PATH or in a known install folder.
 pub fn cli_present() -> bool {
-    cli_path().is_some()
+    cli_binary().is_some()
 }
 
 /// Unified freecode account rule (same as Freebuff): at most 2 accounts total
@@ -2183,7 +2135,19 @@ pub fn cli_binary() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     cli_binary_in(None, &path_dirs, appdata.as_deref(), cfg!(windows), |x| {
-        x.is_file()
+        if !x.is_file() {
+            return false;
+        }
+        // On Linux the Desktop app installs `/usr/bin/freecode ->
+        // /opt/freecode/freecode` (Electron). Check the real target too: the
+        // Desktop bundle is not the interactive CLI.
+        if !cfg!(windows)
+            && let Ok(real) = fs::canonicalize(x)
+            && is_desktop_binary(&real)
+        {
+            return false;
+        }
+        true
     })
 }
 
@@ -2789,16 +2753,13 @@ mod tests {
             p == Path::new("C:\\Users\\x\\AppData\\Local\\Programs\\freecode\\freecode.exe")
         };
         assert_eq!(cli_binary_in(None, &win_dirs, None, true, desktop), None);
-        let npm_shim = PathBuf::from("C:\\Users\\x\\AppData\\Roaming\\npm\\freecode.cmd");
+        // Build the shim path with the same `join` the lookup uses so the test
+        // also passes on Unix hosts (where `join` uses `/`, not `\`).
+        let roaming = Path::new("C:\\Users\\x\\AppData\\Roaming");
+        let npm_shim = roaming.join("npm").join("freecode.cmd");
         let win_env = |p: &Path| p == npm_shim || desktop(p);
         assert_eq!(
-            cli_binary_in(
-                None,
-                &win_dirs,
-                Some(Path::new("C:\\Users\\x\\AppData\\Roaming")),
-                true,
-                win_env
-            ),
+            cli_binary_in(None, &win_dirs, Some(roaming), true, win_env),
             Some(npm_shim)
         );
         // Nothing installed.

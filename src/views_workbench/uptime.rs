@@ -44,7 +44,7 @@ impl AppView {
         let desktop_threads = desk.threads.len();
         let fc_data = crate::freecode::read_freecode_data();
         let fc_accounts = crate::freecode::read_freecode_accounts();
-        let fc_cli_present = crate::freecode::cli_path().is_some();
+        let fc_cli_present = crate::freecode::cli_binary().is_some();
         let fc_signed_in = fc_accounts
             .desktop
             .iter()
@@ -119,7 +119,7 @@ impl AppView {
         );
         match engine.action {
             EngineAction::FreebuffCli => self.wb_launch_provider(0, window, cx),
-            EngineAction::Freecode => self.wb_fc_open(window, cx),
+            EngineAction::Freecode => self.wb_launch_freecode(window, cx),
             EngineAction::UsePc => self.wb_open_pc_agent(window, cx),
             EngineAction::None => {}
         }

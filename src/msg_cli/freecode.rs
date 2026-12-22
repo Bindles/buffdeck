@@ -1,10 +1,8 @@
 //! `buffdeck-msg freecode ...`: read-only freecode (`freecode.sh`) status,
-//! projects and sessions, plus queued sends and handoffs for the real
-//! interactive freecode CLI (CORE-9). Reads local files and writes only
-//! BuffDeck's own queue file, so it works even when BuffDeck is closed.
+//! projects and sessions. Reads local files directly, so it works even when
+//! BuffDeck is closed.
 
 use crate::freecode::{self, FreecodeAccount, FreecodeAccounts, FreecodeData};
-use crate::freecode_pty::{self, FcMode};
 use crate::util::{fmt_ago, one_line};
 use serde_json::json;
 
@@ -56,37 +54,13 @@ fn parse_args(rest: &[String]) -> Args {
 }
 
 const HELP: &str = "usage: buffdeck-msg freecode [status|projects|sessions] [--json]
-       buffdeck-msg freecode send [--handoff] [--cwd DIR] <text...>
-       buffdeck-msg freecode handoff [--cwd DIR] <text...>
-       buffdeck-msg freecode jobs [--json] | cancel <id> | clear
   status    read-only freecode.sh summary: data found, CLI on PATH, account, usage
   projects  local freecode projects with session counts and last activity
   sessions  recent freecode sessions with changed files
-  send      queue one prompt for the real freecode CLI in a PTY (types it, then Enter)
-  handoff   load the text only; press Enter yourself in the WORKBENCH freecode terminal
-  jobs      list queued and recent freecode jobs
-  cancel    cancel one pending freecode job
-  clear     remove finished freecode jobs from the queue file
-Status reads local files only; send/handoff queue in BuffDeck's own freecode_jobs.json.
-Never signs in or edits freecode files. Works when BuffDeck is closed.";
-
-const QUEUE_HELP: &str = "usage: buffdeck-msg freecode send [--handoff] [--cwd DIR] <text...>
-  --handoff  load the text only; you press Enter in the WORKBENCH freecode terminal
-  --cwd DIR  project folder the freecode CLI starts in (default: current folder)
-A running BuffDeck types queued jobs into the real interactive freecode CLI PTY.";
+Reads local files only; works when BuffDeck is closed. Never signs in or writes.";
 
 /// `buffdeck-msg freecode ...` entry point.
 pub(super) fn freecode_cli(rest: &[String]) -> i32 {
-    let first = rest
-        .first()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if matches!(
-        first.as_str(),
-        "send" | "handoff" | "jobs" | "queue" | "list" | "cancel" | "clear"
-    ) {
-        return freecode_queue_cli(rest);
-    }
     let args = parse_args(rest);
     match &args.sub {
         Sub::Help => {
@@ -110,187 +84,6 @@ pub(super) fn freecode_cli(rest: &[String]) -> i32 {
             };
             println!("{out}");
             0
-        }
-    }
-}
-
-/// Parsed `send`/`handoff` options and prompt text.
-#[derive(Debug, PartialEq, Eq)]
-struct SendArgs {
-    handoff: bool,
-    cwd: String,
-    text: String,
-}
-
-/// Parse `send [--handoff] [--cwd DIR] <text...>`. Flags are accepted before
-/// the first plain word; `--` ends flag parsing so prompt text keeps any word.
-fn parse_send_args(rest: &[String], default_handoff: bool) -> Result<SendArgs, String> {
-    let mut handoff = default_handoff;
-    let mut cwd = String::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut flags = true;
-    let mut i = 0;
-    while i < rest.len() {
-        let a = rest[i].trim();
-        if flags && a == "--" {
-            flags = false;
-            i += 1;
-            continue;
-        }
-        if flags && a == "--handoff" {
-            handoff = true;
-            i += 1;
-            continue;
-        }
-        if flags && matches!(a, "--cwd" | "-C" | "--folder") {
-            let Some(dir) = rest.get(i + 1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                return Err("buffdeck-msg: --cwd needs a folder path".into());
-            };
-            cwd = dir.to_string();
-            i += 2;
-            continue;
-        }
-        if !a.is_empty() {
-            words.push(a.to_string());
-        }
-        flags = false;
-        i += 1;
-    }
-    let text = words.join(" ");
-    if text.trim().is_empty() {
-        return Err("missing freecode text".into());
-    }
-    Ok(SendArgs { handoff, cwd, text })
-}
-
-/// `buffdeck-msg freecode send|handoff|jobs|cancel|clear`.
-fn freecode_queue_cli(rest: &[String]) -> i32 {
-    let sub = rest
-        .first()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let now = crate::util::now_ms();
-    match sub.as_str() {
-        "send" | "handoff" => {
-            let parsed = match parse_send_args(&rest[1..], sub == "handoff") {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("buffdeck-msg: {e}");
-                    eprintln!("{QUEUE_HELP}");
-                    return 1;
-                }
-            };
-            if freecode::cli_path().is_none() {
-                eprintln!(
-                    "buffdeck-msg: freecode CLI not found on PATH (the Desktop app alone cannot take sends; install freecode-sh)"
-                );
-                return 1;
-            }
-            let cwd = if parsed.cwd.is_empty() {
-                std::env::current_dir()
-                    .ok()
-                    .filter(|p| p.is_dir())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            } else {
-                parsed.cwd.clone()
-            };
-            let mode = if parsed.handoff {
-                FcMode::Handoff
-            } else {
-                FcMode::Send
-            };
-            match freecode_pty::enqueue(mode, &cwd, &parsed.text, now) {
-                Ok(job) => {
-                    let folder = if cwd.is_empty() {
-                        "the current project folder".to_string()
-                    } else {
-                        cwd
-                    };
-                    println!(
-                        "freecode job {} queued ({}) for {}.",
-                        job.id,
-                        mode.as_str(),
-                        one_line(&folder, 120)
-                    );
-                    println!(
-                        "A running BuffDeck types it into the real freecode CLI PTY. Note: {}",
-                        freecode_pty::TERMS_NOTE
-                    );
-                    0
-                }
-                Err(e) => {
-                    eprintln!("buffdeck-msg: {e}");
-                    1
-                }
-            }
-        }
-        "jobs" | "queue" | "list" => {
-            let json = rest
-                .iter()
-                .skip(1)
-                .any(|a| matches!(a.trim(), "--json" | "-j"));
-            let jobs = freecode_pty::jobs();
-            let pending = jobs.iter().filter(|j| j.is_pending()).count();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "pending": pending,
-                        "jobs": jobs,
-                    }))
-                    .unwrap_or_else(|_| "{}".into())
-                );
-                return 0;
-            }
-            println!(
-                "freecode jobs: {} pending · {} kept (real CLI PTY; no wrapper or API)",
-                pending,
-                jobs.len()
-            );
-            if jobs.is_empty() {
-                println!("no freecode jobs yet. Use: buffdeck-msg freecode send \"run the tests\"");
-                return 0;
-            }
-            for j in jobs.iter().rev() {
-                let note = if j.note.is_empty() {
-                    String::new()
-                } else {
-                    format!("  [{}]", one_line(&j.note, 80))
-                };
-                println!(
-                    "  {}  {}  {}  {}{}",
-                    j.id,
-                    j.status,
-                    j.mode,
-                    one_line(&j.text, 100),
-                    note
-                );
-            }
-            0
-        }
-        "cancel" => {
-            let Some(id) = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                eprintln!("buffdeck-msg: usage: buffdeck-msg freecode cancel <id>");
-                return 1;
-            };
-            if freecode_pty::cancel(id, now) {
-                println!("freecode job {id} cancelled.");
-                0
-            } else {
-                eprintln!("buffdeck-msg: no pending freecode job '{id}'");
-                1
-            }
-        }
-        "clear" => {
-            let removed = freecode_pty::clear_finished();
-            println!("removed {removed} finished freecode job(s).");
-            0
-        }
-        _ => {
-            eprintln!("buffdeck-msg: unknown freecode subcommand '{sub}'");
-            eprintln!("{QUEUE_HELP}");
-            1
         }
     }
 }
@@ -582,41 +375,6 @@ mod tests {
             parse_args(&args(&["bogus"])).sub,
             Sub::Unknown("bogus".into())
         );
-    }
-
-    #[test]
-    fn parses_send_and_handoff_args() {
-        let a = parse_send_args(
-            &args(&["--handoff", "--cwd", "/proj", "fix", "the", "build"]),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            a,
-            SendArgs {
-                handoff: true,
-                cwd: "/proj".into(),
-                text: "fix the build".into()
-            }
-        );
-        // Flags after the first plain word stay prompt text.
-        let a = parse_send_args(&args(&["run", "--cwd", "now"]), false).unwrap();
-        assert_eq!(
-            a,
-            SendArgs {
-                handoff: false,
-                cwd: String::new(),
-                text: "run --cwd now".into()
-            }
-        );
-        // The `handoff` alias defaults to handoff mode.
-        let a = parse_send_args(&args(&["write a plan"]), true).unwrap();
-        assert!(a.handoff);
-        assert_eq!(a.text, "write a plan");
-        assert!(parse_send_args(&args(&["--handoff"]), false).is_err());
-        assert!(parse_send_args(&args(&["--cwd"]), false).is_err());
-        assert!(HELP.contains("freecode send"));
-        assert!(QUEUE_HELP.contains("--handoff"));
     }
 
     fn sample_accounts() -> FreecodeAccounts {
