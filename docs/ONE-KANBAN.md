@@ -1,15 +1,15 @@
 # BuffDeck ONE — kanban, roadmap and tasklist
 
-Status: **v4 (2026-12-22, fourth pass)** — `/pd` plan (parallel delivery:
+Status: **v5 (2026-12-22, fifth pass)** — `/pd` plan (parallel delivery:
 contracts first, file-disjoint cards, one integrator, verify don't relay).
-v4 answers the user's follow-up: the project directory is the one source of
-truth (every chat and project `belongs_to` one directory); prove the
-simplicity first with **one thin slice** (BOARD + 4 rail buttons, folder walk
-test, picker fallback) and then decide what else is worth building; full
-roadmap revised for folder structure, token usage, multiplatform
-never-running-out without leaning on Freebuff, lead + companion + two
-fallbacks (never the busy-session screen), and reasoning effort only if the
-cost is worth it.
+v5 answers the user's follow-up: the app must **sustain free APIs** so the
+user never worries about running out; **control other PCs with one click**;
+**never overwhelm the user with the number of projects**; make the **start
+obvious** (one box, one button — no "how do I start a project?"); and give
+the **project directory itself much more power** (the directory is the unit
+of work: start, run, move, archive, usage). v4 stays: directory = source of
+truth, one thin slice first, lead + companion + two fallbacks, reasoning
+effort only if the cost is worth it.
 Spec: [ONE-SPEC.md](ONE-SPEC.md). Reasoning evidence:
 [REASONING-ONE.md](REASONING-ONE.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages:
@@ -28,13 +28,16 @@ via CONFIG → ONE LAYOUT. W0 = contracts + fixtures (S0-C0 + S0-F0), done.
 | --- | --- | --- |
 | N1 | Confirm defaults D1–D18 in [ONE-SPEC.md](ONE-SPEC.md) §13 | **Approved by the user (2026-12-22).** Takeover OFF until switched on (TEAM); Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens stay the default (`one_ui` OFF) until the user OK (D8); 7 columns + NEEDS YOU; reviewer on another crew member; HOME/BOARD/TEAM/SETTINGS; Buffy + Assistant `Auto — free first`; factories in motion ON while present (4 slots, hot = > 50,000 estimated prompt tokens in 72 h, pin ≤ 4, next up); home PC = PC with the most recent token use; directory identity D15; lead + companion + 2 fallbacks, busy-session → reroute (never auto "take over"), zero Freebuff needed D16; reasoning step map only if `SPIKE-EFFORT` wins, default OFF D17; **slice S0 first** D18 |
 | N2 | **Open:** after Slice S0, which parked streams (§2) are worth building? | Nothing else is built until the user chooses; the slice is the proof |
+| N3 | Record the fifth-pass direction in ONE-SPEC v5 (D19–D23) | **Recorded (2026-12-22, docs only):** free supply guarantee (sustain free APIs, never worry about running out), one-click PC control, calm project list (≤ 4 on HOME), obvious start, directory as the unit of work; cards `START-1`, `CALM-1`, `DIR-POWER`, `REMOTE-1`, `SUPPLY-1` parked in §2.3 |
 
 ### IN PROGRESS
 
 Nothing in flight. W0 (contracts + fixtures) is done and pushed (`a35e4b7`).
 `one_ui` defaults OFF, so the old screens stay default and the old tests stay
 green; the user can turn the slice on in CONFIG → ONE LAYOUT at any time
-(§6.1). Next: the user's slice verdict + N2.
+(§6.1). The v5 direction is recorded in ONE-SPEC.md (docs only, no code
+changed yet). Next: the user's release verdict (S1 hand test + slice S0) +
+N2; the v5 cards are candidates for the first wave after it.
 
 ### DONE this pass (Slice S0 — code + docs)
 
@@ -62,6 +65,11 @@ elsewhere -> reroute ... never auto-press take over`.
 | --- | --- | --- | --- |
 | S0c | FALL-WIRE-1 (live picker/blocker tick, integrator) · SLICE-REL-1 (release build + smoke + user walks §6) | 2 | no keys without both Freebuff acks; busy blocker writes zero bytes; user verdict on the slice |
 | D0 | **Decision gate (user):** keep/drop/change the parked streams (§2) | — | user picks; then re-cut waves |
+
+v5 candidates (parked in §2.3; cut into a wave only at/after D0): `START-1` ·
+`CALM-1` (obvious start, calm project list, ONE layout default ON), `DIR-POWER`
+(directory commands), `REMOTE-1` (one-click PC control), `SUPPLY-1` (free
+supply guarantee).
 
 ### BLOCKED
 
@@ -106,6 +114,9 @@ itself is ~1 day (code done).
 | 8 | **Accounts (1–2 flow)** | `ACCT-1`: `src/account_limits/pair.rs` (`MAX_ACCOUNTS = 2`, `paired_accounts`, `plan_switch`, `switch_account`: hold current + restore target on both CLI + Desktop, Desktop `state.json` backup 0600, verify, rollback, never log credentials; 3rd refused with a plain message; 2nd is held and the user is told) + accounts UI copy | `account_limits::` ≥ 12 new tests with temp homes; smoke 13/0/0; not-verified list for a real Desktop swap | ACCT-1 |
 | 9 | **Release, guide, cleanup, hot reload** | `REL-1`: release build, user walk (slice first); `GUIDE-1`: `docs/ONE-GUIDE.md` (6 words incl. Directory/Factory, start/open/continue, walk test, picker/blocker fallback, lead+companion+fallbacks, TEAM only place for models, factories, accounts, undo); `CLEAN-1`: delete old screens + remove `one_ui` after 2 releases and user OK (W5); `HOT-1` (linux-buffy): Linux hot-reload watcher | guide ≤ 100 lines and matches the spec; cleanup leaves exactly 4 destinations | REL-1 · GUIDE-1 · CLEAN-1 · HOT-1 |
 | 10 | **Reasoning (conditional on cost)** | `SPIKE-EFFORT`: 1-day, read-only spike on our logs + 10 real tickets: compare engine-default effort vs step map (medium default, high implement + first retry, never max) on tokens per solved ticket and success; record numbers in `docs/REASONING-ONE.md`; `EFFORT-1` only if ≥ 15% lower cost per solved ticket with no success drop: `effort_for(step, attempt)` in `src/effort.rs`, pass-through only where the engine exposes effort, `Settings.adaptive_reasoning` default OFF, TEAM shows effort used; no per-turn re-picking | spike numbers in doc; stop/go recorded in TASKS.md; if no win, no product code | SPIKE-EFFORT · EFFORT-1 (conditional) |
+| 11 | **Free supply guarantee (v5)** | `SUPPLY-1`: `engine::free_pool` counts ready free sources across engines and paired PCs (freecode, hosted zero-price catalog, enabled free providers, Freebuff only with both acks + switch); target ≥ 3 ready sources on different engines (zero Freebuff); refill (next free model via Layer 1, free catalog refresh, next ready account by lowest `today_tokens`), rotate in the same tick, `Cooling` with reset time, auto-resume when a source returns, one activity line; lends an idle engine from a paired PC via the factory lease | tests: limit → next source in one tick; all out → NEEDS YOU with reset time then auto-resume; no `Paid plan` row; zero-Freebuff pool ≥ 3; e2e `one-supply` | SUPPLY-1 |
+| 12 | **Other PCs with one click (v5)** | `REMOTE-1`: `Runs on <PC>` chip menu on every factory row + PROJECT header (this PC + paired PCs with online state; `Open on <PC>`, `Stop`, `Take over here`); one click moves `Settings.factory_home_pc` and sends one signed peer call so that PC claims the lease and runs; offline PC waits with a plain line, no silent move; signed factory actions only (never remote settings/accounts/models/shell) | tests: move sends one signed call; the other PC never runs before the lease; offline shows `· offline` and does not move; e2e `one-remote` | REMOTE-1 |
+| 13 | **Obvious start + calm projects (v5)** | `START-1`: HOME's first block = `What do you want to build?` + **Start** (folder `~/Projects/<slug>` or typed path, `ensure_layout`, first card, first step, crew picked silently); first-run HOME = start box + `Open folder…` + Assistant; ONE layout default ON in the M1 beta (D8), old screens under SETTINGS → Advanced; `CALM-1`: HOME ≤ 4 factories + `+N more · Find a project`; one searchable All projects list (≤ 8 rows, `Older (archive)` fold); `Archive` / `Unarchive`; `Settings.known_dirs` registry | tests: Start makes folder + card + step with zero provider/model question; HOME shows ≤ 4 with 30 known dirs; archive hides/restores; ≤ 3 blocks / ≤ 12 controls; e2e `one-start`, `one-calm` | START-1 · CALM-1 |
 
 ### 2.3 Parked until the S0 decision (not scheduled)
 
@@ -147,6 +158,11 @@ integrator).
 | CLEAN-1 | old view modules + `src/app/nav.rs` | delete old screens, remove `one_ui` after user OK | 4 destinations remain; tests green |
 | SPIKE-EFFORT | `docs/REASONING-ONE.md` (numbers) | cost per solved ticket: engine default vs step map (medium/high ladder) | numbers + stop/go decision recorded |
 | EFFORT-1 (cond.) | `src/effort.rs` | `effort_for(step, attempt)` + switch, only if spike wins | ≥ 8 tests; default OFF; never max default |
+| START-1 | `src/views_one/home.rs`, `src/team.rs` (extend) | obvious start: HOME first block `What do you want to build?` + **Start** creates folder, brain files, first card, first step; ONE layout default ON (D8 beta) | tests: Start makes folder + card + step with no provider/model question; first-run HOME 2 blocks; e2e `one-start` |
+| CALM-1 | `src/views_one/{home,projects}.rs`, `src/config/` (`known_dirs`) | HOME ≤ 4 factories + `+N more · Find a project`; one searchable All projects list (≤ 8 rows, `Older (archive)`); `Archive` / `Unarchive` | tests: 30 known dirs → HOME shows 4; archive hides and restores; ≤ 3 blocks / ≤ 12 controls |
+| DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | directory-root actions in UI + CLI: `one start|open|list|archive|unarchive|run <dir>`; `Settings.known_dirs` registry; missing-folder group | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes |
+| REMOTE-1 | `src/control/remote/`, `src/views_one/factories.rs`, `src/app/tick/factories.rs` | `Runs on <PC>` menu + one-click move/run/open/stop/take over here over signed peer calls; offline waits | tests: one signed call per move; lease before run; offline no silent move; e2e `one-remote` |
+| SUPPLY-1 | `src/engine.rs`, `src/team.rs`, `src/app/tick/one.rs` | `free_pool` (≥ 3 ready sources on different engines, zero Freebuff), refill, same-tick rotate, `Cooling` + reset time, auto-resume, activity line | tests: limit → next source in one tick; all out → auto-resume; never Paid; e2e `one-supply` |
 
 ## 3. Contracts (slice S0 — fixed and implemented)
 
@@ -323,6 +339,11 @@ suite 807 passed / 0 failed / 7 ignored.
 | 8 | Multiplatform | Linux stage build: same folder layout, same rules, `one` e2e suite green |
 | 9 | Reasoning (only if built) | Card shows effort used; medium default, high implement/retry, never max; spike numbers recorded |
 | 10 | Feel | start ≤ 0.5 s; idle CPU ≤ 1%; mem ≤ 120 MB; ≤ 3 blocks / ≤ 12 controls per screen |
+| 11 | One start (v5) | First-run HOME is one box `What do you want to build?` + **Start**; type "a todo app" → a folder exists with brain files, 1 card and the first step running; no provider/model/engine question appeared |
+| 12 | Calm projects (v5) | With 30+ folders HOME shows ≤ 4 factories + `+N more · Find a project`; the full list opens in one search; Archive hides a project and Unarchive brings it back |
+| 13 | One-click PC (v5) | Pick a paired online PC on the `Runs on <PC>` chip → it starts the factory there; `Take over here` moves it back; an offline PC waits with a plain line |
+| 14 | Never run out (v5) | Limit + no free picker row (or busy session) → next source in the same tick; all sources out → reset time shown and work resumes by itself when capacity returns; no paid row ever picked |
+| 15 | Directory power (v5) | `buffdeck-msg one start|open|list|archive|unarchive|run <dir>` works with the app closed and matches the UI state |
 
 ## 7. Risk register
 
@@ -333,7 +354,10 @@ suite 807 passed / 0 failed / 7 ignored.
 | Directory identity drifts (moved/renamed folder, Windows path prefix) | chats/boards split or lost | canonical root via `directory_of`, `\\?\` stripped, re-resolve on open; pins keyed by root; loose chats excluded; tests on both path forms |
 | Chat with a relative/missing project path | wrongly lands on a board | `directory_of_chat` requires `project_root` or an absolute `project`; loose bucket only |
 | Busy session ("in use elsewhere") auto-takeover would stop the other chat | data loss / broken session | `detect_blocker` → `Reroute` only; zero bytes written on busy; tests assert no Enter; only the user moves a session |
-| Still leaning on Freebuff | dead ends when Freebuff is limited/absent | crew plan works with zero Freebuff (freecode + hosted + providers); Freebuff optional behind acks + switch; `crew_plan` test with no Freebuff |
+| Still leaning on Freebuff | dead ends when Freebuff is limited/absent | crew plan works with zero Freebuff (freecode + hosted + providers); Freebuff optional behind acks + switch; `crew_plan` test with no Freebuff; `SUPPLY-1` free pool ≥ 3 engines |
+| All free sources truly out at once | work stalls; user worries | pool refills and rotates first; then NEEDS YOU with the earliest reset time and auto-resume when a source returns; never a paid row; one plain line |
+| Remote PC offline or lease stuck | factory frozen or runs twice | offline shows `· offline` and waits (no silent move); `Run here instead`; lease renews every tick and expires when a run ends; one home PC only |
+| Project list grows, user overwhelmed | back to the old clutter | HOME shows ≤ 4 factories + one search line; all projects in one searchable list; Archive hides old folders without deleting; `CALM-1` tests with 30+ folders |
 | Companion duplicates work (teams cost 1.8–5.1× in benchmarks) | wasted tokens | companion has a distinct job: review next ticket, prep next step, take over on stall; CREW-1 tests |
 | Reasoning effort costs more than it saves | wasted tokens, no quality gain | `SPIKE-EFFORT` first (medium default, high implement/retry, never max); `EFFORT-1` only if ≥ 15% lower cost per solved ticket; no per-turn re-picking |
 | Hot list thrashes | factories jump in and out | 2-tick hysteresis below lite; pins never drop; one activity line per change |
@@ -352,6 +376,10 @@ suite 807 passed / 0 failed / 7 ignored.
 - `cargo fmt` clean on touched files; no path outside `Owns` modified.
 - Every screen has one job, one primary button, ≤ 3 blocks and ≤ 12 controls;
   no model/provider words outside TEAM (except the read-only "who" chip).
+- v5 invariants: HOME lists ≤ 4 projects + one search line; the free supply
+  refills, rotates and resumes without the user (never paid, no "ran out"
+  question); remote actions are signed factory actions only; archive hides,
+  never deletes.
 - Project truth lives in the directory; no new project state keyed by display
   name; `Settings` holds only per-PC choices.
 - Never auto-press "take over"; never pick a paid model; never write a key
@@ -370,6 +398,19 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ## 10. Log
 
+- 2026-12-22 (v5 direction — docs only): user said the app "needs to be
+  completely able to sustain free APIs without the user ever worrying about
+  running out", must "control his or her other PCs with ease, and not feel
+  overwhelmed by the number of projects", the "layout is way too complex — I
+  don't even know how to start a project", and "dir is source of truth — we
+  will give much more power to the directory systems themselves". Recorded
+  in **ONE-SPEC v5**: §2 fifth pass, §5.1 HOME start-first + ≤ 4 factories,
+  §5.2 `Runs on <PC>` menu, §5.8 directory as the unit of work, new §5.10 (one
+  start, few projects) and §5.11 (other PCs with one click), §8 free supply
+  guarantee (pool, refill, same-tick rotate, auto-resume, never paid), §12
+  rules, D19–D23, §14.2 items 10–14. ONE-KANBAN: N3, streams 11–13, parked
+  cards `START-1`, `CALM-1`, `DIR-POWER`, `REMOTE-1`, `SUPPLY-1`, §6.2 items
+  11–15, risk rows, DoD invariants. No code changed or tested (docs only).
 - 2026-12-22 (fifth pass — N1 + W0): user said: "Go — approve the ONE-SPEC
   defaults and start W0: write the contracts and fixtures, keep one_ui off,
   and confirm the old tests still pass." Recorded: **N1 approved** (D1–D18

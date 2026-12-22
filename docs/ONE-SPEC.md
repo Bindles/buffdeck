@@ -1,11 +1,13 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
-Status: **spec v4 (2026-12-22, fourth pass)** — v3 plus the user's follow-up:
-the project directory is the one source of truth (every chat and project
-belongs_to one directory); prove the simplicity first with one thin slice
-(4 rail buttons + BOARD, folder walk test, picker fallback) before building
-anything else; a companion agent + two fallbacks so a busy-session screen
-never blocks the user; reasoning effort only if the cost is worth it.
+Status: **spec v5 (2026-12-22, fifth pass)** — v4 plus the user's follow-up:
+the app must sustain free APIs so the user never worries about running out;
+control other PCs with one click; never overwhelm the user with the number
+of projects; make the start obvious (one box, one button — no "how do I
+start a project?"); and give the project directory itself much more power
+(the directory is the unit of work: start, run, move, archive, usage).
+Everything in v4 stays: directory = source of truth, one thin slice first,
+lead + companion + two fallbacks, reasoning only if it pays.
 Defaults D1–D18 are **approved** (N1, 2026-12-22). Slice S0 contracts +
 fixtures are on `main` (tests 808/0/7); `one_ui` defaults **OFF** (old screens
 stay default; CONFIG → ONE LAYOUT turns the slice on).
@@ -14,17 +16,36 @@ Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 
 ## 1. The promise in one line
 
-**Your project directory is the one source of truth: one folder = one project,
-and every chat, ticket, spec, run and token count belongs_to that directory.
-Open BuffDeck. Start or continue a project with one click. Say what you want.
-Buffy (the manager) and your Assistant run the show, with a companion agent
-and two fallbacks working alongside you at all times. You never pick a
-provider to start; every model and fallback lives in one place: TEAM. Up to 4
-projects — your factories, pinned or hot from recent token use — stay in
-development on their home PC. Prove the simplicity first with one thin slice;
-then decide what else is worth building.**
+**Your project directory is the one source of truth and the unit of work: one
+folder = one project, and every chat, ticket, spec, run and token count
+belongs_to that directory. Open BuffDeck and you see one box: "What do you
+want to build?" — type it, press Start, and a folder, a board and a first step
+exist. You never pick a provider, and you never run out: Buffy (the manager)
+and your Assistant run the show with a companion and two fallbacks alongside,
+and the free supply moves to the next free source by itself (never a paid
+plan). Your home screen shows at most 4 projects — your factories, pinned or
+hot from recent token use — so a hundred folders never feel like a hundred
+tabs. Any of those projects runs on any of your paired PCs with one click on
+its `Runs on <PC>` chip. Every model and fallback lives in one place: TEAM.
+Prove the simplicity first with one thin slice; then decide what else is
+worth building.**
 
 ## 2. User direction
+
+### 2026-12-22 (fifth pass — the reason for v5)
+
+- "It needs to be completely able to sustain free APIs without the user ever
+  worrying about running out."
+- "Control his or her other PCs with ease, and not feel overwhelmed by the
+  number of projects."
+- "Layout is way too complex — I don't even know how to start a project."
+- "But that's a new thing too: dir is source of truth — we will give much more
+  power to the directory systems themselves."
+
+What this changes: §5.10 one start and at most 4 projects on HOME; §5.11
+other PCs with one click; §8 free supply guarantee (refill, rotate,
+auto-resume, never paid); §5.8 the directory as the unit of work; new
+decisions D19–D23.
 
 ### 2026-12-22 (fourth pass — the reason for v4)
 
@@ -209,21 +230,25 @@ screens. Everything else is one click away under `…` or **Advanced**.
   written in plain words: `Answer 2 questions`, `Approve the spec`,
   `Building ticket 2 of 5 — watch`, `Review the finished work`, `All done`.
   One click opens PROJECT at that spot. This is the 1-click continue.
-- **Start a new project**: one box, `What do you want to build?`, an optional
-  name, and a folder (default `~/Projects/<name>`). Press **Go**. BuffDeck
-  creates the folder and the brain files, adds the first card from your
-  sentence, and starts the first step. **No provider, model, engine or
-  workflow question.** The crew is picked silently (TEAM settings, free first).
-- **Open a project**: `Choose folder…` or any row in **Factories in motion**
-  below. An existing folder gets the brain files added if missing (nothing is
-  overwritten); the board is built from its docs/tickets/specs; old Flowkit
-  docs still read.
+- **Start a new project (first block, v5)**: one box, `What do you want to
+  build?`, an optional name, and a folder (default `~/Projects/<name>`). Press
+  **Start** (the only primary button on first run). BuffDeck creates the
+  folder and the brain files, adds the first card from your sentence, and
+  starts the first step. **No provider, model, engine or workflow question.**
+  The crew is picked silently (TEAM settings, free first). With no projects
+  yet, HOME is just this box, one `Open folder…` line and the Assistant (§5.10).
+- **Open a project**: one line under the start box `Open folder…`, plus one
+  `+N more · Find a project` line under the factory slots. Both open the one
+  searchable All projects list (§5.10), never a full list on HOME. An existing
+  folder gets the brain files added if missing (nothing is overwritten); the
+  board is built from its docs/tickets/specs; old Flowkit docs still read.
 - **Factories in motion** (4 slots; §5.7): one compact row per slot — project
   name, state (`Building ticket 2 of 5`, `Queued`, `Needs you: 1 question`,
   `Waiting`), a **pin** toggle, and a home PC chip (`this PC` or `Runs on
-  <PC>`). Below: one line `+N next up` (opens the rest of the hot list) and
-  `Start a new project`. The 4 slots come first (pinned, then hottest); this
-  area replaces the old recent list, so it is not a new screen.
+  <PC>`, a one-click menu; §5.11). Below: one line `+N next up` (opens the
+  rest of the hot list) and `Find a project`. The 4 slots come first (pinned,
+  then hottest); this area replaces the old recent list, so it is not a new
+  screen, and HOME never lists more than 4 projects.
 - **Assistant panel**: your helper, always on HOME (and one click away on
   PROJECT). You can type plain words: "start a project for my todo app",
   "what happened while I was away?", "what does this step mean?", "make a
@@ -243,9 +268,10 @@ screens. Everything else is one click away under `…` or **Advanced**.
 
 The rail label is **BOARD** in the thin slice; this is that screen.
 
-- Top: project name, one small **pin** toggle, a home PC chip (`Runs on
-  <PC>`), and a plain **flow ribbon**: `1 Idea → 2 Plan → 3 Build → 4
-  Review → Done`. The current step is lit. The one primary button on this
+- Top: project name, one small **pin** toggle, the home PC chip (`Runs on
+  <PC>`: one click to run this project on another paired PC, open its board
+there or bring it back; §5.11), and a plain **flow ribbon**: `1 Idea → 2
+  Plan → 3 Build → 4 Review → Done`. The current step is lit. The one primary button on this
   screen is the next action of the whole project (`Answer questions`,
   `Approve spec`, `Start building`, `Review & finish`), the same action HOME
   shows on Continue.
@@ -417,6 +443,29 @@ project hot on their own.
 One folder = one project = one **directory**. A directory is the only top-level
 identity in the app; everything else `belongs_to` it.
 
+**v5 — the directory is the unit of work.** The directory gets more power,
+not just an identity:
+
+- **Every action targets a directory root**: start, continue, run, stop, move
+  home PC, pin/unpin, archive/unarchive, lint, open, read board, read usage.
+  UI and CLI call the same directory API (`src/folder.rs` + `src/msg_cli/
+  one.rs`): `buffdeck-msg one start <dir> "<idea>"`, `one open <dir>`,
+  `one list [--all]`, `one archive <dir>`, `one unarchive <dir>`,
+  `one run <dir> [--pc <PC>]`.
+- **A directory is self-contained and portable**: its brain files, tickets,
+  specs, reviews, run logs, takeover digest and usage rows travel with the
+  folder (copy it or git-sync it to another PC and the whole project comes
+  with it). `.buffdeck/` holds caches, runs, usage and the lease marker only;
+  deleting it loses nothing.
+- **One small directory registry** (`Settings.known_dirs`: root, last used,
+  archived flag) lets the app list and search projects without a full disk
+  walk; the board, usage and state always come from the directory itself. A
+  folder found in `~/Projects` joins on first sight; a moved folder
+  re-resolves to its new root.
+- **No orphan data**: a chat, run or usage row whose directory is gone stays
+  under that directory's `missing` group (path kept), never in another
+  project.
+
 - **Identity**: `folder::directory_of(path)` = canonical absolute folder path
   (Windows `\\?\` prefix stripped) + folder name. The board, tickets, specs,
   runs, walk test, token usage, factory pin and home PC are all keyed by that
@@ -483,6 +532,73 @@ is picked automatically.**
   can lend an idle engine through the factory lease (§5.7); usage per account
   (`today_tokens`) feeds account choice so the lowest-used ready account goes
   first.
+
+### 5.10 One start, few projects — never overwhelmed (v5)
+
+The user said: "layout is way too complex — I don't even know how to start a
+project", and "not feel overwhelmed by the number of projects".
+
+- **One start, no maze.** HOME's first block is the start box `What do you
+  want to build?` with the one primary button **Start**. On first run HOME is
+  only that box, one `Open folder…` line and the Assistant: 2 blocks, no
+  counts, no cards, no settings. Nothing about providers, models, engines or
+  workflows appears.
+- **Start creates everything.** A name (from the sentence when no name is
+  typed), folder `~/Projects/<slug>` (the user can type another path),
+  `folder::ensure_layout`, the first ticket `docs/tickets/001-*.md` from the
+  sentence, `board_from_folder`, and the first step (grill unless the sentence
+  is a quick fix). The crew is picked silently from TEAM (free first). The
+  new project opens on BOARD at that step.
+- **At most 4 projects on HOME.** HOME lists the 4 factory slots only (§5.7)
+  and one line `+N more · Find a project`. No all-project counts, no
+  ALL ENGINES list on HOME.
+- **All projects: one list, one search.** `Find a project` and `Open folder…`
+  open the same list: directories, newest use first, search by folder name,
+  at most 8 rows; `Older (archive)` folds projects not used for 30 days or
+  archived; selecting one opens its directory.
+- **Archive, never delete.** `Archive` (in PROJECT's `…` menu) hides a project
+  from slots, next-up and recent lists; the folder and all its files stay;
+  `Unarchive` brings it back.
+- **Default layout.** The ONE layout (HOME, BOARD, TEAM, SETTINGS) is the
+  default in the next release (M1 beta, D8); the old screens live behind
+  SETTINGS → Advanced for 2 releases (D4). There is no hidden ONE LAYOUT
+  switch to find. (S0 `one_ui` stays off for the current tests until card
+  `START-1` flips the default.)
+- **Budgets**: HOME ≤ 3 blocks / ≤ 12 controls (first run 2 blocks); BOARD
+  shows the ribbon, the board and one primary button until a card is picked.
+
+### 5.11 Other PCs with one click (v5)
+
+The user said: "control his or her other PCs with ease". Remote control here
+means running and steering your BuffDeck projects on your paired PCs — start,
+stop, move a project, open its board there. It is never arbitrary shell
+control of another PC, and never a change to that PC's settings, accounts or
+models.
+
+- **`Runs on <PC>` chip = the menu.** Every factory row (HOME) and PROJECT
+  header shows the chip: `this PC` or `Runs on <PC>`. One click opens a short
+  menu: this PC, each paired PC with its state (`<PC> · online`,
+  `<PC> · offline`), then `Open on <PC>`, `Stop`, `Take over here`.
+- **One click moves the factory.** Choosing another PC sets
+  `Settings.factory_home_pc[dir] = pc` (and pins the factory if it was not
+  pinned), sends one signed peer call with the directory root; that PC's app
+  claims the factory lease and starts the first ready ticket there within a
+  tick. This PC shows `Runs on <PC>` and does not start it (§5.7).
+- **Plain-word remote controls**: `Run on <PC>`, `Open on <PC>` (opens the
+  project's BOARD in that PC's app window), `Stop` (this factory stops on its
+  home PC), `Take over here` (moves the home PC back to this PC and
+  continues; the other PC stops after its current run ends).
+- **Offline is safe and plain**: the chip reads `Runs on <PC> · offline`; the
+  factory waits there — no silent move. HOME's primary button says `Wait for
+  <PC>` or `Run here instead`.
+- **What you never type**: no IPs, ports, keys, SSH or terminals. Pairing
+  happens once (SETTINGS → Advanced → Devices; a code shown on both PCs).
+  With no paired PC the chip shows `this PC` only; no PC list appears on
+  HOME, BOARD or TEAM beyond that chip.
+- **Signed and small**: all remote actions use the existing signed peer calls
+  (agent/control trust, rate-limited). The receiver accepts only factory
+  actions on a directory root (run, stop, lease, open board); it refuses
+  remote model, provider, account or settings changes.
 
 ## 6. Unified engine layer ("run them all as one app")
 
@@ -557,7 +673,7 @@ Rules:
    a user file; existing `docs/specs`, `docs/tickets` and Flowkit files are
    read as they are.
 
-## 8. Never run out: auto model fallback from the "choose model" picker
+## 8. Never run out: free supply guarantee (v5)
 
 The user screenshot (Freebuff CLI terminal after a limit) shows:
 `working… choose model · Enter select · Esc cancel`, paid options on top
@@ -566,8 +682,41 @@ Paid plan`), then `STANDARD · Free and low-cost models` (`DeepSeek V4.1 Flash
 Efficient`, `> Beam 1.0` selected, `Nemotron 3.5 Lightning`, `Flint 1.1`,
 `Glyph Cluster`), and the footer `Beam 1.0 · ~/Work · /model to change`.
 
-**Answer: yes, this can be automated.** Two layers make "run out" a
-non-event for the user. All switches live on TEAM.
+**Answer: yes, this can be automated.** The free supply guarantee (below)
+plus two layers make "run out" a non-event for the user. All switches live on
+TEAM.
+
+### Free supply guarantee (v5)
+
+The user must never worry about running out of free capacity. "Run out" is a
+non-event handled by the app, not a message for the user:
+
+- **One free pool**: at boot and on every tick, `engine::free_pool` counts
+  the ready free sources across engines and paired PCs: freecode CLI, hosted
+  free models (zero-price catalog only: Kilo free gateway, AI Horde), enabled
+  free provider slots, and Freebuff only when its acks + switch are on.
+  Target: **at least 3 ready sources on different engines** when the PC and
+  paired PCs are online; with fewer, Buffy falls back to `Built-in rules` and
+  the pool keeps probing.
+- **Refill before the user notices**: when a source goes `Limit` or
+  `Cooling`, the pool asks that engine for its next free option (Layer 1
+  picker auto-pick, free catalog refresh, next ready account by lowest
+  `today_tokens`) and can borrow an idle engine from a paired PC through the
+  factory lease (§5.7, §5.11). One activity line only: "Buffy moved to
+  another free source."
+- **Rotate in the same tick**: a run that hits a limit moves its ticket to
+  the next pool member at once (Layer 2); the engine is marked `Cooling`
+  with its reset time and skipped until then.
+- **Auto-resume**: when every source is out, the ticket goes to NEEDS YOU
+  with the earliest reset time, and Buffy resumes it **by itself** when a
+  free source returns (`Cooling → Ready`). No click is needed to continue.
+- **Never spend money**: no `Paid plan` row is ever picked; no card or
+  credits API exists in the app. Default screens never mention running out
+  and never ask the user to pick a model; the only model view is TEAM.
+- **Honest limits**: automation cannot create quota. The guarantee is that
+  every free source the user has (on both PCs) is used, in order, without the
+  user doing anything; if everything is truly out, the app shows one plain
+  line with the reset time and resumes by itself.
 
 ### Layer 1 — model picker auto-pick (new `src/fallback.rs` + UI-FALLBACK tick)
 
@@ -755,6 +904,16 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 - **Never auto-press "take over" on a busy session.** Detect it, mark the
   engine `Busy`, reroute to the companion/fallback; only the user moves a live
   session by hand.
+- **Free supply is automatic (v5):** the free pool refills, rotates and
+  resumes without the user; no action spends money; no paid row is picked;
+  the default screens never ask the user to choose a model.
+- **The directory is the unit of work (v5):** every UI and CLI action names a
+  directory root; no duplicate project state outside the directory; archive
+  never deletes.
+- **Remote PC control is one click and signed (v5):** remote actions are
+  factory actions (run, stop, move home PC, open, take over here) over the
+  signed peer calls; never remote settings, accounts, models or arbitrary
+  shell.
 - **Reasoning effort is cost-gated:** no per-turn effort re-picking; see §15
   and `docs/REASONING-ONE.md`.
 - The team prefers free models; Buffy's and the Assistant's model choices are
@@ -783,6 +942,11 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D16 | Always a team alongside | Lead + companion + 2 fallbacks (≥ 3 engines when ready, zero Freebuff needed); auto model select; `SessionBusy` → reroute, never auto "take over"; Freebuff optional |
 | D17 | Reasoning effort | Step map only if the cost is worth it: medium default, high for implement + first retry, never max; `SPIKE-EFFORT` first; `adaptive_reasoning` default OFF; no per-turn re-picking |
 | D18 | Delivery order | Thin slice S0 first (4 rail buttons + BOARD, walk test, picker fallback); after the user tries it, decide what else is worth building (`ONE-KANBAN` §2 parked streams) |
+| D19 | Free supply guarantee (v5) | One free pool across engines + paired PCs; target ≥ 3 ready sources on different engines (zero Freebuff); refill, rotate in the same tick, `Cooling` with reset time, auto-resume when a source returns; never a paid row; no "ran out" question on default screens |
+| D20 | Other PCs with one click (v5) | `Runs on <PC>` chip on every factory row and PROJECT header: menu of this PC + paired PCs; one click moves the home PC and runs there; `Open on <PC>`, `Stop`, `Take over here`; signed peer actions only; an offline PC waits, no silent move |
+| D21 | Never overwhelmed by projects (v5) | HOME lists ≤ 4 factory slots + one `+N more · Find a project` line; all projects live in one searchable list (≤ 8 rows, `Older (archive)` fold); `Archive` hides without deleting |
+| D22 | Obvious start (v5) | HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout becomes the default in the next release (D8 beta), old screens under SETTINGS → Advanced |
+| D23 | Directory power (v5) | The directory is the unit of work: start/open/list/archive/unarchive/run are directory-root actions in UI and CLI; portable folder; small `Settings.known_dirs` registry for listing only; archive never deletes |
 
 ## 14. Acceptance
 
@@ -835,8 +999,25 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
    a real cost win on our own tickets; if it is built, the card shows the
    effort used and it never defaults to max.
 8. Verdict: the user says "this is simpler; I can focus on DEV — it feels like
-   a real team, and my 4 factories keep moving".
+a real team, and my 4 factories keep moving".
 9. Simplicity scorecard (§4) all green; perf budgets (§10) hit.
+10. Start (v5): with no project open, HOME shows the start box first; type "a
+todo app" → **Start** → the folder exists with the brain files, 1 card and
+    the first step running; no provider, model or engine question appeared.
+11. Never overwhelmed (v5): with 30+ known folders HOME still shows ≤ 4
+    factories and one `+N more · Find a project` line; the full list opens in
+    one search; an archived project leaves the lists and returns on Unarchive.
+12. Control another PC (v5): on a paired online PC pick it on the factory's
+    `Runs on <PC>` chip → that PC starts the factory within one tick; this PC
+    shows `Runs on <PC>`; `Take over here` moves it back; an offline PC waits
+    with a plain line.
+13. Never run out (v5): with one engine limited and the picker out of free
+    rows (or the busy-session screen), the ticket moves to the
+    companion/fallback in the same tick; with all sources out, the card shows
+    the reset time and resumes by itself when capacity returns; no paid row
+    is ever picked.
+14. Directory power (v5): `buffdeck-msg one start|open|list|archive|unarchive|
+    run <dir>` works with the app closed and drives the same state as the UI.
 
 ## 15. Reasoning effort: is changing it worth the cost? (v4)
 

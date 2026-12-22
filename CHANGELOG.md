@@ -8,6 +8,25 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE spec v5 — free supply, one-click PCs, calm projects, obvious start,
+  directory power (2026-12-22, docs only):** recorded the user's fifth-pass
+  direction in ONE-SPEC v5 and ONE-KANBAN v5 (no code changed, not built):
+  free supply guarantee (one free pool across engines + paired PCs, target
+  ≥ 3 ready sources on different engines with zero Freebuff; refill,
+  same-tick rotate, `Cooling` with reset time, auto-resume when a source
+  returns; never a paid row; no "ran out" question on default screens);
+  `Runs on <PC>` chip menu on factory rows and PROJECT header (one click
+  moves the home PC and runs there; `Open on <PC>`, `Stop`, `Take over here`;
+  signed factory actions only; offline PC waits); HOME lists ≤ 4 factories +
+  one `+N more · Find a project` line and all projects live in one searchable
+  list with `Archive`/`Unarchive` (never delete); HOME's first block is
+  `What do you want to build?` + **Start** (creates folder, brain files,
+  first card, first step; no provider/model/engine question; ONE layout
+  default ON in the M1 beta, old screens behind SETTINGS → Advanced); the
+  directory is the unit of work (`buffdeck-msg one start|open|list|archive|
+  unarchive|run <dir>`, small `Settings.known_dirs` registry). Decisions
+  D19–D23; kanban streams 11–13, parked cards `START-1`, `CALM-1`,
+  `DIR-POWER`, `REMOTE-1`, `SUPPLY-1`, checklist items 11–15.
 - **ONE defaults approved, `one_ui` off by default (2026-12-22):** the user
   approved ONE-SPEC v4 defaults D1–D18 (N1) and asked for W0 (contracts +
   fixtures) with `one_ui` off. `Settings.one_ui` now defaults to **false**:
