@@ -12,7 +12,7 @@ mod sig;
 #[cfg(test)]
 mod tests;
 
-pub use chat::ChatCache;
+pub use chat::{ChatCache, scan_history_cached};
 pub use engine::{LiveQuery, ScanEngine, ScanOutput, ScanRequest};
 #[allow(unused_imports)]
 pub use sig::{ChatSig, FileSig};

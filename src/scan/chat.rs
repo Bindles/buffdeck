@@ -4,7 +4,7 @@ use crate::history::{self, ChatSummary};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 struct CachedChat {
     slot: usize,
@@ -47,6 +47,20 @@ impl Default for ChatCache {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Cached full scan of all profiles' chat folders for callers outside the scan
+/// worker (workspace index / ALL ENGINES card, peer `/workspace-index`).
+/// Parses only chat folders whose files changed and hands back the same `Arc`
+/// when nothing did, so polling callers do not re-parse history every few seconds.
+pub fn scan_history_cached(profiles: &[Profile]) -> Arc<Vec<ChatSummary>> {
+    static SHARED: OnceLock<Mutex<ChatCache>> = OnceLock::new();
+    let cache = SHARED.get_or_init(|| Mutex::new(ChatCache::new()));
+    let mut g = match cache.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    g.scan_arc(profiles)
 }
 
 impl ChatCache {

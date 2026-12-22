@@ -5,6 +5,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const THREADS_SQL_FULL: &str = "SELECT id, COALESCE(title,''), COALESCE(model,''), COALESCE(reasoning_effort,''), \
@@ -129,9 +130,36 @@ pub struct DesktopCache {
     pub db_reads: u64,
 }
 
+/// Shared cache for `scan()`: one per process, reset when the desktop home changes.
+#[derive(Default)]
+struct SharedScan {
+    home: PathBuf,
+    cache: DesktopCache,
+}
+
+fn scan_with_shared(home: &Path, shared: &mut SharedScan) -> DesktopData {
+    if shared.home != home {
+        shared.home = home.to_path_buf();
+        shared.cache = DesktopCache::default();
+    }
+    scan_home(home, &mut shared.cache)
+}
+
 /// Read the Freebuff desktop app data on this PC: account, projects and thread info.
+///
+/// Polling callers (the workspace index / ALL ENGINES card, the peer
+/// `/workspace-index` route, the uptime strip) call this every few seconds, so
+/// one cache is shared per process. A scan still stats every project and
+/// database file and re-opens only databases whose file (or `-wal`) changed.
 pub fn scan() -> DesktopData {
-    scan_cached(&mut DesktopCache::default())
+    static SHARED: OnceLock<Mutex<SharedScan>> = OnceLock::new();
+    let home = desktop_home();
+    let shared = SHARED.get_or_init(|| Mutex::new(SharedScan::default()));
+    let mut g = match shared.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    scan_with_shared(&home, &mut g)
 }
 
 pub fn scan_cached(cache: &mut DesktopCache) -> DesktopData {
@@ -145,7 +173,7 @@ fn wal_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Cached scan of a desktop data folder. Same output as a fresh `scan()`; a
+/// Cached scan of a desktop data folder. Same output as a fresh scan; a
 /// database is only opened again when its file (or `-wal` file) changed.
 pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
     let mut data = DesktopData {
@@ -302,4 +330,37 @@ pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
     data.threads = threads;
     data.sort();
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_scan_reuses_cache_and_sees_changes_or_home_switches() {
+        let base = std::env::temp_dir().join(format!(
+            "buffdeck-desktop-shared-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        let a = base.join("a");
+        let b = base.join("b");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("state.json"), "{}").unwrap();
+        let mut shared = SharedScan::default();
+        let first = scan_with_shared(&a, &mut shared);
+        assert!(!first.found);
+        let again = scan_with_shared(&a, &mut shared);
+        assert_eq!(first, again);
+        // A new state file in the same home is seen on the next scan.
+        fs::write(a.join("state.json"), "{}").unwrap();
+        assert!(scan_with_shared(&a, &mut shared).found);
+        // A different home resets the cache instead of reusing it.
+        let other = scan_with_shared(&b, &mut shared);
+        assert!(other.found);
+        assert_eq!(shared.home, b);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

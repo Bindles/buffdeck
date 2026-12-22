@@ -121,6 +121,35 @@ fn cache_skips_unchanged_and_reparses_changed() {
 }
 
 #[test]
+fn cached_history_scan_reuses_and_refreshes_snapshot() {
+    let base = std::env::temp_dir().join(format!(
+        "bd_scan_history_cached_{}_{}",
+        std::process::id(),
+        crate::util::now_ms()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let cfg = base.join("freebuff");
+    write_chat(&cfg, "2026-12-17T06-11-00.000Z", "first prompt");
+    let profiles = vec![profile_at(cfg.clone())];
+    let a = scan_history_cached(&profiles);
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].last_prompt, "first prompt");
+    let b = scan_history_cached(&profiles);
+    assert!(
+        Arc::ptr_eq(&a, &b),
+        "unchanged chats reuse the cached snapshot"
+    );
+    // A changed chat file gives a fresh snapshot.
+    let dir = cfg.join("projects/Work/chats/2026-12-17T06-11-00.000Z");
+    fs::write(dir.join("chat-title.txt"), "A much longer new title\n").unwrap();
+    let c = scan_history_cached(&profiles);
+    assert!(!Arc::ptr_eq(&a, &c));
+    assert_eq!(c[0].title, "A much longer new title");
+    assert_eq!(c[0].last_prompt, "first prompt");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
 fn live_chat_reuses_cache_and_picks_changed() {
     let base = std::env::temp_dir().join(format!("bd_scan_live_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);

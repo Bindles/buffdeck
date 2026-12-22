@@ -11,11 +11,12 @@ use crate::freecode::FreecodeData;
 use crate::history::ChatSummary;
 use crate::util::one_line;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const INDEX_VERSION: u32 = 1;
@@ -135,10 +136,13 @@ pub fn build_local_index(now_ms: i64) -> WorkspaceIndex {
     let freecode = crate::freecode::read_freecode_data();
     let desktop = crate::desktop::scan();
     let profiles = crate::config::detect_profiles(&settings);
-    let chats = crate::history::scan_history(&profiles);
+    // Shared cached scan: polling callers (ALL ENGINES, the peer
+    // `/workspace-index` route) rebuild this index every few seconds, so only
+    // changed chat folders are parsed again.
+    let chats = crate::scan::scan_history_cached(&profiles);
 
     let mut roots: Vec<PathBuf> = expand_projects_root(&crate::project::projects_root());
-    for c in &chats {
+    for c in chats.iter() {
         let p = c.project_root.trim();
         if !p.is_empty() {
             roots.push(PathBuf::from(p));
@@ -156,7 +160,7 @@ pub fn build_local_index(now_ms: i64) -> WorkspaceIndex {
             roots.push(PathBuf::from(s));
         }
     }
-    build_index_from(&pc, now_ms, &roots, &freecode, &chats, &desktop)
+    build_index_from(&pc, now_ms, &roots, &freecode, chats.as_slice(), &desktop)
 }
 
 /// Build the index over given project folders plus the real Freebuff CLI and
@@ -866,11 +870,77 @@ fn parse_git_status_z(text: &str) -> (String, Vec<(String, String)>) {
     (branch, out)
 }
 
+/// How long a directory's git summary is reused before git is asked again.
+/// Branch/commit changes refresh at once through the cache stamp; working-tree
+/// edits (which do not touch `.git`) show within this window.
+const GIT_CACHE_TTL_MS: i64 = 20_000;
+
+type GitCacheEntry = (u64, i64, GitInfo);
+
+fn git_cache() -> &'static Mutex<HashMap<PathBuf, GitCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, GitCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stamp_file(h: &mut std::collections::hash_map::DefaultHasher, path: &Path) {
+    use std::hash::Hash;
+    match fs::metadata(path) {
+        Ok(m) => {
+            true.hash(h);
+            m.is_dir().hash(h);
+            m.len().hash(h);
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            mt.hash(h);
+        }
+        Err(_) => false.hash(h),
+    }
+}
+
+/// Cheap stamp of a work tree: folder mtime plus the `.git` entry (or, for a
+/// normal repository, HEAD / index / packed-refs metadata). A commit or branch
+/// switch changes it at once; in-place file edits are bounded by the TTL.
+fn git_stamp(git_path: &Path, folder_ms: i64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    folder_ms.hash(&mut h);
+    stamp_file(&mut h, git_path);
+    if git_path.is_dir() {
+        stamp_file(&mut h, &git_path.join("HEAD"));
+        stamp_file(&mut h, &git_path.join("index"));
+        stamp_file(&mut h, &git_path.join("packed-refs"));
+    }
+    h.finish()
+}
+
 fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
     let mut info = GitInfo {
         folder_ms: folder_mtime_ms(dir),
         ..Default::default()
     };
+    let git_path = dir.join(".git");
+    // Not a work tree (no `.git` folder or worktree file): do not spawn git.
+    // Most project folders found through chats and the desktop app are plain folders.
+    if fs::symlink_metadata(&git_path).is_err() {
+        return info;
+    }
+    let stamp = git_stamp(&git_path, info.folder_ms);
+    {
+        let cache = match git_cache().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((saved_stamp, saved_at, cached)) = cache.get(dir)
+            && *saved_stamp == stamp
+            && now_ms.saturating_sub(*saved_at) < GIT_CACHE_TTL_MS
+        {
+            return cached.clone();
+        }
+    }
     let Some(text) = git_out(
         dir,
         &[
@@ -928,6 +998,16 @@ fn git_info(dir: &Path, now_ms: i64) -> GitInfo {
                 info.last_commit_ms = ts_ms;
             }
         }
+    }
+    {
+        let mut cache = match git_cache().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if cache.len() >= 512 && !cache.contains_key(dir) {
+            cache.clear();
+        }
+        cache.insert(dir.to_path_buf(), (stamp, now_ms, info.clone()));
     }
     info
 }
@@ -1135,6 +1215,87 @@ mod tests {
         assert!(p.last_commit_ms > 0);
         assert!(p.engines.is_empty());
         cleanup(&dir);
+    }
+
+    #[test]
+    fn git_summary_cache_refreshes_on_commit_and_skips_plain_folders() {
+        let repo = temp_dir("gitcache");
+        let plain = temp_dir("gitcacheplain");
+        if !git_available() {
+            cleanup(&repo);
+            cleanup(&plain);
+            return;
+        }
+        assert!(run_git(&repo, &["init", "-q"]));
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        assert!(run_git(&repo, &["add", "a.txt"]));
+        assert!(run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "first commit",
+            ]
+        ));
+        let build = |now_ms: i64, roots: &[PathBuf]| {
+            build_index_from(
+                "test-pc",
+                now_ms,
+                roots,
+                &FreecodeData::default(),
+                &[],
+                &DesktopData::default(),
+            )
+        };
+        let one = build(10_000, std::slice::from_ref(&repo));
+        let p1 = one.projects.iter().find(|p| !p.remote).unwrap();
+        assert!(
+            p1.last_commit.contains("first commit"),
+            "{}",
+            p1.last_commit
+        );
+        // A new commit changes `.git` and the index, so the cache stamp is new
+        // and the summary refreshes at once (no TTL wait).
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        assert!(run_git(&repo, &["add", "a.txt"]));
+        assert!(run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "second commit",
+            ]
+        ));
+        let two = build(10_500, std::slice::from_ref(&repo));
+        let p2 = two.projects.iter().find(|p| !p.remote).unwrap();
+        assert!(
+            p2.last_commit.contains("second commit"),
+            "{}",
+            p2.last_commit
+        );
+        assert_eq!(p2.dirty, 0, "changed: {:?}", p2.changed);
+        // Plain folder (no `.git`): no git call, no branch or changed files.
+        let idx = build(10_500, std::slice::from_ref(&plain));
+        let p3 = idx.projects.iter().find(|p| !p.remote).unwrap();
+        assert!(p3.branch.is_empty());
+        assert!(p3.changed.is_empty());
+        assert!(p3.last_commit.is_empty());
+        cleanup(&repo);
+        cleanup(&plain);
     }
 
     #[test]

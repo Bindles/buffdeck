@@ -46,6 +46,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub const ENGINE: &str = "freecode";
@@ -138,12 +139,128 @@ pub fn home_candidates() -> Vec<PathBuf> {
     out
 }
 
+fn hash_meta(h: &mut std::collections::hash_map::DefaultHasher, p: &Path) {
+    use std::hash::Hash;
+    p.hash(h);
+    match fs::symlink_metadata(p) {
+        Ok(m) => {
+            true.hash(h);
+            m.is_dir().hash(h);
+            m.len().hash(h);
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            mt.hash(h);
+        }
+        Err(_) => false.hash(h),
+    }
+}
+
+/// Cheap signature of every file `read_freecode_from` reads (size + mtime of
+/// the fixed files, the SQLite database and its `-wal` file, and profile sign-in
+/// copies). Unchanged files reuse the last result instead of re-parsing the
+/// database on every poll.
+fn freecode_cache_sig(candidates: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for base in candidates {
+        base.hash(&mut h);
+        for rel in [
+            "session.json",
+            "account.json",
+            "usage.json",
+            "usage-cache.json",
+            "allowance.json",
+            "harness-usage-cache.json",
+            "projects.json",
+            "projects.jsonl",
+            "sessions.json",
+            "sessions.jsonl",
+            "chats.json",
+            "chats.jsonl",
+            "conversations.json",
+            "conversations.jsonl",
+            "history.jsonl",
+        ] {
+            hash_meta(&mut h, &base.join(rel));
+        }
+        for rel in [
+            "data/opencode/opencode.db",
+            "opencode/opencode.db",
+            "native/data/opencode/opencode.db",
+            "opencode.db",
+        ] {
+            let p = base.join(rel);
+            hash_meta(&mut h, &p);
+            let mut wal = p.as_os_str().to_os_string();
+            wal.push("-wal");
+            hash_meta(&mut h, Path::new(&wal));
+        }
+        if let Ok(rd) = fs::read_dir(base.join("profiles")) {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names.truncate(MAX_PROFILE_DIRS);
+            names.hash(&mut h);
+            for n in &names {
+                hash_meta(&mut h, &base.join("profiles").join(n).join("session.json"));
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Deep session folders are walked file by file, so a cheap signature cannot
+/// see nested edits: when one exists the reader skips the cache and reads fresh.
+fn has_deep_session_dirs(candidates: &[PathBuf]) -> bool {
+    candidates.iter().any(|b| {
+        [
+            "harness-conversations",
+            "sessions",
+            "chats",
+            "conversations",
+        ]
+        .iter()
+        .any(|d| b.join(d).is_dir())
+    })
+}
+
 /// Read freecode data from the default locations for this OS and merge it.
+/// The result is cached per process while the files it reads are unchanged.
 pub fn read_freecode_data() -> FreecodeData {
+    type CacheEntry = (Vec<PathBuf>, u64, FreecodeData);
+    static CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
     let candidates = home_candidates();
+    if has_deep_session_dirs(&candidates) {
+        return read_freecode_data_uncached(&candidates);
+    }
+    let sig = freecode_cache_sig(&candidates);
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let mut g = match cell.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some((paths, saved_sig, data)) = g.as_ref()
+        && *saved_sig == sig
+        && *paths == candidates
+    {
+        return data.clone();
+    }
+    let data = read_freecode_data_uncached(&candidates);
+    *g = Some((candidates, sig, data.clone()));
+    data
+}
+
+fn read_freecode_data_uncached(candidates: &[PathBuf]) -> FreecodeData {
     let mut acc = FreecodeData::default();
     let mut checked: Vec<String> = Vec::new();
-    for cand in &candidates {
+    for cand in candidates {
         checked.push(cand.display().to_string());
         let d = read_freecode_from(cand);
         if !d.found {
@@ -2691,6 +2808,27 @@ mod tests {
         assert!(!w.contains("example.com"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_signature_changes_with_files_and_candidates() {
+        let dir = temp_dir("sig");
+        let other = temp_dir("sig-other");
+        let a = freecode_cache_sig(std::slice::from_ref(&dir));
+        let b = freecode_cache_sig(std::slice::from_ref(&dir));
+        assert_eq!(a, b);
+        assert_ne!(a, freecode_cache_sig(std::slice::from_ref(&other)));
+        write(&dir, "session.json", "{\"email\":\"a@example.com\"}");
+        let c = freecode_cache_sig(std::slice::from_ref(&dir));
+        assert_ne!(a, c);
+        write(&dir, "data/opencode/opencode.db", "not-a-db");
+        let d = freecode_cache_sig(std::slice::from_ref(&dir));
+        assert_ne!(c, d);
+        write(&dir, "data/opencode/opencode.db-wal", "wal");
+        let e = freecode_cache_sig(std::slice::from_ref(&dir));
+        assert_ne!(d, e);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
     }
 
     #[test]
