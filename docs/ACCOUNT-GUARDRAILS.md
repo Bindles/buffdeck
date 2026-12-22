@@ -148,6 +148,15 @@ Only the slot `credentials.json` paths are removed; no other files are touched.
   handoff text is in the freecode composer. Freebuff tabs stay human-started.
   `BUFFDECK_FREECODE_BIN` overrides the CLI binary (tests and custom
   installs); the Desktop Electron binary is never used as the CLI.
+- **CLI sign-in:** the interactive CLI keeps its own sign-in after
+  `freecode login` (it prints a device link
+  `https://freecode.sh/activate?user_code=...`; approve it in the browser
+  with the same freecode account as Desktop). BuffDeck never runs
+  `freecode login`, never opens the link and never approves it; it only reads
+  the state (`cli: signed in`, `~/.freecode/native/terminal/session.json`).
+  Real check 2026-12-21: without sign-in the CLI exited after Enter and made
+  no session; after sign-in, `worker send freecode` reached the real CLI and
+  it answered `OK` in a new session.
 
 ## Night mode and unattended work
 

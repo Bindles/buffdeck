@@ -91,6 +91,11 @@ does not remove that rule.
   the text and Enter; handoffs with `--to freecode` get **Use in freecode**,
   which types the text into the freecode terminal without Enter so the human
   checks it and presses Enter. Away/night auto-dispatch never picks freecode.
+  The real CLI needs `freecode login` first (device link
+  `https://freecode.sh/activate?user_code=...`, same account as Desktop);
+  without sign-in it exits after Enter and creates no session. Real check on
+  Windows (2026-12-21): after sign-in, `worker send freecode` reached the real
+  CLI and it answered `OK` in a new session.
 - **R5 · One project, many engines, many PCs.** A project is a folder on a PC.
   BuffDeck shows which engines work on it, on which PC, and what changed last.
   Every PC keeps its own accounts and files; shared views are caches of the
@@ -208,7 +213,15 @@ clean, `cargo test --bin buffdeck` 739 passed / 0 failed / 7 ignored, node
 17/0, Windows smoke 13/0/0, Windows e2e 17/0/0 with a fake interactive CLI
 (`freecode-worker`, `freecode-handoff`); a real launch smoke showed the
 `freecode CLI started` log line and the `freecode.cmd` + node bootstrap
-processes (no real prompt sent; the real CLI screen was not viewed).
+processes. Real-CLI test on 2026-12-21 after restarting BuffDeck on the new
+build: the CLI was signed in with `freecode login` (device link approved in
+the browser; `cli: signed in`); `worker send freecode "Reply with the single
+word OK."` started the real interactive CLI (`freecode CLI started in ...`),
+typed the prompt, and the CLI answered `OK` in a new session
+(`C:/Users/B1NDL/Projects/misc2`, `session_v2`). Known gap: freecode
+0.1.0-rc.1993 uses `session_v2` / `session_message` / `session_part`, so the
+Windows reader still shows 0 sessions (schema fallback on linux-buffy's
+branch not merged).
 Next: CORE-7 (uptime strip), screens/live sync
 checks, Linux integration of the dual-OS branch, and the CORE-8 rerun when
 Nvidia image screening is back.
@@ -225,7 +238,7 @@ CONFIG account state, integration to main).
 | CORE-6 multi-PC sync | Signed LAN share of project index and timeline summaries (reuse `/bus`, `/bus-pull`, task board); `HOME <PC>` pills; offline cache + "waiting for <PC>" | CORE-4 |
 | CORE-7 uptime strip | Per-engine state (ready / working / cooling / limit / unknown) and "start next task on an engine with headroom"; Freebuff ↔ freecode.sh ↔ BuffDeck free models | CORE-3, CORE-4 |
 | CORE-8 live computer-use test | One supervised real task on the user's desktop with a free vision+tool model: screenshot → read → one safe click/type → STOP | User says the desktop is free |
-| CORE-9 freecode sends + handoff | Official interactive freecode CLI in a WORKBENCH terminal tab (outside the 8 slots): `worker send freecode` auto-launches, waits for the prompt, types text + Enter; handoff `--to freecode` + **Use in freecode** types text without Enter for the human. Check its terms and session-licensing first | DONE 2026-12-21 (Windows: unit tests + Windows e2e with a fake CLI; real CLI launch smoke pending) |
+| CORE-9 freecode sends + handoff | Official interactive freecode CLI in a WORKBENCH terminal tab (outside the 8 slots): `worker send freecode` auto-launches, waits for the prompt, types text + Enter; handoff `--to freecode` + **Use in freecode** types text without Enter for the human. Check its terms and session-licensing first | DONE 2026-12-21 (Windows: unit tests, e2e with a fake CLI, real CLI prompt answered `OK` after `freecode login`; `session_v2` reader fallback open) |
 | CORE-10 Open Interpreter | Optional slot 7 after a supervised live test (see docs/COMPUTER-USE.md) | Not scheduled |
 
 ## 8. User answers (recorded 2026-12-21, v2)

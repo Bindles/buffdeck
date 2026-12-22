@@ -35,6 +35,17 @@ release tags use semantic versioning (`vX.Y.Z`).
   `src/freecode.rs`, `src/handoff.rs`, `src/worker_queue.rs`; Windows e2e
   `scripts/e2e-windows.ps1` gained `freecode-worker` and `freecode-handoff`
   (17 checks) using a temp fake interactive CLI.
+- **CORE-9 real-CLI check (2026-12-21, Windows).** `freecode login` (device
+  link `https://freecode.sh/activate?user_code=...`, same account as Desktop)
+  signs the interactive CLI in (`cli: signed in`). After BuffDeck restarted on
+  the CORE-9 build, `buffdeck-msg worker send freecode "Reply with the single
+  word OK."` started the real interactive `freecode` CLI in the WORKBENCH
+  freecode tab (`[workbench] freecode CLI started in ...`), typed the prompt,
+  and the CLI answered `OK` in a new session
+  (`C:/Users/B1NDL/Projects/misc2`). Known gap: freecode 0.1.0-rc.1993
+  writes chats to `session_v2` / `session_message` / `session_part`; the
+  reader still reads only the old `session` table, so `msg freecode sessions`
+  shows 0 on Windows (schema fallback on linux-buffy's branch not merged).
 
 ### Added
 
