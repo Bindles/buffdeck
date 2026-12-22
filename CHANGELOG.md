@@ -8,6 +8,25 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **START-1 + CALM-1: ONE layout by default, HOME starts a project, ≤ 4 projects
+  and one search line (2026-12-22):** `Settings.one_ui` now defaults to
+  **true** (serde default too; an explicit `"one_ui": false` is kept, and the
+  old screens sit behind SETTINGS → Advanced → OPEN OLD SCREENS); legacy e2e
+  suites seed `one_ui=false` (`scripts/e2e.sh` `write_settings`,
+  `scripts/e2e-windows.ps1`). HOME opens on the **START A PROJECT** box
+  `What do you want to build?` + **START** (Enter works): `folder::start_project`
+  makes `~/Projects/<slug>` (unique), adds the brain files, writes the idea
+  into `context.md`, writes card `001` in GRILLING (the first step) and opens
+  BOARD — no provider, model or engine question. A second **PROJECTS** block
+  lists at most 4 projects from the new `Settings.known_dirs` registry (root,
+  `last_used`, `archived`, cap 200, seeded with `last_cwd` at boot), with one
+  search line (`onefind`, ≤ 8 rows, active first then archived, `+N more` /
+  match count) and an `Open folder…` line (`onedir`, `OPEN FOLDER`). New
+  `INPUT_IDS` 79 (`oneidea`, `onefind`). Tests: `folder::known_tests` 5,
+  `config::tests::one_ui_is_on_by_default_and_slice_flags_stay_off`,
+  `views_one::tests::home_shows_four_projects_and_one_search_of_eight`; full
+  `cargo test --bin buffdeck` 819 passed / 0 failed / 7 ignored; clippy and fmt
+  clean. UI not viewed.
 - **ONE spec v5 — free supply, one-click PCs, calm projects, obvious start,
   directory power (2026-12-22, docs only):** recorded the user's fifth-pass
   direction in ONE-SPEC v5 and ONE-KANBAN v5 (no code changed, not built):

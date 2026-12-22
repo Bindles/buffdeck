@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppView;
-use crate::board::{Board, COLUMNS, TicketStage};
+use crate::board::{Board, COLUMNS};
 use crate::folder::{self, WalkTest};
 use crate::theme::{hx, hxa, pal};
 use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, card, page_header};
@@ -96,6 +96,106 @@ impl AppView {
         }
     }
 
+    fn one_reset_selection(&mut self) {
+        self.one.selected_ticket = None;
+        self.one.walk_report = None;
+        self.one.linted_root.clear();
+    }
+
+    /// Open a project folder from HOME or BOARD: add missing brain files,
+    /// remember it in `Settings.known_dirs`, make it `last_cwd` and show BOARD.
+    pub(crate) fn one_open_dir(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            self.toast("Type a project folder first", pal().amber);
+            cx.notify();
+            return;
+        }
+        let dir = std::path::PathBuf::from(raw);
+        if !dir.is_dir() {
+            self.toast("Folder not found", pal().amber);
+            cx.notify();
+            return;
+        }
+        let _ = crate::folder::ensure_layout(&dir);
+        let root = crate::config::clean_cwd(raw);
+        self.settings.last_cwd = root.clone();
+        crate::folder::touch_known_dir(
+            &mut self.settings.known_dirs,
+            &root,
+            crate::folder::known_now(),
+            crate::folder::KNOWN_DIRS_CAP,
+        );
+        self.save_settings();
+        self.one_reset_selection();
+        self.one.screen = OneScreen::Board;
+        cx.notify();
+    }
+
+    pub(crate) fn one_open_dir_from_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.input_text("onedir").trim().to_string();
+        let path = if raw.is_empty() {
+            self.settings.last_cwd.trim().to_string()
+        } else {
+            raw
+        };
+        self.one_open_dir(&path, cx);
+    }
+
+    /// START on HOME: one sentence -> folder, brain files, first card in
+    /// GRILLING (the first step). No provider, model or engine question.
+    pub(crate) fn one_start_project(&mut self, cx: &mut Context<Self>) {
+        let idea = self.input_text("oneidea").trim().to_string();
+        if idea.is_empty() {
+            self.toast("Type what you want to build first.", pal().amber);
+            cx.notify();
+            return;
+        }
+        let projects_dir = crate::config::home_dir().join("Projects");
+        match crate::folder::start_project(&projects_dir, &idea) {
+            Ok(started) => {
+                let root = started.root.to_string_lossy().to_string();
+                self.settings.last_cwd = root.clone();
+                crate::folder::touch_known_dir(
+                    &mut self.settings.known_dirs,
+                    &root,
+                    crate::folder::known_now(),
+                    crate::folder::KNOWN_DIRS_CAP,
+                );
+                self.save_settings();
+                self.clear_input("oneidea");
+                self.one_reset_selection();
+                self.one.screen = OneScreen::Board;
+                self.toast(
+                    format!(
+                        "{} is started · card 001 is in {} (the first step)",
+                        started.name,
+                        started.ticket.stage.label()
+                    ),
+                    pal().lime,
+                );
+            }
+            Err(e) => self.toast(e, pal().rose),
+        }
+        cx.notify();
+    }
+
+    /// Enter in the search line opens the first match.
+    pub(crate) fn one_find_submit(&mut self, cx: &mut Context<Self>) {
+        let find = self.input_text("onefind").trim().to_string();
+        if find.is_empty() {
+            return;
+        }
+        let rows = crate::folder::home_known(&self.settings.known_dirs, &find, 1).0;
+        let first = rows.first().map(|k| k.root.clone());
+        if let Some(root) = first {
+            self.one_open_dir(&root, cx);
+        } else {
+            self.toast("No project matches that name.", pal().amber);
+            cx.notify();
+        }
+    }
+
     /// The 4-button rail for the ONE layout.
     pub fn render_one_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
@@ -160,136 +260,210 @@ impl AppView {
         }
     }
 
+    fn one_project_status(root: &str) -> String {
+        let b = crate::board::board_from_folder(std::path::Path::new(root));
+        let needs = b.needs_you.len();
+        if b.tickets.is_empty() {
+            "No tickets yet".to_string()
+        } else if needs > 0 {
+            format!(
+                "{} ticket{} · {} needs you",
+                b.tickets.len(),
+                if b.tickets.len() == 1 { "" } else { "s" },
+                needs
+            )
+        } else {
+            format!(
+                "{} ticket{}",
+                b.tickets.len(),
+                if b.tickets.len() == 1 { "" } else { "s" }
+            )
+        }
+    }
+
     fn render_one_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let amber = p.amber;
-        let dir = self.one_dir();
-        let board = dir.as_ref().map(|d| crate::board::board_from_folder(d));
 
-        let continue_body: AnyElement = match (&dir, &board) {
-            (Some(d), Some(b)) => {
-                let name = folder::directory_of(d)
-                    .map(|x| x.name)
-                    .unwrap_or_else(|_| d.display().to_string());
-                let needs = b.needs_you.len();
-                let building = b.columns[COLUMNS
-                    .iter()
-                    .position(|s| *s == TicketStage::Building)
-                    .unwrap_or(4)]
-                .len();
-                let status = if needs > 0 {
-                    format!(
-                        "Needs you: {} · {} building · {} tickets",
-                        needs,
-                        building,
-                        b.tickets.len()
-                    )
-                } else if b.tickets.is_empty() {
-                    "No tickets yet".to_string()
-                } else {
-                    format!("{} building · {} tickets", building, b.tickets.len())
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .w_full()
-                    .child(key_value("DIRECTORY", name, p.text_soft))
-                    .child(key_value("STATUS", status, p.text_soft))
-                    .child(
-                        button_base("one-open-board", "OPEN BOARD", p.cyan, true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.one.screen = OneScreen::Board;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .into_any_element()
-            }
-            _ => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .w_full()
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.))
-                        .text_color(hx(p.muted))
-                        .whitespace_normal()
-                        .child(
-                            "Type a project folder below and press OPEN FOLDER. BuffDeck reads its board from the folder.",
-                        ),
-                )
-                .into_any_element(),
-        };
-
-        let open_body = div()
+        // Block 1: one box, one button. No provider, model or engine question.
+        let start_body = div()
             .flex()
             .flex_col()
             .gap_2()
             .w_full()
-            .child(self.input_box("onedir", "Project folder path", window, cx))
+            .child(self.input_box("oneidea", "What do you want to build?", window, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .child(
+                        button_base("one-start", "START", p.lime, true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.one_start_project(cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(help_line(
+                                "Press START. BuffDeck makes the folder, the brain files and the first card (the first step). Enter works too.",
+                            )),
+                    ),
+            )
+            .into_any_element();
+
+        // Block 2: at most 4 projects, then one search line.
+        let find = self.input_text("onefind").trim().to_string();
+        let searching = !find.is_empty();
+        let limit = if searching {
+            crate::folder::SEARCH_PROJECTS
+        } else {
+            crate::folder::HOME_PROJECTS
+        };
+        let (rows, total) = crate::folder::home_known(&self.settings.known_dirs, &find, limit);
+        let rows: Vec<crate::folder::KnownDir> = rows.into_iter().cloned().collect();
+        let cur = self.settings.last_cwd.trim().to_string();
+
+        let mut list = div().flex().flex_col().gap_1().w_full();
+        if rows.is_empty() {
+            list = list.child(help_line(if searching {
+                "No project matches that name."
+            } else {
+                "No projects yet. Type an idea above and press START."
+            }));
+        }
+        for kd in &rows {
+            let name = crate::folder::directory_of(std::path::Path::new(&kd.root))
+                .map(|d| d.name)
+                .unwrap_or_else(|_| kd.root.clone());
+            let current = !kd.archived && crate::folder::same_root(&kd.root, &cur);
+            let root_click = kd.root.clone();
+            let status = if kd.archived {
+                "Archived".to_string()
+            } else {
+                Self::one_project_status(&kd.root)
+            };
+            let row = div()
+                .id(format!("one-proj-{}", name))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(9.))
+                .cursor_pointer()
+                .bg(if current {
+                    hxa(p.cyan, 0.12)
+                } else {
+                    hx(p.bg_deep)
+                })
+                .border_1()
+                .border_color(if current {
+                    hxa(p.cyan, 0.5)
+                } else {
+                    hx(p.border)
+                })
+                .hover(|s| s.border_color(hxa(p.cyan, 0.55)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let root = root_click.clone();
+                    this.one_open_dir(&root, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(11.5))
+                                .text_color(hx(p.text))
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.))
+                                .text_color(hx(p.muted))
+                                .truncate()
+                                .child(kd.root.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(if kd.archived { p.muted } else { p.text_soft }))
+                        .flex_none()
+                        .child(status),
+                )
+                .when(current, |el| el.child(pill("OPEN", p.cyan, 0.12, p.cyan)))
+                .when(kd.archived, |el| {
+                    el.child(pill("ARCHIVED", p.muted, 0.12, p.muted))
+                });
+            list = list.child(row);
+        }
+
+        let count_line = if searching {
+            format!("{} match{}", total, if total == 1 { "" } else { "es" })
+        } else if total > rows.len() {
+            format!("+{} more · search to find any project", total - rows.len())
+        } else {
+            String::new()
+        };
+        let projects_body = list
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(self.input_box(
+                        "onefind",
+                        "Find a project — type a folder name",
+                        window,
+                        cx,
+                    )))
+                    .when(!count_line.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(hx(p.muted))
+                                .flex_none()
+                                .child(count_line),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .pt(px(2.))
+                    .child(div().flex_1().min_w_0().child(self.input_box(
+                        "onedir",
+                        "Open folder… paste a project folder path",
+                        window,
+                        cx,
+                    )))
                     .child(
-                        button_base("one-open-folder", "OPEN FOLDER", p.lime, true).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let raw = this.input_text("onedir").trim().to_string();
-                                let path = if raw.is_empty() {
-                                    this.settings.last_cwd.trim().to_string()
-                                } else {
-                                    raw
-                                };
-                                if path.is_empty() {
-                                    this.toast("Type a project folder first", amber);
-                                    cx.notify();
-                                    return;
-                                }
-                                let dir = std::path::PathBuf::from(&path);
-                                if !dir.is_dir() {
-                                    this.toast("Folder not found", amber);
-                                    cx.notify();
-                                    return;
-                                }
-                                let _ = crate::folder::ensure_layout(&dir);
-                                this.settings.last_cwd = path;
-                                this.save_settings();
-                                this.one.walk_report = None;
-                                this.one.linted_root.clear();
-                                this.one.selected_ticket = None;
-                                this.one.screen = OneScreen::Board;
-                                cx.notify();
+                        button_base("one-open-folder", "OPEN FOLDER", p.cyan, false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.one_open_dir_from_input(cx);
                             }),
                         ),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(p.muted))
-                            .whitespace_normal()
-                            .child("Missing brain files are added. Existing files are never overwritten."),
                     ),
             );
-
-        let help = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            .child(help_line(
-                "1. One folder = one project. Tickets, specs and notes are files in that folder.",
-            ))
-            .child(help_line(
-                "2. BOARD shows the tickets read from the folder. LINT FOLDER runs the walk test.",
-            ))
-            .child(help_line(
-                "3. Models and agents live on TEAM. The old screens are under SETTINGS → OLD LAYOUT.",
-            ));
 
         let body = div()
             .id("one-home-scroll")
@@ -304,22 +478,16 @@ impl AppView {
             .pt(px(PAGE_PAD_Y))
             .pb(px(22.))
             .child(card(
-                "CONTINUE",
-                "where you left off",
+                "START A PROJECT",
+                "what do you want to build?",
                 p.cyan,
-                continue_body,
+                start_body,
             ))
             .child(card(
-                "OPEN A PROJECT FOLDER",
-                "the directory is the source of truth",
+                "PROJECTS",
+                "up to 4 in view · one search line · archive hides, never deletes",
                 p.lime,
-                open_body.into_any_element(),
-            ))
-            .child(card(
-                "HOW IT WORKS",
-                "three lines",
-                p.violet,
-                help.into_any_element(),
+                projects_body.into_any_element(),
             ));
 
         div()
@@ -346,7 +514,7 @@ impl AppView {
                     .text_color(hx(p.text_soft))
                     .whitespace_normal()
                     .child(
-                        "No project folder is open yet. Open one on HOME; its board comes from files in the folder.",
+                        "No project folder is open yet. Type what you want to build on HOME and press START.",
                     ),
             )
             .child(
@@ -727,8 +895,19 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .w_full()
+                    .pt(px(4.))
                     .child(
-                        button_base("one-old-layout", "OLD LAYOUT", p.amber, false).on_click(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Advanced: the old screens, for a while. The ONE layout is the default."),
+                    )
+                    .child(
+                        button_base("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.settings.one_ui = false;
                                 this.save_settings();
@@ -736,14 +915,6 @@ impl AppView {
                                 cx.notify();
                             }),
                         ),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(p.muted))
-                            .whitespace_normal()
-                            .child("The old screens stay until you decide what is worth keeping."),
                     ),
             );
         let models = div()
@@ -781,7 +952,12 @@ impl AppView {
                 p.lime,
                 None,
             ))
-            .child(card("SETTINGS", "4 rows", p.lime, body.into_any_element()))
+            .child(card(
+                "SETTINGS",
+                "4 rows + advanced",
+                p.lime,
+                body.into_any_element(),
+            ))
             .child(card(
                 "MODELS",
                 "one place",
@@ -809,5 +985,11 @@ mod tests {
         assert_eq!(ui.screen, OneScreen::Home);
         assert!(ui.selected_ticket.is_none());
         assert!(ui.walk_report.is_none());
+    }
+
+    #[test]
+    fn home_shows_four_projects_and_one_search_of_eight() {
+        assert_eq!(crate::folder::HOME_PROJECTS, 4);
+        assert_eq!(crate::folder::SEARCH_PROJECTS, 8);
     }
 }

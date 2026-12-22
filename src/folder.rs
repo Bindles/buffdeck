@@ -265,6 +265,205 @@ pub fn ensure_layout(root: &Path) -> Result<ProjectBrain, String> {
     })
 }
 
+/// One project folder the app remembers for HOME and the search line
+/// (ONE-SPEC §5.8, §5.10). The registry only lists folders; board, tickets and
+/// usage always come from the folder itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KnownDir {
+    pub root: String,
+    /// Last use, milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub last_used: u64,
+    /// Hidden from HOME and recent lists; the folder is never deleted.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// A project started from HOME's start box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedProject {
+    pub root: PathBuf,
+    pub name: String,
+    pub ticket: TicketFile,
+}
+
+/// Cap on remembered folders in `Settings.known_dirs`.
+pub const KNOWN_DIRS_CAP: usize = 200;
+/// HOME shows at most this many projects.
+pub const HOME_PROJECTS: usize = 4;
+/// The All projects search list shows at most this many rows.
+pub const SEARCH_PROJECTS: usize = 8;
+
+/// Current time for `KnownDir.last_used` (milliseconds since the Unix epoch).
+pub fn known_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// True when two folder paths name the same project (case-insensitive on Windows).
+pub fn same_root(a: &str, b: &str) -> bool {
+    let a = a.trim().trim_end_matches(['/', '\\']);
+    let b = b.trim().trim_end_matches(['/', '\\']);
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn project_slug(idea: &str) -> String {
+    let s = slug(idea);
+    if s == "ticket" {
+        "project".to_string()
+    } else {
+        s
+    }
+}
+
+fn sort_known(known: &mut [KnownDir]) {
+    known.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.root.cmp(&b.root))
+    });
+}
+
+/// Add or refresh a project folder in the list (newest first, capped).
+pub fn touch_known_dir(known: &mut Vec<KnownDir>, root: &str, now_ms: u64, cap: usize) -> bool {
+    let root = root.trim();
+    if root.is_empty() {
+        return false;
+    }
+    let before = known.clone();
+    if let Some(k) = known.iter_mut().find(|k| same_root(&k.root, root)) {
+        k.last_used = now_ms;
+    } else {
+        known.push(KnownDir {
+            root: root.to_string(),
+            last_used: now_ms,
+            archived: false,
+        });
+    }
+    sort_known(known);
+    known.truncate(cap.max(1));
+    *known != before
+}
+
+/// Archive or unarchive a folder. Returns true when an entry matched.
+pub fn set_known_archived(known: &mut [KnownDir], root: &str, archived: bool) -> bool {
+    let mut hit = false;
+    for k in known.iter_mut().filter(|k| same_root(&k.root, root)) {
+        k.archived = archived;
+        hit = true;
+    }
+    hit
+}
+
+/// Rows for HOME (at most `limit` recent active projects) or for the search
+/// line (at most `limit` matches: active first, archived after).
+/// Returns `(rows, total)`: `total` counts all active projects (browse) or all
+/// matches (search). Missing folders are skipped, never removed from the list.
+pub fn home_known<'a>(
+    known: &'a [KnownDir],
+    find: &str,
+    limit: usize,
+) -> (Vec<&'a KnownDir>, usize) {
+    let mut active: Vec<&KnownDir> = known
+        .iter()
+        .filter(|k| !k.archived && Path::new(&k.root).is_dir())
+        .collect();
+    active.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.root.cmp(&b.root))
+    });
+    let q = find.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        let total = active.len();
+        return (active.into_iter().take(limit).collect(), total);
+    }
+    let hits = |k: &&KnownDir| {
+        name_of(Path::new(&k.root))
+            .to_ascii_lowercase()
+            .contains(&q)
+            || k.root.to_ascii_lowercase().contains(&q)
+    };
+    let matched: Vec<&KnownDir> = active.into_iter().filter(hits).collect();
+    let archived: Vec<&KnownDir> = known
+        .iter()
+        .filter(|k| k.archived && Path::new(&k.root).is_dir())
+        .filter(hits)
+        .collect();
+    let total = matched.len() + archived.len();
+    let rows = matched.into_iter().chain(archived).take(limit).collect();
+    (rows, total)
+}
+
+/// Remember `last_cwd` in the known list at boot when it is not there yet.
+pub fn seed_known_from_cwd(known: &mut Vec<KnownDir>, last_cwd: &str, now_ms: u64) -> bool {
+    let cwd = last_cwd.trim();
+    if cwd.is_empty() || !Path::new(cwd).is_dir() || known.iter().any(|k| same_root(&k.root, cwd)) {
+        return false;
+    }
+    known.push(KnownDir {
+        root: cwd.to_string(),
+        last_used: now_ms,
+        archived: false,
+    });
+    sort_known(known);
+    known.truncate(KNOWN_DIRS_CAP);
+    true
+}
+
+/// Start a project from one sentence (ONE-SPEC §5.10): make `projects_dir/<slug>`
+/// (unique), add the brain files, write the first card in GRILLING (the first
+/// step) and put the sentence into `context.md`. No provider or model choice.
+pub fn start_project(projects_dir: &Path, idea: &str) -> Result<StartedProject, String> {
+    let idea = one_line(idea);
+    if idea.is_empty() {
+        return Err("Type what you want to build first.".to_string());
+    }
+    fs::create_dir_all(projects_dir)
+        .map_err(|e| format!("cannot create {}: {}", projects_dir.display(), e))?;
+    let base = project_slug(&idea);
+    let mut root = projects_dir.join(&base);
+    let mut n = 2u32;
+    while root.exists() {
+        if n > 999 {
+            return Err(format!("too many projects named {}", base));
+        }
+        root = projects_dir.join(format!("{}-{}", base, n));
+        n += 1;
+    }
+    let brain = ensure_layout(&root)?;
+    if let Ok(text) = fs::read_to_string(&brain.context) {
+        let updated = text.replace("_One or two lines: what this project is for._", &idea);
+        if updated != text {
+            let _ = fs::write(&brain.context, updated);
+        }
+    }
+    let ticket = TicketFile {
+        id: "001".to_string(),
+        title: idea.chars().take(120).collect(),
+        stage: TicketStage::Grilling,
+        spec: None,
+        depends_on: Vec::new(),
+        engine: None,
+        run: None,
+        attempts: 0,
+        needs_human: false,
+    };
+    write_ticket(&root, &ticket)?;
+    let dir = directory_of(&root)?;
+    Ok(StartedProject {
+        root: dir.root,
+        name: dir.name,
+        ticket,
+    })
+}
+
 fn unquote(value: &str) -> String {
     let v = value.trim();
     if v.len() >= 2
@@ -984,5 +1183,135 @@ mod tests {
         assert!(!w.ok);
         assert!(!w.checks[4].1);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "buffdeck-known-{}-{}-{}",
+            std::process::id(),
+            tag,
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn start_project_makes_folder_brain_files_and_first_card() {
+        let base = temp_dir("start");
+        let projects = base.join("Projects");
+        let started = start_project(&projects, "a todo app for my team").unwrap();
+        assert_eq!(started.name, "a-todo-app-for-my-team");
+        assert!(started.root.join("AGENTS.md").is_file());
+        assert!(started.root.join("context.md").is_file());
+        assert!(started.root.join(".buffdeck/runs").is_dir());
+        assert_eq!(started.ticket.id, "001");
+        assert_eq!(started.ticket.stage, TicketStage::Grilling);
+        let ctx = fs::read_to_string(started.root.join("context.md")).unwrap();
+        assert!(ctx.contains("a todo app for my team"), "{ctx}");
+        // A fresh project passes the walk test and shows one card in GRILLING.
+        assert!(walktest(&started.root).ok);
+        let board = crate::board::board_from_folder(&started.root);
+        assert_eq!(board.tickets.len(), 1);
+        let gi = crate::board::COLUMNS
+            .iter()
+            .position(|s| *s == TicketStage::Grilling)
+            .unwrap();
+        assert_eq!(board.columns[gi], vec![0]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_project_needs_an_idea_and_makes_unique_folders() {
+        let base = temp_dir("unique");
+        let projects = base.join("Projects");
+        assert!(start_project(&projects, "   ").is_err());
+        let a = start_project(&projects, "todo app").unwrap();
+        let b = start_project(&projects, "todo app").unwrap();
+        assert_eq!(a.name, "todo-app");
+        assert_eq!(b.name, "todo-app-2");
+        assert_ne!(a.root, b.root);
+        assert_eq!(read_tickets(&b.root).len(), 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn home_keeps_four_recent_projects_and_hides_archived() {
+        let base = temp_dir("home");
+        let mut known = Vec::new();
+        for i in 0..6u64 {
+            let dir = base.join(format!("proj-{}", i));
+            fs::create_dir_all(&dir).unwrap();
+            touch_known_dir(&mut known, &dir.to_string_lossy(), 100 + i, KNOWN_DIRS_CAP);
+        }
+        let (rows, total) = home_known(&known, "", HOME_PROJECTS);
+        assert_eq!(rows.len(), 4, "HOME shows at most 4 projects");
+        assert_eq!(total, 6);
+        assert_eq!(name_of(Path::new(&rows[0].root)), "proj-5");
+        assert_eq!(name_of(Path::new(&rows[3].root)), "proj-2");
+        // Archive the newest: it leaves HOME, its folder stays.
+        let newest = rows[0].root.clone();
+        assert!(set_known_archived(&mut known, &newest, true));
+        let (rows, total) = home_known(&known, "", HOME_PROJECTS);
+        assert_eq!(total, 5);
+        assert!(rows.iter().all(|k| k.root != newest));
+        assert!(
+            Path::new(&newest).is_dir(),
+            "archive never deletes the folder"
+        );
+        // Unarchive brings it back on top.
+        assert!(set_known_archived(&mut known, &newest, false));
+        let (rows, _) = home_known(&known, "", HOME_PROJECTS);
+        assert_eq!(rows[0].root, newest);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn search_finds_active_first_then_archived_up_to_eight() {
+        let base = temp_dir("search");
+        let mut known = Vec::new();
+        for i in 0..10u64 {
+            let dir = base.join(format!("web-app-{}", i));
+            fs::create_dir_all(&dir).unwrap();
+            touch_known_dir(&mut known, &dir.to_string_lossy(), 100 + i, KNOWN_DIRS_CAP);
+        }
+        let first = known[0].root.clone();
+        set_known_archived(&mut known, &first, true);
+        let (rows, total) = home_known(&known, "web-app", SEARCH_PROJECTS);
+        assert_eq!(rows.len(), 8, "the search list caps at 8 rows");
+        assert_eq!(total, 10);
+        assert!(
+            rows.iter().all(|k| !k.archived),
+            "archived rows come after active matches"
+        );
+        let (rows, total) = home_known(&known, "WEB-APP-9", SEARCH_PROJECTS);
+        assert_eq!(total, 1);
+        assert_eq!(rows.len(), 1);
+        let (rows, total) = home_known(&known, "does-not-exist", SEARCH_PROJECTS);
+        assert!(rows.is_empty() && total == 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_folders_are_skipped_not_deleted() {
+        let base = temp_dir("missing");
+        let dir = base.join("gone");
+        fs::create_dir_all(&dir).unwrap();
+        let mut known = Vec::new();
+        touch_known_dir(&mut known, &dir.to_string_lossy(), 7, KNOWN_DIRS_CAP);
+        fs::remove_dir_all(&dir).unwrap();
+        let (rows, total) = home_known(&known, "", HOME_PROJECTS);
+        assert!(rows.is_empty());
+        assert_eq!(total, 0);
+        assert_eq!(known.len(), 1, "the registry entry is kept");
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -398,6 +398,8 @@ d = json.loads(sys.argv[1])
 d.setdefault("more_accounts", False)
 d.setdefault("freebuff_ack", True)
 d.setdefault("freebuff_automation_ack", True)
+# Legacy suites drive the old screens; the ONE layout is the default since v5.
+d.setdefault("one_ui", False)
 open(sys.argv[2], "w").write(json.dumps(d))
 PY
 }

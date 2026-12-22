@@ -9,24 +9,35 @@ fn settings_from(json: &str) -> Settings {
 }
 
 #[test]
-fn one_ui_is_off_by_default_and_slice_flags_stay_off() {
+fn one_ui_is_on_by_default_and_slice_flags_stay_off() {
     let s = Settings::default();
     assert!(
-        !s.one_ui,
-        "the old screens stay the default until the user turns ONE LAYOUT on"
+        s.one_ui,
+        "the ONE layout is the default since spec v5 (D8/D22)"
     );
     assert!(!s.auto_model_fallback);
     assert!(!s.allow_training_free_models);
-    // Old settings files without the key also keep the old screens.
+    assert!(s.known_dirs.is_empty());
+    // Old settings files without the key get the ONE layout too.
     let old = settings_from(r#"{"theme":"neon"}"#);
-    assert!(!old.one_ui);
-    // The slice stays reachable: turning it on survives a JSON round trip.
+    assert!(old.one_ui);
+    // An explicit opt-out in settings.json is kept (SETTINGS → Advanced).
+    let off = settings_from(r#"{"one_ui":false}"#);
+    assert!(!off.one_ui);
+    // The ONE layout survives a JSON round trip with its remembered folders.
     let on = Settings {
         one_ui: true,
+        known_dirs: vec![crate::folder::KnownDir {
+            root: "/work/app".into(),
+            last_used: 42,
+            archived: false,
+        }],
         ..Settings::default()
     };
     let text = serde_json::to_string(&on).unwrap();
-    assert!(settings_from(&text).one_ui);
+    let back = settings_from(&text);
+    assert!(back.one_ui);
+    assert_eq!(back.known_dirs, on.known_dirs);
 }
 
 #[test]

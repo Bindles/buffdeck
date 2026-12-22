@@ -16,9 +16,13 @@ Spec: [ONE-SPEC.md](ONE-SPEC.md). Reasoning evidence:
 [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md). History: [KANBAN.md](KANBAN.md).
 Evidence: [TASKS.md](../TASKS.md).
 
-**N1 approved (user, 2026-12-22):** defaults D1–D18 stand. **`one_ui` stays
-OFF by default** — the old screens are the default, and the slice is opt-in
-via CONFIG → ONE LAYOUT. W0 = contracts + fixtures (S0-C0 + S0-F0), done.
+**N1 approved (user, 2026-12-22):** defaults D1–D18 stand. W0 = contracts +
+fixtures (S0-C0 + S0-F0), done.
+
+**v5.1 (2026-12-22, user):** "Start building START-1 and CALM-1 now" — the
+ONE layout is now the **default** (`one_ui` ON; old screens behind SETTINGS →
+Advanced), HOME opens on the start box, and HOME lists at most 4 projects
+with one search line. Built; tests 819/0/7.
 
 ## 1. Kanban board (now)
 
@@ -28,21 +32,25 @@ via CONFIG → ONE LAYOUT. W0 = contracts + fixtures (S0-C0 + S0-F0), done.
 | --- | --- | --- |
 | N1 | Confirm defaults D1–D18 in [ONE-SPEC.md](ONE-SPEC.md) §13 | **Approved by the user (2026-12-22).** Takeover OFF until switched on (TEAM); Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens stay the default (`one_ui` OFF) until the user OK (D8); 7 columns + NEEDS YOU; reviewer on another crew member; HOME/BOARD/TEAM/SETTINGS; Buffy + Assistant `Auto — free first`; factories in motion ON while present (4 slots, hot = > 50,000 estimated prompt tokens in 72 h, pin ≤ 4, next up); home PC = PC with the most recent token use; directory identity D15; lead + companion + 2 fallbacks, busy-session → reroute (never auto "take over"), zero Freebuff needed D16; reasoning step map only if `SPIKE-EFFORT` wins, default OFF D17; **slice S0 first** D18 |
 | N2 | **Open:** after Slice S0, which parked streams (§2) are worth building? | Nothing else is built until the user chooses; the slice is the proof |
+| N4 | Build START-1 + CALM-1 now (user, 2026-12-22) | **Built:** ONE layout default ON (`Settings.one_ui` default true; explicit `false` kept; legacy e2e seeds `one_ui=false`); HOME = start box (`oneidea` + START → `~/Projects/<slug>`, brain files, card 001 in GRILLING, idea in `context.md`) + at most 4 projects from `Settings.known_dirs` + one search line (`onefind`, ≤ 8 rows, archived after active) + `Open folder…` (`onedir`); SETTINGS → Advanced → OPEN OLD SCREENS |
 | N3 | Record the fifth-pass direction in ONE-SPEC v5 (D19–D23) | **Recorded (2026-12-22, docs only):** free supply guarantee (sustain free APIs, never worry about running out), one-click PC control, calm project list (≤ 4 on HOME), obvious start, directory as the unit of work; cards `START-1`, `CALM-1`, `DIR-POWER`, `REMOTE-1`, `SUPPLY-1` parked in §2.3 |
 
 ### IN PROGRESS
 
 Nothing in flight. W0 (contracts + fixtures) is done and pushed (`a35e4b7`).
-`one_ui` defaults OFF, so the old screens stay default and the old tests stay
-green; the user can turn the slice on in CONFIG → ONE LAYOUT at any time
-(§6.1). The v5 direction is recorded in ONE-SPEC.md (docs only, no code
-changed yet). Next: the user's release verdict (S1 hand test + slice S0) +
-N2; the v5 cards are candidates for the first wave after it.
+**START-1 + CALM-1 are built (2026-12-22):** the ONE layout is the default
+(`one_ui` ON; explicit `false` kept), HOME opens on the start box, and HOME
+shows at most 4 projects with one search line (see DONE). Old e2e suites seed
+`one_ui=false` in `scripts/e2e.sh` (`write_settings`) and
+`scripts/e2e-windows.ps1`. Next: the user tries the default HOME; then the
+remaining v5 cards `DIR-POWER`, `REMOTE-1`, `SUPPLY-1` and D0.
 
 ### DONE this pass (Slice S0 — code + docs)
 
 | Card | What | Evidence |
 | --- | --- | --- |
+| START-1 | HOME opens on `What do you want to build?` + **Start** (`oneidea`, `one-start`, Enter): `folder::start_project` makes `~/Projects/<slug>` (unique), `ensure_layout`, writes the idea into `context.md`, card `001` in GRILLING; lands on BOARD; no provider/model/engine question. ONE layout default ON: `Settings.one_ui` default true (serde `default_true`; explicit `false` kept); SETTINGS → Advanced → OPEN OLD SCREENS (`one-old-layout`); legacy e2e seeds `one_ui=false` | `folder::known_tests` start ×2; `config::tests::one_ui_is_on_by_default_and_slice_flags_stay_off`; full `cargo test --bin buffdeck` **819 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean |
+| CALM-1 | HOME shows at most 4 projects (`folder::home_known`, `HOME_PROJECTS = 4`) from `Settings.known_dirs` (root, `last_used`, `archived`; cap 200; seeded with `last_cwd` at boot) + one search line (`onefind`, ≤ 8 rows `SEARCH_PROJECTS`, active first then archived, `+N more` / match count line) + `Open folder…` line (`onedir`); row click or Enter opens the folder in BOARD; `ARCHIVED` marked; `set_known_archived`; missing folders skipped, never deleted | `folder::known_tests` (home 4/archive, search 8, missing folders); `views_one::tests::home_shows_four_projects_and_one_search_of_eight`; `INPUT_IDS` 79 (`oneidea`, `onefind`); UI not viewed |
 | N1 + W0 | User approved ONE-SPEC defaults D1–D18 (N1); `Settings.one_ui` default set to **OFF** (old screens stay default; CONFIG → ONE LAYOUT turns the slice on; D8); W0 contracts + fixtures confirmed in place (`src/folder.rs`, `src/board.rs`, `src/fallback.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs`; `tests/fixtures/one/**`, 27 files) | `config::tests::one_ui_is_off_by_default_and_slice_flags_stay_off`; full `cargo test --bin buffdeck` **808 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean |
 | DOC-ONE4 | ONE-SPEC v4 (directory truth §5.8, crew alongside §5.9, blocker 2 in §8, D15–D18, §14 slice acceptance, §15 reasoning), ONE-KANBAN v4, `docs/REASONING-ONE.md`, pointers | this push |
 | S0-C0 | Contracts + shell wiring: `src/folder.rs`, `src/board.rs`, `src/fallback.rs` stubs; `src/views_one/mod.rs` (4 rail buttons, HOME, BOARD, TEAM, SETTINGS); `Settings.one_ui` (default **OFF** since 2026-12-22: opt-in via CONFIG → ONE LAYOUT), `auto_model_fallback`, `allow_training_free_models`; `INPUT_IDS` 77 (`onedir`); render rail/content switch; CONFIG → ONE LAYOUT and SETTINGS → OLD LAYOUT switches | `cargo check --all-targets` 0 |
@@ -66,10 +74,9 @@ elsewhere -> reroute ... never auto-press take over`.
 | S0c | FALL-WIRE-1 (live picker/blocker tick, integrator) · SLICE-REL-1 (release build + smoke + user walks §6) | 2 | no keys without both Freebuff acks; busy blocker writes zero bytes; user verdict on the slice |
 | D0 | **Decision gate (user):** keep/drop/change the parked streams (§2) | — | user picks; then re-cut waves |
 
-v5 candidates (parked in §2.3; cut into a wave only at/after D0): `START-1` ·
-`CALM-1` (obvious start, calm project list, ONE layout default ON), `DIR-POWER`
-(directory commands), `REMOTE-1` (one-click PC control), `SUPPLY-1` (free
-supply guarantee).
+`START-1` · `CALM-1` are built (2026-12-22). Remaining v5 cards (parked in
+§2.3; cut into a wave at/after D0): `DIR-POWER` (directory commands),
+`REMOTE-1` (one-click PC control), `SUPPLY-1` (free supply guarantee).
 
 ### BLOCKED
 
@@ -158,8 +165,8 @@ integrator).
 | CLEAN-1 | old view modules + `src/app/nav.rs` | delete old screens, remove `one_ui` after user OK | 4 destinations remain; tests green |
 | SPIKE-EFFORT | `docs/REASONING-ONE.md` (numbers) | cost per solved ticket: engine default vs step map (medium/high ladder) | numbers + stop/go decision recorded |
 | EFFORT-1 (cond.) | `src/effort.rs` | `effort_for(step, attempt)` + switch, only if spike wins | ≥ 8 tests; default OFF; never max default |
-| START-1 | `src/views_one/home.rs`, `src/team.rs` (extend) | obvious start: HOME first block `What do you want to build?` + **Start** creates folder, brain files, first card, first step; ONE layout default ON (D8 beta) | tests: Start makes folder + card + step with no provider/model question; first-run HOME 2 blocks; e2e `one-start` |
-| CALM-1 | `src/views_one/{home,projects}.rs`, `src/config/` (`known_dirs`) | HOME ≤ 4 factories + `+N more · Find a project`; one searchable All projects list (≤ 8 rows, `Older (archive)`); `Archive` / `Unarchive` | tests: 30 known dirs → HOME shows 4; archive hides and restores; ≤ 3 blocks / ≤ 12 controls |
+| START-1 | `src/views_one/home.rs`, `src/team.rs` (extend) | **DONE 2026-12-22** (in `src/views_one/mod.rs` + `src/folder.rs`): HOME first block `What do you want to build?` + **Start** creates folder, brain files, first card (GRILLING); ONE layout default ON | tests: Start makes folder + card + step with no provider/model question; first-run HOME 2 blocks; e2e `one-start` |
+| CALM-1 | `src/views_one/{home,projects}.rs`, `src/config/` (`known_dirs`) | **DONE 2026-12-22**: HOME ≤ 4 projects + one search line (≤ 8 rows, archived after active; `ARCHIVED` pill; `set_known_archived`); `Archive` / `Unarchive` UI button still open | tests: 30 known dirs → HOME shows 4; archive hides and restores; ≤ 3 blocks / ≤ 12 controls |
 | DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | directory-root actions in UI + CLI: `one start|open|list|archive|unarchive|run <dir>`; `Settings.known_dirs` registry; missing-folder group | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes |
 | REMOTE-1 | `src/control/remote/`, `src/views_one/factories.rs`, `src/app/tick/factories.rs` | `Runs on <PC>` menu + one-click move/run/open/stop/take over here over signed peer calls; offline waits | tests: one signed call per move; lease before run; offline no silent move; e2e `one-remote` |
 | SUPPLY-1 | `src/engine.rs`, `src/team.rs`, `src/app/tick/one.rs` | `free_pool` (≥ 3 ready sources on different engines, zero Freebuff), refill, same-tick rotate, `Cooling` + reset time, auto-resume, activity line | tests: limit → next source in one tick; all out → auto-resume; never Paid; e2e `one-supply` |
@@ -317,13 +324,14 @@ suite 807 passed / 0 failed / 7 ignored.
 
 | # | Step | Pass looks like |
 | --- | --- | --- |
-| 1 | Turn the slice on (once) | App opens on the old screens (`one_ui` is off by default). CONFIG → press **ONE LAYOUT** → rail has exactly 4 buttons: HOME, BOARD, TEAM, SETTINGS; app opens on HOME; no wizard, no provider question |
-| 2 | Open a folder | HOME: type a project folder (or `tests/fixtures/one/demo-app`) → OPEN FOLDER → BOARD opens; missing brain files added; existing files untouched |
+| 1 | Default layout | App opens in the ONE layout (`one_ui` ON by default): rail has exactly 4 buttons HOME, BOARD, TEAM, SETTINGS; HOME opens on the `What do you want to build?` box; no wizard, no provider question |
+| 2 | Start or open | HOME: type an idea → **START** → `~/Projects/<slug>` with brain files + card 001 in GRILLING, BOARD opens (no provider/model question). Or type `tests/fixtures/one/demo-app` in the Open folder line → OPEN FOLDER → BOARD opens; missing brain files added; existing files untouched |
 | 3 | BOARD | 4 tickets in the right columns read from `docs/tickets/`; NEEDS YOU marked on ticket 002; click a card → spec/engine detail |
 | 4 | Walk test | LINT FOLDER → `Walk test: 5 of 5 checks passed` + 5 lines (CLI `buffdeck-msg one walktest <dir>` same) |
 | 5 | Picker fallback | `buffdeck-msg one fallback --dry tests/fixtures/one/picker_freebuff_limit.txt` → next free model + keys, never a Paid plan; session-busy text → reroute, never auto "take over" |
-| 6 | Back and forth | SETTINGS → OLD LAYOUT shows the old screens; CONFIG → ONE LAYOUT returns (saved); TEAM is read-only |
-| 7 | Verdict | "this is simpler" — or a short list of what to change; then decide the parked streams (§2.3) |
+| 6 | Back and forth | SETTINGS → Advanced → OPEN OLD SCREENS shows the old screens; CONFIG → ONE LAYOUT returns (saved); TEAM is read-only |
+| 7 | Calm HOME | With 30+ known folders HOME shows ≤ 4 projects + one search line; typing in the search finds any folder (≤ 8 rows, archived last); `+N more` shows how many are hidden |
+| 8 | Verdict | "this is simpler" — or a short list of what to change; then decide the parked streams (§2.3) |
 
 ### 6.2 After the decision (M1/M2, only kept streams)
 
@@ -350,7 +358,7 @@ suite 807 passed / 0 failed / 7 ignored.
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
 | Slice still feels complex | core goal missed again | slice is 4 rail buttons + one board + one walk test + one fallback; nothing else on screen; user walks §6.1 before anything else is built |
-| Slice is opt-in (`one_ui` default OFF): old e2e stays green, but the slice is easy to miss | slice unseen; new `one-*` checks need the switch | CONFIG → ONE LAYOUT turns it on (saved), SETTINGS → OLD LAYOUT turns it off; E2E-1 seeds `one_ui=true` for the new `one-*` checks and keeps old checks on the default OFF; default flips ON only after user OK (D8) |
+| ONE layout is the default (`one_ui` ON since v5.1): old e2e suites would land on ONE | old windowed/WSL checks fail | `scripts/e2e.sh` `write_settings` sets `one_ui=false`; `scripts/e2e-windows.ps1` seeds `one_ui=false`; E2E-1 seeds `one_ui=true` for new `one-*` checks; an explicit `false` opt-out is kept; old e2e not re-run yet |
 | Directory identity drifts (moved/renamed folder, Windows path prefix) | chats/boards split or lost | canonical root via `directory_of`, `\\?\` stripped, re-resolve on open; pins keyed by root; loose chats excluded; tests on both path forms |
 | Chat with a relative/missing project path | wrongly lands on a board | `directory_of_chat` requires `project_root` or an absolute `project`; loose bucket only |
 | Busy session ("in use elsewhere") auto-takeover would stop the other chat | data loss / broken session | `detect_blocker` → `Reroute` only; zero bytes written on busy; tests assert no Enter; only the user moves a session |
@@ -392,12 +400,34 @@ suite 807 passed / 0 failed / 7 ignored.
 - [x] Slice cards done with disjoint `Owns` and narrow acceptance
 - [x] Pre-wave `git status` snapshot taken (S0: `/tmp/wave-before.txt`)
 - [x] Slice S0 integrated: full `cargo test --bin buffdeck` 807/0/7 on the combined tree
+- [x] START-1 + CALM-1 built (2026-12-22): full `cargo test --bin buffdeck` 819/0/7; clippy `-D warnings` + fmt clean
 - [ ] S0c delta check + combined fmt/clippy/tests
 - [ ] Release build + user walk (§6.1)
 - [ ] D0 decision recorded; parked streams re-cut into ≤ 6-card waves
 
 ## 10. Log
 
+- 2026-12-22 (START-1 + CALM-1 — built): user said: "Start building START-1
+  and CALM-1 now: make HOME open on the 'What do you want to build?' box with
+  Start, show at most 4 projects with one search line, and turn the ONE layout
+  on by default so I can actually start a project without the complex old
+  screens." Code: `src/folder.rs` (`KnownDir`, `start_project`, `touch_known_dir`,
+  `set_known_archived`, `home_known`, `seed_known_from_cwd`, `same_root`,
+  `known_now`; `HOME_PROJECTS` 4, `SEARCH_PROJECTS` 8, `KNOWN_DIRS_CAP` 200) +
+  `known_tests` 5 tests; `src/config/settings.rs` (`one_ui` default true via
+  `default_true`, explicit `false` kept; `known_dirs` field) + `config::tests`
+  updated; `src/app/boot.rs` seeds `last_cwd` into `known_dirs`;
+  `src/views_one/mod.rs` (HOME = START A PROJECT box + PROJECTS: ≤ 4 rows, one
+  search line, Open folder line; START/Enter + row click open BOARD; SETTINGS →
+  Advanced → OPEN OLD SCREENS; no PROVIDER/MODEL words on HOME);
+  `src/app/consts.rs` `INPUT_IDS` 79 (`oneidea`, `onefind`); `src/app/inputs.rs`
+  Enter for `oneidea`/`onedir`/`onefind`; `scripts/e2e.sh` `write_settings`
+  adds `one_ui=false`; `scripts/e2e-windows.ps1` seeds `one_ui=false`.
+  Evidence (Windows): `cargo fmt` 0; `cargo check --all-targets` 0; `cargo
+  clippy --all-targets -- -D warnings` 0; `cargo test --bin buffdeck` **819
+  passed / 0 failed / 7 ignored**. Not verified: the new HOME on screen (UI
+  not viewed), old windowed/WSL e2e not re-run, Archive/Unarchive button in
+  the UI, CLI `one start` (DIR-POWER) not built yet.
 - 2026-12-22 (v5 direction — docs only): user said the app "needs to be
   completely able to sustain free APIs without the user ever worrying about
   running out", must "control his or her other PCs with ease, and not feel

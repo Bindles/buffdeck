@@ -703,7 +703,7 @@ try {
     New-Item -ItemType Directory -Force -Path $buffHome, $deskHome, $fakeHome, $projDir, $appDataRoam, $appDataLocal | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $projDir "hello.txt"), "hello from buffdeck e2e`n")
 
-    $settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir; notify_tray = $true } | ConvertTo-Json
+    $settings = @{ machine_name = "E2E-WIN"; share_fleet = $false; last_cwd = $projDir; notify_tray = $true; one_ui = $false } | ConvertTo-Json
     [System.IO.File]::WriteAllText((Join-Path $buffHome "settings.json"), $settings)
     $uiSeed = @{ window = @{ x = 40; y = 30; w = 1100; h = 700 }; screen = "workbench"; tab = 0 } | ConvertTo-Json
     [System.IO.File]::WriteAllText((Join-Path $buffHome "ui_state.json"), $uiSeed)

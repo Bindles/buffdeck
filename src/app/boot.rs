@@ -18,6 +18,14 @@ impl AppView {
         if control::migrate_legacy_msg_key(&mut settings) {
             let _ = config::save_settings(&settings);
         }
+        // Seed HOME's project list with the open folder when it is not there yet.
+        if crate::folder::seed_known_from_cwd(
+            &mut settings.known_dirs,
+            &settings.last_cwd,
+            crate::folder::known_now(),
+        ) {
+            let _ = config::save_settings(&settings);
+        }
         theme::set_theme(&settings.theme);
         crate::scale::set_current(settings.ui_scale);
         // Enforce the account login limits before showing any profile.

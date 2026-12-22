@@ -9,8 +9,11 @@ start a project?"); and give the project directory itself much more power
 Everything in v4 stays: directory = source of truth, one thin slice first,
 lead + companion + two fallbacks, reasoning only if it pays.
 Defaults D1–D18 are **approved** (N1, 2026-12-22). Slice S0 contracts +
-fixtures are on `main` (tests 808/0/7); `one_ui` defaults **OFF** (old screens
-stay default; CONFIG → ONE LAYOUT turns the slice on).
+fixtures are on `main`. **START-1 + CALM-1 are built (2026-12-22):** the ONE
+layout is the **default** (`one_ui` default ON; old screens behind SETTINGS →
+Advanced), HOME opens on the `What do you want to build?` box with **Start**
+(creates `~/Projects/<slug>`, brain files, card 001 in GRILLING) and shows at
+most 4 projects from `Settings.known_dirs` plus one search line. Tests 819/0/7.
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
@@ -562,8 +565,8 @@ project", and "not feel overwhelmed by the number of projects".
 - **Default layout.** The ONE layout (HOME, BOARD, TEAM, SETTINGS) is the
   default in the next release (M1 beta, D8); the old screens live behind
   SETTINGS → Advanced for 2 releases (D4). There is no hidden ONE LAYOUT
-  switch to find. (S0 `one_ui` stays off for the current tests until card
-  `START-1` flips the default.)
+  switch to find. (Built in START-1: `Settings.one_ui` defaults ON; the old
+  screens are behind SETTINGS → Advanced → OPEN OLD SCREENS.)
 - **Budgets**: HOME ≤ 3 blocks / ≤ 12 controls (first run 2 blocks); BOARD
   shows the ribbon, the board and one primary button until a card is picked.
 
@@ -931,7 +934,7 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D5 | Folder layout | `.agents/` (sequence, shelf, catalog) + `docs/` artifacts + `.buffdeck/` state; existing flowkit docs still read |
 | D6 | Board columns | 7 + NEEDS YOU lane |
 | D7 | Reviewer engine | Different crew member when one is ready; else fresh context with only spec + standards + diff |
-| D8 | ONE UI rollout | `Settings.one_ui` flag; default OFF during W1–W2, default ON in the M1 beta build |
+| D8 | ONE UI rollout | `Settings.one_ui` flag; default **ON** since START-1 (2026-12-22); an explicit `false` (SETTINGS → Advanced) is kept |
 | D9 | Four screens | HOME (default), PROJECT, TEAM, SETTINGS |
 | D10 | Buffy (manager) default model | `Auto — free first`; `Built-in rules (no model)` if nothing is free; her model and fallbacks are set on TEAM only |
 | D11 | Assistant default model | `Auto — free first`, a different model from Buffy when one is ready; set on TEAM only |
@@ -945,19 +948,23 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D19 | Free supply guarantee (v5) | One free pool across engines + paired PCs; target ≥ 3 ready sources on different engines (zero Freebuff); refill, rotate in the same tick, `Cooling` with reset time, auto-resume when a source returns; never a paid row; no "ran out" question on default screens |
 | D20 | Other PCs with one click (v5) | `Runs on <PC>` chip on every factory row and PROJECT header: menu of this PC + paired PCs; one click moves the home PC and runs there; `Open on <PC>`, `Stop`, `Take over here`; signed peer actions only; an offline PC waits, no silent move |
 | D21 | Never overwhelmed by projects (v5) | HOME lists ≤ 4 factory slots + one `+N more · Find a project` line; all projects live in one searchable list (≤ 8 rows, `Older (archive)` fold); `Archive` hides without deleting |
-| D22 | Obvious start (v5) | HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout becomes the default in the next release (D8 beta), old screens under SETTINGS → Advanced |
+| D22 | Obvious start (v5) | HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout is the default (built in START-1, 2026-12-22), old screens under SETTINGS → Advanced |
 | D23 | Directory power (v5) | The directory is the unit of work: start/open/list/archive/unarchive/run are directory-root actions in UI and CLI; portable folder; small `Settings.known_dirs` registry for listing only; archive never deletes |
 
 ## 14. Acceptance
 
 ### 14.1 Slice S0 — walk this FIRST (the proof)
 
-1. The app opens on the old screens (`one_ui` is off by default). Open CONFIG
-   and press **ONE LAYOUT**: the rail now shows exactly **4 buttons** — HOME,
-   BOARD, TEAM, SETTINGS. No setup wizard, no provider question.
-2. HOME: type a project folder and press **OPEN FOLDER** (or pick the demo
-   fixture `tests/fixtures/one/demo-app`). Missing brain files are added;
-   existing files are untouched. One click opens the **BOARD**.
+1. The app opens in the ONE layout (default since START-1): the rail shows
+   exactly **4 buttons** — HOME, BOARD, TEAM, SETTINGS — and HOME opens on the
+   `What do you want to build?` box. No setup wizard, no provider question.
+   (Old screens: SETTINGS → Advanced → OPEN OLD SCREENS; CONFIG → ONE LAYOUT
+   turns ONE back on.)
+2. HOME: type `tests/fixtures/one/demo-app` in the Open folder line and press
+   **OPEN FOLDER** (or click a project row). Missing brain files are added;
+   existing files are untouched. One click opens the **BOARD**. For a new
+   project, type an idea and press **START**: `~/Projects/<slug>` appears with
+   the brain files and card 001 in GRILLING.
 3. BOARD: 4 tickets appear in the right columns from the folder files; the
    `NEEDS YOU` ticket is marked; click a card to see its spec/engine detail.
    Press **LINT FOLDER**: `Walk test: 5 of 5 checks passed` with one line per

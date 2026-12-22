@@ -133,13 +133,17 @@ pub struct Settings {
     /// the account suspended; use non-Freebuff providers for away mode.
     #[serde(default)]
     pub freebuff_automation_ack: bool,
-    /// ONE thin-slice layout: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS) and
-    /// the folder-first BOARD. Default OFF: the old screens stay the default
-    /// until the user turns the slice on in CONFIG → ONE LAYOUT (and back off
-    /// in SETTINGS → OLD LAYOUT). The default flips ON only after the user OK
-    /// (ONE-SPEC D8).
-    #[serde(default)]
+    /// ONE layout (default ON since v5, D8/D22): 4 rail buttons (HOME, BOARD,
+    /// TEAM, SETTINGS) and HOME's start box. Off: the old screens, behind
+    /// SETTINGS → Advanced (CONFIG → ONE LAYOUT turns it back on). An explicit
+    /// `false` in settings.json is kept.
+    #[serde(default = "default_true")]
     pub one_ui: bool,
+    /// Remembered project folders for HOME and the search line (root, last
+    /// used, archived). Only a small registry for listing; board and all
+    /// project state always come from the folder itself (ONE-SPEC §5.8, D23).
+    #[serde(default)]
+    pub known_dirs: Vec<crate::folder::KnownDir>,
     /// Allow the picker fallback to type keys into a Freebuff CLI tab (still
     /// needs `freebuff_ack` + `freebuff_automation_ack`). Off by default.
     #[serde(default)]
@@ -231,7 +235,8 @@ impl Default for Settings {
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
-            one_ui: false,
+            one_ui: true,
+            known_dirs: Vec::new(),
             auto_model_fallback: false,
             allow_training_free_models: false,
         }

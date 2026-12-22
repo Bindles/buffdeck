@@ -16,10 +16,16 @@ walk test (`folder::walktest`), and the picker fallback (`fallback.rs`:
 never picks a paid plan, training models need consent, the "session is in use
 elsewhere / take over" screen is a blocker → reroute, never auto-press take
 over). CLI: `buffdeck-msg one walktest|board|fallback --dry`. Settings
-Defaults D1–D18 are **approved** (N1, 2026-12-22). `one_ui` defaults **OFF**:
-the old screens stay the default, and CONFIG → ONE LAYOUT turns the slice on
-(SETTINGS → OLD LAYOUT turns it off). Nothing else is built until the user
-tries the slice and picks from the parked streams (ONE-KANBAN §2.3): lead + companion + two fallbacks alongside
+Defaults D1–D18 are **approved** (N1, 2026-12-22). **START-1 + CALM-1 are
+built (2026-12-22, v5.1):** `one_ui` defaults **ON** — the ONE layout is the
+default; SETTINGS → Advanced → OPEN OLD SCREENS turns the old screens on and
+CONFIG → ONE LAYOUT turns ONE back on (an explicit `false` is kept; legacy
+e2e seeds `one_ui=false`). HOME opens on the `What do you want to build?` box
+with START (`oneidea`: `folder::start_project` makes `~/Projects/<slug>`,
+brain files, card 001 in GRILLING, then BOARD) and lists at most 4 projects
+from `Settings.known_dirs` with one search line (`onefind`) and an Open
+folder line (`onedir`). Next: the user tries the default HOME and picks from
+the parked streams (ONE-KANBAN §2.3): `DIR-POWER`, `REMOTE-1`, `SUPPLY-1`, lead + companion + two fallbacks alongside
 (zero Freebuff needed), TEAM as the only model place, factories in motion
 (hot list, pin ≤ 4, one home PC), folder-first brain, takeover, 1–2 account
 flow, multiplatform never running out, and reasoning effort only if
