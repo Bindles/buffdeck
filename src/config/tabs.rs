@@ -64,7 +64,8 @@ pub fn discovery_enabled() -> bool {
         Some("1") | Some("true") | Some("yes")
     )
 }
-pub const THEMES: [(&str, &str); 3] = [
+pub const THEMES: [(&str, &str); 4] = [
+    ("unix", "Unix 1970s"),
     ("neon", "Neon Void"),
     ("midnight", "Midnight"),
     ("daylight", "Daylight"),

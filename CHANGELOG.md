@@ -8,6 +8,22 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **v6.1 vision pass — team, directory truth, 1970s Unix style, one loop
+  (2026-12-22):** new **Unix 1970s** theme (`theme::UNIX`: phosphor green and
+  amber on near-black, contrast-tested; `THEMES` now 4; `Settings.theme`
+  defaults to `unix`). The ONE screens now use the 1970s Unix style: square
+  flat panels with `-- TITLE --` bars, `HOME$`/`BOARD$`/`TEAM$`/`SETTINGS$`
+  headers, square mono buttons (inverse video when filled), `[STATE]` tags,
+  `$` input prompts, and a `[1 IDEA] -> [2 PLAN] -> [3 BUILD] -> [4 REVIEW]
+  -> [DONE]` flow ribbon with inverse video on the current step. BOARD shows
+  one `DIR` line (the folder is the one source of truth) and one `TEAM` line
+  (`team_plan`: Buffy leads, the lead engine builds, the companion reviews and
+  backs up, the rest are fallbacks, working engines listed). TEAM adds a
+  **ONE TEAM · ONE LOOP** table with every worker's job (manager, helper,
+  lead, companion, fallbacks, working) above the model picks and live crew
+  rows. Old screens stay full featured. Tests: `theme::` contrast (unix),
+  `views_one::tests` team plan ×2; full `cargo test --bin buffdeck` 832
+  passed / 0 failed / 7 ignored; clippy and fmt clean. UI not viewed.
 - **v6 correction — full ONE screens, old layout default, new core up front
   (2026-12-22):** the user said the app was simplified too much; all old
   features stay and the **old screens are the default again**

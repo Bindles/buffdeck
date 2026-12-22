@@ -16,7 +16,16 @@ walk test (`folder::walktest`), and the picker fallback (`fallback.rs`:
 never picks a paid plan, training models need consent, the "session is in use
 elsewhere / take over" screen is a blocker → reroute, never auto-press take
 over). CLI: `buffdeck-msg one walktest|board|fallback --dry`. Settings
-Defaults D1–D18 are **approved** (N1, 2026-12-22). **v6 correction
+**v6.1 vision pass (2026-12-22, VISION-1):** every worker works together as
+one team; the directory is the one source of truth; simple, elegant, 1970s
+Unix style; full featured without cluttering the stage; ONE simple elegant
+loop is fine for now. Default theme is **Unix 1970s** (`theme::UNIX`,
+phosphor green/amber on near-black, square flat panels, mono text, `[STATE]`
+tags, `$` prompts, `->` steps, inverse current step). ONE BOARD shows one
+`DIR` line and one `TEAM` line (`team_plan`: Buffy leads, lead engine builds,
+companion reviews and backs up, fallbacks ready); ONE TEAM shows a `ONE
+TEAM · ONE LOOP` table with every worker's job above the model picks and
+live crew rows. **v6 correction
 (2026-12-22, FULL-ONE-1):** the user said the app was simplified too much;
 all old features stay and the **old screens are the default** again
 (`Settings.one_ui` default **OFF**, explicit `true` kept). A bright **ONE**

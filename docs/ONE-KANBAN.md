@@ -22,6 +22,13 @@ fixtures (S0-C0 + S0-F0), done.
 **v5.1 (2026-12-22, user):** "Start building START-1 and CALM-1 now" — START-1
 and CALM-1 built; tests 819/0/7.
 
+**v6.1 vision pass (2026-12-22, user):** "It needs to reflect our vision:
+Every worker works together as a team. The directory is the one source of
+truth. Simple, elegant, 1970s Unix style. Full featured, without cluttering
+the stage, ONE SIMPLE ELEGANT LOOP in a crowded area is ok for now." Built in
+VISION-1: `unix` theme (Unix 1970s, default), square flat Unix ONE panels,
+`DIR` and `TEAM` lines on BOARD, ONE TEAM table on TEAM; tests 832/0/7.
+
 **v6 (2026-12-22, user correction):** "You simplified it way too much... let's
 make it simple and elegant while still full-featured and not completely
 gutted." Answers: keep **all old features**; new core features up front and
@@ -40,6 +47,7 @@ borrowing. Built in FULL-ONE-1; tests 823/0/7.
 | N2 | **Open:** after Slice S0, which parked streams (§2) are worth building? | Nothing else is built until the user chooses; the slice is the proof |
 | N4 | Build START-1 + CALM-1 now (user, 2026-12-22) | **Built:** ONE layout default ON (`Settings.one_ui` default true; explicit `false` kept; legacy e2e seeds `one_ui=false`); HOME = start box (`oneidea` + START → `~/Projects/<slug>`, brain files, card 001 in GRILLING, idea in `context.md`) + at most 4 projects from `Settings.known_dirs` + one search line (`onefind`, ≤ 8 rows, archived after active) + `Open folder…` (`onedir`); SETTINGS → Advanced → OPEN OLD SCREENS |
 | N3 | Record the fifth-pass direction in ONE-SPEC v5 (D19–D23) | **Recorded (2026-12-22, docs only):** free supply guarantee (sustain free APIs, never worry about running out), one-click PC control, calm project list (≤ 4 on HOME), obvious start, directory as the unit of work; cards `START-1`, `CALM-1`, `DIR-POWER`, `REMOTE-1`, `SUPPLY-1` parked in §2.3 |
+| N6 | v6.1 vision pass: team, directory truth, 1970s Unix style, one loop (user, 2026-12-22) | **Built (VISION-1):** `theme::UNIX` ("Unix 1970s", default; sets `Settings.theme` default `unix`; `THEMES` 4); ONE helpers `one_btn` / `unix_card` / `unix_header` / square `[STATE]` tag; `$` prompts, `->` ribbon with inverse current step; BOARD `DIR` line + `TEAM` line (`team_plan`: lead, companion, fallbacks, working); TEAM `ONE TEAM · ONE LOOP` table (Buffy, Assistant, lead, companion, fallbacks, working); old screens unchanged |
 | N5 | v6 correction: keep old features, old layout default, full ONE screens, new core up front (user, 2026-12-22) | **Built (FULL-ONE-1):** `Settings.one_ui` default OFF; top bar **ONE** button (`top-one`); HOME = Start + ≤ 4 factories (pins ≤ 4 first, status, this PC) + search + Assistant (`oneask`, whitelisted intents); BOARD = ribbon, one next-action button, composer note to `context.md`, Archive/Unarchive, Open old workbench; TEAM = Buffy/Assistant picks, live crew rows, free supply count, START NEXT, switches; SETTINGS = Accounts, Privacy & consent, Appearance, Advanced, Models; `SUPPLY-1` includes paired-PC borrowing |
 
 ### IN PROGRESS
@@ -56,6 +64,7 @@ data (see DONE). Old e2e suites seed `one_ui=false` in `scripts/e2e.sh` and
 
 | Card | What | Evidence |
 | --- | --- | --- |
+| VISION-1 | **v6.1 vision pass (2026-12-22):** new `unix` theme (`theme::UNIX`: phosphor green/amber on near-black; contrast tests extended; `THEMES` 4; `Settings.theme` default `unix`; old settings with `theme` keep it); ONE screens restyled 1970s Unix: square flat panels (`unix_card` with `-- TITLE --` bar), `HOME$`/`BOARD$`/`TEAM$`/`SETTINGS$` headers, square mono buttons (`one_btn`, inverse when filled), square `[STATE]` tags (local `pill`), `$` input prompts, `[1 IDEA] -> [2 PLAN] -> [3 BUILD] -> [4 REVIEW] -> [DONE]` ribbon with inverse current step; BOARD shows one `DIR` line (folder is the one source of truth) and one `TEAM` line (`team_plan`: Buffy leads, lead builds, companion reviews and backs up, fallbacks ready, working now); TEAM shows `ONE TEAM · ONE LOOP` table with every worker's job (manager, helper, lead, companion, fallbacks, working) above the model picks and crew rows; old screens unchanged | `theme::tests::text_roles_meet_contrast_minimum` (unix added); `views_one::tests` `team_plan_puts_ready_engines_together_lead_companion_fallbacks`, `team_plan_with_no_ready_engine_and_builtin_manager`; full `cargo test --bin buffdeck` **832 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean; UI not viewed |
 | FULL-ONE-1 | **v6 correction (2026-12-22):** old screens are the default again (`one_ui` default OFF; explicit `true` kept); top bar **ONE** button (`top-one`) opens ONE from any old screen; HOME = Start box + up to 4 factories (`folder::home_factories` puts pins first before the cut; pin toggle, status, `this PC` pill) + search + Assistant panel (`oneask`, `assistant_intent` whitelist: start, open, digest, explain, help); BOARD = flow ribbon (`ribbon_step`), one next-action button (`next_action`), 7 columns, ticket detail, note composer (`onecompose` → `folder::add_note` writes `context.md`), Archive/Unarchive (`one-archive`), Open old workbench (`one-old-board`); TEAM = Buffy + Assistant model picks (`team_manager_model`, `team_assistant_model`), live crew rows from `wb_ui.up_statuses`, free supply count, REFRESH / START NEXT, switches (`factories_in_motion`, `auto_model_fallback` gated by both acks, `allow_training_free_models`), home PCs line; SETTINGS = Accounts, Privacy & consent, Appearance (`one-theme`, `one-reduce-motion`), Advanced, Models. New settings: `team_manager_model`, `team_assistant_model`, `factories_in_motion`, `factory_pins`; `folder::{toggle_pin, is_pinned, order_factories, home_factories, add_note}`; `INPUT_IDS` 81 (`oneask`, `onecompose`) | `folder::known_tests` pins + note; `views_one::tests` assistant, ribbon, next action; `config::tests::one_ui_is_off_by_default_and_slice_flags_stay_off`; full `cargo test --bin buffdeck` **823 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean; UI not viewed |
 | START-1 | HOME opens on `What do you want to build?` + **Start** (`oneidea`, `one-start`, Enter): `folder::start_project` makes `~/Projects/<slug>` (unique), `ensure_layout`, writes the idea into `context.md`, card `001` in GRILLING; lands on BOARD; no provider/model/engine question. ONE layout default ON: `Settings.one_ui` default true (serde `default_true`; explicit `false` kept); SETTINGS → Advanced → OPEN OLD SCREENS (`one-old-layout`); legacy e2e seeds `one_ui=false` | `folder::known_tests` start ×2; `config::tests::one_ui_is_on_by_default_and_slice_flags_stay_off`; full `cargo test --bin buffdeck` **819 passed / 0 failed / 7 ignored**; clippy `-D warnings` + fmt clean |
 | CALM-1 | HOME shows at most 4 projects (`folder::home_known`, `HOME_PROJECTS = 4`) from `Settings.known_dirs` (root, `last_used`, `archived`; cap 200; seeded with `last_cwd` at boot) + one search line (`onefind`, ≤ 8 rows `SEARCH_PROJECTS`, active first then archived, `+N more` / match count line) + `Open folder…` line (`onedir`); row click or Enter opens the folder in BOARD; `ARCHIVED` marked; `set_known_archived`; missing folders skipped, never deleted | `folder::known_tests` (home 4/archive, search 8, missing folders); `views_one::tests::home_shows_four_projects_and_one_search_of_eight`; `INPUT_IDS` 79 (`oneidea`, `onefind`); UI not viewed |
@@ -416,6 +425,22 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ## 10. Log
 
+- 2026-12-22 (v6.1 vision pass — VISION-1 built): user said: "It needs to
+  reflect our vision: Every worker works together as a team. The directory is
+  the one source of truth. Simple, elegant, 1970s Unix style. Full featured,
+  without cluttering the stage, ONE SIMPLE ELEGANT LOOP in a crowded area is ok
+  for now." Code: `src/theme.rs` `UNIX` palette (phosphor green/amber on
+  near-black) + default fallback; `src/config/tabs.rs` `THEMES` 4 (`unix`,
+  "Unix 1970s"); `src/config/settings.rs` default theme `unix`;
+  `src/views_settings/appearance.rs` tile palette; `src/views_one/mod.rs`
+  Unix helpers (`one_btn`, `unix_card`, `unix_header`, local square `[STATE]`
+  tag), square corners, `$` prompts, `->` ribbon with inverse current step,
+  BOARD `DIR` + `TEAM` lines, TEAM `ONE TEAM · ONE LOOP` table; `team_plan` +
+  2 tests. Docs: ONE-SPEC header/§2 vision pass/§5 style/D24, ONE-KANBAN
+  v6.1 (N6, DONE VISION-1, log), CHANGELOG, TASKS, AGENTS. Evidence
+  (Windows): fmt 0; clippy `-D warnings` 0; `cargo test --bin buffdeck` **832
+  passed / 0 failed / 7 ignored**. Not verified: the Unix look on screen (UI
+  not viewed), old windowed/WSL e2e not re-run.
 - 2026-12-22 (v6 correction — FULL-ONE-1 built): user said the app was
   simplified "way too much... like you got rid of everything" and asked for
   simple, elegant, full-featured screens with clarifiers. Answers: keep all old

@@ -13,9 +13,10 @@ use gpui_kit::*;
 use crate::app::{AppView, Nav};
 use crate::board::{Board, COLUMNS, TicketStage};
 use crate::folder::{self, WalkTest};
-use crate::theme::{hx, hxa, pal};
+use crate::theme::{hx, hxa, mix, pal};
+use crate::uptime::EngineStatus;
 use crate::uptime::{EngineAction, EngineState};
-use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y, card, page_header};
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
 use crate::widgets::*;
 
 /// The 4 destinations of the ONE layout.
@@ -246,6 +247,238 @@ fn state_color(state: EngineState) -> u32 {
         EngineState::Cooling => p.amber,
         EngineState::Limit => p.rose,
         EngineState::Unknown => p.muted,
+    }
+}
+
+/// 1970s Unix tag: `[READY]` in mono, square, no rounded pill.
+fn pill(text: impl Into<SharedString>, fg: u32, _bg_alpha: f32, _bg_color: u32) -> Div {
+    let text: SharedString = text.into();
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .font_family(FONT_MONO)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(9.5))
+        .text_color(hx(fg))
+        .whitespace_nowrap()
+        .child(format!("[{}]", text))
+}
+
+/// 1970s Unix button: square, flat, mono, inverse video when filled.
+fn one_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    accent: u32,
+    filled: bool,
+) -> Stateful<Div> {
+    let p = pal();
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(0.))
+        .cursor_pointer()
+        .font_family(FONT_MONO)
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(10.5))
+        .whitespace_nowrap()
+        .border_1()
+        .bg(if filled { hx(accent) } else { hx(p.bg_deep) })
+        .text_color(hx(if filled { p.bg_deep } else { accent }))
+        .border_color(hx(accent))
+        .hover(move |s| {
+            s.bg(if filled {
+                hx(mix(accent, 0x000000, 0.18))
+            } else {
+                hxa(accent, 0.18)
+            })
+            .text_color(hx(if filled { p.bg_deep } else { accent }))
+        })
+        .child(label)
+}
+
+/// 1970s Unix panel: square, flat, one border, a `-- TITLE --` mono bar.
+fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div {
+    let p = pal();
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .w_full()
+        .rounded(px(0.))
+        .bg(hx(p.panel))
+        .border_1()
+        .border_color(hx(p.border))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .px(px(12.))
+                .py(px(5.))
+                .bg(hx(p.bg_deep))
+                .border_b_1()
+                .border_color(hx(p.border))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text))
+                        .child(format!("-- {} --", title.to_uppercase())),
+                )
+                .child(div().flex_1())
+                .when(!subtitle.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(subtitle.to_string()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(12.))
+                .min_w_0()
+                .w_full()
+                .child(body),
+        )
+}
+
+/// 1970s Unix page header: `HOME$` prompt, one plain line, square panel.
+fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyElement>) -> Div {
+    let p = pal();
+    let mut row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_3()
+        .w_full()
+        .min_h(px(52.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(px(0.))
+        .bg(hx(p.panel))
+        .border_1()
+        .border_color(hx(p.border))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(20.))
+                        .text_color(hx(p.text))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(format!("{}$", title.to_uppercase())),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.muted))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(subtitle.to_string()),
+                ),
+        );
+    if let Some(r) = right {
+        row = row.child(div().flex().items_center().gap_2().flex_none().child(r));
+    }
+    row
+}
+
+/// How the workers team up right now from real engine states: Buffy leads,
+/// one engine builds, another reviews and backs up, the rest are fallbacks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TeamPlan {
+    pub manager: String,
+    pub manager_builtin: bool,
+    pub lead: String,
+    pub companion: String,
+    pub fallbacks: Vec<String>,
+    pub working: Vec<String>,
+}
+
+impl TeamPlan {
+    /// One plain line for BOARD: who leads, who builds, who reviews.
+    pub fn line(&self) -> String {
+        let boss = if self.manager_builtin {
+            "Buffy (built-in rules)"
+        } else {
+            "Buffy"
+        };
+        let mut s = format!("TEAM  {} leads", boss);
+        if self.lead.is_empty() {
+            s.push_str(" · no free engine ready · the loop still works");
+        } else {
+            s.push_str(&format!(" · {} builds", self.lead));
+            if !self.companion.is_empty() {
+                s.push_str(&format!(" · {} reviews and backs up", self.companion));
+            }
+            if !self.fallbacks.is_empty() {
+                s.push_str(&format!(
+                    " · {} more fallback{} ready",
+                    self.fallbacks.len(),
+                    if self.fallbacks.len() == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        if !self.working.is_empty() {
+            s.push_str(&format!(" · working now: {}", self.working.join(", ")));
+        }
+        s
+    }
+}
+
+/// Build the team plan from real engine rows. Read-only Desktop never joins;
+/// every ready engine with a start action fills lead, companion, fallbacks.
+pub fn team_plan(statuses: &[EngineStatus], manager_builtin: bool) -> TeamPlan {
+    let ready: Vec<String> = statuses
+        .iter()
+        .filter(|s| s.state == EngineState::Ready && s.action != EngineAction::None)
+        .map(|s| s.label.to_string())
+        .collect();
+    let working: Vec<String> = statuses
+        .iter()
+        .filter(|s| s.state == EngineState::Working && s.action != EngineAction::None)
+        .map(|s| s.label.to_string())
+        .collect();
+    let lead = ready.first().cloned().unwrap_or_default();
+    let companion = ready.get(1).cloned().unwrap_or_default();
+    let fallbacks = ready.iter().skip(2).cloned().collect::<Vec<_>>();
+    TeamPlan {
+        manager: if manager_builtin {
+            "Built-in rules".into()
+        } else {
+            "Auto — free first".into()
+        },
+        manager_builtin,
+        lead,
+        companion,
+        fallbacks,
+        working,
     }
 }
 
@@ -664,7 +897,7 @@ impl AppView {
             .flex_col()
             .gap_2()
             .w_full()
-            .child(self.input_box("oneidea", "What do you want to build?", window, cx))
+            .child(self.input_box("oneidea", "$ what do you want to build?", window, cx))
             .child(
                 div()
                     .flex()
@@ -672,7 +905,7 @@ impl AppView {
                     .gap_3()
                     .w_full()
                     .child(
-                        button_base("one-start", "START", p.lime, true).on_click(cx.listener(
+                        one_btn("one-start", "START", p.lime, true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.one_start_project(cx);
                             },
@@ -732,7 +965,7 @@ impl AppView {
                 .flex_none()
                 .px(px(8.))
                 .py(px(3.))
-                .rounded(px(7.))
+                .rounded(px(0.))
                 .cursor_pointer()
                 .border_1()
                 .border_color(hxa(if pinned { p.lime } else { p.border_hi }, 0.6))
@@ -756,7 +989,7 @@ impl AppView {
                 .gap_3()
                 .px(px(10.))
                 .py(px(7.))
-                .rounded(px(9.))
+                .rounded(px(0.))
                 .cursor_pointer()
                 .bg(if current {
                     hxa(p.cyan, 0.12)
@@ -840,7 +1073,7 @@ impl AppView {
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onefind",
-                        "Find a project — type a folder name",
+                        "$ find a project by folder name",
                         window,
                         cx,
                     )))
@@ -864,12 +1097,12 @@ impl AppView {
                     .pt(px(2.))
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onedir",
-                        "Open folder… paste a project folder path",
+                        "$ open folder <path>",
                         window,
                         cx,
                     )))
                     .child(
-                        button_base("one-open-folder", "OPEN FOLDER", p.cyan, false).on_click(
+                        one_btn("one-open-folder", "OPEN FOLDER", p.cyan, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_open_dir_from_input(cx);
                             }),
@@ -884,7 +1117,7 @@ impl AppView {
                 div()
                     .w_full()
                     .p(px(9.))
-                    .rounded(px(9.))
+                    .rounded(px(0.))
                     .bg(hx(p.bg_deep))
                     .border_1()
                     .border_color(hx(p.border))
@@ -907,12 +1140,12 @@ impl AppView {
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "oneask",
-                        "Ask the Assistant — start a project, open one, explain a step",
+                        "$ ask the assistant — start, open, explain, digest",
                         window,
                         cx,
                     )))
                     .child(
-                        button_base("one-assistant", "ASK", p.violet, false).on_click(
+                        one_btn("one-assistant", "ASK", p.violet, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_assistant_submit(cx);
                             }),
@@ -935,26 +1168,32 @@ impl AppView {
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
             .pb(px(22.))
-            .child(card(
+            .child(unix_header(
+                "HOME",
+                "start · factories · assistant · the directory is the one source of truth",
+                p.lime,
+                None,
+            ))
+            .child(unix_card(
                 "START A PROJECT",
                 "what do you want to build?",
                 p.cyan,
                 start_body,
             ))
-            .child(card(
+            .child(unix_card(
                 "FACTORIES",
                 "up to 4 in view · pin any project · one search line · archive hides, never deletes",
                 p.lime,
                 projects_body.into_any_element(),
             ))
-            .child(card(
+            .child(unix_card(
                 "FREEBUFF · CHATS & QUEUE",
                 "read-only · Desktop + CLI · local state only, no API or model calls",
                 p.amber,
                 crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
                     .into_any_element(),
             ))
-            .child(card(
+            .child(unix_card(
                 "ASSISTANT",
                 "your helper · plain words",
                 p.violet,
@@ -989,7 +1228,7 @@ impl AppView {
                     ),
             )
             .child(
-                button_base("one-go-home", "GO TO HOME", p.cyan, true).on_click(cx.listener(
+                one_btn("one-go-home", "GO TO HOME", p.cyan, true).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.one.screen = OneScreen::Home;
                         cx.notify();
@@ -1001,7 +1240,7 @@ impl AppView {
             .w_full()
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
-            .child(card(
+            .child(unix_card(
                 "BOARD",
                 "the folder is the source of truth",
                 p.cyan,
@@ -1043,7 +1282,7 @@ impl AppView {
             .items_center()
             .gap_2()
             .child(
-                button_base(
+                one_btn(
                     "one-archive",
                     if archived { "UNARCHIVE" } else { "ARCHIVE" },
                     p.amber,
@@ -1054,14 +1293,14 @@ impl AppView {
                 })),
             )
             .child(
-                button_base("one-old-board", "OPEN OLD WORKBENCH", p.violet, false).on_click(
+                one_btn("one-old-board", "OPEN OLD WORKBENCH", p.violet, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Workbench, cx);
                     }),
                 ),
             )
             .child(
-                button_base("one-lint", "LINT FOLDER", p.cyan, false).on_click(cx.listener(
+                one_btn("one-lint", "LINT FOLDER", p.cyan, false).on_click(cx.listener(
                     |this, _, _, cx| {
                         let raw = this.settings.last_cwd.trim().to_string();
                         let root = std::path::PathBuf::from(raw);
@@ -1093,33 +1332,39 @@ impl AppView {
             top = top.child(walk_report_view(w));
         }
 
-        // Flow ribbon + the one main action for the whole project.
+        // The one simple loop: one ribbon, one main action (1970s Unix style:
+        // bracketed steps, `->` arrows, inverse video on the current step).
         let step = ribbon_step(&board);
-        let ribbon_labels = ["1 Idea", "2 Plan", "3 Build", "4 Review", "Done"];
+        let ribbon_labels = ["1 IDEA", "2 PLAN", "3 BUILD", "4 REVIEW", "DONE"];
         let mut ribbon = div().flex().items_center().gap_1().flex_wrap();
         for (i, label) in ribbon_labels.iter().enumerate() {
             let lit = i == step;
+            if i > 0 {
+                ribbon = ribbon.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.))
+                        .text_color(hx(p.muted))
+                        .child("->"),
+                );
+            }
             ribbon = ribbon.child(
                 div()
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded(px(8.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(0.))
                     .border_1()
-                    .border_color(if lit { hxa(p.cyan, 0.7) } else { hx(p.border) })
-                    .bg(if lit {
-                        hxa(p.cyan, 0.16)
-                    } else {
-                        hx(p.bg_deep)
-                    })
+                    .border_color(if lit { hx(p.cyan) } else { hx(p.border) })
+                    .bg(if lit { hx(p.cyan) } else { hx(p.bg_deep) })
                     .font_family(FONT_MONO)
                     .font_weight(if lit {
-                        FontWeight::SEMIBOLD
+                        FontWeight::BOLD
                     } else {
                         FontWeight::NORMAL
                     })
                     .text_size(px(9.5))
-                    .text_color(hx(if lit { p.cyan } else { p.muted }))
-                    .child(*label),
+                    .text_color(hx(if lit { p.bg_deep } else { p.muted }))
+                    .child(format!("[{}]", label)),
             );
         }
         let (action_label, action_ticket) = next_action(&board);
@@ -1133,7 +1378,7 @@ impl AppView {
             .child(ribbon)
             .child(div().flex_1())
             .child(
-                button_base("one-next", action_label, p.lime, true).on_click(cx.listener(
+                one_btn("one-next", action_label, p.lime, true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let id = action_ticket_click.clone();
                         match id {
@@ -1156,6 +1401,19 @@ impl AppView {
                     },
                 )),
             );
+        let statuses = self.wb_ui.up_statuses.clone();
+        let plan = team_plan(&statuses, self.settings.team_manager_model == "builtin");
+        let flow_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(ribbon_row)
+            .child(help_line(&format!(
+                "DIR  {}  ·  the one source of truth: tickets, specs, notes and evidence live in this folder",
+                root.display()
+            )))
+            .child(help_line(&plan.line()));
 
         let mut page = div()
             .id("one-board-scroll")
@@ -1169,19 +1427,19 @@ impl AppView {
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
             .pb(px(22.))
-            .child(page_header(
+            .child(unix_header(
                 &name.to_uppercase(),
                 &root.display().to_string(),
                 p.cyan,
                 Some(header_right),
             ))
-            .child(card(
+            .child(unix_card(
                 "FLOW",
-                "where this project is · one main action",
+                "one simple loop · one main action · the directory is the truth",
                 p.cyan,
-                ribbon_row.into_any_element(),
+                flow_body.into_any_element(),
             ))
-            .child(card(
+            .child(unix_card(
                 "WALK TEST",
                 "does a cold reader know where to start?",
                 p.lime,
@@ -1205,7 +1463,7 @@ impl AppView {
                 .flex_col()
                 .gap_2()
                 .p(px(8.))
-                .rounded(px(10.))
+                .rounded(px(0.))
                 .bg(hx(p.bg_deep))
                 .border_1()
                 .border_color(hx(p.border))
@@ -1225,7 +1483,7 @@ impl AppView {
                         .flex_col()
                         .gap_1()
                         .p(px(8.))
-                        .rounded(px(8.))
+                        .rounded(px(0.))
                         .cursor_pointer()
                         .bg(if selected {
                             hxa(p.cyan, 0.16)
@@ -1313,19 +1571,17 @@ impl AppView {
                         .pt(px(4.))
                         .child(div().flex_1().min_w_0().child(self.input_box(
                             "onecompose",
-                            "What do you want to change? (saved as a note in context.md)",
+                            "$ what do you want to change? (saved to context.md)",
                             window,
                             cx,
                         )))
-                        .child(
-                            button_base("one-note", "SAVE NOTE", p.cyan, false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.one_note_submit(cx);
-                                }),
-                            ),
-                        ),
+                        .child(one_btn("one-note", "SAVE NOTE", p.cyan, false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.one_note_submit(cx);
+                            }),
+                        )),
                 );
-            page = page.child(card(
+            page = page.child(unix_card(
                 "SELECTED TICKET",
                 "read from the folder · notes go into context.md",
                 p.violet,
@@ -1406,7 +1662,7 @@ impl AppView {
 
         let mgr_builtin = self.settings.team_manager_model == "builtin";
         let buffy_opts = vec![
-            button_base("one-buffy-auto", "AUTO — FREE FIRST", p.lime, !mgr_builtin)
+            one_btn("one-buffy-auto", "AUTO — FREE FIRST", p.lime, !mgr_builtin)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_manager_model = "auto".into();
                     this.save_settings();
@@ -1414,7 +1670,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .into_any_element(),
-            button_base("one-buffy-rules", "BUILT-IN RULES", p.cyan, mgr_builtin)
+            one_btn("one-buffy-rules", "BUILT-IN RULES", p.cyan, mgr_builtin)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_manager_model = "builtin".into();
                     this.save_settings();
@@ -1429,7 +1685,7 @@ impl AppView {
             self.settings.team_assistant_model.clone()
         };
         let assistant_opts = vec![
-            button_base("one-assistant-auto", "AUTO — FREE FIRST", p.lime, true)
+            one_btn("one-assistant-auto", "AUTO — FREE FIRST", p.lime, true)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_assistant_model = "auto".into();
                     this.save_settings();
@@ -1468,6 +1724,106 @@ impl AppView {
                 assistant_opts,
             ));
 
+        // One team: every worker gets a clear job in the same loop.
+        let plan = team_plan(&statuses, mgr_builtin);
+        let plan_row = |worker: &str, role: &str, state: &str, color: u32| -> Div {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .py(px(2.))
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .text_color(hx(p.text))
+                        .truncate()
+                        .child(worker.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(hx(p.muted))
+                        .whitespace_normal()
+                        .child(role.to_string()),
+                )
+                .child(pill(state, color, 0.1, color))
+        };
+        let next_job = match self.one_dir() {
+            Some(root) if root.is_dir() => {
+                let (act, _) = next_action(&crate::board::board_from_folder(&root));
+                format!("next: {}", act)
+            }
+            _ => "start a project on HOME".to_string(),
+        };
+        let mut plan_col = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .child(plan_row(
+                "Buffy · manager",
+                &format!("runs the board · {}", next_job),
+                if mgr_builtin {
+                    "Built-in rules"
+                } else {
+                    "Auto — free first"
+                },
+                p.violet,
+            ))
+            .child(plan_row(
+                "Assistant · helper",
+                "answers on HOME · starts and opens projects · explains steps",
+                &assistant_model,
+                p.violet,
+            ));
+        if plan.lead.is_empty() {
+            plan_col = plan_col.child(plan_row(
+                "Crew",
+                "no free engine ready right now · Buffy keeps the loop with built-in rules",
+                "Waiting",
+                p.amber,
+            ));
+        } else {
+            plan_col = plan_col.child(plan_row(
+                &format!("{} · lead", plan.lead),
+                "builds the next ready card",
+                "Ready",
+                p.lime,
+            ));
+            if !plan.companion.is_empty() {
+                plan_col = plan_col.child(plan_row(
+                    &format!("{} · companion", plan.companion),
+                    "reviews the work and takes over the moment the lead stalls",
+                    "Ready",
+                    p.lime,
+                ));
+            }
+            for fb in &plan.fallbacks {
+                plan_col = plan_col.child(plan_row(
+                    &format!("{} · fallback", fb),
+                    "next free source when the lead and companion are out",
+                    "Ready",
+                    p.lime,
+                ));
+            }
+        }
+        for w in &plan.working {
+            plan_col = plan_col.child(plan_row(
+                &format!("{} · working", w),
+                "busy on a card right now",
+                "Working",
+                p.cyan,
+            ));
+        }
+
         // Crew rows from real local uptime facts.
         let mut crew = div().flex().flex_col().gap_2().w_full();
         let supply_color = if ready >= 3 {
@@ -1503,14 +1859,14 @@ impl AppView {
                 )
                 .child(div().flex_1())
                 .child(
-                    button_base("one-up-refresh", "REFRESH", p.cyan, false).on_click(cx.listener(
+                    one_btn("one-up-refresh", "REFRESH", p.cyan, false).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.wb_uptime_refresh_now(cx);
                         },
                     )),
                 )
                 .child(
-                    button_base(
+                    one_btn(
                         "one-start-next",
                         match &picked {
                             Some(e) => format!("START NEXT · {}", e.label.to_uppercase()),
@@ -1536,7 +1892,7 @@ impl AppView {
                 .w_full()
                 .px(px(10.))
                 .py(px(7.))
-                .rounded(px(9.))
+                .rounded(px(0.))
                 .bg(hx(p.bg_deep))
                 .border_1()
                 .border_color(hxa(color, 0.3))
@@ -1568,7 +1924,7 @@ impl AppView {
                     .first()
                     .is_some_and(|sl| sl.enabled);
                 row = row.child(
-                    button_base(
+                    one_btn(
                         "one-fb-toggle",
                         if on { "ON" } else { "OFF" },
                         if on { p.lime } else { p.muted },
@@ -1618,7 +1974,7 @@ impl AppView {
                     .child("Keep 4 factories in motion. Projects used recently or pinned stay active; gates and acks never change."),
             )
             .child(
-                button_base(
+                one_btn(
                     "one-motion-toggle",
                     if motion_on { "ON" } else { "OFF" },
                     if motion_on { p.lime } else { p.muted },
@@ -1655,7 +2011,7 @@ impl AppView {
                     .child("Auto model fallback: let Buffy pick the next free row on a limit. Freebuff keys still need both fair-use acks and the slot switch; a Paid plan row is never picked."),
             )
             .child(
-                button_base(
+                one_btn(
                     "one-auto-fallback",
                     if fallback_on { "ON" } else { "OFF" },
                     if fallback_on { p.lime } else { p.muted },
@@ -1702,7 +2058,7 @@ impl AppView {
                     .child("Allow free models that show a training notice when no clean free row is left. Consent is saved once and can be turned off here."),
             )
             .child(
-                button_base(
+                one_btn(
                     "one-training-toggle",
                     if training_on { "ON" } else { "OFF" },
                     if training_on { p.lime } else { p.muted },
@@ -1789,19 +2145,25 @@ impl AppView {
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
             .pb(px(22.))
-            .child(page_header(
+            .child(unix_header(
                 "TEAM",
                 "who is on your team · the one place for models and fallbacks",
                 p.violet,
                 None,
             ))
-            .child(card(
+            .child(unix_card(
+                "ONE TEAM · ONE LOOP",
+                "every worker works together: manager, helper, lead, companion, fallbacks",
+                p.violet,
+                plan_col.into_any_element(),
+            ))
+            .child(unix_card(
                 "BUFFY · ASSISTANT",
-                "free first, always a spare",
+                "model picks · free first, always a spare",
                 p.violet,
                 team_body.into_any_element(),
             ))
-            .child(card(
+            .child(unix_card(
                 "CREW & FACTORIES",
                 "who builds · live engine state · free supply",
                 p.cyan,
@@ -1894,7 +2256,7 @@ impl AppView {
             )
             .child(account_rows)
             .child(
-                button_base("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.cyan, false).on_click(
+                one_btn("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.cyan, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Settings, cx);
                     }),
@@ -1932,7 +2294,7 @@ impl AppView {
                 },
             ))
             .child(
-                button_base("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.cyan, false).on_click(
+                one_btn("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.cyan, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Settings, cx);
                     }),
@@ -1967,7 +2329,7 @@ impl AppView {
                     )),
             )
             .child(
-                button_base(
+                one_btn(
                     "one-theme",
                     format!("THEME: {}", theme_label),
                     p.cyan,
@@ -1978,7 +2340,7 @@ impl AppView {
                 })),
             )
             .child(
-                button_base(
+                one_btn(
                     "one-reduce-motion",
                     if motion_off {
                         "MOTION: LOW"
@@ -2021,7 +2383,7 @@ impl AppView {
                     .child("The old screens stay here: WORKBENCH, DECK, CODE, FLEET, HISTORY, CONFIG and MORE. The ONE layout is one click away from the top bar."),
             )
             .child(
-                button_base("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
+                one_btn("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Workbench, cx);
                     }),
@@ -2042,7 +2404,7 @@ impl AppView {
                     .child("Model and agent choices live on TEAM only."),
             )
             .child(
-                button_base("one-open-team-from-settings", "OPEN TEAM", p.violet, false).on_click(
+                one_btn("one-open-team-from-settings", "OPEN TEAM", p.violet, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one.screen = OneScreen::Team;
                         cx.notify();
@@ -2063,37 +2425,37 @@ impl AppView {
             .px(px(PAGE_PAD_X))
             .pt(px(PAGE_PAD_Y))
             .pb(px(22.))
-            .child(page_header(
+            .child(unix_header(
                 "SETTINGS",
                 "accounts and the few things you own",
                 p.lime,
                 None,
             ))
-            .child(card(
+            .child(unix_card(
                 "ACCOUNTS",
                 "1–2 accounts per PC · active on both platforms or held",
                 p.lime,
                 accounts_body,
             ))
-            .child(card(
+            .child(unix_card(
                 "PRIVACY & CONSENT",
                 "what is allowed, and what stays manual",
                 p.violet,
                 privacy_body,
             ))
-            .child(card(
+            .child(unix_card(
                 "APPEARANCE",
                 "theme and motion",
                 p.cyan,
                 appearance_body,
             ))
-            .child(card(
+            .child(unix_card(
                 "ADVANCED",
                 "old screens, for a while",
                 p.amber,
                 advanced_body,
             ))
-            .child(card("MODELS", "one place", p.violet, models))
+            .child(unix_card("MODELS", "one place", p.violet, models))
             .into_any_element()
     }
 }
@@ -2102,10 +2464,11 @@ impl AppView {
 mod tests {
     use super::{
         AssistantIntent, ONE_NAV, OneScreen, OneUi, assistant_intent, explain_step, next_action,
-        ribbon_step,
+        ribbon_step, team_plan,
     };
     use crate::board::{Board, TicketStage};
     use crate::folder::TicketFile;
+    use crate::uptime::{EngineAction, EngineState, EngineStatus};
 
     fn ticket(id: &str, stage: TicketStage) -> TicketFile {
         TicketFile {
@@ -2234,5 +2597,92 @@ mod tests {
             next_action(&needs),
             ("ANSWER QUESTIONS", Some("001".into()))
         );
+    }
+
+    fn engine(
+        id: &'static str,
+        label: &'static str,
+        state: EngineState,
+        action: EngineAction,
+    ) -> EngineStatus {
+        EngineStatus {
+            id,
+            label,
+            state,
+            detail: String::new(),
+            action,
+        }
+    }
+
+    #[test]
+    fn team_plan_puts_ready_engines_together_lead_companion_fallbacks() {
+        let statuses = vec![
+            engine(
+                "freebuff-cli",
+                "Freebuff CLI",
+                EngineState::Working,
+                EngineAction::FreebuffCli,
+            ),
+            engine(
+                "freecode",
+                "freecode",
+                EngineState::Ready,
+                EngineAction::Freecode,
+            ),
+            engine(
+                "use-pc",
+                "Use this PC",
+                EngineState::Ready,
+                EngineAction::UsePc,
+            ),
+            engine(
+                "freebuff-desktop",
+                "Freebuff Desktop",
+                EngineState::Ready,
+                EngineAction::None,
+            ),
+        ];
+        let plan = team_plan(&statuses, false);
+        assert_eq!(plan.lead, "freecode");
+        assert_eq!(plan.companion, "Use this PC");
+        assert!(plan.fallbacks.is_empty(), "Desktop never joins the crew");
+        assert_eq!(plan.working, vec!["Freebuff CLI".to_string()]);
+        let line = plan.line();
+        assert!(line.contains("Buffy leads"), "{line}");
+        assert!(line.contains("freecode builds"), "{line}");
+        assert!(line.contains("Use this PC reviews and backs up"), "{line}");
+        assert!(line.contains("working now: Freebuff CLI"), "{line}");
+    }
+
+    #[test]
+    fn team_plan_with_no_ready_engine_and_builtin_manager() {
+        let statuses = vec![engine(
+            "freecode",
+            "freecode",
+            EngineState::Limit,
+            EngineAction::Freecode,
+        )];
+        let plan = team_plan(&statuses, true);
+        assert!(plan.lead.is_empty());
+        assert!(plan.manager_builtin);
+        let line = plan.line();
+        assert!(line.contains("Buffy (built-in rules) leads"), "{line}");
+        assert!(line.contains("no free engine ready"), "{line}");
+        // Three ready engines: lead, companion, and one fallback left over.
+        let three = vec![
+            engine("a", "freecode", EngineState::Ready, EngineAction::Freecode),
+            engine(
+                "b",
+                "Freebuff CLI",
+                EngineState::Ready,
+                EngineAction::FreebuffCli,
+            ),
+            engine("c", "Use this PC", EngineState::Ready, EngineAction::UsePc),
+        ];
+        let plan = team_plan(&three, false);
+        assert_eq!(plan.lead, "freecode");
+        assert_eq!(plan.companion, "Freebuff CLI");
+        assert_eq!(plan.fallbacks, vec!["Use this PC".to_string()]);
+        assert!(plan.line().contains("1 more fallback ready"));
     }
 }

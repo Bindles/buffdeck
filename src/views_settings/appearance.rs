@@ -18,9 +18,10 @@ impl AppView {
         let mut theme_row = div().flex().gap_3().w_full().flex_wrap();
         for (id, label) in THEMES {
             let pal_t = match id {
+                "neon" => theme::NEON,
                 "midnight" => theme::MIDNIGHT,
                 "daylight" => theme::DAYLIGHT,
-                _ => theme::NEON,
+                _ => theme::UNIX,
             };
             let active = self.settings.theme == id;
             let id_s = id.to_string();

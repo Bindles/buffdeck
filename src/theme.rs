@@ -68,6 +68,31 @@ pub const MIDNIGHT: Palette = Palette {
     term_bg: 0x090E15,
 };
 
+/// 1970s Unix: phosphor green and amber on a near-black terminal screen.
+/// Flat surfaces, no decoration; the default theme since the vision pass
+/// (2026-12-22).
+pub const UNIX: Palette = Palette {
+    bg: 0x0B0F0B,
+    bg_deep: 0x070A07,
+    panel: 0x101610,
+    panel_hi: 0x18211A,
+    card: 0x0D130E,
+    border: 0x2C3A2C,
+    border_hi: 0x465C46,
+    text: 0xD7F5C8,
+    text_soft: 0xB6D8A6,
+    muted: 0x93B585,
+    faint: 0x82A377,
+    cyan: 0x6FE3A1,
+    violet: 0xD9C46A,
+    lime: 0x9BE86B,
+    pink: 0xE89B6A,
+    amber: 0xFFC857,
+    rose: 0xFF8A7A,
+    blue: 0x7FD6C2,
+    term_bg: 0x050805,
+};
+
 pub const DAYLIGHT: Palette = Palette {
     bg: 0xF4F6FB,
     bg_deep: 0xE9EDF6,
@@ -98,9 +123,10 @@ fn cell() -> &'static RwLock<Palette> {
 
 pub fn set_theme(name: &str) {
     let p = match name {
+        "neon" => NEON,
         "midnight" => MIDNIGHT,
         "daylight" => DAYLIGHT,
-        _ => NEON,
+        _ => UNIX,
     };
     if let Ok(mut g) = cell().write() {
         *g = p;
@@ -152,7 +178,7 @@ pub fn accent_for_slot(slot: usize) -> u32 {
 mod tests {
     // Import the names directly: a glob import would also pull in gpui's own `test`
     // attribute macro and shadow the built-in one.
-    use super::{DAYLIGHT, MIDNIGHT, NEON, Palette};
+    use super::{DAYLIGHT, MIDNIGHT, NEON, Palette, UNIX};
 
     type RoleFn = fn(&Palette) -> u32;
 
@@ -240,6 +266,7 @@ mod tests {
     #[test]
     fn text_roles_meet_contrast_minimum() {
         let palettes = [
+            ("unix", UNIX),
             ("neon", NEON),
             ("midnight", MIDNIGHT),
             ("daylight", DAYLIGHT),

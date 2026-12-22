@@ -14,6 +14,17 @@ layout is the **default** (`one_ui` default ON; old screens behind SETTINGS →
 Advanced), HOME opens on the `What do you want to build?` box with **Start**
 (creates `~/Projects/<slug>`, brain files, card 001 in GRILLING) and shows at
 most 4 projects from `Settings.known_dirs` plus one search line. Tests 819/0/7.
+**v6.1 vision pass (2026-12-22):** every worker works together as one team;
+the directory is the one source of truth; simple, elegant, 1970s Unix style;
+full featured without cluttering the stage — one simple elegant loop in a
+crowded area is fine for now. Built in VISION-1: new **Unix 1970s** theme
+(phosphor green/amber on near-black, now the default), square flat ONE
+panels with `-- TITLE --` bars, `[STATE]` tags, `$` prompts and `->` steps,
+inverse video on the current loop step; BOARD shows one `DIR` line and one
+`TEAM` line (Buffy leads, lead builds, companion reviews and backs up,
+fallbacks ready); TEAM shows a ONE TEAM table with every worker's job. Tests
+832/0/7.
+
 **v6 correction (2026-12-22, sixth pass):** the old screens are the
 **default** again (`Settings.one_ui` default OFF). All old features stay. The
 new core features sit up front: a bright **ONE** button in the top bar opens
@@ -48,6 +59,19 @@ Prove the simplicity first with one thin slice; then decide what else is
 worth building.**
 
 ## 2. User direction
+
+### 2026-12-22 (vision pass — v6.1)
+
+- "It needs to reflect our vision: Every worker works together as a team.
+  The directory is the one source of truth. Simple, elegant, 1970s Unix
+  style. Full featured, without cluttering the stage, ONE SIMPLE ELEGANT LOOP
+  in a crowded area is ok for now."
+
+What this changes: §5.0 1970s Unix style rules; D24; the default theme is
+**Unix 1970s**; ONE HOME/BOARD/TEAM/SETTINGS use square flat panels, mono
+text, `[STATE]` tags and `$` prompts; BOARD has one `DIR` line and one `TEAM`
+line; TEAM has a ONE TEAM table (manager, helper, lead, companion, fallbacks,
+working). Old screens stay full featured.
 
 ### 2026-12-22 (sixth pass — v6 correction)
 
@@ -249,6 +273,18 @@ to TEAM in one place; no duplicate model controls stay in SETTINGS.
 **The layout rule:** each screen answers one question. Each screen has ONE
 primary button. Model and provider words appear only on TEAM (plus a small
 read-only "who is working" chip you can click to open TEAM).
+
+**1970s Unix style (v6.1, D24):** simple, flat, legible, full featured. Square
+panels with one thin border and a `-- TITLE --` bar, mono text everywhere,
+`[STATE]` tags, `$` input prompts, `->` arrows and inverse video for the
+current loop step; one phosphor green/amber palette on a near-black screen
+(theme `unix`, default) with calm olive surfaces. The ONE screens show the
+vision in one line each: `DIR` (the folder is the one source of truth) and
+`TEAM` (Buffy leads, one engine builds, another reviews and backs up, the rest
+are fallbacks). The **one simple elegant loop** is BOARD's flow ribbon
+`[1 IDEA] -> [2 PLAN] -> [3 BUILD] -> [4 REVIEW] -> [DONE]` with one main
+action button; extra detail appears only when a card is picked. A crowded
+area is fine for now when the loop stays one clear line.
 
 **Less on screen (v3):** each screen shows at most **3 blocks** by default.
 Extra panels appear only when needed: the work pane after you select a card,
@@ -979,6 +1015,7 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 | D21 | Never overwhelmed by projects (v5) | HOME lists ≤ 4 factory slots + one `+N more · Find a project` line; all projects live in one searchable list (≤ 8 rows, `Older (archive)` fold); `Archive` hides without deleting |
 | D22 | Obvious start (v5, v6) | ONE HOME's first block is `What do you want to build?` + **Start**; Start creates the folder (`~/Projects/<name>`), brain files, first card and first step; the ONE layout is one click away from every old screen (top bar **ONE** button); old screens are the default |
 | D23 | Directory power (v5) | The directory is the unit of work: start/open/list/archive/unarchive/run are directory-root actions in UI and CLI; portable folder; small `Settings.known_dirs` registry for listing only; archive never deletes |
+| D24 | Vision & style (v6.1) | Every worker works together as one team (manager, helper, lead, companion, fallbacks); the directory is the one source of truth; simple, elegant, 1970s Unix style (default theme `unix`, square flat mono panels, `$` prompts, `[STATE]` tags, one phosphor palette); full featured without cluttering the stage; ONE simple elegant loop (BOARD ribbon + one main button) is fine for now |
 
 ## 14. Acceptance
 

@@ -210,7 +210,7 @@ fn default_enabled_accounts() -> [bool; MAX_PROFILES] {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "neon".into(),
+            theme: "unix".into(),
             machine_name: hostname(),
             share_fleet: false,
             fleet_port: DEFAULT_FLEET_PORT,
