@@ -205,6 +205,17 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ### Fixed
 
+- **hotpush closes a running app before the release build (2026-12-22):**
+  `scripts/dual-os-hotpush.ps1` failed on Windows when BuffDeck was open
+  because `target\release\buffdeck.exe` was locked. The default build path
+  now finds running processes of that exact exe, closes them cleanly with
+  WM_CLOSE on the visible window (the same message as the window X button:
+  it saves state and exits 0; wait up to 25 s; never force-killed), runs
+  `cargo build --release --bin buffdeck`, and starts the app again in the repo
+  folder after the build when it was running before (also when the build
+  fails). `-SkipBuild` (docs-only) leaves the app alone. Tested on the default
+  path with the release app open: it closed cleanly, the build passed, the
+  app restarted with a new pid, and the push went through.
 - **Windows handoff queue lock race (K wave, 2026-12-20):** on Windows, `handoff::enqueue` could fail with "Access is denied. (os error 5)" during parallel enqueues because a delete-pending lock file made `create_new` return access denied/sharing violation instead of `AlreadyExists`, and `fs::rename` over `handoffs.json` could hit a brief reader handle. `with_lock` now treats Windows os errors 5 and 32 as contention (retry/stale check) and `save_in` retries the rename briefly with a unique per-write temp name. `handoff::` 6 tests pass; the parallel enqueue test passed 10/10 runs. The full Windows suite is 661 passed, 0 failed, 7 ignored.
 - **Release build fix:** `cargo build --release` failed (`cannot find macro bd_log`) because `views_code.rs` gated its `bd_log` import to debug builds while normal code logged with it; the import is now unconditional and `views_deck.rs` gates its debug-only import. Debug-only dead-code warnings in release are silenced with `cfg_attr`, so release builds complete with 0 warnings.
 - Coordinator owner label no longer changes between claim and renew when the control server answers before the app pushes its route table (`local_actor_label` falls back to the saved machine name).

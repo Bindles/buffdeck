@@ -40,7 +40,10 @@ hot-reload loop between the two PCs.
    It checks `main`, runs `cargo fmt --check`, builds the release binary
    (`-SkipBuild` for docs-only), commits if the tree is dirty, pushes
    `origin/main`, then sends `hotpush <sha> <subject>` to `linux-buffy` over
-   a2a.
+   a2a. When it builds, it first closes a running
+   `target\release\buffdeck.exe` cleanly (WM_CLOSE, up to 25 s; never
+   force-killed) and starts it again after the build when it was running
+   before; `-SkipBuild` leaves the app alone.
 2. **Linux (run PC):** `scripts/dual-os-watch.sh` (draft on main, owner on
    Linux: `linux-buffy`) polls `origin/main` every 15 s. On a new commit:
    `git pull --ff-only`, `cargo build --release --locked --bin buffdeck`,
