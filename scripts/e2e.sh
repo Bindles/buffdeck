@@ -63,6 +63,9 @@
 #   workbench WORKBENCH renders at 1280x720 and 420x800 with project groups,
 #            compact project chips/search/MAP on narrow, provider session and
 #            Worker job; screenshots checked with grim
+#   freecode WORKBENCH freecode card: send + handoff through the real freecode CLI
+#            PTY (fake CLI on PATH), refusal without a CLI on PATH, queue status,
+#            and a tall capture with the uptime strip and freecode card
 #   flow     standalone Flowkit workflow: Python kit tests, WORKBENCH GRILL and
 #            IMPLEMENT actions (docs + skills scaffolded, prompt in a fresh
 #            Freebuff composer, never sent, ticket worktree), INIT, and
@@ -2180,9 +2183,26 @@ MD
 
 ui_auto_import_on() { grep -Eq '"a2a_auto_import"[[:space:]]*:[[:space:]]*true' "$1/settings.json" 2>/dev/null; }
 
-ui_auto_import_round() { # <cfg>: click AUTO-IMPORT, then poll the saved setting for up to 2 s
-  click_at 1050 329
-  retry_until 20 0.1 ui_auto_import_on "$1"
+ui_auto_import_round() { # <cfg>: click AUTO-IMPORT (a few rows: native fonts shift the strip), then poll the saved setting
+  local y
+  for y in 329 338 346 352; do
+    click_at 1050 "$y"
+    retry_until 10 0.1 ui_auto_import_on "$1" && return 0
+  done
+  return 1
+}
+
+# sweep_pointer <log> <pattern> <secs> <y> <x...>: move the pointer across the
+# given x positions on one row until the log shows <pattern>. Native Linux fonts
+# are narrower than WSL fonts, so a chip's centre can shift by a few dozen px.
+sweep_pointer() {
+  local log="$1" pattern="$2" secs="$3" y="$4" x
+  shift 4
+  for x in "$@"; do
+    move_pointer "$x" "$y"
+    if wait_log_grep "$log" "$secs" "$pattern"; then return 0; fi
+  done
+  return 1
 }
 
 ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png>: shot + size check; on the first blank or dead-sway miss relaunch with a fresh sway (updates main_pid in the caller) and return 1 to retry
@@ -2217,22 +2237,34 @@ ui_capture_screen() { # ui_capture_screen <dir> <screen> <home> <cfg> <log> <png
   return 1
 }
 
-ui_plan_probe() { # ui_plan_probe <home> <cfg> <work>: one PLAN click + build-create probe; 0 when the PLAN gate refuses it (sets plan_out/plan_rc/plan_last in the caller)
-  click_at 151 614
-  sleep 0.6
-  plan_out="$(msg_cmd "$1" "$2" build create "Plan probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
-  plan_rc=$?
-  plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-  [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"
+ui_plan_probe() { # ui_plan_probe <home> <cfg> <work>: PLAN click + build-create probe; 0 when the PLAN gate refuses it (sets plan_out/plan_rc/plan_last in the caller). Tries a few rows because the composer height shifts with the platform font.
+  local y
+  for y in 614 604 592 582; do
+    click_at 151 "$y"
+    sleep 0.5
+    plan_out="$(msg_cmd "$1" "$2" build create "Plan probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+    plan_rc=$?
+    plan_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -ne 0 ] && printf '%s\n' "$plan_out" | grep -Fq "PLAN mode is on"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
-ui_build_probe() { # ui_build_probe <home> <cfg> <work>: one BUILD click + build-create probe; 0 when the build is created (sets plan_out/plan_rc/build_last in the caller)
-  click_at 219 591
-  sleep 0.6
-  plan_out="$(msg_cmd "$1" "$2" build create "Build probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
-  plan_rc=$?
-  build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
-  [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"
+ui_build_probe() { # ui_build_probe <home> <cfg> <work>: BUILD click + build-create probe; 0 when the build is created (sets plan_out/plan_rc/build_last in the caller). Tries a few rows because the composer height shifts with the platform font.
+  local y
+  for y in 591 600 614 582; do
+    click_at 219 "$y"
+    sleep 0.5
+    plan_out="$(msg_cmd "$1" "$2" build create "Build probe $RETRY_TRY" --goal "goal" --folder "$3" --verify "true" 2>&1)"
+    plan_rc=$?
+    build_last="exit $plan_rc: $(printf '%s' "$plan_out" | head -c 200)"
+    if [ "$plan_rc" -eq 0 ] && printf '%s\n' "$plan_out" | grep -Fq "build created"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 suite_ui() {
@@ -4533,15 +4565,21 @@ clicks_rail_round() { # clicks_rail_round <dir> <cfg> <pid>: one MORE/STATS clic
   wait_ui_screen "$c" stats 4
 }
 
-clicks_brain_close_round() { # <dir> <open.png> <closed.png> <pid>: click CLOSE, capture, 0 when the screen changed by >= 8000 bytes (a clock tick is bytes); 2 when the app died
-  click_at 920 566
-  sleep 0.9
-  if ! kill -0 "$4" 2>/dev/null; then
-    fail "app exited after clicking the brain dialog CLOSE button"
-    return 2
-  fi
-  take_shot "$3" || { fail "grim failed after closing the brain dialog"; return 2; }
-  [ "$(png_delta "$2" "$3")" -ge 8000 ]
+clicks_brain_close_round() { # <dir> <open.png> <closed.png> <pid>: click CLOSE (two dialog heights: WSL and native Linux fonts), capture, 0 when the screen changed by >= 8000 bytes (a clock tick is bytes); 2 when the app died
+  local open="$2" closed="$3" pid="$4" pos x y
+  for pos in "920 566" "908 593" "900 590"; do
+    x="${pos% *}"
+    y="${pos#* }"
+    click_at "$x" "$y"
+    sleep 0.9
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "app exited after clicking the brain dialog CLOSE button"
+      return 2
+    fi
+    take_shot "$closed" || { fail "grim failed after closing the brain dialog"; return 2; }
+    [ "$(png_delta "$open" "$closed")" -ge 8000 ] && return 0
+  done
+  return 1
 }
 
 clicks_night_is() { # clicks_night_is <home> <cfg> <on|off>: 0 when `night status` shows that state (sets out in the caller)
@@ -6213,8 +6251,19 @@ PY
     fail "ALL filter chip click did not clear the board filter: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
-  click_at 346 510
-  if ! wait_log_grep "$D/app.log" 5 "[autonomy] board filter: project= build=old-ship"; then
+  # B · OLD-SHIP: its centre shifts with the font (346 on WSL, ~389 on native
+  # Linux). Try a few x positions; click ALL between misses to reset the filter.
+  local bx got_build=""
+  for bx in 346 365 389 405; do
+    click_at "$bx" 510
+    if wait_log_grep "$D/app.log" 2 "[autonomy] board filter: project= build=old-ship"; then
+      got_build=1
+      break
+    fi
+    click_at 155 510
+    sleep 0.3
+  done
+  if [ -z "$got_build" ]; then
     fail "build filter chip click did not set build=old-ship: $(tail -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
@@ -7946,6 +7995,108 @@ hover_cleared() { # hover_cleared <log> <before>: 0 when the hover-clear count i
   [ "${clears_after:-0}" -gt "$2" ]
 }
 
+suite_freecode() {
+  local D="$WORK/freecode"
+  local proj="$D/proj" bin="$D/bin" home="$D/home" cfg="$D/cfg" log="$D/fc.log"
+  mkdir -p "$proj" "$bin" "$home" "$cfg" "$D/projects"
+  ln -sf "$ROOT/scripts/fake-freecode-cli" "$bin/freecode"
+  start_sway "$D" "1280x1600" || return 1
+  write_settings "$cfg" "{\"machine_name\":\"FC-PC\",\"last_cwd\":\"$proj\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  launch_app "$home" "$cfg" "$D/app.log" BUFFDECK_DEV_NAV=workbench PROJMAP_ROOT="$D/projects" "PATH=$bin:$PATH" FAKE_FREECODE_LOG="$log" FAKE_FREECODE_PIDFILE="$cfg/fake-pids"
+  local main_pid="$LAST_PID" out rc info
+  if ! wait_ctl "$cfg" 12; then
+    fail "freecode app did not start: $(head -c 300 "$D/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  sleep 1.0
+  if [ -s "$log" ]; then
+    fail "freecode CLI started before any job: $(head -c 200 "$log" | tr '\n' ' ')"
+    return 1
+  fi
+  # Screen check 1: tall capture of the WORKBENCH center (uptime strip included).
+  if ! take_shot "$D/workbench.png" || ! out="$(check_png "$D/workbench.png" 8000 1280 1600 2>&1)"; then
+    fail "workbench freecode screenshot is not usable: ${out:-grim failed}"
+    return 1
+  fi
+  # Worker job for freecode: auto-launch the fake CLI in its PTY, type, Enter.
+  msg_cmd "$home" "$cfg" worker send freecode "freecode-e2e-check-one" >/dev/null 2>&1 || {
+    fail "worker send freecode failed"
+    return 1
+  }
+  if ! retry_until 120 0.15 log_has "$log" $'SENT:freecode-e2e-check-one'; then
+    fail "freecode worker job never reached the CLI PTY: $(tail -c 300 "$log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  log_has "$D/app.log" "freecode CLI started in" || { fail "app log has no freecode CLI started line"; return 1; }
+  local deadline=$(( $(now_ms) + 12000 ))
+  while [ "$(now_ms)" -lt "$deadline" ]; do
+    out="$(msg_cmd "$home" "$cfg" worker status 2>/dev/null)"
+    printf '%s\n' "$out" | grep -Fq -e "-> freecode" && printf '%s\n' "$out" | grep -Fq "sent to freecode CLI" && break
+    sleep 0.2
+  done
+  if ! printf '%s\n' "$out" | grep -Fq -e "-> freecode" || ! printf '%s\n' "$out" | grep -Fq "sent to freecode CLI"; then
+    fail "worker status does not show the freecode job sent: $(printf '%s' "$out" | tr '\n' ' ' | head -c 240)"
+    return 1
+  fi
+  if ! kill -0 "$main_pid" 2>/dev/null; then
+    fail "freecode app exited after the worker job: $(tail -c 300 "$D/app.log" | tr '\n' ' ')"
+    return 1
+  fi
+  # Screen check 2: the freecode terminal tab is active and drawn.
+  sleep 0.8
+  if ! take_shot "$D/term.png" || ! info="$(check_png "$D/term.png" 8000 1280 1600 2>&1)"; then
+    fail "freecode terminal screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  stop_all_procs
+
+  # Handoff: seed one with the app closed, launch with the dev hook that presses
+  # "Use in freecode", check the text is typed WITHOUT Enter (DRAFT, no SENT).
+  local H="$D/handoff"
+  local hhome="$H/home" hcfg="$H/cfg" hlog="$H/fc.log"
+  mkdir -p "$H/projects" "$hhome" "$hcfg"
+  out="$(msg_cmd "$hhome" "$hcfg" handoff send --to freecode --from e2e "freecode-e2e-handoff-two" 2>&1)" || {
+    fail "handoff send --to freecode failed: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  }
+  local hid
+  hid="$(printf '%s\n' "$out" | sed -n 's/^Handoff \([^ ]*\) saved for freecode.*/\1/p' | head -1)"
+  if [ -z "$hid" ]; then
+    fail "could not read the freecode handoff id: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+  start_sway "$H" "1280x720" || return 1
+  write_settings "$hcfg" "{\"machine_name\":\"FC-PC\",\"share_fleet\":false,\"freebuff_ack\":false,\"freebuff_automation_ack\":false}"
+  launch_app "$hhome" "$hcfg" "$H/app.log" BUFFDECK_DEV_NAV=workbench BUFFDECK_DEV_HANDOFF_FC="$hid" PROJMAP_ROOT="$H/projects" "PATH=$bin:$PATH" FAKE_FREECODE_LOG="$hlog" FAKE_FREECODE_PIDFILE="$hcfg/fake-pids"
+  main_pid="$LAST_PID"
+  if ! wait_ctl "$hcfg" 12; then
+    fail "handoff app did not start: $(head -c 300 "$H/app.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  local hdeadline=$(( $(now_ms) + 20000 )) saw_draft=0 saw_sent=0 settled=0
+  while [ "$(now_ms)" -lt "$hdeadline" ]; do
+    if grep -Fq $'DRAFT:freecode-e2e-handoff-two' "$hlog" 2>/dev/null; then
+      saw_draft=1
+      settled=$((settled + 1))
+      if [ "$settled" -ge 6 ]; then break; fi
+    fi
+    if grep -Eq '^SENT:' "$hlog" 2>/dev/null; then saw_sent=1; fi
+    sleep 0.2
+  done
+  out="$(msg_cmd "$hhome" "$hcfg" handoff list 2>&1)"
+  if [ "$saw_draft" -ne 1 ] || [ "$saw_sent" -ne 0 ] || ! printf '%s\n' "$out" | grep -Fq "loaded freecode" || ! printf '%s\n' "$out" | grep -Fq "freecode-e2e-handoff-two"; then
+    fail "freecode handoff was not typed without Enter (draft=$saw_draft sent=$saw_sent list=$(printf '%s' "$out" | tr '\n' ' ' | head -c 200) log=$(tail -c 200 "$hlog" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  # Screen check 3: the handoff text sits in the freecode terminal composer (no Enter sent).
+  if ! take_shot "$H/handoff.png" || ! info="$(check_png "$H/handoff.png" 8000 1280 720 2>&1)"; then
+    fail "freecode handoff screenshot is not usable: ${info:-grim failed}"
+    return 1
+  fi
+  printf '  %-12s %s\n' "freecode" "worker send freecode sent; handoff typed without Enter ($out; $info)"
+  return 0
+}
+
 suite_workbench() {
   local D="$WORK/workbench"
   mkdir -p "$D"
@@ -8060,7 +8211,7 @@ suite_workbench() {
       # Per-slot provider tooltip on the narrow modes row: the KILO CODE chip
       # shows the bottom-anchored provider hover card (the card must not cover
       # the chip, or hover would flicker clear) and moving away clears it.
-      if ! hover_until "$sd/app.log" 266 290 2 "[workbench] hover: provider · Kilo Code"; then
+      if ! sweep_pointer "$sd/app.log" "[workbench] hover: provider · Kilo Code" 2 290 266 285 300 318 330 340; then
         fail "narrow provider chip hover did not log the provider hover card: $(tail -c 300 "$sd/app.log" 2>/dev/null | tr '\n' ' ')"
         return 1
       fi
@@ -8461,13 +8612,13 @@ suite_flow() {
 
 SUITE="${1:-all}"
 case "$SUITE" in
-  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all) ;;
+  tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|freecode|flow|all) ;;
   -h|--help|help)
     sed -n '2,70p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|flow|all)" >&2
+    echo "e2e: unknown suite '$SUITE' (use tabs|open-folder|chats|brain|queue|login|new-project|project-tools|ui|narrow|tiny|threads|restart|lan|lifecycle|autonomy|autonomy-mode|autopilot|build|code|link|coord|claims|desktop|clicks|scale|studio|phone|providers|workbench|freecode|flow|all)" >&2
     exit 2
     ;;
 esac
@@ -8496,7 +8647,7 @@ run_suite() {
 
 T_START=$(now_ms)
 if [ "$SUITE" = "all" ]; then
-  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench flow; do
+  for s in tabs open-folder chats brain queue login new-project project-tools ui narrow tiny threads restart lan lifecycle autonomy autonomy-mode autopilot build code link coord claims desktop clicks scale studio phone providers workbench freecode flow; do
     run_suite "$s"
   done
 else

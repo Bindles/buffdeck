@@ -130,6 +130,8 @@ impl AppView {
                                 }),
                         ),
                 );
+        // CORE-7 uptime strip: per-engine state from real data + START NEXT.
+        col = col.child(self.wb_render_uptime_strip(cx));
         // Flowkit workflow strip: one click loads the step prompt into a
         // fresh Freebuff chat (human presses Enter) or creates a ticket worktree.
         let mut flow_buttons = div().flex().items_center().gap_1().flex_wrap().w_full();

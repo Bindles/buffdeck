@@ -110,6 +110,9 @@ pub struct WorkbenchUi {
     pub ae_checked_ms: i64,
     /// True when the ALL ENGINES card lists every project (not just six).
     pub ae_show_all: bool,
+    /// Cached uptime strip rows (CORE-7) and last refresh time.
+    pub up_statuses: Vec<crate::uptime::EngineStatus>,
+    pub up_checked_ms: i64,
 }
 
 impl WorkbenchUi {
@@ -146,6 +149,8 @@ impl WorkbenchUi {
             ae_index: None,
             ae_checked_ms: 0,
             ae_show_all: false,
+            up_statuses: Vec::new(),
+            up_checked_ms: 0,
         }
     }
 
@@ -192,6 +197,7 @@ mod pty;
 mod sidebar;
 mod state;
 mod terminal;
+mod uptime;
 
 impl AppView {
     pub fn studio_send(&mut self, cx: &mut Context<Self>) {

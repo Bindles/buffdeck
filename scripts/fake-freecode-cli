@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Fake official freecode interactive CLI for Linux e2e (CORE-9).
+
+Used only by `scripts/e2e.sh` with a temp HOME, temp BUFFDECK_HOME and this
+file symlinked as `freecode` on PATH (or via BUFFDECK_FREECODE_BIN). It never
+reads credentials or touches the network.
+
+Behavior:
+- prints a short prompt banner and `> `;
+- logs `START` with pid, cwd, TERM_PROGRAM and BUFFDECK_AGENT;
+- reads keys one at a time in raw mode (termios) so text without Enter is
+  visible as `DRAFT:<buffer>` (a TUI composer);
+- on Enter (CR or LF) logs `SENT:<line>`, clears the buffer and prints
+  `GOT prompt`;
+- exits on EOF, Ctrl-C or SIGTERM; appends its pid to FAKE_FREECODE_PIDFILE.
+"""
+import os
+import signal
+import sys
+import termios
+import tty
+
+LOG = os.environ.get("FAKE_FREECODE_LOG", "")
+PIDFILE = os.environ.get("FAKE_FREECODE_PIDFILE", "")
+
+
+def append(path: str, text: str) -> None:
+    if not path:
+        return
+    try:
+        with open(path, "a") as f:
+            f.write(text)
+            f.flush()
+    except OSError:
+        pass
+
+
+def main() -> int:
+    if "--version" in sys.argv[1:]:
+        print("freecode 0.0.0-fake")
+        return 0
+    if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+        print("freecode fake CLI (BuffDeck e2e)")
+        return 0
+    append(PIDFILE, f"{os.getpid()}\n")
+    append(
+        LOG,
+        "START\tpid={}\tcwd={}\tterm={}\tagent={}\n".format(
+            os.getpid(),
+            os.getcwd(),
+            os.environ.get("TERM_PROGRAM", ""),
+            os.environ.get("BUFFDECK_AGENT", ""),
+        ),
+    )
+    sys.stdout.write("freecode fake CLI prompt\n> ")
+    sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    try:
+        old = termios.tcgetattr(fd)
+    except Exception:
+        old = None
+    buf = ""
+    try:
+        if old is not None:
+            tty.setraw(fd)
+        while True:
+            ch = os.read(fd, 1)
+            if not ch:
+                break
+            c = ch.decode("utf-8", "replace")
+            if c in ("\r", "\n"):
+                append(LOG, f"SENT:{buf}\n")
+                sys.stdout.write("\r\nGOT prompt\r\n> ")
+                sys.stdout.flush()
+                buf = ""
+            elif c in ("\x7f", "\b"):
+                if buf:
+                    buf = buf[:-1]
+                    append(LOG, f"DRAFT:{buf}\n")
+            elif c == "\x03":
+                break
+            elif c.isprintable():
+                buf += c
+                append(LOG, f"DRAFT:{buf}\n")
+                sys.stdout.write(c)
+                sys.stdout.flush()
+    finally:
+        if old is not None:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            except Exception:
+                pass
+    return 0
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    sys.exit(main())

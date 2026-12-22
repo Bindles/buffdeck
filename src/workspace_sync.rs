@@ -20,8 +20,10 @@ use std::thread;
 pub const MAX_PEERS: usize = 16;
 /// Minimum time between background sync rounds.
 pub const SYNC_INTERVAL_MS: i64 = 30_000;
-/// Per-peer network timeout for the index request.
-const SYNC_TIMEOUT_MS: u64 = 2500;
+/// Per-peer network timeout for the index request. A peer with many projects
+/// builds its index on demand (about 13 s for 86 projects on Windows), and
+/// the request runs on a background thread, so allow time for a full build.
+const SYNC_TIMEOUT_MS: u64 = 20_000;
 
 static INFLIGHT: AtomicBool = AtomicBool::new(false);
 static LAST_MS: AtomicI64 = AtomicI64::new(0);

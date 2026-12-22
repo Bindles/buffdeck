@@ -175,6 +175,41 @@ real data layout on the Linux PC and on this PC after sign-in is card CORE-3.
   `freebuff_identity_warning(cli_email, desktop_emails)` compares trimmed,
   case-insensitive emails. CONFIG shows the warning and a neutral same-account
   note. Tests: `providers::` 13, `account_limits::` 14, `workbench::` 13.
+- **CORE-7 uptime strip (Linux, 2026-12-21).** WORKBENCH → Freebuff center
+  shows an **UPTIME · NEXT TASK** card: Freebuff CLI, freecode, Use this PC
+  and Freebuff Desktop each show Ready / Working / Cooling / Limit / Unknown
+  from real local data only (quota guard, live tabs, the Use this PC model
+  list, the freecode reader incl. `freecode login` CLI sign-in). REFRESH
+  reloads every 8 s; START NEXT opens the first ready engine with a start
+  action (the fullest Freebuff CLI account tab, the freecode CLI terminal via
+  `wb_launch_freecode`, the Use this PC panel, or Freebuff Desktop). Unknown
+  engines say why (for example `fair-use acknowledgement off`, `CLI not
+  signed in`, `model list not loaded`, `not found on this PC`). Code:
+  `src/uptime.rs` (states + pick logic, 6 tests), `src/views_workbench/uptime.rs`
+  (card, 8 s refresh). Not verified: a live cooling or limit state on a real
+  account (only Ready/Working/Unknown were seen on screen).
+- **Linux CORE-9 integration + sync timeout (Linux, 2026-12-21).** Linux now
+  uses the same CORE-9 code as Windows: freecode CLI terminal tab at virtual
+  slot 8 (`WB_TERM_SLOTS = 9`), `worker send freecode`, handoff `--to freecode`
+  and **Use in freecode**. The duplicate Linux-only freecode PTY module and the
+  `freecode send`/queue CLI commands were removed. The Linux e2e `freecode`
+  suite uses the same commands with `scripts/fake-freecode-cli` (logs `DRAFT:`
+  per key, `SENT:` on Enter): worker job `-> freecode · sent freecode terminal
+  · sent to freecode CLI`; handoff typed without Enter (`DRAFT:` full line, no
+  `SENT:`, `loaded freecode`); three screenshots checked (uptime strip on the
+  tall WORKBENCH capture, freecode terminal with the sent prompt, handoff text
+  in the freecode composer). `freecode::cli_binary` now skips the Linux
+  Desktop bundle `/usr/bin/freecode -> /opt/freecode/freecode`;
+  `cli_present()` is `cli_binary().is_some()`. Fixed the Windows CORE-9 test
+  `cli_binary_prefers_override_and_skips_desktop_binaries` to build the npm
+  path with `join` so it also passes on Linux. The freecode reader was fixed
+  for the real rc2027 DB schema (`session_v2` / `session_message` /
+  `session_part`) and dedupes projects. `workspace_sync::SYNC_TIMEOUT_MS` is
+  now 20 s: the signed `POST /workspace-index` on the Windows peer answered in
+  12.6 s from Linux (86 projects, 96 timeline rows) and the old 2.5 s timeout
+  blocked live two-PC sync. Verified on the real Linux desktop: once the
+  Windows peer answered on 10.0.0.184:8791, `~/.config/buffdeck/workspace_peers.json`
+  was written with `ASUS-TUF-Z790` (87 projects, 96 timeline rows).
 - **This core spec** and its pointers (AGENTS.md, README, TASKS, KANBAN,
   PROJECT-CONTEXT, WORKBENCH-ROADMAP).
 
@@ -229,6 +264,21 @@ prompt and answered `OK`.
 Next: CORE-7 (uptime strip), screens/live sync
 checks, Linux integration of the dual-OS branch, and the CORE-8 rerun when
 Nvidia image screening is back.
+Linux integration is done (2026-12-21): CORE-7 uptime strip is built and
+viewed on screen; CORE-9 is unified on the Windows implementation and passes
+the Linux e2e `freecode` suite with a fake CLI; unit tests 752 passed / 0
+failed / 6 ignored (4 duplicate-module tests went away with the removed
+Linux-only module), node 11/0, clippy/fmt clean, full Linux e2e `all` 32/32
+suites in 416.1 s (see TASKS.md for the exact checks). The Linux branch also
+carries the `session_v2` reader fallback, so merging `linux/core-wave2`
+closes the Windows reader gap noted above. Live two-PC sync is verified
+(2026-12-21 19:14): the Linux app wrote `workspace_peers.json` with peer
+`ASUS-TUF-Z790` (87 projects, 96 timeline rows) through the 20 s timeout, and
+the Windows peer pulls the Linux index (log: `remote workspace index
+peer=ASUS-TUF-Z790 projects=55 timeline=119`). Next: a real freecode CLI
+prompt on Linux (this PC has only the Desktop bundle; needs `freecode
+login`), the ALL ENGINES card viewed with the live peer rows, and the CORE-8
+rerun when Nvidia image screening is back.
 The dual-OS loop is live on the a2a hub: note `buffdeck-dual-os-2026-12-21`
 has the split (Linux: Omarchy e2e, real freecode data, CORE-7, CORE-9, live
 two-PC sync; Windows: rebuild/restart, smoke/e2e, CORE-8 rerun, freecode
@@ -240,9 +290,9 @@ CONFIG account state, integration to main).
 | CORE-4 project index | `buffdeck-msg projects [--json]` + shared model: folder, PC, engines, branch, dirty files, last commit, last change summary (git + snapshots + engine readers) | CORE-3 for freecode rows |
 | CORE-5 unified timeline | One screen: Freebuff Desktop threads + Freebuff CLI chats + freecode.sh sessions + BuffDeck agent runs; filters project / PC / engine / status / time | CORE-3, CORE-4 |
 | CORE-6 multi-PC sync | Signed LAN share of project index and timeline summaries (reuse `/bus`, `/bus-pull`, task board); `HOME <PC>` pills; offline cache + "waiting for <PC>" | CORE-4 |
-| CORE-7 uptime strip | Per-engine state (ready / working / cooling / limit / unknown) and "start next task on an engine with headroom"; Freebuff ↔ freecode.sh ↔ BuffDeck free models | CORE-3, CORE-4 |
+| CORE-7 uptime strip | Per-engine state (ready / working / cooling / limit / unknown) and "start next task on an engine with headroom"; Freebuff ↔ freecode.sh ↔ BuffDeck free models | DONE 2026-12-21 (Linux: `src/uptime.rs` 6 tests + `views_workbench/uptime.rs` card viewed on screen; live cooling/limit not seen) |
 | CORE-8 live computer-use test | One supervised real task on the user's desktop with a free vision+tool model: screenshot → read → one safe click/type → STOP | User says the desktop is free |
-| CORE-9 freecode sends + handoff | Official interactive freecode CLI in a WORKBENCH terminal tab (outside the 8 slots): `worker send freecode` auto-launches, waits for the prompt, types text + Enter; handoff `--to freecode` + **Use in freecode** types text without Enter for the human. Check its terms and session-licensing first | DONE 2026-12-21 (Windows: unit tests, e2e with a fake CLI, real CLI prompt answered `OK` after `freecode login`; `session_v2` reader fallback open) |
+| CORE-9 freecode sends + handoff | Official interactive freecode CLI in a WORKBENCH terminal tab (outside the 8 slots): `worker send freecode` auto-launches, waits for the prompt, types text + Enter; handoff `--to freecode` + **Use in freecode** types text without Enter for the human. Check its terms and session-licensing first | DONE 2026-12-21 (Windows + Linux: unit tests, Windows e2e and Linux e2e with a fake CLI; real CLI prompt answered `OK` on Windows after `freecode login`; `session_v2` reader fallback on `linux/core-wave2`) |
 | CORE-10 Open Interpreter | Optional slot 7 after a supervised live test (see docs/COMPUTER-USE.md) | Not scheduled |
 
 ## 8. User answers (recorded 2026-12-21, v2)
@@ -270,4 +320,5 @@ CONFIG account state, integration to main).
   [docs/WORKFLOW-PRESETS.md](docs/WORKFLOW-PRESETS.md).
 - Cross-PC: [docs/CROSS-PC.md](docs/CROSS-PC.md),
   [docs/CROSS-PC-TASKS.md](docs/CROSS-PC-TASKS.md).
+- Dual-OS runbook: [docs/DUAL-OS-WORKFLOW.md](docs/DUAL-OS-WORKFLOW.md).
 - Task board: [TASKS.md](TASKS.md); board: [docs/KANBAN.md](docs/KANBAN.md).
