@@ -8,6 +8,17 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE spec + kanban (2026-12-22, docs only):** `docs/ONE-SPEC.md` and
+  `docs/ONE-KANBAN.md`: the plan to make BuffDeck at least 60% simpler
+  (counted baselines: 11 rail destinations -> 4, 45 settings fields -> <= 8
+  default controls, 50 palette actions -> <= 12 visible, 9 terminal slots and
+  10 flowkit buttons -> 0), one unified engine layer (`src/engine.rs`), a
+  folder-first brain with `AGENTS.md` (<= 60 lines), `.agents/`
+  sequence/shelf/catalog and a walk test, "Takeover when I'm away", the auto
+  model fallback for the CLI `choose model` picker (never picks a Paid plan;
+  training-notice models need consent; engine-level re-queue when all free
+  models of an engine are out), perf budgets (start 312 ms seen, idle CPU
+  target <= 1%), and 23 `/pd` cards in waves W0-W5. Not implemented yet.
 - **Dual-OS stage (2026-12-21):** merged `linux/core-wave2` (`33daac1`) into
   `main` as `e543929`: CORE-7 uptime strip (`src/uptime.rs`,
   `src/views_workbench/uptime.rs`), freecode `session_v2` / `session_message`

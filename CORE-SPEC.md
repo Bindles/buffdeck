@@ -5,6 +5,17 @@ Read it first, then [TASKS.md](TASKS.md),
 [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) and
 [docs/WORKBENCH-ROADMAP.md](docs/WORKBENCH-ROADMAP.md).
 
+**ONE (2026-12-22, current direction on top of this core):**
+[docs/ONE-SPEC.md](docs/ONE-SPEC.md) and
+[docs/ONE-KANBAN.md](docs/ONE-KANBAN.md) make BuffDeck at least 60%
+simpler: 4 screens (BOARD, ROOM, FLEET, SETTINGS), one unified engine layer,
+a folder-first brain from the two reference talks (idea -> grill -> spec ->
+tickets -> fresh-context implement -> two-axis review, run on
+`AGENTS.md` + `.agents/` + `docs/` with a walk test), "Takeover when I'm
+away", and automatic model fallback for the CLI "choose model" picker. The
+rules in this file (Freebuff human-started and gated, caps, no wrappers)
+still hold.
+
 Author: BuffDeck agent. Based on the user's directions of 2026-12-21.
 
 ## 1. The goal

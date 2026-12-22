@@ -11,6 +11,22 @@ lists active cards (none now). **Backlog** lists ideas that are not
 scheduled. Status values: `DONE`, `REVIEW`, `IN PROGRESS`, `READY`,
 `NEXT`, `BACKLOG`, `BLOCKED`, `DROPPED`.
 
+## ONE wave (current, 2026-12-22)
+
+The **ONE wave** makes BuffDeck at least 60% simpler (4 screens, one
+engine, agent behind the wheel, takeover when the user is away, automatic
+model fallback on "run out") and intertwines the two reference talks
+(Matt Pocock's idea-to-ship workflow on Jake Van Clief's folder-first ICM
+brain). The full board, spec, contracts and 23 `/pd` cards live in
+[docs/ONE-KANBAN.md](ONE-KANBAN.md) and [docs/ONE-SPEC.md](ONE-SPEC.md).
+
+- **In progress:** none (waiting on user go / N1 defaults).
+- **Ready:** W0 C0 contracts + F0 fixtures; W1 FOLDER-1, BOARD-1, FALL-1,
+  ENGINE-1, TAKE-1, ORCH-1; W2 six UI cards; W3 I1 wire, CLI-1, PERF-1,
+  E2E-1, ENG-2, GUIDE-1; W4 REL-1, STAGE-ONE, HOT-1.
+- **Needs you:** confirm ONE-SPEC §12 defaults D1–D8 (defaults apply on "go").
+- **Done:** DOC-ONE (ONE-SPEC.md + ONE-KANBAN.md, docs only).
+
 ## Done
 
 | Card | What shipped | Evidence |
