@@ -663,6 +663,26 @@ computer.
   unread mesh notes (`agent_mesh::unread_count`, peek-only, refreshed at most
   every 2 s by `wb_poll`).
 
+## Buffy Loop control layer (v1, 2026-12-22)
+
+Text control layer for the Buffy Loop, `src/buffy_ctl.rs` (no UI changes).
+Control folder: `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` overrides it
+for tests); work root is its parent (`C:\Users\B1NDL\Work`). Files:
+`state.md` (snapshot BuffDeck writes: updated, loop, running, current,
+project, board, next, projects, park, notes, asks), `commands.md`
+(append-only inbox, one command per line `- <id> | <time> | <command>`;
+bare lines get `line-<n>`), `results.md` (one result per command `- <id> |
+<time> | ok` or `fail: <reason>`; ids in results are never processed again),
+`unsorted.md` (raw barks that matched nothing). Commands v1: `refresh`,
+`open <project>`, `ask <text>`, `start next`, `stop`, `note <text>`,
+`park <text>`. `ok` is written only after the effect is visible (state.md
+read back); unknown lines stay in `commands.md`, get `fail: unknown command`,
+and go to `unsorted.md`. CLI: `buffdeck ctl state` prints `state.md`;
+`buffdeck ctl "<command>"` appends one command, waits briefly, prints its
+result line (exit 0 ok, 1 fail). Local files only: zero network, zero paid
+calls, read-only on repos and chats (only tickets are read for the snapshot;
+the only writes are in the control folder). Tests: `buffy_ctl::tests` 6.
+
 ## Agent mailbox
 
 - Hub: `https://github.com/bindles/agent2agent` (clone `~/agent2agent`, CLI

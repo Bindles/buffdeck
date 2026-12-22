@@ -8,6 +8,19 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **Buffy Loop text control layer (v1, 2026-12-22):** new `src/buffy_ctl.rs`
+  and `buffdeck ctl state` / `buffdeck ctl "<command>"` in the CLI. Control
+  folder `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` overrides it for
+  tests) with four plain-text files: `state.md` (snapshot BuffDeck writes),
+  `commands.md` (append-only inbox, one command per line `- <id> | <time> |
+  <command>`), `results.md` (one result per command: `ok` or `fail: <reason>`),
+  `unsorted.md` (raw barks that matched nothing). Commands v1: `refresh`,
+  `open <project>`, `ask <text>`, `start next`, `stop`, `note <text>`,
+  `park <text>`. Each command writes `ok` only after its effect is visible in
+  `state.md`, else `fail: <reason>`; unknown lines stay in `commands.md`, get
+  `fail: unknown command`, and go to `unsorted.md`. Local files only: zero
+  network, zero paid calls, read-only on repos and chats. Six temp-folder unit
+  tests cover parse, run, result, unknown command, and state rewrite.
 - **v6.1 vision pass — team, directory truth, 1970s Unix style, one loop
   (2026-12-22):** new **Unix 1970s** theme (`theme::UNIX`: phosphor green and
   amber on near-black, contrast-tested; `THEMES` now 4; `Settings.theme`

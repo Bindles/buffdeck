@@ -425,6 +425,19 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ## 10. Log
 
+- 2026-12-22 (Buffy Loop text control layer v1): new `src/buffy_ctl.rs` +
+  `mod buffy_ctl;` and `buffdeck ctl` dispatch in `src/main.rs`. Control
+  folder `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` override):
+  `state.md`, `commands.md`, `results.md`, `unsorted.md`. Commands v1:
+  `refresh`, `open <project>`, `ask <text>`, `start next`, `stop`,
+  `note <text>`, `park <text>`. `ok` only after the effect is visible in
+  `state.md`; `fail: <reason>` otherwise; unknown lines stay put, get
+  `fail: unknown command`, and go to `unsorted.md`. `buffdeck ctl state`
+  prints `state.md`; `buffdeck ctl "<command>"` appends, waits briefly,
+  prints the result line. Local files only; read-only on repos and chats.
+  Evidence: `cargo test --bin buffdeck buffy_ctl` 6 passed / 0 failed; fmt 0;
+  clippy `-D warnings` 0; no UI change.
+
 - 2026-12-22 (v6.1 vision pass — VISION-1 built): user said: "It needs to
   reflect our vision: Every worker works together as a team. The directory is
   the one source of truth. Simple, elegant, 1970s Unix style. Full featured,
