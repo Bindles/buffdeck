@@ -1,7 +1,10 @@
 # BuffDeck ONE — kanban, roadmap and tasklist
 
-Status: **v1 (2026-12-22)** — `/pd` plan (parallel delivery: contracts first,
-file-disjoint cards, one integrator, verify don't relay).
+Status: **v2 (2026-12-22, second pass)** — `/pd` plan (parallel delivery:
+contracts first, file-disjoint cards, one integrator, verify don't relay).
+v2 answers the user's follow-up: HOME start/continue, one place for all
+agents and models (TEAM), an obvious flow, and a team (Buffy the manager +
+an Assistant).
 Spec: [ONE-SPEC.md](ONE-SPEC.md). Core direction: [CORE-SPEC.md](../CORE-SPEC.md).
 Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 Companion board (history): [KANBAN.md](KANBAN.md). Evidence: [TASKS.md](../TASKS.md).
@@ -12,7 +15,7 @@ Companion board (history): [KANBAN.md](KANBAN.md). Evidence: [TASKS.md](../TASKS
 
 | # | Decision | Default |
 | --- | --- | --- |
-| N1 | Confirm defaults D1–D8 in [ONE-SPEC.md](ONE-SPEC.md) §13 | Takeover OFF until switched on; Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens behind Advanced then deleted; 7 columns + NEEDS YOU; reviewer on another engine; flag on in M1 beta |
+| N1 | Confirm defaults D1–D11 in [ONE-SPEC.md](ONE-SPEC.md) §13 | Takeover OFF until switched on (TEAM); Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens behind Advanced then deleted; 7 columns + NEEDS YOU; reviewer on another crew member; HOME/PROJECT/TEAM/SETTINGS; Buffy = `Auto — free first` (or built-in rules); Assistant = `Auto — free first` (other model when ready) |
 
 ### IN PROGRESS
 
@@ -23,11 +26,13 @@ Nothing yet. W0 starts when the user says "go" (or approves N1).
 | Wave | Cards | Count | Gate to next wave |
 | --- | --- | --- | --- |
 | W0 | C0 contracts (integrator) · F0 fixtures | 2 | contract stubs compile; flag off = no behavior change |
-| W1 | FOLDER-1 · BOARD-1 · FALL-1 · ENGINE-1 · TAKE-1 · ORCH-1 | 6 | integrator: fmt, clippy, full `cargo test --bin buffdeck` |
-| W2 | UI-SHELL · UI-BOARD · UI-ROOM · UI-FLEET · UI-SETTINGS · UI-FALLBACK | 6 | integrator: build + unit tests + screen review |
+| W1 | BRAIN-1 · FALL-1 · ENGINE-1 · TAKE-1 · ORCH-1 · TEAM-1 | 6 | integrator: fmt, clippy, full `cargo test --bin buffdeck` |
+| W2 | UI-SHELL · UI-HOME · UI-PROJECT · UI-TEAM · UI-SETTINGS · UI-FALLBACK | 6 | integrator: build + unit tests + screen review |
 | W3 | I1 wire (integrator) · ACCT-1 (integrator) · CLI-1 · PERF-1 · E2E-1 · ENG-2 | 6 | Windows smoke + e2e + perf budgets + release build |
 | W4 | REL-1 (user test) · STAGE-ONE (linux-buffy) · HOT-1 (linux-buffy) · GUIDE-1 | 4 | user signs off M1; Linux stage evidence |
 | W5 | backlog (deletions, hot swap, reruns) | — | after M1 sign-off |
+
+Total: **24 cards**. Every card has a disjoint `Owns` inside its wave.
 
 ### BLOCKED
 
@@ -39,26 +44,29 @@ neither blocks ONE.
 
 | Card | What | Commit |
 | --- | --- | --- |
-| DOC-ONE | `docs/ONE-SPEC.md`, `docs/ONE-KANBAN.md`, board/docs pointers | this push |
+| DOC-ONE | `docs/ONE-SPEC.md` v1, `docs/ONE-KANBAN.md` v1, board/docs pointers | `4c4affd` |
+| DOC-ACC | Freebuff account flow (1–2 accounts, active on both, 2nd held, switch both at once): ONE-SPEC §11, ACCT-1 card | `558e165` |
+| DOC-ONE2 | v2: HOME/PROJECT/TEAM/SETTINGS, Buffy + Assistant, TEAM as the only model place, flow ribbon + one primary button per screen, start/continue in one click | this push |
 
 ### INBOX (ideas not scheduled)
 
 - In-process hot swap on Linux (no restart) after restart-based reload works.
 - Delete old screens (W5, after 2 releases behind Advanced).
-- Ask any model: bigger hosted roster on ROOM.
+- Ask any model: bigger hosted roster on TEAM → Crew.
 - Phone one-liner: `send one <idea>` queues an INBOX card.
+- Assistant voice: optional spoken "While you were gone" summary.
 
 ## 2. Roadmap (milestones)
 
 | Milestone | When | Exit (seen, not claimed) |
 | --- | --- | --- |
 | M0 Contracts frozen | end of W0 | stubs + fixtures on `main`; flag off; all old tests still green |
-| M1 ONE beta: **human-tested by the user on Windows** | end of W3 + REL-1 | release exe opens on BOARD; §14 acceptance list of ONE-SPEC walked by the user; 60% scorecard green; perf budgets in §10 hit; user says "simpler" |
+| M1 ONE beta: **human-tested by the user on Windows** | end of W3 + REL-1 | release exe opens on HOME; §14 acceptance list of ONE-SPEC walked by the user; 60% scorecard green; perf budgets in §10 hit; user says "simpler, and it feels like a team" |
 | M1.5 Simplification locked | W5 | old screens deleted; only 4 destinations remain |
-| M2 Linux stage build of ONE | W4 STAGE-ONE | linux-buffy: fmt/clippy/tests/e2e all on `main`, release launch + screenshot, walk test on Omarchy paths |
+| M2 Linux stage build of ONE | W4 STAGE-ONE | linux-buffy: fmt/clippy/tests/e2e all on `main`, release launch + screenshot, walk test on Omarchy paths, same 1–2 account rule |
 | M3 Dual-PC ONE | after M2 | the other PC's project/ticket visible; remote worker/takeover handoff; hot reload reloads ONE on Linux |
 
-Relative size: W0 ~0.5 day · W1 ~2 days · W2 ~2.5 days · W3 ~1.5 days ·
+Relative size: W0 ~0.5 day · W1 ~2 days · W2 ~3 days · W3 ~1.5 days ·
 W4 user test + Linux stage ~1 day. Total to M1 beta: about one working week
 of agent time.
 
@@ -68,17 +76,17 @@ of agent time.
 
 | Path | Owner | Kind |
 | --- | --- | --- |
-| `src/folder.rs` | FOLDER-1 (stub C0) | folder brain, tickets, walk test |
-| `src/board.rs` | BOARD-1 (stub C0) | board derived from folder |
-| `src/engine.rs` | ENGINE-1, then ENG-2 | unified engine catalog/order |
+| `src/folder.rs`, `src/board.rs` | BRAIN-1 (stubs C0) | folder brain, tickets, walk test; board derived from folder |
+| `src/engine.rs` | ENGINE-1, then ENG-2 | unified crew catalog/order |
 | `src/fallback.rs` | FALL-1 (stub C0) | model picker detect + policy |
 | `src/takeover.rs` | TAKE-1 (stub C0) | presence + takeover machine + digest |
+| `src/team.rs` | TEAM-1 (stub C0) | Buffy/Assistant roles, model picks, next action, recent projects |
 | `src/one/mod.rs` | integrator C0/I1 | module decls + re-exports only |
 | `src/one/plan.rs` | ORCH-1, then ENG-2 | step machine + gates + next command |
-| `src/views_one/mod.rs`, `state.rs` | UI-SHELL (stub C0) | OneUi state + screen dispatch |
-| `src/views_one/board.rs`, `card.rs` | UI-BOARD | BOARD screen |
-| `src/views_one/room.rs` | UI-ROOM | ROOM screen |
-| `src/views_one/fleet.rs` | UI-FLEET | FLEET screen + takeover controls |
+| `src/views_one/mod.rs`, `src/views_one/state.rs` | UI-SHELL (stub C0) | OneUi state + screen dispatch |
+| `src/views_one/home.rs` | UI-HOME | HOME: Start / Open / Continue + Assistant panel |
+| `src/views_one/project.rs`, `src/views_one/card.rs` | UI-PROJECT | PROJECT: ribbon + kanban + work pane |
+| `src/views_one/team.rs` | UI-TEAM | TEAM: Buffy, Assistant, Crew, fallbacks, digest |
 | `src/views_one/settings.rs` | UI-SETTINGS | tiny SETTINGS + Advanced |
 | `src/views_one/fallback.rs` | UI-FALLBACK | picker key planner + consent state |
 | `src/msg_cli/one.rs` | CLI-1 (stub C0) | `buffdeck-msg one …` |
@@ -92,13 +100,15 @@ of agent time.
 `Cargo.toml`, `src/main.rs`, `src/app/**`, `src/ui_state.rs`, `src/config/**`,
 `src/actions.rs`, `src/msg_cli/{mod,help,dispatch}.rs`, `src/views_workbench/mod.rs`,
 `src/views_deck/mod.rs`, `README.md`, `TASKS.md`, `CHANGELOG.md`,
-`CORE-SPEC.md`, `docs/KANBAN.md`, `docs/ONE-*.md`, `docs/DUAL-OS-*.md`.
-No card owns a hot file. Build output (`target/`) is never owned.
+`CORE-SPEC.md`, `AGENTS.md`, `docs/KANBAN.md`, `docs/ONE-*.md`,
+`docs/DUAL-OS-*.md`.
+No card owns a hot file (ACCT-1 and I1 are both integrator-owned and run in
+order: ENG-2, then ACCT-1, then I1). Build output (`target/`) is never owned.
 
 ### 3.2 Rust seams (W0 stubs; names are fixed)
 
 ```rust
-// src/folder.rs  (FOLDER-1)
+// src/folder.rs  (BRAIN-1)
 pub struct ProjectBrain { pub root: PathBuf, pub map: PathBuf, pub context: PathBuf }
 pub fn ensure_layout(root: &Path) -> Result<ProjectBrain, String>;   // creates only missing files
 pub struct TicketFile { pub id: String, pub title: String, pub stage: TicketStage,
@@ -111,7 +121,7 @@ pub fn agents_map_lines(root: &Path) -> usize;                       // must be 
 pub struct WalkTest { pub ok: bool, pub checks: Vec<(String, bool)>, pub report: String }
 pub fn walktest(root: &Path) -> WalkTest;
 
-// src/board.rs  (BOARD-1)
+// src/board.rs  (BRAIN-1)
 pub enum TicketStage { Inbox, Grilling, Spec, Tickets, Building, Review, Done }
 pub const COLUMNS: [TicketStage; 7];
 pub struct Board { pub tickets: Vec<TicketFile>, pub columns: [Vec<usize>; 7], pub needs_you: Vec<usize> }
@@ -155,6 +165,24 @@ pub fn next_takeover_action(state: &TakeoverState, board: &Board, presence: Pres
     now: i64, policy: &TakeoverPolicy) -> TakeoverCmd;
 pub fn gone_digest(root: &Path, board: &Board, now: i64) -> String;   // writes .buffdeck/takeover.md
 
+// src/team.rs  (TEAM-1)
+pub enum Role { Manager, Assistant }                                  // Buffy = Manager
+pub const MANAGER_NAME: &str = "Buffy";
+pub enum ModelChoice { AutoFreeFirst, Pinned(String), BuiltinRules }  // BuiltinRules: manager only
+pub struct RolePick { pub role: Role, pub model: ModelChoice, pub fallbacks: Vec<String> }
+pub fn role_pick(settings: &Settings, role: Role) -> RolePick;        // ids only, never keys
+pub fn set_role_pick(settings: &mut Settings, role: Role, pick: RolePick);
+pub fn resolve_role(pick: &RolePick, crew: &[EngineInfo], now: i64) -> Option<EngineId>;
+pub enum FlowStep { Idea, Plan, Build, Review, Done }
+pub struct ProjectNext { pub step: FlowStep, pub label: String, pub hint: String,
+    pub needs_user: bool, pub ticket: Option<String> }
+pub fn project_next(root: &Path) -> ProjectNext;                      // the ONE primary button
+pub struct RecentProject { pub root: PathBuf, pub name: String, pub status: String,
+    pub last_used_ms: i64 }
+pub fn recent_projects(home: &Path, settings: &Settings) -> Vec<RecentProject>;  // max 6
+pub fn new_project(root: &Path, idea: &str, now: i64) -> Result<ProjectBrain, String>; // folder + brain + first card
+pub fn open_project(root: &Path) -> Result<ProjectBrain, String>;     // adds missing brain files, never overwrites
+
 // src/one/plan.rs  (ORCH-1, ENG-2)
 pub enum Gate { None, GrillAnswers, SpecApproval, ReviewTaste }
 pub enum Step { Guide, Grill, Spec, Tickets, Implement, Checks, Review, Ship }
@@ -182,17 +210,18 @@ pub fn switch_account(active: Option<usize>, target: usize) -> Result<SwitchPlan
 //   verifies the result; never logs credentials.
 
 // src/views_one/mod.rs  (UI-SHELL)
-pub enum OneScreen { Board, Room, Fleet, Settings }
+pub enum OneScreen { Home, Project, Team, Settings }
 pub struct OneUi { pub screen: OneScreen, pub selected_ticket: Option<String>,
-    pub composer: String, pub mode: ComposerMode, pub settings_query: String }
+    pub composer: String, pub mode: ComposerMode, pub settings_query: String,
+    pub assistant_open: bool, pub assistant_input: String }
 pub fn render_one(app: &mut AppView, window: &mut Window, cx: &mut Context<AppView>);
 
 // src/msg_cli/one.rs  (CLI-1)
 // buffdeck-msg one board [--json] | walktest <dir> [--json] | fallback --dry <text-file> [--json]
-//                 | takeover status [--json]
+//                 | takeover status [--json] | home [--json] | team [--json]
 ```
 
-### 3.3 File formats
+### 3.3 File formats and settings
 
 - Ticket frontmatter (`docs/tickets/NNN-slug.md`): YAML-ish lines between two
   `---` fences: `id: 001`, `title: …`, `stage: inbox|grilling|spec|tickets|building|review|done`,
@@ -206,6 +235,11 @@ pub fn render_one(app: &mut AppView, window: &mut Window, cx: &mut Context<AppVi
   prompt text, no secrets.
 - `.agents/README.md` (catalog): a table `when → open this file`; it is how a
   model (and a person) navigates sequence/shelf files.
+- Team settings (per PC, in `Settings`, never in the project folder):
+  `team_manager_model` (`auto` | `pinned:<id>` | `rules`), `team_manager_fallbacks: Vec<String>`,
+  `team_assistant_model`, `team_assistant_fallbacks`, `takeover_enabled`,
+  `takeover_after_min`, `auto_model_fallback_freebuff`, `allow_training_free_models`,
+  `last_project: String` (also used by HOME Continue). Stored ids only.
 
 ## 4. Cards
 
@@ -218,7 +252,7 @@ surface or ≥ 10–15 min of real work).
 ### Wave W0 — contracts + fixtures (2 cards, then integrator snapshots)
 
 **C0 CONTRACTS** (owner: windows-buffy — integrator; the only card allowed on hot files in W0)
-- Owns (may write): `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/one/mod.rs`, `src/one/plan.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs` (new stubs); hot files it must touch: `src/main.rs` (mod decls), `src/app/nav.rs` (ONE rail constant + keys), `src/ui_state.rs` (`one` key accepted), `src/config/settings.rs` (`one_ui=false`, `takeover_enabled=false`, `takeover_after_min=10`, `auto_model_fallback=false`, `allow_training_free_models=false`), `src/app/consts.rs` (only if a new input id is unavoidable — prefer none).
+- Owns (may write): `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/team.rs`, `src/one/mod.rs`, `src/one/plan.rs`, `src/views_one/mod.rs`, `src/msg_cli/one.rs` (new stubs); hot files it must touch: `src/main.rs` (mod decls), `src/app/nav.rs` (ONE rail constant: HOME, PROJECT, TEAM, SETTINGS + keys), `src/ui_state.rs` (`one` key accepted), `src/config/settings.rs` (new fields: `one_ui=false`, `takeover_enabled=false`, `takeover_after_min=10`, `auto_model_fallback=false`, `allow_training_free_models=false`, `team_manager_model="auto"`, `team_manager_fallbacks=[]`, `team_assistant_model="auto"`, `team_assistant_fallbacks=[]`, `last_project=""`), `src/app/consts.rs` (only if a new input id is unavoidable — prefer none).
 - Reads (never writes): ONE-SPEC.md, this file, existing `src/uptime.rs`, `src/providers/`.
 - Deliverable: every §3.2 item exists and compiles with stub bodies (`todo`-free: return `None`/empty/`Wait`); defaults; `one_ui = false` keeps the app exactly as today.
 - Acceptance: `cargo check --all-targets` exit 0; `cargo test --bin buffdeck` old count unchanged (747 passed / 0 failed / 7 ignored).
@@ -235,21 +269,13 @@ surface or ≥ 10–15 min of real work).
 
 ### Wave W1 — core model (6 cards, parallel; all start after W0)
 
-**FOLDER-1 — folder brain + walk test**
-- Owns (may write): `src/folder.rs` (tests in `#[cfg(test)] mod tests` inside the file).
+**BRAIN-1 — folder brain + walk test + board derived from it**
+- Owns (may write): `src/folder.rs`, `src/board.rs` (tests inside each file).
 - Reads: `tests/fixtures/one/**`, `src/flowkit.rs` (kit names only).
-- Deliverable: `ensure_layout` (idempotent; never overwrites a user file), ticket frontmatter parse/write (tolerant: bad ticket is skipped + noted, never panics), `set_stage`, `agents_map_lines`, `walktest` (§7 rules: start, next step, ticket stages, acceptance + evidence; AGENTS.md ≤ 60 lines).
-- Acceptance: `cargo test --bin buffdeck folder::` → all pass (≥ 12 tests: layout, idempotency, ticket round-trip, malformed ticket, map cap, walktest ok/fail ×4, evidence).
-- Do not touch: `src/board.rs`, `src/one/**`, `tests/fixtures/one/**` (read-only), build output.
+- Deliverable: `ensure_layout` (idempotent; never overwrites a user file; adds missing files to an old project), ticket frontmatter parse/write (tolerant: bad ticket skipped + noted, never panics), `set_stage`, `agents_map_lines`, `walktest` (§7 rules: start, next step, ticket stages, acceptance + evidence; AGENTS.md ≤ 60 lines); `board_from_folder` (rebuilds from `read_tickets`; works with `.buffdeck/board.json` missing or corrupt), `needs_you`, column ordering, counts helper.
+- Acceptance: `cargo test --bin buffdeck folder::` and `cargo test --bin buffdeck board::` → all pass (≥ 22 tests: layout, idempotency, old-project open, ticket round-trip, malformed ticket, map cap, walktest ok/fail ×4, evidence; 7 columns, needs_you sources, cache deleted equality, corrupt cache tolerated, depends_on unblocking, empty folder).
+- Do not touch: `src/one/**`, `src/team.rs`, `tests/fixtures/one/**` (read-only), build output.
 - Report: files · test names + counts · commands + exit codes · not verified.
-
-**BOARD-1 — board derived from folder**
-- Owns (may write): `src/board.rs`.
-- Reads: `src/folder.rs` (contract), `tests/fixtures/one/demo-app/**`.
-- Deliverable: `board_from_folder` (rebuilds from `read_tickets`; works with `.buffdeck/board.json` missing or corrupt), `needs_you`, column ordering (newest first by id), counts helper for UI.
-- Acceptance: `cargo test --bin buffdeck board::` → all pass (≥ 10 tests: 7 columns, needs_you sources, cache deleted equality, corrupt cache tolerated, depends_on unblocking, empty folder).
-- Do not touch: `src/folder.rs`, `src/views_one/**`.
-- Report as usual.
 
 **FALL-1 — model picker detection + policy**
 - Owns (may write): `src/fallback.rs` (+ tests).
@@ -259,12 +285,12 @@ surface or ≥ 10–15 min of real work).
 - Do not touch: `src/views_one/fallback.rs` (UI-FALLBACK owns it), `src/views_deck/**`, `src/views_workbench/**`.
 - Report as usual.
 
-**ENGINE-1 — unified engine catalog + order**
+**ENGINE-1 — unified crew catalog + order**
 - Owns (may write): `src/engine.rs` (+ tests).
 - Reads: `src/uptime.rs` (`EngineState`, `build_statuses`, `pick_next_engine`), `src/providers/` (public), `src/freecode.rs` (account reader), `src/config/settings.rs`.
 - Deliverable: `EngineId`, `EngineInfo`, `discover` (statuses from uptime facts + provider slots + freecode/freebuff signed-in flags; never reads secrets), `order_for` (per `StepKind`: quick fix → hosted first; implement → freecode/Freebuff when allowed; review → must differ from the author engine when a ready alternative exists), `can_type` (Freebuff only with both acks; freecode always; hosted always; provider slot only if enabled).
 - Acceptance: `cargo test --bin buffdeck engine::` → all pass (≥ 10 tests: discover empty, discover with slots, order quick fix, order implement skips Freebuff without acks, order with Freebuff acks, review differs, limit state skipped, all limited → empty, labels stable).
-- Do not touch: `src/uptime.rs`, `src/providers/**`, `src/one/**`.
+- Do not touch: `src/uptime.rs`, `src/providers/**`, `src/team.rs`, `src/one/**`.
 - Report as usual.
 
 **TAKE-1 — presence + takeover state machine + digest**
@@ -272,7 +298,7 @@ surface or ≥ 10–15 min of real work).
 - Reads: `src/board.rs`, `src/folder.rs` (contracts), ONE-SPEC.md §9.
 - Deliverable: `next_takeover_action` (Off → Wait; Armed + Here → Wait; Armed + Away past `away_after_ms` → Driving; Driving + Here → Stop returning control; Driving past `max_ms` → Stop time cap; only TICKETS/BUILDING/REVIEW tickets with no gate and no needs_human; depends_on satisfied; skip after `max_attempts`; two identical failures → Needs you), `gone_digest` (markdown to `.buffdeck/takeover.md`: done, commits, waiting items, next step), `TakeoverCmd` text reasons.
 - Acceptance: `cargo test --bin buffdeck takeover::` → all pass (≥ 12 tests: all transitions, time cap 6 h, 3 attempts, identical-failure stop, gate blocks, Freebuff not chosen when gates off, parallel cap 1, digest sections).
-- Do not touch: `src/app/tick/**`, `src/one/**`.
+- Do not touch: `src/app/tick/**`, `src/one/**`, `src/team.rs`.
 - Report as usual.
 
 **ORCH-1 — ONE step machine**
@@ -280,7 +306,15 @@ surface or ≥ 10–15 min of real work).
 - Reads: `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/takeover.rs` (contracts), `src/flowkit.rs` (`FLOW_STEPS` names).
 - Deliverable: `guide_size` (small/text heuristic + explicit override), `next_step` per ticket stage, `gate_for` (Grill → waiting answers; Spec → approval; Review → taste verdict), `plan_ready` (returns ordered `TicketPlan`s for ready tickets with an engine from `engine::order_for`; one per ticket; respects parallel cap), transition helper writing stage + run file line (uses `folder::set_stage`).
 - Acceptance: `cargo test --bin buffdeck one::plan::` → all pass (≥ 12 tests with temp folder: quick fix skips spec/tickets, full path order, gates block, depends_on, no engine → empty, review picks other engine, takeover mode only approved stages).
-- Do not touch: `src/one/mod.rs`, `src/engine.rs`, `src/fallback.rs`.
+- Do not touch: `src/one/mod.rs`, `src/engine.rs`, `src/fallback.rs`, `src/team.rs`.
+- Report as usual.
+
+**TEAM-1 — Buffy and the Assistant: roles, model picks, next action, recent projects**
+- Owns (may write): `src/team.rs` (+ tests).
+- Reads: `src/engine.rs`, `src/folder.rs`, `src/board.rs` (contracts), `src/config/settings.rs`, ONE-SPEC.md §5.1, §5.3, §5.6.
+- Deliverable: `Role`, `ModelChoice`, `RolePick`, `role_pick`/`set_role_pick` (ids only, sanitize bad values to AutoFreeFirst; `BuiltinRules` manager only), `resolve_role` (AutoFreeFirst → first ready free crew from `engine::order_for`; Pinned → that engine if ready; never returns a gated-off Freebuff), `project_next` (the ONE primary button + label + hint + step for a project from its board/folder: answer questions, approve spec, start building, watch, review, all done), `recent_projects` (max 6, newest first, status line), `new_project` (folder + `ensure_layout` + first ticket from the idea + `last_project` handled by caller), `open_project` (adds missing brain files, never overwrites).
+- Acceptance: `cargo test --bin buffdeck team::` → all pass (≥ 14 tests: role defaults auto; pinned resolution; pinned unavailable → fallback list then auto; BuiltinRules never resolves an engine and only for Manager; assistant/training free rules; project_next for each of the 6 states; new_project creates folder + ticket 001; open_project keeps existing AGENTS.md; recent list ≤ 6 sorted; no secrets).
+- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/one/**`, `src/views_one/**`.
 - Report as usual.
 
 **Wave W1 gate (integrator, windows-buffy):** snapshot `git status` before W1,
@@ -290,52 +324,52 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 
 ### Wave W2 — the four screens + fallback planner (6 cards, parallel; after W1 gate)
 
-**UI-SHELL — OneUi state + screen switch**
+**UI-SHELL — OneUi state + screen switch + the layout rules**
 - Owns (may write): `src/views_one/mod.rs`, `src/views_one/state.rs`.
-- Reads: `src/one/plan.rs`, `src/board.rs`, `src/engine.rs`, `src/takeover.rs`.
-- Deliverable: `OneUi`, `OneScreen`, `ComposerMode::{Auto, Plan, Ask}`, dispatch `render_one` to the four screen modules, shared style helpers, `one_nav_items() -> [(OneScreen, &'static str, IconName); 4]`, tests for state transitions (select ticket → Room, back → Board, mode cycle, composer clear on send).
+- Reads: `src/one/plan.rs`, `src/board.rs`, `src/engine.rs`, `src/team.rs`, `src/takeover.rs`.
+- Deliverable: `OneUi`, `OneScreen::{Home, Project, Team, Settings}`, `ComposerMode::{Auto, Plan, Ask}`, dispatch `render_one` to the four screen modules, shared style helpers, `one_nav_items() -> [(OneScreen, &'static str, IconName); 4]`, a shared `primary_button(...)` helper (exactly one per screen), the "who is working" read-only chip helper (opens Team), tests for state transitions (select ticket → Project, home → Project, mode cycle, composer clear on send, assistant toggle).
 - Acceptance: `cargo test --bin buffdeck views_one::state::` → all pass; `cargo check` 0.
 - Do not touch: the other `src/views_one/*.rs` files (siblings own them), `src/app/**`.
 - Report as usual.
 
-**UI-BOARD — kanban + composer**
-- Owns (may write): `src/views_one/board.rs`, `src/views_one/card.rs`.
-- Reads: `src/views_one/state.rs`, `src/board.rs`, `src/folder.rs`.
-- Deliverable: 7 columns + NEEDS YOU lane, ticket card (title, engine dot, elapsed, needs-you mark), composer (input id `oneidea`, mode chips `one-mode-auto|plan|ask`, `Go` button `one-go`), activity line, `Answer` box for a NEEDS YOU card (`one-answer`), Lint folder button (`one-lint` → walktest report), guidance text when empty.
-- Acceptance: unit tests for column/lane data prep (pure fn) + `cargo check`; no snapshot hacks.
-- Do not touch: `src/views_one/mod.rs`, `state.rs`, other screens.
+**UI-HOME — Start / Open / Continue + Assistant panel**
+- Owns (may write): `src/views_one/home.rs`.
+- Reads: `src/views_one/state.rs`, `src/team.rs`, `src/folder.rs`, `src/takeover.rs`.
+- Deliverable: Continue card (`one-continue`: project name + next-action label from `team::project_next` + one click → Project), Start block (`one-new-name`, `one-new-idea`, `one-new-go` → `team::new_project`), Open block (recent list rows `one-recent-<n>`, `one-open-folder`), Assistant panel (`one-assistant-input`, `one-assistant-send`, whitelist intents: start/open project, add idea card, explain, open screen, summarize digest — pure `assistant_intent(text)` helper returning a typed action, no free-form side effects), "While you were gone" banner (`one-gone-banner`), empty-state one-liner, `one-primary-button` = Start Go or Continue (exactly one primary, Continue wins when a last project exists).
+- Acceptance: pure tests for `assistant_intent` (≥ 8: start, open, add card, explain, digest, unknown → explain help) and `primary_action` choice (Continue vs Start) + `cargo check`.
+- Do not touch: `src/views_one/mod.rs`, `state.rs`, other screens, `src/team.rs`.
 - Report as usual.
 
-**UI-ROOM — run pane**
-- Owns (may write): `src/views_one/room.rs`.
-- Reads: `src/views_one/state.rs`, `src/engine.rs`, existing terminal snapshot APIs (read-only).
-- Deliverable: header (ticket title, stage, engine chip, elapsed), tabs by stage (`Chat/Terminal`, `Files`, `Diff`, `Checks`, `Review`), `Stop`, `Take over`, `Show terminal` toggle (renders existing PTY view), empty state when no run.
-- Acceptance: pure tab-selection helper tests + `cargo check`.
-- Do not touch: `src/views_deck/**`, `src/views_workbench/**` (integrator wires terminal rendering in I1 if needed).
+**UI-PROJECT — ribbon + kanban + work pane (one screen)**
+- Owns (may write): `src/views_one/project.rs`, `src/views_one/card.rs`.
+- Reads: `src/views_one/state.rs`, `src/board.rs`, `src/folder.rs`, `src/one/plan.rs`, `src/team.rs`.
+- Deliverable: header (project name, flow ribbon `1 Idea → 2 Plan → 3 Build → 4 Review → Done` with current step lit — pure `ribbon_step(board)` helper), the ONE primary button (`one-next`: label from `team::project_next`), 7 columns + NEEDS YOU lane, ticket card (title, "who" chip read-only, elapsed, needs-you mark), composer (`oneidea`, `one-mode-auto|plan|ask`, `one-go`), work pane for the selected card (`one-stop`, `one-takeover-here`, `one-show-terminal`, tabs `Files | Diff | Checks | Review | Chat`), `one-answer` box for NEEDS YOU, `one-lint` (walktest report in plain words), `Why?` hint (`one-why`).
+- Acceptance: pure tests for `ribbon_step`, column/lane data prep, tab selection + `cargo check`.
+- Do not touch: `src/views_one/mod.rs`, `state.rs`, other screens, `src/views_deck/**`, `src/views_workbench/**` (integrator wires PTY rendering in I1 if needed).
 - Report as usual.
 
-**UI-FLEET — PCs + engines + takeover**
-- Owns (may write): `src/views_one/fleet.rs`.
-- Reads: `src/engine.rs`, `src/uptime.rs`, `src/takeover.rs`, `src/workspace_sync.rs` (public read).
-- Deliverable: This PC + peer rows, engine rows with state pill + detail + `Sign in`/`Start` action, **Takeover when I'm away** switch (`one-takeover`), `Away after` minutes (`one-away-min`), `While you were gone` digest card (`one-digest`) with `Retry` / `Discard` / `Keep going`.
-- Acceptance: pure row-building tests from fake `EngineInfo` + `cargo check`.
-- Do not touch: `src/uptime.rs`, `src/views_one/mod.rs`.
+**UI-TEAM — Buffy, Assistant, Crew, fallbacks, digest (the only model place)**
+- Owns (may write): `src/views_one/team.rs`.
+- Reads: `src/team.rs`, `src/engine.rs`, `src/uptime.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/account_limits/` (active account line only).
+- Deliverable: three sections — **Buffy · Manager** (`one-buffy-model` picker: Auto — free first / pinned models / Built-in rules; fallback list; status), **Assistant · Your helper** (`one-assistant-model` picker: Auto — free first / pinned models; fallback list; status), **Crew** rows (`one-crew-<key>` on/off + state pill + active account line); the **Takeover when I'm away** switch (`one-takeover`) + `Away after` minutes (`one-away-min`); fallback switches (`one-auto-fallback-fc`, `one-auto-fallback-fb`, `one-allow-training`, `one-allow-fb-keys`); consent prompt text/actions; `While you were gone` digest card (`one-digest`) with `Retry` / `Discard` / `Keep going`; top live line (`one-team-live`). No slot numbers, aliases or acks visible by default; one primary button = `one-takeover` switch is the primary action (rendered as the primary control on this screen).
+- Acceptance: pure row-building tests from fake `EngineInfo`/`RolePick` + `visible_default_controls()` ≤ 12 + `cargo check`.
+- Do not touch: `src/engine.rs`, `src/team.rs`, `src/uptime.rs`, `src/views_one/mod.rs`, other screens.
 - Report as usual.
 
 **UI-SETTINGS — tiny settings + Advanced**
 - Owns (may write): `src/views_one/settings.rs`.
 - Reads: `src/config/settings.rs` (fields), existing settings card renderers (public helpers if any; else read-only), ONE-SPEC.md §5.4.
-- Deliverable: default view 4 rows (Engines order + auto-fallback switches; Accounts; Privacy & consent incl. training-notice consent + freecode terms reminder; Appearance), `Find a setting` box, `Advanced` fold that hosts the old CONFIG renderers, switch ids `one-auto-fallback-fc`, `one-auto-fallback-fb`, `one-allow-training`, `one-advanced`.
-- Acceptance: pure visibility tests (default view ≤ 8 controls via a `visible_default_controls()` table) + `cargo check`.
-- Do not touch: old `src/views_settings/**` files (integrator wires them under Advanced in I1).
+- Deliverable: default view 4 rows — **Accounts** (summary + link to existing accounts UI; the 1–2 account flow lands there from ACCT-1), **Privacy & consent** (summary; switches on TEAM; freecode terms reminder), **Appearance**, **Advanced** (fold hosting old CONFIG renderers); `Find a setting` box; one line "Models and agents live on TEAM" with a button that opens TEAM; switch ids `one-advanced`.
+- Acceptance: pure visibility tests (default view ≤ 8 controls via a `visible_default_controls()` table; no model/provider controls in default or Advanced except a link) + `cargo check`.
+- Do not touch: old `src/views_settings/**` files (integrator wires them under Advanced in I1), other screens.
 - Report as usual.
 
 **UI-FALLBACK — picker key planner + consent prompt**
 - Owns (may write): `src/views_one/fallback.rs`.
 - Reads: `src/fallback.rs`, `src/engine.rs`.
-- Deliverable: `plan_picker_commands(sessions: &[PickerSession], state: &mut FallbackState, policy: &FallbackPolicy, now: i64) -> Vec<PickerCommand>` (dedupe by `signature`, throttle 5 s, max 6 per hour, blocklist on re-open, consent-needed stop), `consent_prompt()` model text, `apply_consent(allow)` helper, tests (fixture text → Down×n + Enter), log line format.
+- Deliverable: `plan_picker_commands(sessions: &[PickerSession], state: &mut FallbackState, policy: &FallbackPolicy, now: i64) -> Vec<PickerCommand>` (dedupe by `signature`, throttle 5 s, max 6 per hour, blocklist on re-open, consent-needed stop), `consent_prompt()` text, `apply_consent(allow)` helper, tests (fixture text → Down×n + Enter), log line format.
 - Acceptance: `cargo test --bin buffdeck views_one::fallback::` → all pass (≥ 10 tests).
-- Do not touch: `src/fallback.rs` (read-only), `src/views_deck/**`, `src/views_workbench/**` (session gathering is wired by integrator in I1).
+- Do not touch: `src/fallback.rs` (read-only), `src/views_deck/**`, `src/views_workbench/**` (session gathering is wired by integrator in I1), other screens.
 - Report as usual.
 
 **Wave W2 gate (integrator):** delta check, seams, `cargo fmt --check`,
@@ -343,26 +377,26 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 
 ### Wave W3 — integration, wiring, accounts, perf, e2e (integrator + 5 cards)
 
-**I1 WIRE** (windows-buffy — integrator; owns ALL hot files in W3)
-- Owns: `src/app/**` (except `src/app/accounts.rs` in W3), `src/main.rs`, `src/actions.rs`, `src/msg_cli/{mod,help,dispatch}.rs`, `src/ui_state.rs`, `src/config/**`, `src/views_workbench/mod.rs`, `src/views_deck/mod.rs` (except `launcher.rs` in W3), `README.md`, `TASKS.md`, `CHANGELOG.md`, `CORE-SPEC.md`, `docs/KANBAN.md`.
-- Deliverable: `one_ui = true` default for the beta build (flag stays for rollback); nav shows 4 destinations (BOARD, ROOM, FLEET, SETTINGS) when on; old screens behind Advanced + Ctrl+K; tick calls `views_one::fallback::plan_picker_commands` over live PTY snapshots (Freebuff DECK tabs only with acks + switch; freecode slot 8; enabled provider PTYs with switch) and writes `Down`/`Enter`; tick drives `one::plan::plan_ready` + `takeover::next_takeover_action` when takeover is on; presence from window input + OS idle; `msg_cli` dispatch for `one`; perf fixes from PERF-1 numbers (idle tick coalescing, hidden-window timers).
+**I1 WIRE** (windows-buffy — integrator; owns ALL hot files in W3; runs last)
+- Owns: `src/app/**` (except `src/app/accounts.rs` in W3), `src/main.rs`, `src/actions.rs`, `src/msg_cli/{mod,help,dispatch}.rs`, `src/ui_state.rs`, `src/config/**`, `src/views_workbench/mod.rs`, `src/views_deck/mod.rs` (except `launcher.rs` in W3), `README.md`, `TASKS.md`, `CHANGELOG.md`, `CORE-SPEC.md`, `AGENTS.md`, `docs/KANBAN.md`.
+- Deliverable: `one_ui = true` default for the beta build (flag stays for rollback); nav shows 4 destinations (HOME default, PROJECT, TEAM, SETTINGS) when on; old screens behind Advanced + Ctrl+K; HOME Continue/Start/Open wired to `team::new_project`/`open_project`/`recent_projects` + `last_project`; Project PTY rendering from existing terminal sessions inside the work pane (no slot UI); tick calls `views_one::fallback::plan_picker_commands` over live PTY snapshots (Freebuff DECK tabs only with acks + TEAM switch; freecode slot 8; enabled provider PTYs with TEAM switch) and writes `Down`/`Enter`; tick drives `one::plan::plan_ready` + `takeover::next_takeover_action` when the TEAM switch is on; presence from window input + OS idle; `msg_cli` dispatch for `one`; perf fixes from PERF-1 numbers (idle tick coalescing, hidden-window timers); SETTINGS → Advanced embeds the old CONFIG renderers (provider/model rows are reachable there only; TEAM owns the default model controls).
 - Acceptance: fmt 0; clippy 0; full `cargo test --bin buffdeck` pass; `smoke-windows.ps1` 13/0/0; `e2e-windows.ps1` all pass (17 + new `one-*`); release exe built after closing app; 4 screenshot views reviewed.
-- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs` (ENG-2 may hold them in W3 — coordinate order: ENG-2, then ACCT-1, then I1).
+- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs` (ENG-2 holds them in W3 — coordinate order: ENG-2, then ACCT-1, then I1).
 
 **ACCT-1 — 1–2 account flow: active on both, 2nd held, switch both at once** (owner: windows-buffy — integrator-owned hot files; runs before I1)
 - Owns (may write): `src/account_limits/**` (new `pair.rs` + Desktop held-store helpers), `src/app/accounts.rs`, `src/views_deck/launcher.rs`, `src/views_accounts.rs`, `src/views_settings/engine.rs`.
 - Reads: ONE-SPEC.md §11, `src/desktop/db.rs` (`state.json` `authSessions`; read-only reference), `src/desktop/home.rs`, `src/app/boot.rs`, existing account tests.
 - Deliverable: paired account model (`paired_accounts`: slot ↔ CLI login ↔ Desktop email; states Active/Held/Off); cap 2 saved accounts (`MAX_ACCOUNTS = 2`: 1 active + 1 held; a 3rd sign-in is refused with a plain message); adding a 2nd account holds it on both platforms (CLI credentials file + Desktop session snapshot in `held-accounts/account-N/`, 0700/0600, never logged) and tells the user: "<name> is held. It is not logged in. Switch to it to use it on CLI and Desktop."; active account shows `ACTIVE · CLI + DESKTOP`, held shows `HELD · NOT LOGGED IN`; `switch_account` / `use_cli_slot` becomes one action: hold current on both, restore target on both at once (Desktop `state.json` backup 0600 first, swap, verify, rollback on error); sign-in goes to both available platforms (if Desktop is absent: "active on CLI only — Desktop not found"); boot enforces the invariant once (no 2 live Desktop logins, no A-on-CLI + B-on-Desktop); tests use temp homes only, never real Desktop/config folders.
-- Acceptance: `cargo test --bin buffdeck account_limits::` and `cargo test --bin buffdeck app::accounts::` (or the test module that covers accounts) pass (≥ 12 new tests: paired_accounts states, plan_switch both platforms, switch swaps both + holds the old, 2-account cap, 3rd refused message, 2nd account held + message text, Desktop backup kept 0600, rollback on failed write, no secret in any log/message string); Windows smoke stays 13/0/0; `cargo clippy --all-targets -- -D warnings` 0.
-- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/one/**`, `src/views_one/**`, `tests/fixtures/one/**`.
+- Acceptance: `cargo test --bin buffdeck account_limits::` and the accounts test module pass (≥ 12 new tests: paired_accounts states, plan_switch both platforms, switch swaps both + holds the old, 2-account cap, 3rd refused message, 2nd account held + message text, Desktop backup kept 0600, rollback on failed write, no secret in any log/message string); Windows smoke stays 13/0/0; `cargo clippy --all-targets -- -D warnings` 0.
+- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/team.rs`, `src/one/**`, `src/views_one/**`, `tests/fixtures/one/**`.
 - Report: files changed · commands + exit codes · what you did not verify (e.g. real Desktop sign-in swap on the user's live app).
 
 **CLI-1 — `buffdeck-msg one`**
 - Owns (may write): `src/msg_cli/one.rs` (+ tests).
-- Reads: `src/board.rs`, `src/folder.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/engine.rs`.
-- Deliverable: `one board [--json]`, `one walktest <dir> [--json]`, `one fallback --dry <text-file> [--json]` (prints the chosen row + key sequence, sends nothing), `one takeover status [--json]`; works with BuffDeck closed; human text + json.
-- Acceptance: `cargo test --bin buffdeck msg_cli::one::` → all pass (≥ 8 tests with temp folders/fixtures).
-- Do not touch: `src/msg_cli/mod.rs`, `help.rs`, `dispatch.rs` (integrator adds the two lines in I1).
+- Reads: `src/board.rs`, `src/folder.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/engine.rs`, `src/team.rs`.
+- Deliverable: `one board [--json]`, `one walktest <dir> [--json]`, `one fallback --dry <text-file> [--json]` (prints the chosen row + key sequence, sends nothing), `one takeover status [--json]`, `one home [--json]` (recent projects + next action), `one team [--json]` (Buffy/Assistant picks + crew states, ids only); works with BuffDeck closed; human text + json.
+- Acceptance: `cargo test --bin buffdeck msg_cli::one::` → all pass (≥ 10 tests with temp folders/fixtures).
+- Do not touch: `src/msg_cli/mod.rs`, `help.rs`, `dispatch.rs` (integrator adds the lines in I1).
 - Report as usual.
 
 **PERF-1 — perf probe + numbers**
@@ -375,14 +409,14 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 **E2E-1 — Windows one-flows**
 - Owns (may write): `scripts/e2e-windows.ps1`, `scripts/smoke-windows.ps1`.
 - Reads: ONE-SPEC.md §5, §14; I1 dev hooks (integrator adds `BUFFDECK_DEV_ONE_*` in the same wave — coordinate: I1 lands first, then E2E-1).
-- Deliverable: new checks `one-rail` (exactly 4 primary buttons), `one-board` (7 column headers + NEEDS YOU lane drawn), `one-composer` (type idea → Enter → a card appears in INBOX or GRILLING), `one-walktest` (Lint folder shows walk test pass on the fixture project), `one-fallback-dry` (fixture picker → fallback dry-run picks the free model), `one-settings` (default view shows 4 rows; Advanced opens); keep all 17 old checks green (old screens via Ctrl+K/Advanced or `one_ui=0` env for old checks).
+- Deliverable: new checks `one-rail` (exactly 4 primary buttons: HOME, PROJECT, TEAM, SETTINGS; HOME is first), `one-home` (Start, Open, Continue visible), `one-start` (type idea → Go → project folder + card exist), `one-project` (ribbon + 7 columns + NEEDS YOU lane + work pane), `one-team` (Buffy row, Assistant row, crew rows, model pickers, takeover switch), `one-primary-button` (exactly one primary button per screen), `one-team-only` (no provider/model picker on HOME/PROJECT/SETTINGS default), `one-walktest` (Lint folder shows walk test pass on the fixture project), `one-fallback-dry` (fixture picker → picks the free model), `one-settings` (≤ 8 controls; Advanced opens); keep all 17 old checks green (old screens via Ctrl+K/Advanced or `one_ui=0` env for old checks).
 - Acceptance: both scripts exit 0; counts printed (`smoke: N passed, 0 failed`; `e2e-windows: N passed, 0 failed`).
 - Do not touch: `src/**`.
 
-**ENG-2 — engine-level fallback**
-- Owns (may write): `src/engine.rs`, `src/one/plan.rs` (after W1 cards are merged and before I1).
-- Reads: `src/takeover.rs`, `src/board.rs`, `src/folder.rs`, `src/fallback.rs`.
-- Deliverable: when the chosen engine is `Limit` or the picker has no free row, `plan_ready` re-queues the ticket to the next engine in `order_for` and records the move note (`moved to <engine> (<from> limit)`); when none remain → `needs_human = true` + reason; ticket run file append helper.
+**ENG-2 — engine-level fallback (Buffy moves the ticket)**
+- Owns (may write): `src/engine.rs`, `src/one/plan.rs` (after W1 cards are merged and before ACCT-1/I1).
+- Reads: `src/takeover.rs`, `src/board.rs`, `src/folder.rs`, `src/fallback.rs`, `src/team.rs`.
+- Deliverable: when the chosen crew member is `Limit` or the picker has no free row, `plan_ready` re-queues the ticket to the next crew member in `order_for` and records the move note (`moved to <engine> (<from> limit)`); when none remain → `needs_human = true` + reason; ticket run file append helper.
 - Acceptance: `cargo test --bin buffdeck engine::` and `one::plan::` pass (new tests: limit skip to next engine, all limited → needs_you, Freebuff skipped without acks, note text).
 - Do not touch: hot files.
 
@@ -393,12 +427,12 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 
 **REL-1 — Windows release + M1 human test** (windows-buffy + user)
 - Owns: nothing in the repo (records in TASKS.md + note).
-- Deliverable: close app → `cargo build --release --bin buffdeck` (5–8 min, LTO) → start release on BOARD → confirm `window opened` ms, PID, answering → ask the user to walk the M1 checklist (§6).
+- Deliverable: close app → `cargo build --release --bin buffdeck` (5–8 min, LTO) → start release on HOME → confirm `window opened` ms, PID, answering → ask the user to walk the M1 checklist (§6).
 - Acceptance: user signs off (or files issues into INBOX); numbers recorded.
 
 **STAGE-ONE — Linux stage build of ONE** (linux-buffy)
 - Owns: `scripts/e2e.sh` on branch `linux/one-e2e` (plus Linux-only helpers), nothing on main.
-- Deliverable: after I1 merges: `git pull --ff-only`, fmt/clippy/tests/e2e all, release build, launch + board screenshot; add `one` suite to e2e (4 destinations, board columns, composer, walktest, fallback dry-run); verify `.agents/` and `docs/` paths on Omarchy; report evidence in a2a + shared note.
+- Deliverable: after I1 merges: `git pull --ff-only`, fmt/clippy/tests/e2e all, release build, launch + HOME screenshot; add `one` suite to e2e (4 destinations, HOME start/continue, PROJECT ribbon, TEAM rows, walktest, fallback dry-run); verify `.agents/` and `docs/` paths on Omarchy; same 1–2 account rule; report evidence in a2a + shared note.
 - Acceptance: evidence line with SHA + counts; not-verified list.
 
 **HOT-1 — Linux hot-reload watcher** (linux-buffy, already assigned)
@@ -409,11 +443,11 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 **GUIDE-1 — one-page user guide**
 - Owns (may write): `docs/ONE-GUIDE.md`.
 - Reads: ONE-SPEC.md.
-- Deliverable: 1 page: the 7 words (Project, Idea/Ticket, Engine, Run, Folder, Agent, Takeover), first run in 3 steps, the two files you own (`AGENTS.md`, `context.md`), what "Takeover when I'm away" does, what happens when a model runs out, the 2-account Freebuff flow (active on both, 2nd held, switch both), where the old screens went, how to undo.
+- Deliverable: 1 page: the 6 words (Project, Idea/Ticket, Buffy, Assistant, Team, Takeover), start / open / continue in 3 steps, the two files you own (`AGENTS.md`, `context.md`), how the flow ribbon works and where the primary button is, TEAM = the one place for models and fallbacks, what "Takeover when I'm away" does, what happens when a model runs out, the 2-account Freebuff flow, where the old screens went, how to undo.
 - Acceptance: ≤ 100 lines; every statement matches ONE-SPEC (no promises the spec does not make).
 - Do not touch: other docs.
 
-### Wave W5 — backlog (after M1 sign-off)
+**Wave W5 — backlog (after M1 sign-off)**
 
 - Delete the old screens and their dead render branches; remove the `one_ui` flag.
 - In-process hot swap on Linux (no restart) once restart reload is reliable.
@@ -434,36 +468,43 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 
 | # | Step | Pass looks like |
 | --- | --- | --- |
-| 1 | Open app | BOARD is the first screen; 4 rail buttons: BOARD, ROOM, FLEET, SETTINGS |
-| 2 | Type a tiny change + Enter | card appears; quick path or questions; no setup wizard |
-| 3 | Type a real idea | agent asks 1–5 questions; writes spec; you click Approve spec; tickets appear; agent builds in fresh contexts; review by another engine; one commit; card in DONE |
-| 4 | Click a card | ROOM opens with the live engine; `Show terminal` shows the real CLI; `Stop` works |
-| 5 | FLEET | engines listed with states; switch Takeover on; walk away > away minutes; return → While you were gone lists done + waiting; app paused the driving |
-| 6 | Accounts (2-account flow) | add a 2nd Freebuff account → app says it is HELD, not logged in; Switch to it → CLI + Desktop both use it at once, the first account becomes HELD; a 3rd account is refused |
-| 7 | Run out (picker) | auto-picks the next free model; never a Paid plan; training consent asked once; if all free rows are gone the card goes to NEEDS YOU |
-| 8 | SETTINGS | ≤ 8 controls visible; Advanced holds the rest; old screens reachable but hidden |
-| 9 | Feel | start ≤ 0.5 s; idle CPU ≤ 1%; clicks feel instant |
-| 10 | Files | only AGENTS.md (map) + context.md (shelf) matter to you |
-| 11 | Verdict | "this is 60% simpler; I can focus on DEV" |
+| 1 | Open app | HOME is the first screen; 4 rail buttons: HOME, PROJECT, TEAM, SETTINGS; Start / Open / Continue are obvious; no setup wizard, no provider question |
+| 2 | Start | Start a new project → type one sentence → Go → folder + first card appear + first step starts |
+| 3 | Open + Continue | Open a recent project or a folder → board appears; close and reopen the app → HOME Continue card shows the next action; 1 click lands in the right spot |
+| 4 | Flow | PROJECT shows the ribbon `Idea → Plan → Build → Review → Done`, one primary button, and the work pane; at every moment you can say what the next step is |
+| 5 | Team | Type a real idea → Buffy asks 1–5 questions (Assistant explains if asked) → Approve spec → crew builds tickets in fresh contexts → another crew member reviews → one commit; you click Review OK |
+| 6 | One model place | TEAM is the only screen with models/providers: Buffy model picker, Assistant model picker, Crew rows, fallback switches; HOME/PROJECT/SETTINGS show no provider picker, only a read-only "who" chip |
+| 7 | Fun + team feel | Buffy and Assistant feel like a manager + helper (short plain lines, win line on done, standup-style digest); no jargon, no slot numbers |
+| 8 | Takeover | TEAM: Takeover on; walk away > away minutes; return → HOME banner "While you were gone" → digest on TEAM lists done + waiting; app paused |
+| 9 | Run out (picker) | auto-picks the next free model; never a Paid plan; training consent asked once; if all free rows are gone, the ticket moves crew or goes to NEEDS YOU |
+| 10 | Accounts (2-account flow) | add a 2nd Freebuff account → app says it is HELD, not logged in; Switch to it → CLI + Desktop both use it at once, the first account becomes HELD; a 3rd account is refused |
+| 11 | SETTINGS | ≤ 8 controls visible (Accounts, Privacy, Appearance, Advanced); old screens reachable but hidden |
+| 12 | Feel | start ≤ 0.5 s; idle CPU ≤ 1%; clicks feel instant |
+| 13 | Verdict | "this is simpler; I can focus on DEV — and it feels like a real team" |
 
 ## 7. Risk register
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
+| Layout / flow still unclear (user said so twice) | core goal missed again | one job per screen; one primary button per screen; flow ribbon on PROJECT; Continue card on HOME; Assistant explains ("Why?"); M1 steps 1–4 test only this; user veto on screen names/flow before W2 |
+| Buffy's model is not available / all free models out | board stalls, user confused | `Auto — free first` with fallbacks; `Built-in rules` keeps the flow working; NEEDS YOU card with reset time; TEAM shows the true state |
+| Assistant does something unexpected | loss of trust | Assistant only calls a small whitelist (start/open project, add idea card, explain, open screen, digest); never edits code or specs; every action is shown as a card |
+| Hidden model settings in Advanced confuse "one place" | user sees duplicate providers | TEAM owns all model controls; Advanced CONFIG rows are read-only links or removed from default; e2e `one-team-only` |
+| Old project opened by HOME loses or overwrites files | data loss | `open_project`/`ensure_layout` create missing files only; walktest reports; tests with pre-existing fixtures |
 | Picker text changes between CLI versions | auto-pick misses or picks wrong row | strict header match; fixture tests; never match on name list alone; `Stop` + NEEDS YOU when unsure; dry-run CLI |
-| Training-consent: free rows say "May use data for AI training" | accidental consent | `allow_training_free_models` default false; one-time prompt; never auto-pick training rows without it |
-| Auto-keys into Freebuff CLI breaks the human-started rule | policy breach | `can_type` gate: both acks + named switch; default OFF; log every pick |
+| Training-consent: free rows say "May use data for AI training" | accidental consent | `allow_training_free_models` default false; one-time prompt on TEAM; never auto-pick training rows without it |
+| Auto-keys into Freebuff CLI breaks the human-started rule | policy breach | `can_type` gate: both acks + TEAM switch; default OFF; log every pick |
 | Paid plan picked by mistake | unexpected cost | `paid` rows are never candidates; test asserts it on the screenshot fixture |
 | Takeover invents scope or answers for the user | trust loss | gates are hard stops; only approved tickets; digest lists every action |
-| Desktop session swap (new account rule) corrupts `state.json` or loses a login | desktop app signed out / broken | backup `state.json` 0600 before any write; change only the `authSessions` entries of the two accounts; verify after write; rollback on error; tests on temp homes; never log credentials |
-| 2-account flow drifts: A on CLI + B on Desktop, or 2 live Desktop logins | broken account rule | one `SwitchPlan` applies both platforms; boot invariant check; tests assert the 2nd account is signed out everywhere while held |
 | Folder layout clashes with existing projects/Flowkit | user files overwritten | `ensure_layout` never overwrites; read old `docs/` layout too; walk test fails loudly |
 | Hidden old screens break existing e2e | red builds | `one_ui=0` keeps old shell for old checks; old screens stay in code until W5 |
 | Idle CPU (1.0 s/10 s seen) stays high | "blazing fast" claim fails | PERF-1 numbers before I1; I1 idle fixes; budget is an M1 blocker |
 | Windows locks the running release exe | rebuild fails (seen once) | close app → build → start (documented in hotpush/REL-1) |
 | Wave overlap on hot files | lost work | hot-file list in §3.1; integrator only; delta check after each wave |
 | Release LTO build 5–8 min per change | slow loop | dev/debug for checks; release only at milestones; hot reload only pushes after release build |
-| Two engines disagree on review | stuck ticket | spec axis wins on scope; standards axis wins on style; user taste gate breaks ties |
+| Two crew members disagree on review | stuck ticket | spec axis wins on scope; standards axis wins on style; user taste gate breaks ties |
+| Desktop session swap (new account rule) corrupts `state.json` or loses a login | desktop app signed out / broken | backup `state.json` 0600 before any write; change only the `authSessions` entries of the two accounts; verify after write; rollback on error; tests on temp homes; never log credentials |
+| 2-account flow drifts: A on CLI + B on Desktop, or 2 live Desktop logins | broken account rule | one `SwitchPlan` applies both platforms; boot invariant check; tests assert the 2nd account is signed out everywhere while held |
 
 ## 8. Definition of Done (every card)
 
@@ -471,32 +512,44 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 - New pure logic has unit tests; no new crates; no secrets in logs/tests.
 - `cargo fmt` clean on touched files.
 - No path outside `Owns` was modified.
-- User-visible change mentions the one-language rule (no jargon from Talk A/B in the UI: the UI says "Grill", "Spec", "Tickets", "Review", "Takeover" only if the GUIDE explains them inline; settings text says what it does).
+- Every screen touched has one job and one primary action; no model/provider
+  words outside TEAM (except the read-only "who" chip).
+- User-visible change follows the plain-language rule (no jargon from Talk
+  A/B, no slot numbers or acks outside Advanced).
 - Report: files changed · commands + exit codes · what was not verified.
 
 ## 9. Dispatch checklist (W0 ready)
 
-- [x] Spec + contracts written (ONE-SPEC.md, §3 here)
+- [x] Spec + contracts written (ONE-SPEC.md v2, §3 here)
 - [x] Card table complete with `Owns` / `Reads` / `Deliverable` / `Acceptance` / `Do not touch`
 - [x] No path appears in two `Owns` rows inside a wave
 - [x] No card owns build output
 - [x] Every card clears the size floor
-- [x] ≤ 6 cards per wave; longest work (FOLDER-1, ORCH-1) in W1
+- [x] ≤ 6 cards per wave; longest work (BRAIN-1, TEAM-1) in W1
 - [ ] Pre-wave `git status` snapshot (at W0 dispatch)
 - [ ] Integration pass after each wave (integrator)
 - [ ] Final combined check (integrator)
 
 ## 10. Log
 
-- 2026-12-22 (later): user defined the new Freebuff account flow (1–2
+- 2026-12-22 (second pass): user said start/continue must be much easier,
+  provider worry must live in one place only (models + fallbacks, mostly
+  abstracted, optional to check), the layout/flow was too hard to figure out,
+  and the app needs a team: Buffy or another (free-ish, limited) model as
+  manager, another agent as assistant, fun + productive. **v2** rewrote the
+  four screens to **HOME** (Start / Open / Continue + Assistant), **PROJECT**
+  (flow ribbon + kanban + work pane), **TEAM** (Buffy, Assistant, Crew,
+  fallbacks, digest — the only place models live), **SETTINGS**; added the
+  flow rule (one job + one primary button per screen); added `src/team.rs`
+  and card TEAM-1; merged folder+board into BRAIN-1; W1 is BRAIN-1, FALL-1,
+  ENGINE-1, TAKE-1, ORCH-1, TEAM-1; W2 is UI-SHELL, UI-HOME, UI-PROJECT,
+  UI-TEAM, UI-SETTINGS, UI-FALLBACK; still 24 cards.
+- 2026-12-22 (account flow): user defined the new Freebuff account flow (1–2
   accounts per PC; login goes to one platform or both if available; Freebuff
   logs in on both CLI + Desktop; only one account is active; the 2nd is held,
   not logged in, and the user is told; switching holds the current account and
-  turns the other on in both platforms at once). Recorded in ONE-SPEC §11
-  (sections renumbered, old §11–§13 are now §12–§14); card **ACCT-1** added
-  to W3 (integrator-owned, before I1); GUIDE-1 moved to W4; 24 cards now.
-  Gap in today's code: Desktop hold/switch is not wired (`desktop_accounts_to_hold`
-  has no caller); CLI already holds extra logins and swaps a slot.
+  turns the other on in both platforms at once). ONE-SPEC §11, card ACCT-1
+  (W3), AGENTS.md. Gap in code: Desktop hold/switch is not wired.
 - 2026-12-22: v1 written from the user's direction + the two reference talks
   (Matt Pocock: idea-to-ship workflow; Jake Van Clief: folder-first, model
   navigates prompts, walk test). Baseline counts recorded: 11 rail

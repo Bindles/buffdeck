@@ -1,17 +1,35 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
-Status: **spec v1 (2026-12-22)**, written from the user's direction of
-2026-12-22. Ready for review; wave W0 (contracts) can start now.
+Status: **spec v2 (2026-12-22, second pass)** — v1 plus the user's follow-up:
+start or continue a project in one click, provider choice only on TEAM, an
+obvious flow, and a team (Buffy the manager + an Assistant). Ready for
+review; wave W0 (contracts) can start now.
 Board and cards: [ONE-KANBAN.md](ONE-KANBAN.md). Core direction:
 [CORE-SPEC.md](../CORE-SPEC.md). Dual-OS stages: [DUAL-OS-ROADMAP.md](DUAL-OS-ROADMAP.md).
 
 ## 1. The promise in one line
 
-**Tell BuffDeck what to change. It keeps the folder, the plan, the tickets and
-the engines. An agent takes the wheel and stops only when your judgment is
-needed.**
+**Open BuffDeck. Start or continue a project with one click. Say what you
+want. Buffy (the manager) and your Assistant run the show with a crew of free
+agents. You never pick a provider to start; every model and fallback lives in
+one place: TEAM.**
 
-## 2. User direction (2026-12-22, the anchors of this spec)
+## 2. User direction
+
+### 2026-12-22 (second pass — the reason for v2)
+
+- "Make it much easier to start or continue a project."
+- "It should be easy to just start or open a project, not worry about provider.
+  The only time you ever worry about your agents is in one place where you set
+  up all your models and fallbacks — this is mostly abstracted away (you can
+  check which)."
+- "It is so hard to figure out the layout / flow."
+- "You should be able to have Buffy or another model — or preferably a
+  free-ish limited model — manage everything, and another agent as your
+  assistant. Make it easy to use and fun. Like you have a real team: fun +
+  productive overall."
+
+### 2026-12-22 (first pass — the anchors of v1)
 
 - "it should be at LEAST 60% simpler, while remaining intuitive and elegant."
 - "anything that can be abstracted away should be, allowing me to focus on DEV."
@@ -21,13 +39,13 @@ needed.**
   (the two reference videos, §3).
 - "when u run out in freebuff terminal it tells u to pick another model … can
   we automate this so it never actually runs out" (§8).
+- New account flow (§11): 1–2 accounts per PC; a login goes to one platform or
+  both if available; Freebuff logs in on both; a 2nd account is **held** and
+  the user is told; switching turns both on at once.
 - Standing rules: native Windows first, Linux built only at stage gates from
   `main` via agent2agent; WSL is the Linux test runner only; Freebuff stays
-  human-started and gated; no wrappers, proxies or credential import; account
-  caps per §11; no secrets in logs, notes or commits.
-- New account flow (2026-12-22, §11): 1–2 accounts per PC; a login goes to one
-  platform or both if available; Freebuff logs in on both; a 2nd account is
-  **held** and the user is told; switching turns both on at once.
+  human-started and gated; no wrappers, proxies or credential import; no
+  secrets in logs, notes or commits.
 
 ## 3. The two talks, distilled — and where each shows in ONE
 
@@ -37,12 +55,12 @@ needed.**
 
 | Concept from the talk | What it says | Where it shows in ONE (visible, not buried) |
 | --- | --- | --- |
-| `grill with docs` | The agent interviews you until the problem is clear, and writes what it learns into project docs | First move on any idea: card enters **GRILLING**; the agent asks 1–5 questions; answers go to `docs/specs/NNN-*.md` + `docs/adr/` |
-| Idea → ship, sized | Small change: implement now. Multi-session change: spec, then tickets. `Ask Matt` / the workflow guide picks the step | **GUIDE** step (the composer's only button): sizes the idea as **Quick fix** or **Plan** (grill → spec → tickets) or **Prototype** |
-| "The spec is the destination … tickets describe how to get there" | Two artefacts, two jobs | **SPEC** column (destination + acceptance) and **TICKETS** column (how); the user approves the spec once, not the tickets |
+| `grill with docs` | The agent interviews you until the problem is clear, and writes what it learns into project docs | First move on any idea: card enters **GRILLING**; Buffy asks 1–5 questions; answers go to `docs/specs/NNN-*.md` + `docs/adr/` |
+| Idea → ship, sized | Small change: implement now. Multi-session change: spec, then tickets. `Ask Matt` / the workflow guide picks the step | **Buffy** sizes the idea: **Quick fix** or **Plan** (grill → spec → tickets) or **Prototype**; the PROJECT ribbon shows where you are |
+| "The spec is the destination … tickets describe how to get there" | Two artefacts, two jobs | **SPEC** and **TICKETS** columns; the user approves the spec once, not the tickets |
 | Ticket = one smart zone, fresh context | Each ticket fits one context window; clear context between tickets | One ticket = one run card = a **fresh agent context**; no long dead chat; the folder is the memory |
-| Two-axis review | Review against the original spec AND the project's standards docs; a different agent reviews | **REVIEW** gate: one engine writes, another engine (or a fresh context) checks **Spec** and **Standards** before **DONE**; both notes are files in `docs/reviews/` |
-| Prototype detour | When a question needs a runnable answer | **PROTOTYPE** action on a grilling card; result is a throwaway file under `docs/prototypes/` |
+| Two-axis review | Review against the original spec AND the project's standards docs; a different agent reviews | **REVIEW** gate: one crew member writes, another (or a fresh context) checks **Spec** and **Standards** before **DONE**; notes are files in `docs/reviews/` |
+| Prototype detour | When a question needs a runnable answer | **PROTOTYPE** action on a grilling card; result under `docs/prototypes/` |
 | ADRs, `context.md`, issue tracker | Decisions and context live in the repo; tickets are tracked | `context.md` + `docs/adr/` in the folder; the board IS the issue tracker (tickets are files) |
 
 ### Talk B — Jake Van Clief, "Stop Building AI Agents. One Folder…"
@@ -52,21 +70,22 @@ needed.**
 
 | Concept from the talk | What it says | Where it shows in ONE (visible, not buried) |
 | --- | --- | --- |
-| "You don't want the prompts to go to the model, you want the model to navigate the prompts" | Stop hard-coding which prompt goes where; let the model read the folder | BuffDeck stops injecting hard-coded step prompts. The project has `.agents/sequence/`, `.agents/shelf/`, `.agents/catalog/`; every engine reads the map and opens what it needs |
-| `AGENTS.md` is a map, never a wall | The entry file stays short and points to everything else | `AGENTS.md` hard cap **60 lines**, generated and checked by BuffDeck; it only lists "start here" links |
+| "You don't want the prompts to go to the model, you want the model to navigate the prompts" | Stop hard-coding which prompt goes where; let the model read the folder | BuffDeck stops injecting hard-coded step prompts. The project has `.agents/sequence/`, `.agents/shelf/`, `.agents/catalog/`; every crew member reads the map and opens what it needs |
+| `AGENTS.md` is a map, never a wall | The entry file stays short and points to everything else | `AGENTS.md` hard cap **60 lines**, generated and checked by BuffDeck |
 | ICM: sequence, shelf, catalog, walk test | Files as the system: steps in order, knowledge on a shelf, a catalog of when to open what; a cold reader must orient, act and report status from the files alone | Folder layout in §7; product test `walktest`: a fresh reader must answer "where do I start, what is next, what state is each ticket in, where is the evidence" |
-| "Software factory" folder, shared | One shared folder runs the work; people and models read and write it | One folder per project works on both PCs; git syncs it; the Linux stage build and Windows share the same brain; board state is derived from files |
-| Model navigates; use connectors, not custom agents | Prefer the folder + the real tool over a stack of custom agents | One generic **Engine** layer wraps the official CLIs; no per-provider UI or bespoke agent code in the app |
-| Human judgment and taste matter | More agents do not replace the person's opinion at key moments | Explicit gates: grill answers, spec approval, review taste, push. Takeover queues these; it never invents the user's opinion |
-| Augmenting human intellect (Engelbart) | The tool should amplify the person, not add chores | Everything mechanical is hidden: 4 screens, 1 composer, 1 switch ("Takeover when I'm away") |
+| "Software factory" folder, shared | One shared folder runs the work; people and models read and write it | One folder per project works on both PCs; git syncs it; board state is derived from files |
+| Model navigates; connectors, not custom agents | Prefer the folder + the real tool over a stack of custom agents | One generic crew layer wraps the official CLIs; no per-provider UI in the app |
+| Human judgment and taste matter | More agents do not replace the person's opinion at key moments | Explicit gates: grill answers, spec approval, review taste, push. Buffy queues these; she never invents the user's opinion |
+| Augmenting human intellect (Engelbart) | The tool should amplify the person, not add chores | Everything mechanical is hidden: 4 screens, 1 primary button per screen, 1 composer, 1 team page |
 
 ### How the two talks are intertwined (one loop, not two features)
 
 ```
-              idea: "change X"
+              what do you want to build?  (HOME: Start / Open / Continue)
                      │
           ┌──────────▼──────────┐
-          │  GUIDE  (Talk A)    │  sizes it: quick fix | plan (grill→spec→tickets) | prototype
+          │  Buffy  (Talk A)    │  sizes it: quick fix | plan (grill→spec→tickets) | prototype
+          │  + Assistant        │  Assistant explains, starts/opens projects, drafts cards
           └──────────┬──────────┘
                      │ reads/writes only files
    ┌─────────────────▼──────────────────────┐
@@ -74,112 +93,191 @@ needed.**
    │  .agents/{sequence,shelf,catalog}      │   context.md shelf
    │  docs/{specs,tickets,adr,reviews}      │   .buffdeck/runs (evidence)
    └─────────────────┬──────────────────────┘
-                     │ model navigates the prompts; engine is auto-picked
+                     │ the model navigates the prompts; Buffy picks the crew
    ┌─────────────────▼──────────────────────┐
-   │  ONE ENGINE: freebuff → freecode →     │   auto model fallback on "choose model"
-   │  providers → hosted; capacity-aware    │   (§8); never dead-ends on "run out"
+   │  TEAM (the only place models live)     │   Buffy = manager (free-first model or rules)
+   │  Buffy · Assistant · Crew (engines)    │   Assistant = helper (free-first model)
+   │  one engine behind: freebuff →         │   auto model fallback (§8): never dead-ends
+   │  freecode → providers → hosted         │   on "run out"
    └─────────────────┬──────────────────────┘
-                     │ every stage is a column on the ONE board
+                     │ every stage is a column on the PROJECT board
    INBOX → GRILLING → SPEC → TICKETS → BUILDING → REVIEW → DONE   (+ NEEDS YOU lane)
                      │
           ┌──────────▼──────────┐
           │  THE PERSON (gates) │  answers · spec OK · review taste · push
-          │  TAKEOVER (away)    │  agent continues approved tickets, queues gates
+          │  TAKEOVER (away)    │  Buffy continues approved tickets, queues gates
           └─────────────────────┘
 ```
 
 The loop (Talk A) runs ON the folder (Talk B). The board is a view of the
-folder. The agent is the only actor that runs steps; the user only answers
-gates. Neither talk is a separate screen or a card: they are the app.
+folder. **Buffy** is the manager who runs the loop. The **Assistant** is the
+helper who talks to you on HOME. The crew are the engines. Neither talk is a
+separate screen or a card: they are the app.
 
 ## 4. The 60% simplicity contract (measurable)
 
 "60% simpler" is a budget, not a slogan. Every number has a check.
 
-| Dimension | Today (2026-12-22, counted) | ONE v1 target | How it is checked |
+| Dimension | Today (2026-12-22, counted) | ONE v2 target | How it is checked |
 | --- | --- | --- | --- |
-| Destinations on the rail | **11** (7 primary + 4 under MORE) | **4** (BOARD, ROOM, FLEET, SETTINGS) | `Nav::ONE.len() == 4`; old keys only open through Ctrl+K |
+| Destinations on the rail | **11** (7 primary + 4 under MORE) | **4**: HOME, PROJECT, TEAM, SETTINGS | `Nav::ONE.len() == 4`; old keys only through Ctrl+K |
 | Screen destinations ever shown by default | 11 | 4 | UI audit / e2e |
-| Engine kinds the user must know | 4 (Freebuff CLI, freecode CLI, hosted helper, provider slots 0–7) + aliases + presets | **1** ("Engine", auto-picked) | settings screen audit |
-| Terminal tabs to manage | 9 (8 provider slots + freecode) | **0** (one run pane; raw terminal behind "Show terminal") | e2e |
-| FLOWKIT buttons to run | 10 | **0** (the GUIDE/agent runs steps) | e2e |
-| Palette actions in default use | 50 | **≤ 12** visible; rest under Advanced | `ACTIONS` groups / palette audit |
+| Screens with model/provider choices | many (CONFIG providers, WORKBENCH, DECK, providers screen, workflow pills, presets) | **1** (TEAM); elsewhere ≤ 1 read-only chip "who is working" | e2e `one-team-only` |
+| Primary buttons per screen | not defined | **exactly 1** on HOME, PROJECT, TEAM, SETTINGS | e2e `one-primary-button` |
+| Steps to start a project | pick project, pick folder, worry about providers, pick workflow, open a chat | **Start → type one sentence → Go** (no provider question) | e2e `one-start` |
+| Clicks to continue | open app, find project, find the right screen, find the right tab | **1** (HOME → Continue) | e2e `one-home` |
+| Engine kinds the user must know | 4 (Freebuff CLI, freecode CLI, hosted helper, provider slots 0–7) + aliases + presets | **0** (crew rows on TEAM, optional to look) | TEAM screen audit |
+| Terminal tabs to manage | 9 (8 provider slots + freecode) | **0** (one work pane; raw terminal behind "Show terminal") | e2e |
+| FLOWKIT buttons to run | 10 | **0** (Buffy runs steps) | e2e |
+| Palette actions in default use | 50 | **≤ 12** visible; rest under Advanced | palette audit |
 | Settings fields the user sees by default | 45 settings fields across CONFIG | **≤ 8 controls** (4 rows); rest under **Advanced** | default SETTINGS screen audit |
-| Inputs/forms with fixed ids | 76 | not removed in v1 (hidden, not deleted); old screens behind Advanced | `INPUT_IDS` stays 76 |
-| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **7**: Project, Idea/Ticket, Engine, Run, Folder, Agent, Takeover | `ONE-GUIDE.md` glossary (7 entries) |
-| Clicks from a new idea to the agent working | 3+ (open WORKBENCH, pick project, type, then click a flow step) | **1** (type in the composer, press Enter) | e2e `one-composer` |
-| Files the user must know | many (`~/.config/buffdeck/*`, flow prompts, handoffs) | **2** (`AGENTS.md`, `context.md`); everything else is the model's job | `ONE-GUIDE.md` |
+| Inputs/forms with fixed ids | 76 | not removed in v2 (hidden, not deleted) | `INPUT_IDS` stays 76 |
+| Concepts the user must hold in mind | ~15 (slot, alias, preset, ack, handoff, lane, queue, dry-run, brain, night, a2a, mesh, fleet, stats, prompts) | **6**: Project, Idea/Ticket, Buffy (manager), Assistant, Team (crew), Takeover | `ONE-GUIDE.md` glossary (6 entries) |
+| Files the user must know | many | **2** (`AGENTS.md`, `context.md`); everything else is the model's job | `ONE-GUIDE.md` |
 
-Removal/notification plan: old screens (DECK, CODE, AGENTS, HISTORY, MORE,
-STATS, MESSAGES, PROMPTS, VISUAL, WORKBENCH grid) stay reachable through
-**Advanced** and Ctrl+K for two releases; a deprecation note names each
-screen's replacement. They are deleted in W5 after the user signs off.
+Removal plan: old screens (DECK, CODE, AGENTS, HISTORY, MORE, STATS, MESSAGES,
+PROMPTS, VISUAL, WORKBENCH grid) stay reachable through **Advanced** and
+Ctrl+K for two releases; a deprecation note names each screen's replacement.
+They are deleted in W5 after the user signs off. Model/provider settings move
+to TEAM in one place; no duplicate model controls stay in SETTINGS.
 
-## 5. What the user sees: 4 screens
+## 5. What the user sees: 4 screens, one job each
 
-### 5.1 BOARD (default)
+**The layout rule:** each screen answers one question. Each screen has ONE
+primary button. Model and provider words appear only on TEAM (plus a small
+read-only "who is working" chip you can click to open TEAM).
 
-- Left: projects (folders). Center: kanban with 7 columns
-  `INBOX · GRILLING · SPEC · TICKETS · BUILDING · REVIEW · DONE`, plus a
-  pinned **NEEDS YOU** lane at the top right (questions, spec approvals,
-  review verdicts, blocked tickets).
-- Top: one composer: **"What do you want to change?"** with mode chips
-  `Auto` (default) / `Plan` / `Ask`, and one button `Go`. `Auto` lets the
-  agent drive; `Plan` stops after the spec is approved; `Ask` is chat only.
-- One live line under the composer: the activity feed (what the agent is
-  doing, on which engine, which ticket). This replaces MESSAGES, PROMPTS,
-  HISTORY and STATS for daily use.
-- A card shows: title, column, engine dot, one-line status, elapsed time, and
-  a `NEEDS YOU` mark when it waits for the user. Click a card → ROOM.
-- The Guide (Talk A): when the idea is small, the card moves straight to
-  BUILDING as a Quick fix; otherwise GRILLING → SPEC → TICKETS. The user sees
-  which path the agent chose and can switch it on the card.
+### 5.1 HOME — "What do I do now?" (default screen)
 
-### 5.2 ROOM (the workbench for the active card)
+- **Continue `<last project>`**: one big card with the single next action,
+  written in plain words: `Answer 2 questions`, `Approve the spec`,
+  `Building ticket 2 of 5 — watch`, `Review the finished work`, `All done`.
+  One click opens PROJECT at that spot. This is the 1-click continue.
+- **Start a new project**: one box, `What do you want to build?`, an optional
+  name, and a folder (default `~/Projects/<name>`). Press **Go**. BuffDeck
+  creates the folder and the brain files, adds the first card from your
+  sentence, and starts the first step. **No provider, model, engine or
+  workflow question.** The crew is picked silently (TEAM settings, free first).
+- **Open a project**: recent projects (up to 6, each with a one-line status
+  such as `Building · 2 of 5` or `Needs you: 1 question`) or `Choose folder…`.
+  An existing folder gets the brain files added if missing (nothing is
+  overwritten); the board is built from its docs/tickets/specs; old Flowkit
+  docs still read.
+- **Assistant panel**: your helper, always on HOME (and one click away on
+  PROJECT). You can type plain words: "start a project for my todo app",
+  "what happened while I was away?", "what does this step mean?", "make a
+  card for dark mode", "open the last project". The Assistant can: start or
+  open a project, add an idea card, explain any step or file, open a screen,
+  summarize the digest. It cannot edit code or change a spec; it hands work
+  to Buffy.
+- **First run**: no wizard. The Assistant says one line: what is ready and
+  what it will use ("Free models are ready. Buffy will manage; I will help.").
+  If nothing is ready, one button **Set up agents** opens TEAM; hosted free
+  models can start right away. The user never has to pass a setup gate to
+  open or continue a project.
+- The recent list and the last project come from Settings (`last_cwd`,
+  project index); no new account or provider is needed to read them.
 
-- One pane, tabs chosen by the agent: `Chat/Terminal` (the live official CLI
-  or hosted chat), `Files`, `Diff`, `Checks`, `Review`.
-- One engine chip (auto; click to change), `Stop`, and `Take over` (the user
-  types to the engine directly; takeover pauses while here).
-- `Show terminal` reveals the real CLI PTY for power users. Provider slots,
-  freecode, Freebuff and hosted are all the same pane here.
-- Replaces the WORKBENCH grid, DECK terminal grid, CODE tabs and ALL ENGINES.
+### 5.2 PROJECT — "What is happening, and what do I do next?" (board + work in one screen)
 
-### 5.3 FLEET (PCs and engines)
+- Top: project name and a plain **flow ribbon**: `1 Idea → 2 Plan → 3 Build →
+  4 Review → Done`. The current step is lit. The one primary button on this
+  screen is the next action of the whole project (`Answer questions`,
+  `Approve spec`, `Start building`, `Review & finish`), the same action HOME
+  shows on Continue.
+- Board: `INBOX · GRILLING · SPEC · TICKETS · BUILDING · REVIEW · DONE`, with
+  a pinned **NEEDS YOU** lane. A card shows: title, column, a "who is
+  working" chip, one-line status, elapsed time, and a `NEEDS YOU` mark.
+- Work pane (when a card is selected): the live agent on that ticket —
+  chat/terminal, `Files`, `Diff`, `Checks`, `Review`, `Stop`, `Take over`
+  (you type directly to the agent; takeover pauses while you do), and `Show
+  terminal` for the raw official CLI. This merges the old WORKBENCH, DECK
+  grid, CODE tabs and ALL ENGINES into one place.
+- Composer: `What do you want to change?` + `Go`; a small mode chip `Auto`
+  (default) / `Plan` / `Ask`. `Plan` stops after the spec is approved; `Ask`
+  is chat only.
+- A `Why?` link on every step asks the Assistant to explain in one sentence.
+  `Lint folder` runs the walk test and shows the report in plain words.
+- No model or provider controls here. The only "who" hint is a read-only
+  chip ("Buffy assigned this to a free worker"); clicking it opens TEAM.
 
-- Rows: **This PC**, then paired PCs; under it, one line per engine:
-  `freebuff CLI · Ready/Working/Cooling/Limit/Unknown · signed in · last used`
-  using `src/uptime.rs` (`build_statuses`, `pick_next_engine`), the freecode
-  reader and the account readers. One action per row: `Sign in` / `Start`.
-- **Takeover when I'm away** switch (default OFF), `Away after [10] min`,
-  and the **While you were gone** digest (§9).
-- Replaces FLEET, AGENTS and STATS. Pairing, trust and LAN keys move to
-  SETTINGS → Advanced → Devices.
+### 5.3 TEAM — "Who is on my team, and which models do they use?" (the ONLY place for agents, models and fallbacks)
 
-### 5.4 SETTINGS (tiny by default, deep under Advanced)
+- **Buffy — Manager**: "Buffy runs the project: she picks the next step,
+  puts tickets in the right hands, checks the reviews, and moves to a free
+  model when one runs out." Row shows: model picker (`Auto — free first`
+  default; or any available model, a free-ish limited model is fine;
+  `Built-in rules (no model)` as a zero-cost choice), an ordered fallback
+  list, status (`Ready` / `Working` / `Cooling` / `Limit`), and the switch
+  **Takeover when I'm away** with `Away after [10] min`.
+- **Assistant — Your helper**: "The Assistant answers your questions, starts
+  and opens projects, explains what happened, and makes cards from your
+  notes." Row shows: model picker (`Auto — free first` default; pick another
+  model if you like — it should differ from Buffy's when one is ready), a
+  fallback list, status.
+- **Crew — Who builds**: one row per engine (freecode, Freebuff CLI, free
+  providers, hosted free models) with state `Ready` / `Working` / `Cooling` /
+  `Limit` / `Unknown`, the active account line, and an on/off switch. Buffy
+  assigns each ticket from this list; the two-axis review always uses a
+  different crew member when one is ready. Slot numbers, aliases and acks are
+  folded under `Advanced` (old CONFIG rows) and never appear here by default.
+- **Fallbacks** (on this screen only): auto model fallback for each crew row
+  (never picks a `Paid plan`; training-notice models need the one-time consent
+  prompt shown here), and engine re-queue when every free model of one engine
+  is out. The switch that lets Buffy type keys into the Freebuff CLI lives
+  here too (still needs both Freebuff acks; default OFF).
+- **While you were gone**: the digest card (done, commits, waiting items,
+  `Retry` / `Discard` / `Keep going`).
+- One live line at the top: "Buffy: ticket 3 is with freecode; review by
+  hosted. 2 waiting for you."
+- This screen is the single source of truth for model choices. Choices are
+  per PC (`Settings`), never in the project folder. SETTINGS has no model
+  controls (only a link "Models and agents live on TEAM").
 
-- Default view = 4 rows: **Engines** (order + auto-fallback switches),
-  **Accounts**, **Privacy & consent** (freecode terms reminder, training
-  notice consent, Freebuff acks), **Appearance**. Plus one search box.
-- **Advanced** (collapsed) holds everything that exists today: provider
-  slots, workflow presets, ack switches, rules, budgets, templates, backup,
-  notify switches, phone/SSH, LAN, agents, experiments, and the old screens.
-- A search box (`Find a setting`) jumps to any advanced row.
+### 5.4 SETTINGS — "Accounts and the few things I own"
+
+- Default view = 4 rows: **Accounts** (the 1–2 account flow: active on both
+  platforms / held, switch both at once), **Privacy & consent** (freecode
+  terms reminder, the consent summary; switches themselves live on TEAM),
+  **Appearance**, **Advanced** (old CONFIG rows, devices, backup, old
+  screens). Plus one search box `Find a setting`. ≤ 8 controls visible; one
+  primary button is `Advanced` (open/close) — the rest are switches/links.
 
 ### 5.5 What is abstracted away (and never shown by default)
 
 Provider slots and aliases, workflow presets, fair-use acknowledgements
-(asked once when needed, inline), handoff queues (become NEEDS YOU cards),
-prompt queues and recovery (become the activity line), brain/night settings
-(become Takeover), uptime cards (become FLEET rows), ALL ENGINES (becomes the
-project list + peer chip), the hosted roster (becomes "Ask any model" in
-ROOM), flowkit step buttons (become the GUIDE), and the MESSAGES/PROMPTS/
-HISTORY/STATS screens (become the ticket history and activity line).
+(asked once when needed, inline on TEAM), handoff queues (become NEEDS YOU
+cards), prompt queues and recovery (become the activity line), uptime cards
+(become Crew rows on TEAM), ALL ENGINES (becomes the project list + recent
+list on HOME), the hosted roster (becomes Crew rows and "Ask any model" on
+TEAM), flowkit step buttons (become Buffy + the ribbon), and the MESSAGES /
+PROMPTS / HISTORY / STATS screens (become the ticket history and activity
+line).
+
+### 5.6 The team: roles, models and rules
+
+| Who | Job | Default model | May do | Never does |
+| --- | --- | --- | --- | --- |
+| **Buffy** (manager) | Runs the loop: sizes ideas, assigns tickets to the crew, runs reviews, handles fallbacks, drives takeover | `Auto — free first` (a free-ish limited model is fine; `Built-in rules` = no model) | Pick the next step, assign tickets, move models when one runs out, continue approved tickets while you are away, write the digest | Change a spec, answer grill questions for you, pick a Paid plan, enable engines or acks, touch accounts/secrets |
+| **Assistant** (helper) | Talks to you in plain words on HOME; makes the app easy | `Auto — free first`; a different model from Buffy when one is ready | Start/open a project, add an idea card, explain a step or file, open a screen, summarize what happened | Edit code, change specs, assign tickets, use a terminal |
+| **Crew** (engines) | Do the actual coding work | Free first: freecode, Freebuff CLI (gated), free providers, hosted free models | Build tickets in fresh contexts, run checks, write reviews | Act on their own outside the board |
+
+- The **flow is always shown in three places only**: HOME's Continue card
+  ("what next"), PROJECT's ribbon (where am I), and the primary button (do
+  it). Nothing else needs to be learned.
+- **Fun but calm**: team cards with names and one-line roles; live activity
+  in short present-tense lines; a small win line when a ticket or a project
+  finishes ("Ticket 3 of 5 done — review passed"). No confetti, no noise, no
+  emoji walls. The "While you were gone" digest reads like a short standup
+  note from Buffy.
+- **Free-ish by default**: both Buffy and the Assistant prefer the app's free
+  models and free gateways; if no model is free or ready, Buffy falls back to
+  `Built-in rules` (the flow still works) and the Assistant says so plainly.
 
 ## 6. Unified engine layer ("run them all as one app")
 
-New `src/engine.rs` is the only code that knows about engines. It wraps what
-exists; nothing is rewritten.
+New `src/engine.rs` is the only code that knows about engines. The user sees
+the word **Crew** on TEAM; nothing else in the app names an engine.
 
 - `EngineId { Freebuff, Freecode, Hosted, Provider(u8) }`.
 - `EngineInfo { id, label, state: EngineState, signed_in, detail }` —
@@ -194,17 +292,15 @@ exists; nothing is rewritten.
   to the existing launches (Freebuff CLI DECK tab, `wb_launch_freecode`,
   `wb_spawn_provider_pty`, hosted helper).
 - Freebuff stays human-started: `start(Freebuff)` only types when
-  `freebuff_ack && freebuff_automation_ack` and the takeover/auto-fallback
-  switch allows it; otherwise Freebuff is listed as "manual" in FLEET and the
-  order skips it.
-- The user sees one word, **Engine**, with a colored dot. Slot numbers, NPM
-  shims, XPIs and acks never appear in the default flow.
+  `freebuff_ack && freebuff_automation_ack` and the TEAM switch allows it;
+  otherwise Freebuff is listed as "manual" in Crew and the order skips it.
 
 ## 7. Folder-first brain (the contract with Talk B)
 
 Every project gets this layout. BuffDeck writes only `AGENTS.md`,
 `context.md`, `docs/{adr,specs,tickets,reviews,retros,prototypes}/`,
-`.agents/` and `.buffdeck/`. Code edits are the agents' job, per ticket.
+`.agents/` and `.buffdeck/`. Code edits are the crew's job, per ticket.
+Model choices are per PC (`Settings`), never in the project folder.
 
 ```
 <project>/
@@ -230,21 +326,23 @@ Every project gets this layout. BuffDeck writes only `AGENTS.md`,
 
 Rules:
 
-1. **Files are the source of truth.** The board is derived by
-   `board_from_folder()`; deleting `.buffdeck/board.json` loses nothing.
+1. **Files are the source of truth.** The board is derived; deleting
+   `.buffdeck/board.json` loses nothing.
 2. **The map stays small.** `AGENTS.md` > 60 lines fails the walk test.
 3. **Walk test** (`folder::walktest`): a cold reader with only the folder
    must answer: where do I start; what is the next step; what is each
    ticket's stage; where is the acceptance and the evidence. BuffDeck runs it
-   on `Lint folder` (one click on BOARD) and in unit tests + CLI
+   on `Lint folder` (PROJECT) and in unit tests + CLI
    (`buffdeck-msg one walktest <dir>`).
 4. **The model navigates the prompts.** Step instructions live in
-   `.agents/`; BuffDeck passes only the map path and the ticket. No hard-coded
-   prompt text per step in the UI code (flowkit becomes the seed for
-   `.agents/`, and `flowkit/` stays as the standalone kit).
-5. **Shared factory.** Git syncs the folder; one PC's agent can pick up a
-   ticket another PC's agent left; the Linux stage build reads the same
-   layout.
+   `.agents/`; Buffy passes only the map path and the ticket. No hard-coded
+   prompt text per step in UI code (flowkit becomes the seed for `.agents/`;
+   `flowkit/` stays as the standalone kit).
+5. **Shared factory.** Git syncs the folder; one PC's crew can pick up a
+   ticket another PC's crew left; the Linux stage build reads the same layout.
+6. **Opening an old project** adds missing brain files and never overwrites
+   a user file; existing `docs/specs`, `docs/tickets` and Flowkit files are
+   read as they are.
 
 ## 8. Never run out: auto model fallback from the "choose model" picker
 
@@ -256,7 +354,7 @@ Efficient`, `> Beam 1.0` selected, `Nemotron 3.5 Lightning`, `Flint 1.1`,
 `Glyph Cluster`), and the footer `Beam 1.0 · ~/Work · /model to change`.
 
 **Answer: yes, this can be automated.** Two layers make "run out" a
-non-event for the user.
+non-event for the user. All switches live on TEAM.
 
 ### Layer 1 — model picker auto-pick (new `src/fallback.rs` + UI-FALLBACK tick)
 
@@ -275,8 +373,8 @@ non-event for the user.
     session blocklist (a model that re-opened the picker within 60 s).
   - `training` rows are allowed only when `Settings.allow_training_free_models`
     is true. If the only free rows carry the training notice and consent is
-    off → `Stop` and show one prompt: "Free models may use data for AI
-    training. Allow auto-pick?" [Allow] [No]. Consent is saved once.
+    off → `Stop` and show one prompt on TEAM: "Free models may use data for
+    AI training. Allow auto-pick?" [Allow] [No]. Consent is saved once.
   - Preference: free + no training + no promo → free + no training → free +
     training (with consent). List order breaks ties.
   - `Pick { index, name }` = press `Down` × distance (from the `>` row) then
@@ -288,61 +386,63 @@ non-event for the user.
 - **Gates (per engine, never bypassed):**
   - freecode CLI: allowed (same rule as CORE-9 worker sends; real CLI PTY).
   - Freebuff CLI: only when `freebuff_ack && freebuff_automation_ack &&
-    Settings.auto_model_fallback` (default **OFF**; the switch text says it
-    types keys into the Freebuff CLI).
+    Settings.auto_model_fallback` (default **OFF**; the TEAM switch text says
+    it types keys into the Freebuff CLI).
   - Hosted/own free models: allowed (free catalog only).
   - Provider CLIs: only when that provider slot is already enabled and the
-    user turned auto-fallback on for it.
+    user turned auto-fallback on for it (TEAM → Crew → Advanced).
 - **Honesty:** the picker only appears when the CLI offers it. If the CLI
   shows a plain limit message instead, Layer 2 handles it. No automation can
   create quota; it can only use the next free option.
 
-### Layer 2 — engine fallback (orchestrator, `src/engine.rs` + `src/one/plan.rs`)
+### Layer 2 — engine fallback (Buffy, `src/engine.rs` + `src/team.rs` + `src/one/plan.rs`)
 
-- When an engine's free capacity is gone (picker has no free row, or FLEET
-  state is `Limit`), the orchestrator re-queues the current ticket to the
-  next engine in `engine::order_for`, with the same folder (the folder is the
+- When an engine's free capacity is gone (picker has no free row, or Crew
+  state is `Limit`), Buffy re-queues the current ticket to the next crew
+  member in `engine::order_for`, with the same folder (the folder is the
   memory, so a fresh context loses nothing). The card shows `moved to
   freecode (freebuff limit)`. Freebuff is skipped unless its gates are on.
-- When every free engine is out: the ticket moves to **NEEDS YOU** with the
-  reset time when known, and Takeover pauses.
+- When every free crew member is out: the ticket moves to **NEEDS YOU** with
+  the reset time when known, Buffy pauses, and the digest says so.
 
 ## 9. Agent behind the wheel + "takeover when I'm gone"
 
-`src/one/plan.rs` (step planner) + `src/takeover.rs` (presence and driving).
+`src/one/plan.rs` (step planner) + `src/team.rs` (roles, model picks, next
+action) + `src/takeover.rs` (presence and driving).
 
 - **Step machine per ticket** (Talk A): `Guide → Grill → Spec → Tickets →
   Implement → Checks → Review → Done`; `QuickFix` skips to `Implement`.
-  Two-axis review: `Review` writes `docs/reviews/NNN-*.md` with a `SPEC` axis
-  and a `STANDARDS` axis and passes only if both pass. Every transition
-  writes the ticket file (`stage:`), a run file (`.buffdeck/runs/<id>.md`)
-  and a board cache refresh.
-- **Gates** the agent cannot pass alone: grill answers, spec approval,
-  review taste verdict, push outside the standing commit/push rule, anything
-  that changes settings/accounts/secrets. An unanswered gate = the card
-  sits in NEEDS YOU; the agent continues other approved tickets.
+  Two-axis review writes `docs/reviews/NNN-*.md` with a `SPEC` axis and a
+  `STANDARDS` axis and passes only if both pass. Every transition writes the
+  ticket file (`stage:`), a run file (`.buffdeck/runs/<id>.md`) and a board
+  cache refresh.
+- **Gates** the team cannot pass alone: grill answers, spec approval, review
+  taste verdict, push outside the standing commit/push rule, anything that
+  changes settings/accounts/secrets. An unanswered gate = the card sits in
+  NEEDS YOU; Buffy continues other approved tickets.
 - **Presence:** last key/mouse in the BuffDeck window + OS idle time
   (Windows `GetLastInputInfo`; Linux idle in the desktop session) +
   window hidden/minimized. `Away` when there is no input for
   `Settings.takeover_after_min` (default 10) or after the `Take over now`
   button.
-- **Takeover** (`Settings.takeover_enabled`, default OFF; the FLEET switch):
+- **Takeover** (`Settings.takeover_enabled`, default OFF; the TEAM switch):
   - May: continue tickets whose spec is approved (TICKETS/BUILDING/REVIEW),
     retry a failed check up to 3 attempts, move tickets between stages,
     commit locally, push per the standing request, write the morning digest.
   - May not: change a spec, answer grill questions, enable engines or acks,
     pick paid models, use engines with gates off (Freebuff unless both acks
-    + auto switch), touch accounts or secrets, start work not on the board.
+    + the TEAM switch), touch accounts or secrets, start work not on the
+    board.
   - Caps: 6 hours max (`NIGHT_MAX_MS` reused), 1 ticket at a time (2 with
     the existing parallel limit), stop after 2 identical failures and move
     the card to NEEDS YOU, stop on any gate.
   - Evidence: every run appends `.buffdeck/runs/<id>.md`; on return the
-    digest is written to `.buffdeck/takeover.md`.
+    digest is written to `.buffdeck/takeover.md` and shown on TEAM.
 - **When the user comes back** (any input, or the window regains focus):
-  takeover pauses at once, the ROOM shows **While you were gone**: tickets
-  done, commits made, checks, cards that need a decision with one-click
-  `Retry` / `Discard` / `Answer`, and one button `Keep going`. This is the
-  only "morning report" in the app.
+  takeover pauses at once. HOME shows a one-line banner **While you were
+  gone** with the count ("3 tickets done, 1 needs your answer") → one click
+  opens the digest card on TEAM. `Retry` / `Discard` / `Keep going` are
+  there; **Keep going** resumes driving.
 
 ## 10. Blazing fast and native: budgets
 
@@ -352,7 +452,7 @@ probe; numbers are recorded in `docs/PERF-ONE.md` (new, PERF-1).
 | Metric | Seen (2026-12-21) | Budget | Probe |
 | --- | --- | --- | --- |
 | Cold start → window opened | **312 ms** (merged release) | ≤ 500 ms | log pair `starting (pid…` / `window opened` |
-| Idle CPU, BOARD visible, no run | **1.0 s per 10 s** (≈10% of one core) — too high | ≤ 0.10 s per 10 s (≤ 1%) | `scripts/perf-windows.ps1` |
+| Idle CPU, HOME or PROJECT visible, no run | **1.0 s per 10 s** (≈10% of one core) — too high | ≤ 0.10 s per 10 s (≤ 1%) | `scripts/perf-windows.ps1` |
 | Idle CPU, window hidden/minimized | not measured | ≤ 0.02 s per 10 s | same |
 | Click → visible change | not measured | ≤ 100 ms (frame ≤ 16 ms) | same |
 | Memory steady | 86–89 MB | ≤ 120 MB | process RSS |
@@ -392,11 +492,11 @@ wording; the old rule "2 live Desktop accounts are never allowed" stays):
    `<buffdeck-home>/held-accounts/account-N/` (CLI credentials file + Desktop
    session snapshot). Tests use temp homes only.
 
-What the user sees: one accounts list; the active account has a green
-**ACTIVE · CLI + DESKTOP** pill; the other (if any) has an amber **HELD · NOT
-LOGGED IN** pill and one button **Switch to <name>**; adding a 2nd account
-shows the held message. In the ONE app this sits in SETTINGS → Accounts (and
-FLEET shows which account is active).
+What the user sees: one accounts list in **SETTINGS → Accounts**; the active
+account has a green **ACTIVE · CLI + DESKTOP** pill; the other (if any) has an
+amber **HELD · NOT LOGGED IN** pill and one button **Switch to <name>**; adding
+a 2nd account shows the held message. TEAM shows one line: which account is
+active.
 
 Today's code (gap to close, card **ACCT-1** in W3): the CLI side already holds
 extra logins and swaps them on `USE THIS SLOT`; the Desktop side is read-only
@@ -420,37 +520,56 @@ sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
 - Linux builds only at stage gates from `main` via agent2agent; WSL never
   runs the app.
 - Every automatic action writes a plain-language line the user can find
-  (activity feed + log + folder run file).
+  (activity feed, log, folder run file).
+- The team prefers free models; Buffy's and the Assistant's model choices are
+  replaceable and never hard-coded; no action of Buffy, the Assistant or the
+  crew can spend money.
 
 ## 13. Open decisions (defaults chosen; veto any with one line)
 
 | # | Decision | Default in this spec |
 | --- | --- | --- |
-| D1 | Takeover default | OFF; user turns on the FLEET switch; away after 10 min |
-| D2 | Freebuff CLI auto model fallback | OFF until both acks + the named switch; freecode CLI ON; hosted ON |
+| D1 | Takeover default | OFF; user turns on the TEAM switch; away after 10 min |
+| D2 | Freebuff CLI auto model fallback | OFF until both acks + the TEAM switch; freecode CLI ON; hosted ON |
 | D3 | Free models with "May use data for AI training" | OFF until one-time consent; then allowed |
 | D4 | Old screens | Behind Advanced for 2 releases, then deleted |
 | D5 | Folder layout | `.agents/` (sequence, shelf, catalog) + `docs/` artifacts + `.buffdeck/` state; existing flowkit docs still read |
 | D6 | Board columns | 7 + NEEDS YOU lane |
-| D7 | Reviewer engine | Different engine when one is ready; else fresh context with only spec + standards + diff |
+| D7 | Reviewer engine | Different crew member when one is ready; else fresh context with only spec + standards + diff |
 | D8 | ONE UI rollout | `Settings.one_ui` flag; default OFF during W1–W2, default ON in the M1 beta build |
+| D9 | Four screens | HOME (default), PROJECT, TEAM, SETTINGS |
+| D10 | Buffy (manager) default model | `Auto — free first`; `Built-in rules (no model)` if nothing is free; her model and fallbacks are set on TEAM only |
+| D11 | Assistant default model | `Auto — free first`, a different model from Buffy when one is ready; set on TEAM only |
 
-## 14. Acceptance for "ONE v1" (what the user will do)
+## 14. Acceptance for "ONE v2" (what the user will do)
 
-1. Open the app: **4 rail buttons**; BOARD opens; engines are already
-   detected; no setup wizard.
-2. Type one idea, press Enter. The agent sizes it, asks 1–5 questions,
-   writes the spec; you click **Approve spec**.
-3. Tickets appear; the agent implements them one by one in fresh contexts,
-   runs checks, gets a second-engine review, commits; you see one activity
-   line and only click **Review OK** at the end.
-4. Walk away with the FLEET switch on: takeover finishes the approved
-   tickets; you come back to **While you were gone**.
-5. Let a CLI run out: the picker picks the next free model by itself (or the
-   ticket moves to the next engine); you never pick from a model list unless
-   you want to.
-6. Simplicity scorecard (§4) all green; perf budgets (§10) hit; the user
-   says "this is simpler" after using it for a day.
-7. Accounts (§11): add a 2nd Freebuff account; the app says it is held (not
-   logged in); switch to it and CLI + Desktop both use it at once; the first
-   account becomes held.
+1. Open the app: **4 rail buttons** (HOME, PROJECT, TEAM, SETTINGS); HOME
+   shows **Start a new project**, **Open a project**, and **Continue** when a
+   project exists. No setup wizard, no provider question.
+2. Start: click **Start a new project**, type one sentence, press Go. The
+   folder and first card appear and the first step starts; the provider was
+   never asked. Open: pick a recent project or a folder; its board appears
+   from the files. Continue: one click on the HOME card.
+3. PROJECT shows the ribbon `Idea → Plan → Build → Review → Done`, one
+   primary button, the board, and the work pane for the selected card. You
+   always know the next step.
+4. The agent sizes the idea, asks 1–5 questions, writes the spec; you click
+   **Approve spec**. Tickets appear; the crew builds them in fresh contexts,
+   checks run, a second crew member reviews, the work commits; you click
+   **Review OK**. One activity line; no logs to read.
+5. TEAM is the only place with agents, models and fallbacks: Buffy (manager)
+   and the Assistant are free-first and can be pinned to other models; Crew
+   rows show readiness; fallback switches and the training consent live here.
+   Elsewhere you never choose a provider.
+6. Walk away with the TEAM switch on: Buffy (takeover) finishes the approved
+   tickets; you come back to **While you were gone** on HOME and the digest
+   on TEAM.
+7. Let a CLI run out: the picker picks the next free model by itself, or
+   Buffy moves the ticket to the next crew member; you never pick from a
+   model list unless you want to.
+8. Accounts: add a 2nd Freebuff account; the app says it is held (not logged
+   in); switch to it and CLI + Desktop both use it at once; the first account
+   becomes held.
+9. Verdict: the user says "this is simpler; I can focus on DEV — and it feels
+   like a real team".
+10. Simplicity scorecard (§4) all green; perf budgets (§10) hit.

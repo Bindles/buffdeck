@@ -20,8 +20,13 @@ release tags use semantic versioning (`vX.Y.Z`).
   models of an engine are out), perf budgets (start 312 ms seen, idle CPU
   target <= 1%), the new Freebuff account flow (1-2 accounts; login goes to
   both CLI + Desktop; a 2nd account is held and shown as not logged in;
-  switching turns both on at once; ONE-SPEC §11), and 24 `/pd` cards in waves
-  W0-W5. Not implemented yet.
+  switching turns both on at once; ONE-SPEC §11); **v2** (2026-12-22, user
+  follow-up): 4 screens HOME / PROJECT / TEAM / SETTINGS with one job and one
+  primary button each, HOME = Start / Open / Continue + Assistant, PROJECT =
+  flow ribbon + board + work pane, TEAM = the only place for agents, models
+  and fallbacks (Buffy the manager + an Assistant, free-first; crew =
+  engines), `src/team.rs` (TEAM-1), BRAIN-1 = folder + board; and 24 `/pd`
+  cards in waves W0-W5. Not implemented yet.
 - **Dual-OS stage (2026-12-21):** merged `linux/core-wave2` (`33daac1`) into
   `main` as `e543929`: CORE-7 uptime strip (`src/uptime.rs`,
   `src/views_workbench/uptime.rs`), freecode `session_v2` / `session_message`

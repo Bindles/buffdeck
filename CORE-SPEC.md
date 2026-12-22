@@ -8,7 +8,11 @@ Read it first, then [TASKS.md](TASKS.md),
 **ONE (2026-12-22, current direction on top of this core):**
 [docs/ONE-SPEC.md](docs/ONE-SPEC.md) and
 [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md) make BuffDeck at least 60%
-simpler: 4 screens (BOARD, ROOM, FLEET, SETTINGS), one unified engine layer,
+simpler (v2): 4 screens (HOME, PROJECT, TEAM, SETTINGS) with one job and
+one primary button each; HOME = Start / Open / Continue + Assistant; PROJECT
+= flow ribbon + board + work pane; TEAM = the only place for agents, models
+and fallbacks (Buffy the manager + an Assistant, free-first; crew = engines);
+one unified engine layer;
 a folder-first brain from the two reference talks (idea -> grill -> spec ->
 tickets -> fresh-context implement -> two-axis review, run on
 `AGENTS.md` + `.agents/` + `docs/` with a walk test), "Takeover when I'm
