@@ -13,8 +13,16 @@ a folder-first brain from the two reference talks (idea -> grill -> spec ->
 tickets -> fresh-context implement -> two-axis review, run on
 `AGENTS.md` + `.agents/` + `docs/` with a walk test), "Takeover when I'm
 away", and automatic model fallback for the CLI "choose model" picker. The
-rules in this file (Freebuff human-started and gated, caps, no wrappers)
-still hold.
+rules in this file (Freebuff human-started and gated, no wrappers) still
+hold, except the account caps now follow the new flow below.
+
+**Accounts (2026-12-22, user direction):** 1–2 Freebuff accounts per PC. A
+login goes to one platform or both if available; Freebuff signs in on both
+CLI and Desktop. Only one account is active (signed in on both platforms). A
+2nd account is **held** — not logged in — and the user is told so; switching
+holds the current account and turns the other on in both platforms at once.
+Never 2 live Desktop accounts. See [docs/ONE-SPEC.md](docs/ONE-SPEC.md) §11
+and card ACCT-1 in [docs/ONE-KANBAN.md](docs/ONE-KANBAN.md).
 
 Author: BuffDeck agent. Based on the user's directions of 2026-12-21.
 

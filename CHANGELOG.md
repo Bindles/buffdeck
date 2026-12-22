@@ -18,7 +18,10 @@ release tags use semantic versioning (`vX.Y.Z`).
   model fallback for the CLI `choose model` picker (never picks a Paid plan;
   training-notice models need consent; engine-level re-queue when all free
   models of an engine are out), perf budgets (start 312 ms seen, idle CPU
-  target <= 1%), and 23 `/pd` cards in waves W0-W5. Not implemented yet.
+  target <= 1%), the new Freebuff account flow (1-2 accounts; login goes to
+  both CLI + Desktop; a 2nd account is held and shown as not logged in;
+  switching turns both on at once; ONE-SPEC §11), and 24 `/pd` cards in waves
+  W0-W5. Not implemented yet.
 - **Dual-OS stage (2026-12-21):** merged `linux/core-wave2` (`33daac1`) into
   `main` as `e543929`: CORE-7 uptime strip (`src/uptime.rs`,
   `src/views_workbench/uptime.rs`), freecode `session_v2` / `session_message`

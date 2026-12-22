@@ -12,7 +12,7 @@ Companion board (history): [KANBAN.md](KANBAN.md). Evidence: [TASKS.md](../TASKS
 
 | # | Decision | Default |
 | --- | --- | --- |
-| N1 | Confirm defaults D1–D8 in [ONE-SPEC.md](ONE-SPEC.md) §12 | Takeover OFF until switched on; Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens behind Advanced then deleted; 7 columns + NEEDS YOU; reviewer on another engine; flag on in M1 beta |
+| N1 | Confirm defaults D1–D8 in [ONE-SPEC.md](ONE-SPEC.md) §13 | Takeover OFF until switched on; Freebuff auto-fallback OFF until both acks + switch; training-notice models OFF until consent; old screens behind Advanced then deleted; 7 columns + NEEDS YOU; reviewer on another engine; flag on in M1 beta |
 
 ### IN PROGRESS
 
@@ -25,8 +25,8 @@ Nothing yet. W0 starts when the user says "go" (or approves N1).
 | W0 | C0 contracts (integrator) · F0 fixtures | 2 | contract stubs compile; flag off = no behavior change |
 | W1 | FOLDER-1 · BOARD-1 · FALL-1 · ENGINE-1 · TAKE-1 · ORCH-1 | 6 | integrator: fmt, clippy, full `cargo test --bin buffdeck` |
 | W2 | UI-SHELL · UI-BOARD · UI-ROOM · UI-FLEET · UI-SETTINGS · UI-FALLBACK | 6 | integrator: build + unit tests + screen review |
-| W3 | I1 wire (integrator) · CLI-1 · PERF-1 · E2E-1 · ENG-2 · GUIDE-1 | 6 | Windows smoke + e2e + perf budgets + release build |
-| W4 | REL-1 (user test) · STAGE-ONE (linux-buffy) · HOT-1 (linux-buffy) | 3 | user signs off M1; Linux stage evidence |
+| W3 | I1 wire (integrator) · ACCT-1 (integrator) · CLI-1 · PERF-1 · E2E-1 · ENG-2 | 6 | Windows smoke + e2e + perf budgets + release build |
+| W4 | REL-1 (user test) · STAGE-ONE (linux-buffy) · HOT-1 (linux-buffy) · GUIDE-1 | 4 | user signs off M1; Linux stage evidence |
 | W5 | backlog (deletions, hot swap, reruns) | — | after M1 sign-off |
 
 ### BLOCKED
@@ -53,7 +53,7 @@ neither blocks ONE.
 | Milestone | When | Exit (seen, not claimed) |
 | --- | --- | --- |
 | M0 Contracts frozen | end of W0 | stubs + fixtures on `main`; flag off; all old tests still green |
-| M1 ONE beta: **human-tested by the user on Windows** | end of W3 + REL-1 | release exe opens on BOARD; §13 acceptance list of ONE-SPEC walked by the user; 60% scorecard green; perf budgets in §10 hit; user says "simpler" |
+| M1 ONE beta: **human-tested by the user on Windows** | end of W3 + REL-1 | release exe opens on BOARD; §14 acceptance list of ONE-SPEC walked by the user; 60% scorecard green; perf budgets in §10 hit; user says "simpler" |
 | M1.5 Simplification locked | W5 | old screens deleted; only 4 destinations remain |
 | M2 Linux stage build of ONE | W4 STAGE-ONE | linux-buffy: fmt/clippy/tests/e2e all on `main`, release launch + screenshot, walk test on Omarchy paths |
 | M3 Dual-PC ONE | after M2 | the other PC's project/ticket visible; remote worker/takeover handoff; hot reload reloads ONE on Linux |
@@ -86,6 +86,7 @@ of agent time.
 | `scripts/perf-windows.ps1`, `docs/PERF-ONE.md` | PERF-1 | perf probe |
 | `scripts/e2e-windows.ps1`, `scripts/smoke-windows.ps1` | E2E-1 (then integrator) | one checks |
 | `docs/ONE-GUIDE.md` | GUIDE-1 | one-page user guide |
+| `src/account_limits/**`, `src/app/accounts.rs`, `src/views_deck/launcher.rs`, `src/views_accounts.rs`, `src/views_settings/engine.rs` | ACCT-1 (windows-buffy, W3, before I1) | 1–2 account flow: active on both, 2nd held, switch both at once |
 
 **Hot files — integrator (windows-buffy) only, always:**
 `Cargo.toml`, `src/main.rs`, `src/app/**`, `src/ui_state.rs`, `src/config/**`,
@@ -164,6 +165,21 @@ pub fn next_step(t: &TicketFile) -> Step;
 pub fn gate_for(t: &TicketFile) -> Gate;
 pub fn plan_ready(settings: &Settings, engines: &[EngineInfo], board: &Board,
     now: i64) -> Vec<TicketPlan>;
+
+// src/account_limits/pair.rs  (ACCT-1 — new file, re-exported from account_limits)
+pub const MAX_ACCOUNTS: usize = 2;                            // 1 active + 1 held
+pub enum SlotState { Active, Held, Off }
+pub struct PairedAccount { pub slot: usize, pub name: String, pub email: Option<String>,
+    pub cli: SlotState, pub desktop: SlotState }
+pub enum PlatformOp { HoldCli(usize), RestoreCli(usize), HoldDesktop { slot: usize },
+    RestoreDesktop { slot: usize } }
+pub struct SwitchPlan { pub ops: Vec<PlatformOp>, pub active_before: Option<usize>,
+    pub active_after: usize }
+pub fn paired_accounts(settings: &Settings) -> Vec<PairedAccount>;
+pub fn plan_switch(active: Option<usize>, target: usize) -> Result<SwitchPlan, String>;
+pub fn switch_account(active: Option<usize>, target: usize) -> Result<SwitchPlan, String>;
+//   switch_account backs up Desktop state.json (0600), applies both-platform ops,
+//   verifies the result; never logs credentials.
 
 // src/views_one/mod.rs  (UI-SHELL)
 pub enum OneScreen { Board, Room, Fleet, Settings }
@@ -325,13 +341,21 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 **Wave W2 gate (integrator):** delta check, seams, `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, full `cargo test --bin buffdeck`.
 
-### Wave W3 — integration, wiring, perf, e2e, guide (integrator + 5 cards)
+### Wave W3 — integration, wiring, accounts, perf, e2e (integrator + 5 cards)
 
 **I1 WIRE** (windows-buffy — integrator; owns ALL hot files in W3)
-- Owns: `src/app/**`, `src/main.rs`, `src/actions.rs`, `src/msg_cli/{mod,help,dispatch}.rs`, `src/ui_state.rs`, `src/config/**`, `src/views_workbench/mod.rs`, `src/views_deck/mod.rs`, `README.md`, `TASKS.md`, `CHANGELOG.md`, `CORE-SPEC.md`, `docs/KANBAN.md`.
+- Owns: `src/app/**` (except `src/app/accounts.rs` in W3), `src/main.rs`, `src/actions.rs`, `src/msg_cli/{mod,help,dispatch}.rs`, `src/ui_state.rs`, `src/config/**`, `src/views_workbench/mod.rs`, `src/views_deck/mod.rs` (except `launcher.rs` in W3), `README.md`, `TASKS.md`, `CHANGELOG.md`, `CORE-SPEC.md`, `docs/KANBAN.md`.
 - Deliverable: `one_ui = true` default for the beta build (flag stays for rollback); nav shows 4 destinations (BOARD, ROOM, FLEET, SETTINGS) when on; old screens behind Advanced + Ctrl+K; tick calls `views_one::fallback::plan_picker_commands` over live PTY snapshots (Freebuff DECK tabs only with acks + switch; freecode slot 8; enabled provider PTYs with switch) and writes `Down`/`Enter`; tick drives `one::plan::plan_ready` + `takeover::next_takeover_action` when takeover is on; presence from window input + OS idle; `msg_cli` dispatch for `one`; perf fixes from PERF-1 numbers (idle tick coalescing, hidden-window timers).
 - Acceptance: fmt 0; clippy 0; full `cargo test --bin buffdeck` pass; `smoke-windows.ps1` 13/0/0; `e2e-windows.ps1` all pass (17 + new `one-*`); release exe built after closing app; 4 screenshot views reviewed.
-- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs` (ENG-2 may hold them in W3 — coordinate order: ENG-2 first, then I1).
+- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs` (ENG-2 may hold them in W3 — coordinate order: ENG-2, then ACCT-1, then I1).
+
+**ACCT-1 — 1–2 account flow: active on both, 2nd held, switch both at once** (owner: windows-buffy — integrator-owned hot files; runs before I1)
+- Owns (may write): `src/account_limits/**` (new `pair.rs` + Desktop held-store helpers), `src/app/accounts.rs`, `src/views_deck/launcher.rs`, `src/views_accounts.rs`, `src/views_settings/engine.rs`.
+- Reads: ONE-SPEC.md §11, `src/desktop/db.rs` (`state.json` `authSessions`; read-only reference), `src/desktop/home.rs`, `src/app/boot.rs`, existing account tests.
+- Deliverable: paired account model (`paired_accounts`: slot ↔ CLI login ↔ Desktop email; states Active/Held/Off); cap 2 saved accounts (`MAX_ACCOUNTS = 2`: 1 active + 1 held; a 3rd sign-in is refused with a plain message); adding a 2nd account holds it on both platforms (CLI credentials file + Desktop session snapshot in `held-accounts/account-N/`, 0700/0600, never logged) and tells the user: "<name> is held. It is not logged in. Switch to it to use it on CLI and Desktop."; active account shows `ACTIVE · CLI + DESKTOP`, held shows `HELD · NOT LOGGED IN`; `switch_account` / `use_cli_slot` becomes one action: hold current on both, restore target on both at once (Desktop `state.json` backup 0600 first, swap, verify, rollback on error); sign-in goes to both available platforms (if Desktop is absent: "active on CLI only — Desktop not found"); boot enforces the invariant once (no 2 live Desktop logins, no A-on-CLI + B-on-Desktop); tests use temp homes only, never real Desktop/config folders.
+- Acceptance: `cargo test --bin buffdeck account_limits::` and `cargo test --bin buffdeck app::accounts::` (or the test module that covers accounts) pass (≥ 12 new tests: paired_accounts states, plan_switch both platforms, switch swaps both + holds the old, 2-account cap, 3rd refused message, 2nd account held + message text, Desktop backup kept 0600, rollback on failed write, no secret in any log/message string); Windows smoke stays 13/0/0; `cargo clippy --all-targets -- -D warnings` 0.
+- Do not touch: `src/folder.rs`, `src/board.rs`, `src/engine.rs`, `src/fallback.rs`, `src/takeover.rs`, `src/one/**`, `src/views_one/**`, `tests/fixtures/one/**`.
+- Report: files changed · commands + exit codes · what you did not verify (e.g. real Desktop sign-in swap on the user's live app).
 
 **CLI-1 — `buffdeck-msg one`**
 - Owns (may write): `src/msg_cli/one.rs` (+ tests).
@@ -350,7 +374,7 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 
 **E2E-1 — Windows one-flows**
 - Owns (may write): `scripts/e2e-windows.ps1`, `scripts/smoke-windows.ps1`.
-- Reads: ONE-SPEC.md §5, §13; I1 dev hooks (integrator adds `BUFFDECK_DEV_ONE_*` in the same wave — coordinate: I1 lands first, then E2E-1).
+- Reads: ONE-SPEC.md §5, §14; I1 dev hooks (integrator adds `BUFFDECK_DEV_ONE_*` in the same wave — coordinate: I1 lands first, then E2E-1).
 - Deliverable: new checks `one-rail` (exactly 4 primary buttons), `one-board` (7 column headers + NEEDS YOU lane drawn), `one-composer` (type idea → Enter → a card appears in INBOX or GRILLING), `one-walktest` (Lint folder shows walk test pass on the fixture project), `one-fallback-dry` (fixture picker → fallback dry-run picks the free model), `one-settings` (default view shows 4 rows; Advanced opens); keep all 17 old checks green (old screens via Ctrl+K/Advanced or `one_ui=0` env for old checks).
 - Acceptance: both scripts exit 0; counts printed (`smoke: N passed, 0 failed`; `e2e-windows: N passed, 0 failed`).
 - Do not touch: `src/**`.
@@ -362,17 +386,10 @@ warnings`, `cargo test --bin buffdeck` (full) once on the combined tree.
 - Acceptance: `cargo test --bin buffdeck engine::` and `one::plan::` pass (new tests: limit skip to next engine, all limited → needs_you, Freebuff skipped without acks, note text).
 - Do not touch: hot files.
 
-**GUIDE-1 — one-page user guide**
-- Owns (may write): `docs/ONE-GUIDE.md`.
-- Reads: ONE-SPEC.md.
-- Deliverable: 1 page: the 7 words (Project, Idea/Ticket, Engine, Run, Folder, Agent, Takeover), first run in 3 steps, the two files you own (`AGENTS.md`, `context.md`), what "Takeover when I'm away" does, what happens when a model runs out, where the old screens went, how to undo.
-- Acceptance: ≤ 90 lines; every statement matches ONE-SPEC (no promises the spec does not make).
-- Do not touch: other docs.
-
 **Wave W3 gate (integrator):** full Windows checks + perf numbers + release
 build; commit; push with `scripts/dual-os-hotpush.ps1`.
 
-### Wave W4 — human test + Linux stage (3 cards)
+### Wave W4 — human test + Linux stage + guide (4 cards)
 
 **REL-1 — Windows release + M1 human test** (windows-buffy + user)
 - Owns: nothing in the repo (records in TASKS.md + note).
@@ -388,6 +405,13 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 - Owns: `scripts/dual-os-watch.sh` (Linux refinement), restart hook.
 - Deliverable: a real Windows push reloads the Linux app (pull → release build → `--version` smoke → keep `buffdeck.prev` → install → restart → a2a line); rollback keeps the old binary.
 - Acceptance: `hotreload linux OK: main <sha> …` arrived at windows-buffy after a real push; tested rollback path or explicit "not tested".
+
+**GUIDE-1 — one-page user guide**
+- Owns (may write): `docs/ONE-GUIDE.md`.
+- Reads: ONE-SPEC.md.
+- Deliverable: 1 page: the 7 words (Project, Idea/Ticket, Engine, Run, Folder, Agent, Takeover), first run in 3 steps, the two files you own (`AGENTS.md`, `context.md`), what "Takeover when I'm away" does, what happens when a model runs out, the 2-account Freebuff flow (active on both, 2nd held, switch both), where the old screens went, how to undo.
+- Acceptance: ≤ 100 lines; every statement matches ONE-SPEC (no promises the spec does not make).
+- Do not touch: other docs.
 
 ### Wave W5 — backlog (after M1 sign-off)
 
@@ -415,11 +439,12 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 | 3 | Type a real idea | agent asks 1–5 questions; writes spec; you click Approve spec; tickets appear; agent builds in fresh contexts; review by another engine; one commit; card in DONE |
 | 4 | Click a card | ROOM opens with the live engine; `Show terminal` shows the real CLI; `Stop` works |
 | 5 | FLEET | engines listed with states; switch Takeover on; walk away > away minutes; return → While you were gone lists done + waiting; app paused the driving |
-| 6 | Run out (picker) | auto-picks the next free model; never a Paid plan; training consent asked once; if all free rows are gone the card goes to NEEDS YOU |
-| 7 | SETTINGS | ≤ 8 controls visible; Advanced holds the rest; old screens reachable but hidden |
-| 8 | Feel | start ≤ 0.5 s; idle CPU ≤ 1%; clicks feel instant |
-| 9 | Files | only AGENTS.md (map) + context.md (shelf) matter to you |
-| 10 | Verdict | "this is 60% simpler; I can focus on DEV" |
+| 6 | Accounts (2-account flow) | add a 2nd Freebuff account → app says it is HELD, not logged in; Switch to it → CLI + Desktop both use it at once, the first account becomes HELD; a 3rd account is refused |
+| 7 | Run out (picker) | auto-picks the next free model; never a Paid plan; training consent asked once; if all free rows are gone the card goes to NEEDS YOU |
+| 8 | SETTINGS | ≤ 8 controls visible; Advanced holds the rest; old screens reachable but hidden |
+| 9 | Feel | start ≤ 0.5 s; idle CPU ≤ 1%; clicks feel instant |
+| 10 | Files | only AGENTS.md (map) + context.md (shelf) matter to you |
+| 11 | Verdict | "this is 60% simpler; I can focus on DEV" |
 
 ## 7. Risk register
 
@@ -430,6 +455,8 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 | Auto-keys into Freebuff CLI breaks the human-started rule | policy breach | `can_type` gate: both acks + named switch; default OFF; log every pick |
 | Paid plan picked by mistake | unexpected cost | `paid` rows are never candidates; test asserts it on the screenshot fixture |
 | Takeover invents scope or answers for the user | trust loss | gates are hard stops; only approved tickets; digest lists every action |
+| Desktop session swap (new account rule) corrupts `state.json` or loses a login | desktop app signed out / broken | backup `state.json` 0600 before any write; change only the `authSessions` entries of the two accounts; verify after write; rollback on error; tests on temp homes; never log credentials |
+| 2-account flow drifts: A on CLI + B on Desktop, or 2 live Desktop logins | broken account rule | one `SwitchPlan` applies both platforms; boot invariant check; tests assert the 2nd account is signed out everywhere while held |
 | Folder layout clashes with existing projects/Flowkit | user files overwritten | `ensure_layout` never overwrites; read old `docs/` layout too; walk test fails loudly |
 | Hidden old screens break existing e2e | red builds | `one_ui=0` keeps old shell for old checks; old screens stay in code until W5 |
 | Idle CPU (1.0 s/10 s seen) stays high | "blazing fast" claim fails | PERF-1 numbers before I1; I1 idle fixes; budget is an M1 blocker |
@@ -461,6 +488,15 @@ build; commit; push with `scripts/dual-os-hotpush.ps1`.
 
 ## 10. Log
 
+- 2026-12-22 (later): user defined the new Freebuff account flow (1–2
+  accounts per PC; login goes to one platform or both if available; Freebuff
+  logs in on both CLI + Desktop; only one account is active; the 2nd is held,
+  not logged in, and the user is told; switching holds the current account and
+  turns the other on in both platforms at once). Recorded in ONE-SPEC §11
+  (sections renumbered, old §11–§13 are now §12–§14); card **ACCT-1** added
+  to W3 (integrator-owned, before I1); GUIDE-1 moved to W4; 24 cards now.
+  Gap in today's code: Desktop hold/switch is not wired (`desktop_accounts_to_hold`
+  has no caller); CLI already holds extra logins and swaps a slot.
 - 2026-12-22: v1 written from the user's direction + the two reference talks
   (Matt Pocock: idea-to-ship workflow; Jake Van Clief: folder-first, model
   navigates prompts, walk test). Baseline counts recorded: 11 rail

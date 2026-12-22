@@ -22,8 +22,13 @@ computer.
   Freebuff Desktop + Freebuff CLI + freecode.sh, and other PCs' projects and
   workflows as one unified workflow. Account rule: the same Freebuff account
   on Desktop + CLI is fine and shows no warning; a different account on each
-  platform shows `ACCOUNT_MISMATCH_WARNING`; 2 Desktop accounts are never
-  allowed. Use github.com/Bindles/skills `parallel-delivery` for cards;
+  platform shows `ACCOUNT_MISMATCH_WARNING`; 2 live Desktop accounts are never
+  allowed. **New Freebuff account flow (user direction 2026-12-22):** 1–2
+  accounts per PC; a login goes to one platform or both if available
+  (Freebuff: both CLI and Desktop); only one account is active; a 2nd account
+  is held (not logged in) and the user is told; switching holds the current
+  account and turns the other on in both platforms at once (docs/ONE-SPEC.md
+  §11, card ACCT-1). Use github.com/Bindles/skills `parallel-delivery` for cards;
   `agent2agent` is on again for the dual-OS (Windows + Omarchy Linux) build
   loop (user direction 2026-12-21): hub https://github.com/bindles/agent2agent,
   agent on this PC `windows-buffy`, Omarchy Linux agent `linux-buffy`, shared
@@ -525,14 +530,21 @@ computer.
 - **8 fixed slots:** 0 Freebuff CLI, 1 Freebuff Desktop (read-only monitor),
   2 OpenCode, 3 Kilo Code, 4 Antigravity CLI, 5 Junie Lite, 6 Local/BYOK,
   7 Reserved. Every non-Freebuff provider has max 1 slot per PC.
-- **Freebuff hard caps:** max 1 CLI account + 1 Desktop account per PC on every
-  plan. `more_accounts`/paid uplift no longer raises caps. Two Desktop accounts
-  are never allowed. Desktop monitor slot is off by default and BuffDeck never
-  launches Desktop or edits its sign-in files. Freebuff Desktop + Freebuff CLI
-  on the SAME account is fine and shows no warning (user direction
-  2026-12-21); a different Freebuff account on each platform shows
-  `ACCOUNT_MISMATCH_WARNING` (`freebuff_identity_warning`). Two Desktop
-  accounts still show CAP EXCEEDED.
+- **Freebuff accounts (user direction 2026-12-22; supersedes the old "max 1
+  CLI + 1 Desktop" wording):** 1–2 accounts per PC. One account is **active**
+  (signed in on CLI + Desktop) and the other, if present, is **held** (saved
+  in `held-accounts`, signed out of both platforms, shown as HELD and not
+  logged in; the user is told). A 3rd account is refused. A login goes to one
+  platform or both if available; Freebuff signs in on both. Switching accounts
+  is one action that holds the current account and restores the target on
+  both platforms at once (CLI login file + Desktop `state.json` session,
+  backed up 0600 first, never logged, verified after write). No state with A
+  on CLI and B on Desktop; never 2 live Desktop logins. `more_accounts`/paid
+  uplift never raises the cap; Desktop monitor slot stays off by default;
+  Desktop login stays human-started (BuffDeck never types credentials into
+  Desktop). A different Freebuff account on each platform shows
+  `ACCOUNT_MISMATCH_WARNING` (`freebuff_identity_warning`). This replaces the
+  old "never edits Desktop sign-in files" rule for the held/switch swap only.
 - **Freebuff safety gates:** launching/signing in to Freebuff needs
   `freebuff_ack`; all automatic sends (away, night, auto-dispatch, prompt
   queues, injections) also need `freebuff_automation_ack` (default false),

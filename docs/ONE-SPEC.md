@@ -23,8 +23,11 @@ needed.**
   we automate this so it never actually runs out" (§8).
 - Standing rules: native Windows first, Linux built only at stage gates from
   `main` via agent2agent; WSL is the Linux test runner only; Freebuff stays
-  human-started and gated; no wrappers, proxies, account rotation or credential
-  import; account caps unchanged; no secrets in logs, notes or commits.
+  human-started and gated; no wrappers, proxies or credential import; account
+  caps per §11; no secrets in logs, notes or commits.
+- New account flow (2026-12-22, §11): 1–2 accounts per PC; a login goes to one
+  platform or both if available; Freebuff logs in on both; a 2nd account is
+  **held** and the user is told; switching turns both on at once.
 
 ## 3. The two talks, distilled — and where each shows in ONE
 
@@ -359,12 +362,58 @@ probe; numbers are recorded in `docs/PERF-ONE.md` (new, PERF-1).
 Rules: no polling loop faster than 250 ms while idle; timers and repaints
 stop when the window is hidden; the idle audit is a release blocker for M1.
 
-## 11. Rules that do not change
+## 11. Accounts: the 1–2 account flow (Freebuff signs in on both)
+
+User direction, 2026-12-22 (this replaces the old "1 CLI + 1 Desktop"
+wording; the old rule "2 live Desktop accounts are never allowed" stays):
+
+1. **1 or 2 accounts per PC.** Not more. A 3rd sign-in is refused with a
+   plain message: remove an account first.
+2. **One account = one login on every available platform.** When you sign
+   in, BuffDeck signs that account in on one platform, or on **both** if both
+   are available. For Freebuff it signs in on both: the Freebuff CLI and the
+   Freebuff Desktop app use the same account.
+3. **Only one account is active at a time.** The active account is signed in
+   on both platforms (CLI + Desktop).
+4. **The 2nd account is held, not logged in.** When a 2nd account is added,
+   BuffDeck saves its login in the private held store, signs it out of both
+   platforms, and tells the user plainly: "<name> is held. It is not logged
+   in. Switch to it to use it on CLI and Desktop." The UI marks it **HELD**.
+5. **Switch = both platforms at once.** One action ("Switch to <name>") holds
+   the current account on both platforms and restores the target on both
+   platforms together: CLI login file + Desktop session. After the switch the
+   active account is signed in on CLI and Desktop, and the other account is
+   held. There is never a state with account A on CLI and account B on
+   Desktop.
+6. **What never changes:** never 2 live Desktop accounts; never 2 live CLI
+   accounts; only the active account is live. Held logins are never restored
+   automatically, never logged, never synced to another PC. Held storage stays
+   private (0700 folders, 0600 files) under
+   `<buffdeck-home>/held-accounts/account-N/` (CLI credentials file + Desktop
+   session snapshot). Tests use temp homes only.
+
+What the user sees: one accounts list; the active account has a green
+**ACTIVE · CLI + DESKTOP** pill; the other (if any) has an amber **HELD · NOT
+LOGGED IN** pill and one button **Switch to <name>**; adding a 2nd account
+shows the held message. In the ONE app this sits in SETTINGS → Accounts (and
+FLEET shows which account is active).
+
+Today's code (gap to close, card **ACCT-1** in W3): the CLI side already holds
+extra logins and swaps them on `USE THIS SLOT`; the Desktop side is read-only
+today (`desktop_signed_in_emails`; `desktop_accounts_to_hold` has no caller
+yet), so a Desktop switch and a paired two-platform switch do not exist yet.
+This direction also replaces the old rule "BuffDeck never edits Desktop
+sign-in files": for the switch, BuffDeck backs up the Desktop `state.json`
+(0600, never logged), swaps the session for the two accounts, and verifies.
+
+## 12. Rules that do not change
 
 - Freebuff is human-started by default; automatic keys (sends, auto model
   fallback) only with `freebuff_ack` + `freebuff_automation_ack` + the named
-  switch. One Freebuff CLI account + one Desktop account per PC; no account
-  rotation; no credential import; no wrappers or API proxies.
+  switch. Accounts follow §11 (at most 2 saved: 1 active on both platforms +
+  1 held; switch turns both on at once; never 2 live Desktop logins). No
+  account rotation beyond the held switch; no credential import; no wrappers
+  or API proxies.
 - freecode runs its real official CLI with the real account (unified rule);
   its training/licensing notice stays visible where relevant.
 - No secret, token or cookie in logs, notes, messages or commits.
@@ -373,7 +422,7 @@ stop when the window is hidden; the idle audit is a release blocker for M1.
 - Every automatic action writes a plain-language line the user can find
   (activity feed + log + folder run file).
 
-## 12. Open decisions (defaults chosen; veto any with one line)
+## 13. Open decisions (defaults chosen; veto any with one line)
 
 | # | Decision | Default in this spec |
 | --- | --- | --- |
@@ -386,7 +435,7 @@ stop when the window is hidden; the idle audit is a release blocker for M1.
 | D7 | Reviewer engine | Different engine when one is ready; else fresh context with only spec + standards + diff |
 | D8 | ONE UI rollout | `Settings.one_ui` flag; default OFF during W1–W2, default ON in the M1 beta build |
 
-## 13. Acceptance for "ONE v1" (what the user will do)
+## 14. Acceptance for "ONE v1" (what the user will do)
 
 1. Open the app: **4 rail buttons**; BOARD opens; engines are already
    detected; no setup wizard.
@@ -402,3 +451,6 @@ stop when the window is hidden; the idle audit is a release blocker for M1.
    you want to.
 6. Simplicity scorecard (§4) all green; perf budgets (§10) hit; the user
    says "this is simpler" after using it for a day.
+7. Accounts (§11): add a 2nd Freebuff account; the app says it is held (not
+   logged in); switch to it and CLI + Desktop both use it at once; the first
+   account becomes held.
