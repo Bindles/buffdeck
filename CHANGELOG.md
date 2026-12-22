@@ -8,6 +8,21 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **Dual-OS stage (2026-12-21):** merged `linux/core-wave2` (`33daac1`) into
+  `main` as `e543929`: CORE-7 uptime strip (`src/uptime.rs`,
+  `src/views_workbench/uptime.rs`), freecode `session_v2` / `session_message`
+  / `session_part` reader fallback (closes the Windows 0-session gap),
+  `workspace_sync::SYNC_TIMEOUT_MS = 20_000`, Linux e2e `freecode` suite with
+  `scripts/fake-freecode-cli`, `docs/DUAL-OS-WORKFLOW.md`. Windows checks on
+  the merged tree: fmt 0, clippy 0, `cargo test --bin buffdeck` 747 passed /
+  0 failed / 7 ignored, smoke 13/0/0, e2e-windows 17/0/0. New roadmap
+  `docs/DUAL-OS-ROADMAP.md` (Windows native first, Linux at stage gates) and
+  hot reload scripts `scripts/dual-os-hotpush.ps1` (Windows: fmt check,
+  release build, commit/push, a2a `hotpush` to linux-buffy) and
+  `scripts/dual-os-watch.sh` (Linux watcher draft: pull, release build,
+  `--version` smoke, keep `buffdeck.prev`, install, restart, a2a report).
+  Windows now runs the release exe (`target/release/buffdeck.exe`, 39.5 MB;
+  window opened 323 ms after start) instead of the debug exe.
 - **CORE-9: freecode automatic sends + handoff through the official interactive
   CLI.** WORKBENCH has a **freecode CLI** terminal tab (virtual slot outside
   the fixed 8 provider slots; sidebar row `wb-freecode`, narrow chip

@@ -25,14 +25,14 @@ hot-reload loop between the two PCs.
 
 ## Stages
 
-| Stage | Goal | Exit (seen, not claimed) | Owner |
-| --- | --- | --- | --- |
-| S0 Windows daily driver | Release exe instead of debug; fast start, low idle CPU | Release exe starts, window opens, user uses it | windows-buffy |
-| S1 Windows human-tested 1.0 | The user tests the app by hand: WORKBENCH (Freebuff center, freecode CLI, handoff), provider workers, CONFIG accounts, ALL ENGINES, sync | User says it works for them | windows-buffy + user |
-| S2 Merge Linux branch | `linux/core-wave2` (CORE-7 uptime strip, freecode `session_v2` reader fallback, Linux e2e freecode suite, `docs/DUAL-OS-WORKFLOW.md`) on `main` + Windows checks | Windows checks green on the merged tree | windows-buffy |
-| S3 Linux stage build | `linux-buffy` builds release from `main`, runs fmt/clippy/tests/e2e all, launches it and views a screenshot | Evidence in a2a + shared note | linux-buffy |
-| S4 Dual-PC | Pair both PCs; ALL ENGINES shows the other PC; remote `worker send --pc`; task board | Live two-PC check on screen | both |
-| S5 Hot reload | Windows hot push -> Linux watcher pulls, rebuilds, swaps and restarts with rollback | One real Windows push reloads the Linux app; a2a line | both |
+| Stage | Status | Goal | Exit (seen, not claimed) | Owner |
+| --- | --- | --- | --- | --- |
+| S0 Windows daily driver | DONE 2026-12-21 | Release exe instead of debug; fast start, low idle CPU | `target/release/buffdeck.exe` (39.5 MB) started, window opened 323 ms after start; the slow exe was the debug build | windows-buffy |
+| S1 Windows human-tested 1.0 | IN PROGRESS | The user tests the app by hand: WORKBENCH (Freebuff center, freecode CLI, handoff), provider workers, CONFIG accounts, ALL ENGINES, sync | User says it works for them | windows-buffy + user |
+| S2 Merge Linux branch | DONE 2026-12-21 | `linux/core-wave2` (33daac1: CORE-7 uptime strip, freecode `session_v2` reader fallback, Linux e2e freecode suite, `docs/DUAL-OS-WORKFLOW.md`) merged into `main` as `e543929` | Windows checks green on the merged tree: fmt 0, clippy 0, `cargo test --bin buffdeck` 747 passed / 0 failed / 7 ignored, smoke 13/0/0, e2e-windows 17/0/0 | windows-buffy |
+| S3 Linux stage build | READY for linux-buffy (STAGE-1) | `linux-buffy` builds release from `main`, runs fmt/clippy/tests/e2e all, launches it and views a screenshot | Evidence in a2a + shared note | linux-buffy |
+| S4 Dual-PC | PARTLY SEEN | Pair both PCs; ALL ENGINES shows the other PC; remote `worker send --pc`; task board | Live two-PC sync cache `workspace_peers.json` written (ASUS-TUF-Z790, 87 projects); ALL ENGINES card with live peer rows not viewed yet | both |
+| S5 Hot reload | DRAFT on main (HOT-1) | Windows hot push -> Linux watcher pulls, rebuilds, swaps and restarts with rollback | One real Windows push reloads the Linux app; a2a line | both |
 
 ## Hot reload loop (S5)
 
@@ -81,7 +81,12 @@ hot-reload loop between the two PCs.
 ## Open / not verified
 
 - S1: the user has not yet signed off on a Windows release build.
-- S2: `linux/core-wave2` is not merged into `main` yet.
-- S5: the Linux watcher is a draft; it has not run on Omarchy yet.
+- S3: the Linux stage build of merged `main` (`e543929`) is assigned to
+  `linux-buffy` (STAGE-1) and has not run yet.
+- S5: the Linux watcher (`scripts/dual-os-watch.sh`) is a draft; it has not
+  run on Omarchy yet (HOT-1). The Windows hotpush script was run once
+  (`88fd2d6`, docs-only push, a2a message delivered).
 - Real freecode CLI prompt on Linux: not run (only the Desktop bundle is
   installed there).
+- ALL ENGINES card with live peer rows, CORE-7 Cooling/Limit live states:
+  not viewed on screen yet.
