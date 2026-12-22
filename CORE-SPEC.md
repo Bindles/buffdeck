@@ -207,7 +207,9 @@ real data layout on the Linux PC and on this PC after sign-in is card CORE-3.
   `session_part`) and dedupes projects. `workspace_sync::SYNC_TIMEOUT_MS` is
   now 20 s: the signed `POST /workspace-index` on the Windows peer answered in
   12.6 s from Linux (86 projects, 96 timeline rows) and the old 2.5 s timeout
-  blocked live two-PC sync.
+  blocked live two-PC sync. Verified on the real Linux desktop: once the
+  Windows peer answered on 10.0.0.184:8791, `~/.config/buffdeck/workspace_peers.json`
+  was written with `ASUS-TUF-Z790` (87 projects, 96 timeline rows).
 - **This core spec** and its pointers (AGENTS.md, README, TASKS, KANBAN,
   PROJECT-CONTEXT, WORKBENCH-ROADMAP).
 
@@ -265,10 +267,14 @@ failed / 6 ignored (4 duplicate-module tests went away with the removed
 Linux-only module), node 11/0, clippy/fmt clean, full Linux e2e `all` 32/32
 suites in 416.1 s (see TASKS.md for the exact checks). The Linux branch also
 carries the `session_v2` reader fallback, so merging `linux/core-wave2`
-closes the Windows reader gap noted above. Next: live two-PC sync on screen,
-a real freecode CLI prompt on Linux (this PC has only the Desktop bundle;
-needs `freecode login`), and the CORE-8 rerun when Nvidia image screening is
-back.
+closes the Windows reader gap noted above. Live two-PC sync is verified
+(2026-12-21 19:14): the Linux app wrote `workspace_peers.json` with peer
+`ASUS-TUF-Z790` (87 projects, 96 timeline rows) through the 20 s timeout, and
+the Windows peer pulls the Linux index (log: `remote workspace index
+peer=ASUS-TUF-Z790 projects=55 timeline=119`). Next: a real freecode CLI
+prompt on Linux (this PC has only the Desktop bundle; needs `freecode
+login`), the ALL ENGINES card viewed with the live peer rows, and the CORE-8
+rerun when Nvidia image screening is back.
 The dual-OS loop is live on the a2a hub: note `buffdeck-dual-os-2026-12-21`
 has the split (Linux: Omarchy e2e, real freecode data, CORE-7, CORE-9, live
 two-PC sync; Windows: rebuild/restart, smoke/e2e, CORE-8 rerun, freecode

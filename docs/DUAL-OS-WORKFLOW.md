@@ -147,9 +147,10 @@ direct question at once.
   freecode**; the duplicate Linux PTY module and `freecode send` CLI were
   removed). CORE-7 uptime strip, live sync timeout 20 s, Linux e2e helpers,
   freecode rc2027 schema fix, portable Windows CORE-9 test, this runbook.
-  Status and exact checks are in [TASKS.md](../TASKS.md) and the a2a note
-  `buffdeck-dual-os-2026-12-21`.
+  Live two-PC sync is verified (`workspace_peers.json`: ASUS-TUF-Z790, 87
+  projects, 96 timeline rows). Status and exact checks are in
+  [TASKS.md](../TASKS.md) and the a2a note `buffdeck-dual-os-2026-12-21`.
 - Windows: integrate `linux/core-wave2` into `origin/main` (or cherry-pick
-  CORE-7 + sync timeout + schema/test fixes), Windows half of the live two-PC
-  sync check, CORE-8 rerun when Nvidia image screening is back, a real
+  CORE-7 + sync timeout + schema/test fixes), run the Windows checks on the
+  merged tree, CORE-8 rerun when Nvidia image screening is back, a real
   freecode CLI prompt after `freecode login` on both PCs.
