@@ -43,6 +43,9 @@ pub(super) fn print_help() {
     );
     println!("  buffdeck-msg help                          show this help");
     println!(
+        "  buffdeck-msg ctl <command> | info [--json]  Buffy native control: drive BuffDeck (open, start, home, board, team, settings, old, one, select) and read its state; `state`, `info`, `ask`, `note`, `park` work with BuffDeck closed"
+    );
+    println!(
         "  buffdeck-msg open-folder <folder>          open a folder in the next free BuffDeck account tab"
     );
     println!("  buffdeck-msg new-project <name> [--idea <text>] [--full] [--check]");

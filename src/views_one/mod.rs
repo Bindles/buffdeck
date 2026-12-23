@@ -574,7 +574,7 @@ impl AppView {
 
     /// Shared Start: one sentence -> folder, brain files, first card in
     /// GRILLING (the first step). No provider, model or engine question.
-    fn one_start_idea(
+    pub(crate) fn one_start_idea(
         &mut self,
         idea: &str,
         cx: &mut Context<Self>,

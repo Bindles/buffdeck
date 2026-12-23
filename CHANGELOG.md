@@ -8,6 +8,27 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **Buffy Loop native control layer (v2, 2026-12-22):** `src/buffy_ctl.rs`
+  now drives the real app. New commands `start <idea>`, `home`, `board`,
+  `team`, `settings`, `one`, `old`, `select <card>` join v1 (`refresh`,
+  `open <project>`, `ask <text>`, `start next`, `stop`, `note <text>`,
+  `park <text>`). New `src/app/tick/buffy.rs` (`tick_buffy`) polls the loop
+  folder in the app tick (250 ms; state/info written at most every 1 s),
+  applies commands to the real UI state, and verifies the effect in
+  `state.md` before `ok`. A 15 s `process.lock` keeps one processor between
+  the app tick and the offline CLI fallback. `state.md` adds `layout`,
+  `screen`, `selected` and an `answers:` section; `info.json` is written by
+  the app with `app`, `pid`, `layout`, `screen`, `selected`, `running`,
+  `current`, `project`, `board`, `tickets`, `next`, `projects`, `team`,
+  `activity`, `park`, `notes`, `asks`, `answers`, `commands`. CLI:
+  `buffdeck ctl info [--json]`, `buffdeck ctl state [--json]`, an `answer:`
+  line after `ask`, and the `buffdeck-msg ctl` alias. HTTP:
+  `GET /ctl/buffy-info` and `POST /ctl/buffy-command` (same token auth as
+  the local control server). The old UI stays the default (`Settings.one_ui`
+  false); the top bar shows `ONE` with an `EASY PATH` pill, and inside ONE
+  an `OLD UI` button goes back to the old screens. Local files only, no new
+  dependencies. Tests: `buffy_ctl::tests` 9; full `cargo test --bin buffdeck`
+  851 passed / 0 failed / 7 ignored.
 - **Chat activity feed (2026-12-22):** `src/chat_activity.rs` reads the
   buffy-voice `speaker.log` + `read.json` / `active_persona.json` /
   `speaker.pid` (read-only, `BUFFY_VOICE_DIR` override) and shows the newest

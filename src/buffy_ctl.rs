@@ -1,16 +1,21 @@
-//! Text control layer for the Buffy Loop (v1).
+//! Native control layer for the Buffy Loop (v2).
 //!
 //! Control folder: `C:\Users\B1NDL\Work\loop` (override with `BUFFDECK_LOOP_DIR`).
-//! Files, all plain text lines Buffy can parse:
-//! - `state.md`: the snapshot BuffDeck writes (facts + loop fields)
+//! Files, all plain text or JSON Buffy can parse:
+//! - `state.md`: the snapshot BuffDeck writes (facts + loop fields + layout/screen)
 //! - `commands.md`: append-only inbox, one command per line with an id and time
 //! - `results.md`: one result per command (`ok` or `fail: <reason>`)
 //! - `unsorted.md`: raw barks that matched no command
+//! - `info.json`: machine-readable snapshot the running app keeps fresh
+//!   (`buffdeck ctl info --json` prints it, or an offline snapshot when closed)
 //!
 //! Commands v1: `refresh`, `open <project>`, `ask <text>`, `start next`,
 //! `stop`, `note <text>`, `park <text>`.
+//! Commands v2 (drive the real app): `start <idea>`, `home`, `board`, `team`,
+//! `settings`, `one`, `old`, `select <card>`.
 //! Local files only: zero network, zero paid calls, read-only on repos and chats.
-//! The only writes are inside the control folder.
+//! The only writes are inside the control folder (and a started project
+//! folder for `start` / the open project's `context.md` for `note`).
 
 // The v1 API is wider than the CLI uses; later loop ticks call the rest.
 #![allow(dead_code)]
@@ -21,9 +26,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::board::board_from_folder;
-use crate::folder::read_tickets;
-use crate::views_one::next_action;
+use serde_json::{Value, json};
+
+use crate::board::{COLUMNS, board_from_folder};
+use crate::folder::{KnownDir, read_tickets};
+use crate::views_one::{explain_step, next_action};
 
 /// The seven commands of v1.
 pub const COMMANDS_V1: [&str; 7] = [
@@ -32,6 +39,25 @@ pub const COMMANDS_V1: [&str; 7] = [
     "ask <text>",
     "start next",
     "stop",
+    "note <text>",
+    "park <text>",
+];
+
+/// Every command the loop understands (v1 + v2 app driving).
+pub const COMMANDS_V2: &[&str] = &[
+    "refresh",
+    "open <project>",
+    "start <idea>",
+    "start next",
+    "stop",
+    "home",
+    "board",
+    "team",
+    "settings",
+    "one",
+    "old",
+    "select <card>",
+    "ask <text>",
     "note <text>",
     "park <text>",
 ];
@@ -109,6 +135,12 @@ pub enum Command {
     Stop,
     Note(String),
     Park(String),
+    /// `start <idea>`: make a project folder and show its board.
+    StartProject(String),
+    /// `home` | `board` | `team` | `settings` | `one` | `old` (or `show <view>`).
+    Show(String),
+    /// `select <card>`: select a ticket on the open board.
+    Select(String),
     Unknown(String),
 }
 
@@ -123,6 +155,9 @@ impl Command {
             Command::Stop => "stop",
             Command::Note(_) => "note",
             Command::Park(_) => "park",
+            Command::StartProject(_) => "start",
+            Command::Show(_) => "show",
+            Command::Select(_) => "select",
             Command::Unknown(_) => "unknown",
         }
     }
@@ -162,6 +197,18 @@ pub fn parse_command(text: &str) -> Command {
             return Command::StartNext;
         }
     }
+    if matches!(
+        lower.as_str(),
+        "home" | "board" | "team" | "settings" | "one" | "old"
+    ) {
+        return Command::Show(lower);
+    }
+    if lower == "old ui" || lower == "old layout" {
+        return Command::Show("old".into());
+    }
+    if lower == "one ui" || lower == "one layout" {
+        return Command::Show("one".into());
+    }
     let (word, rest) = match t.find(char::is_whitespace) {
         Some(i) => (&t[..i], t[i..].trim()),
         None => (t, ""),
@@ -171,6 +218,16 @@ pub fn parse_command(text: &str) -> Command {
         "ask" => Command::Ask(rest.to_string()),
         "note" => Command::Note(rest.to_string()),
         "park" => Command::Park(rest.to_string()),
+        "select" | "card" | "ticket" => Command::Select(rest.to_string()),
+        "show" => Command::Show(rest.to_ascii_lowercase()),
+        "start" => {
+            let r = rest.to_ascii_lowercase();
+            if r == "next" || r.starts_with("next ") {
+                Command::Unknown(t.to_string())
+            } else {
+                Command::StartProject(rest.to_string())
+            }
+        }
         _ => Command::Unknown(t.to_string()),
     }
 }
@@ -259,6 +316,8 @@ pub struct LoopState {
     pub notes: Vec<String>,
     /// Each entry is `<time> | <text>`.
     pub asks: Vec<String>,
+    /// Each answer is `<id> | <question> => <answer>` (newest last).
+    pub answers: Vec<String>,
 }
 
 fn ensure_file(path: &Path, header: &str) -> std::io::Result<()> {
@@ -320,6 +379,8 @@ pub fn parse_state(text: &str) -> LoopState {
                 section = "notes";
             } else if trimmed == "asks:" {
                 section = "asks";
+            } else if trimmed == "answers:" {
+                section = "answers";
             }
             continue;
         }
@@ -332,6 +393,7 @@ pub fn parse_state(text: &str) -> LoopState {
                 "park" => st.park.push(item.to_string()),
                 "notes" => st.notes.push(item.to_string()),
                 "asks" => st.asks.push(item.to_string()),
+                "answers" => st.answers.push(item.to_string()),
                 _ => {}
             }
         }
@@ -366,9 +428,26 @@ pub fn scan_projects(root: &Path, loop_dir: &Path) -> Vec<(String, PathBuf, usiz
     out
 }
 
+/// Live view facts the running app adds to `state.md`. None of them are
+/// stored in the folder; they describe only the current window.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    /// `old` or `one`.
+    pub layout: Option<String>,
+    /// `home`, `board`, `team`, `settings`, `workbench`, `deck`, ...
+    pub screen: Option<String>,
+    /// Selected ticket id on BOARD (if any).
+    pub selected: Option<String>,
+}
+
 /// Render `state.md` from the loop fields plus fresh facts from disk.
 /// Repos and chats are read-only: only tickets are read, nothing is written there.
 pub fn snapshot(dir: &Path, st: &LoopState, now: &str) -> String {
+    snapshot_with(dir, st, now, None)
+}
+
+/// Render `state.md` with the optional live layout/screen facts.
+pub fn snapshot_with(dir: &Path, st: &LoopState, now: &str, facts: Option<&Facts>) -> String {
     let root = work_root(dir);
     let mut out = String::new();
     out.push_str(STATE_HEADER);
@@ -388,6 +467,21 @@ pub fn snapshot(dir: &Path, st: &LoopState, now: &str) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "-".to_string());
     out.push_str(&format!("project: {}\n", project));
+    if let Some(f) = facts {
+        if let Some(layout) = &f.layout {
+            out.push_str(&format!("layout: {}\n", layout));
+        }
+        if let Some(screen) = &f.screen {
+            out.push_str(&format!("screen: {}\n", screen));
+        }
+        out.push_str(&format!(
+            "selected: {}\n",
+            f.selected
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("-")
+        ));
+    }
 
     let (board_line, next_line) = match &st.project {
         Some(p) if p.is_dir() => {
@@ -437,13 +531,36 @@ pub fn snapshot(dir: &Path, st: &LoopState, now: &str) -> String {
     for a in &st.asks {
         out.push_str(&format!("  - {}\n", a));
     }
+    out.push_str("answers:\n");
+    for a in &st.answers {
+        out.push_str(&format!("  - {}\n", a));
+    }
     out
 }
 
 /// Rewrite `state.md` in place (temp file + replace).
 pub fn write_state(dir: &Path, st: &LoopState, now: &str) -> Result<(), String> {
+    write_state_with(dir, st, now, None)
+}
+
+/// Rewrite `state.md` with live layout/screen facts.
+pub fn write_state_facts(
+    dir: &Path,
+    st: &LoopState,
+    now: &str,
+    facts: &Facts,
+) -> Result<(), String> {
+    write_state_with(dir, st, now, Some(facts))
+}
+
+fn write_state_with(
+    dir: &Path,
+    st: &LoopState,
+    now: &str,
+    facts: Option<&Facts>,
+) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create loop folder: {}", e))?;
-    let text = snapshot(dir, st, now);
+    let text = snapshot_with(dir, st, now, facts);
     let target = state_path(dir);
     let tmp = dir.join("state.md.tmp");
     fs::write(&tmp, text.as_bytes()).map_err(|e| format!("cannot write state.md: {}", e))?;
@@ -458,13 +575,19 @@ pub fn write_state(dir: &Path, st: &LoopState, now: &str) -> Result<(), String> 
 // Effects
 // ---------------------------------------------------------------------------
 
-fn clean_text(text: &str) -> String {
+pub(crate) fn clean_text(text: &str) -> String {
     text.replace(['\r', '\n'], " ").trim().to_string()
 }
 
-/// Find a project folder for `open <project>`: an existing path, or a direct
-/// child of the work root by name (exact, then unique prefix; case-insensitive).
+/// Find a project folder for `open <project>`: an existing path, or a folder
+/// by name (exact, then unique prefix; case-insensitive). Known folders win
+/// over work-root children with the same name.
 pub fn find_project(root: &Path, query: &str) -> Option<PathBuf> {
+    find_project_in(root, &[], query)
+}
+
+/// Like [`find_project`], also looking in the app's remembered folders.
+pub fn find_project_in(root: &Path, known: &[KnownDir], query: &str) -> Option<PathBuf> {
     let q = query.trim().trim_matches('"');
     if q.is_empty() {
         return None;
@@ -474,17 +597,37 @@ pub fn find_project(root: &Path, query: &str) -> Option<PathBuf> {
         return Some(direct.to_path_buf());
     }
     let needle = q.to_ascii_lowercase();
-    let projects = scan_projects(root, &root.join("loop"));
-    if let Some((_, path, _)) = projects
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    for k in known {
+        let path = PathBuf::from(&k.root);
+        if !path.is_dir() {
+            continue;
+        }
+        let name = crate::folder::directory_of(&path)
+            .map(|d| d.name)
+            .unwrap_or_else(|_| k.root.clone());
+        candidates.push((name, path));
+    }
+    for (name, path, _) in scan_projects(root, &root.join("loop")) {
+        let path_s = path.display().to_string();
+        if candidates
+            .iter()
+            .any(|(_, p)| crate::folder::same_root(&p.display().to_string(), &path_s))
+        {
+            continue;
+        }
+        candidates.push((name, path));
+    }
+    if let Some((_, path)) = candidates
         .iter()
-        .find(|(name, _, _)| name.to_ascii_lowercase() == needle)
+        .find(|(name, _)| name.to_ascii_lowercase() == needle)
     {
         return Some(path.clone());
     }
-    let matches: Vec<&PathBuf> = projects
+    let matches: Vec<&PathBuf> = candidates
         .iter()
-        .filter(|(name, _, _)| name.to_ascii_lowercase().starts_with(&needle))
-        .map(|(_, path, _)| path)
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with(&needle))
+        .map(|(_, path)| path)
         .collect();
     if matches.len() == 1 {
         return Some(matches[0].clone());
@@ -492,7 +635,8 @@ pub fn find_project(root: &Path, query: &str) -> Option<PathBuf> {
     None
 }
 
-fn verify_state(dir: &Path, needle: &str) -> Result<(), String> {
+/// True when `state.md` contains `needle`.
+pub fn verify_state(dir: &Path, needle: &str) -> Result<(), String> {
     let text = fs::read_to_string(state_path(dir))
         .map_err(|e| format!("state.md is not readable: {}", e))?;
     if text.contains(needle) {
@@ -549,9 +693,12 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             let mut st = read_state(dir);
             let entry = format!("{} | {}", now, text);
             st.asks.push(entry.clone());
+            let answer = answer_question(dir, &text, st.project.as_deref(), &st, "");
+            push_answer(&mut st, &parsed.id, &text, &answer);
             write_state(dir, &st, now)?;
             verify_state(dir, "asks:")?;
-            verify_state(dir, &entry)
+            verify_state(dir, &entry)?;
+            verify_state(dir, &format!("{} | {} => ", parsed.id, text))
         }
         Command::StartNext => {
             let mut st = read_state(dir);
@@ -595,6 +742,13 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 return Err("note needs text".to_string());
             }
             let mut st = read_state(dir);
+            if let Some(project) = st.project.clone().filter(|p| p.is_dir()) {
+                crate::folder::add_note(&project, &text)?;
+                let context = fs::read_to_string(project.join("context.md")).unwrap_or_default();
+                if !context.contains(&text) {
+                    return Err("context.md does not show the note".to_string());
+                }
+            }
             let entry = format!("{} | {}", now, text);
             st.notes.push(entry.clone());
             write_state(dir, &st, now)?;
@@ -611,6 +765,36 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             write_state(dir, &st, now)?;
             verify_state(dir, "park:")?;
             verify_state(dir, &text)
+        }
+        Command::StartProject(idea) => {
+            let idea = clean_text(idea);
+            if idea.is_empty() {
+                return Err("start needs an idea".to_string());
+            }
+            let home = home_dir().ok_or_else(|| "no home folder".to_string())?;
+            let started = crate::folder::start_project(&home.join("Projects"), &idea)?;
+            let mut st = read_state(dir);
+            st.current = Some(started.name.clone());
+            st.project = Some(started.root.clone());
+            write_state(dir, &st, now)?;
+            verify_state(dir, &format!("current: {}", started.name))?;
+            verify_state(dir, &format!("project: {}", started.root.display()))
+        }
+        Command::Show(which) => match which.as_str() {
+            "home" | "board" | "team" | "settings" | "one" | "old" => {
+                Err(format!("{} needs BuffDeck running", which))
+            }
+            other => Err(format!(
+                "unknown screen: {} (home, board, team, settings, old, one)",
+                other
+            )),
+        },
+        Command::Select(id) => {
+            if clean_text(id).is_empty() {
+                Err("select needs a card id".to_string())
+            } else {
+                Err("select needs BuffDeck running".to_string())
+            }
         }
     }
 }
@@ -662,31 +846,713 @@ pub fn find_result(dir: &Path, id: &str) -> Option<String> {
 /// Process every command line without a result yet. Unknown lines stay in
 /// `commands.md`, get `fail: unknown command`, and are copied to `unsorted.md`.
 /// Returns `(id, status)` for each new result, where status is `ok` or
-/// `fail: <reason>`.
+/// `fail: <reason>`. A small file lock keeps the app tick and this local
+/// processor from running the same line twice.
 pub fn process_pending(dir: &Path, now: &str) -> Result<Vec<(String, String)>, String> {
     ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
+    let Some(_lock) = lock_loop(dir) else {
+        return Ok(Vec::new());
+    };
     let root = work_root(dir);
-    let done = fs::read_to_string(results_path(dir))
-        .map(|t| result_ids(&t))
-        .unwrap_or_default();
-    let commands = fs::read_to_string(commands_path(dir)).unwrap_or_default();
+    let pending = pending_commands(dir)?;
     let mut fresh = Vec::new();
-    for (i, line) in commands.lines().enumerate() {
-        let Some(parsed) = parse_command_line(line, i + 1) else {
-            continue;
-        };
-        if done.contains(&parsed.id) {
-            continue;
-        }
+    for parsed in pending {
         let status = match execute(dir, &root, &parsed, now) {
             Ok(()) => "ok".to_string(),
             Err(reason) => format!("fail: {}", reason),
         };
-        let result = format!("- {} | {} | {}", parsed.id, now, status);
-        append_line(&results_path(dir), &result)?;
-        fresh.push((parsed.id.clone(), status));
+        record_result(dir, &parsed.id, now, &status)?;
+        fresh.push((parsed.id, status));
     }
     Ok(fresh)
+}
+
+// ---------------------------------------------------------------------------
+// Lock, pending helpers, answers and info
+// ---------------------------------------------------------------------------
+
+/// Held while one processor reads pending commands and writes their results.
+pub struct LoopLock {
+    path: PathBuf,
+}
+
+impl Drop for LoopLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Try to take the loop process lock. A lock older than 15 s is stale and
+/// replaced. Returns `None` while another processor holds it.
+pub fn lock_loop(dir: &Path) -> Option<LoopLock> {
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join("process.lock");
+    for _ in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Some(LoopLock { path }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs() > 15)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Commands in `commands.md` that have no result yet.
+pub fn pending_commands(dir: &Path) -> Result<Vec<ParsedLine>, String> {
+    ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
+    let done = fs::read_to_string(results_path(dir))
+        .map(|t| result_ids(&t))
+        .unwrap_or_default();
+    let commands = fs::read_to_string(commands_path(dir)).unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, line) in commands.lines().enumerate() {
+        if let Some(parsed) = parse_command_line(line, i + 1)
+            && !done.contains(&parsed.id)
+        {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
+}
+
+/// Append one result line.
+pub fn record_result(dir: &Path, id: &str, now: &str, status: &str) -> Result<(), String> {
+    append_line(
+        &results_path(dir),
+        &format!("- {} | {} | {}", id, now, status),
+    )
+}
+
+/// Copy one unmatched bark to `unsorted.md`.
+pub fn record_unsorted(dir: &Path, now: &str, raw: &str) -> Result<(), String> {
+    append_line(&unsorted_path(dir), &format!("- {} | {}", now, raw))?;
+    let text = fs::read_to_string(unsorted_path(dir))
+        .map_err(|e| format!("unsorted.md is not readable: {}", e))?;
+    if text.contains(raw) {
+        Ok(())
+    } else {
+        Err("unsorted.md does not show the raw line".to_string())
+    }
+}
+
+/// The id of a result line (`- <id> | <time> | <status>`).
+pub fn result_id(line: &str) -> Option<String> {
+    let body = line.trim().trim_start_matches("- ");
+    body.split('|')
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Cap on answers kept in `state.md`.
+pub const MAX_ANSWERS: usize = 50;
+
+/// Record one ask answer in the loop state (the last [`MAX_ANSWERS`] stay).
+pub fn push_answer(st: &mut LoopState, id: &str, question: &str, answer: &str) {
+    let entry = format!(
+        "{} | {} => {}",
+        id,
+        clean_text(question),
+        clean_text(answer)
+    );
+    st.answers.push(entry);
+    if st.answers.len() > MAX_ANSWERS {
+        let drop = st.answers.len() - MAX_ANSWERS;
+        st.answers.drain(0..drop);
+    }
+}
+
+/// Answer text for result id `id`, if one was recorded.
+pub fn find_answer(dir: &Path, id: &str) -> Option<String> {
+    let st = read_state(dir);
+    let prefix = format!("{} | ", id);
+    for entry in st.answers.iter().rev() {
+        if let Some(rest) = entry.strip_prefix(&prefix)
+            && let Some((_, answer)) = rest.split_once(" => ")
+        {
+            return Some(answer.trim().to_string());
+        }
+    }
+    None
+}
+
+fn cut_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+/// Plain answer for `ask <text>`: local facts only, no model or network call.
+pub fn answer_question(
+    dir: &Path,
+    question: &str,
+    project: Option<&Path>,
+    st: &LoopState,
+    extra: &str,
+) -> String {
+    let q = question.trim();
+    let lower = q.to_ascii_lowercase();
+    let project = project.filter(|p| p.is_dir());
+    let board = project.map(board_from_folder);
+    let project_name = project
+        .and_then(|p| crate::folder::directory_of(p).ok())
+        .map(|d| d.name)
+        .or_else(|| st.current.clone());
+    let summary = match &board {
+        Some(b) if !b.tickets.is_empty() => {
+            let done = b.columns[6].len();
+            let (label, tid) = next_action(b);
+            let next = match tid {
+                Some(id) => format!("{} (card {})", label, id),
+                None => label.to_string(),
+            };
+            format!(
+                "{} tickets, {} need you, {} done, next: {}",
+                b.tickets.len(),
+                b.needs_you.len(),
+                done,
+                next
+            )
+        }
+        Some(_) => "no cards yet".to_string(),
+        None => "no project open".to_string(),
+    };
+    let answer = if lower == "help"
+        || lower == "?"
+        || lower == "commands"
+        || lower.starts_with("what can you")
+    {
+        format!(
+            "I drive BuffDeck through the loop folder. Commands: {}. Ask me: status, next, board, projects, digest, explain <step>, help.",
+            COMMANDS_V2.join(" | ")
+        )
+    } else if lower.starts_with("explain")
+        || lower.starts_with("what does ")
+        || (lower.starts_with("what is ") && !lower.contains("next") && !lower.contains("running"))
+        || lower.starts_with("how does ")
+    {
+        explain_step(q)
+    } else if lower == "projects" || lower.starts_with("list projects") || lower == "list" {
+        let root = work_root(dir);
+        let rows = scan_projects(&root, dir);
+        if rows.is_empty() {
+            "No projects in the work folder yet.".to_string()
+        } else {
+            let list: Vec<String> = rows
+                .iter()
+                .map(|(name, _, cards)| format!("{} ({} cards)", name, cards))
+                .collect();
+            format!("Projects: {}", list.join(", "))
+        }
+    } else if lower == "next"
+        || lower.starts_with("what is next")
+        || lower.starts_with("what's next")
+    {
+        match &board {
+            Some(b) if !b.tickets.is_empty() => {
+                let (label, tid) = next_action(b);
+                match tid {
+                    Some(id) => format!("Next: {} (card {}).", label, id),
+                    None => format!("Next: {}.", label),
+                }
+            }
+            Some(_) => "No cards yet. Add an idea on BOARD or start a project on HOME.".to_string(),
+            None => "No project is open yet. Type an idea in the Start box on HOME.".to_string(),
+        }
+    } else if lower == "board" || lower == "tickets" || lower.starts_with("show board") {
+        match &board {
+            Some(b) => {
+                let cols: Vec<String> = COLUMNS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, stage)| format!("{} {}", stage.label(), b.columns[i].len()))
+                    .collect();
+                let needs: Vec<String> = b
+                    .needs_you
+                    .iter()
+                    .filter_map(|&i| b.tickets.get(i))
+                    .map(|t| t.id.clone())
+                    .collect();
+                let (label, tid) = next_action(b);
+                let next = match tid {
+                    Some(id) => format!("{} (card {})", label, id),
+                    None => label.to_string(),
+                };
+                format!(
+                    "{}: {} tickets, {} need you{}. Columns: {}. Next: {}.",
+                    st.current.as_deref().unwrap_or("Board"),
+                    b.tickets.len(),
+                    b.needs_you.len(),
+                    if needs.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (cards {})", needs.join(", "))
+                    },
+                    cols.join(" | "),
+                    next
+                )
+            }
+            None => "No project is open yet.".to_string(),
+        }
+    } else if lower == "digest"
+        || lower == "summary"
+        || lower == "status"
+        || lower.starts_with("summarize")
+        || lower.contains("what happened")
+        || lower.contains("what is running")
+        || lower.contains("while i was away")
+    {
+        let mut line = format!(
+            "{}: {}. Loop running: {}.",
+            project_name.unwrap_or_else(|| "No project".to_string()),
+            summary,
+            if st.running { "yes" } else { "no" }
+        );
+        if let Some(root) = project
+            && let Ok(text) = fs::read_to_string(root.join(".buffdeck/takeover.md"))
+            && let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty())
+        {
+            line.push_str(&format!(" Digest: {}", first));
+        }
+        if let Some(last) = st.notes.last() {
+            line.push_str(&format!(" Last note: {}", last));
+        }
+        line
+    } else {
+        format!(
+            "{}: {}. Ask: status, next, board, projects, digest, explain grilling, help.",
+            project_name.unwrap_or_else(|| "No project".to_string()),
+            summary
+        )
+    };
+    let mut out = clean_text(&answer);
+    if !extra.trim().is_empty() {
+        out.push_str(" | ");
+        out.push_str(extra.trim());
+    }
+    cut_chars(&out, 1200)
+}
+
+/// One engine row in the info snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct EngineInfo {
+    pub id: String,
+    pub label: String,
+    pub state: String,
+    pub action: String,
+    pub detail: String,
+}
+
+/// One chat activity row in the info snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct ActivityRow {
+    pub time: String,
+    pub project: String,
+    pub chat: String,
+    pub what: String,
+    pub detail: String,
+}
+
+/// Live view facts for the machine-readable `info.json` snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct ViewInfo {
+    pub app: bool,
+    pub pid: u32,
+    pub layout: String,
+    pub screen: String,
+    pub selected: Option<String>,
+    pub manager_model: String,
+    pub assistant_model: String,
+    pub engines: Vec<EngineInfo>,
+    pub activity: Vec<ActivityRow>,
+    pub known: Vec<KnownDir>,
+    pub pins: Vec<String>,
+}
+
+/// Path of the machine-readable snapshot.
+pub fn info_path(dir: &Path) -> PathBuf {
+    dir.join("info.json")
+}
+
+/// Build the full JSON snapshot from disk facts plus `view`. Pure: no reads
+/// outside the control folder and the open project folder.
+pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Value {
+    let root = work_root(dir);
+    let project = st.project.clone().filter(|p| p.is_dir());
+    let project_s = project
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let project_name = project
+        .as_ref()
+        .and_then(|p| crate::folder::directory_of(p).ok())
+        .map(|d| d.name)
+        .or_else(|| st.current.clone());
+    let board = project.as_ref().map(|p| board_from_folder(p));
+    let mut tickets = Vec::new();
+    let mut columns = Vec::new();
+    let mut needs = Vec::new();
+    let mut next_label: Option<String> = None;
+    let mut next_ticket: Option<String> = None;
+    if let Some(b) = &board {
+        for (i, t) in b.tickets.iter().enumerate() {
+            let needs_you = b.needs_you.contains(&i);
+            if needs_you {
+                needs.push(t.id.clone());
+            }
+            tickets.push(json!({
+                "id": t.id,
+                "title": t.title,
+                "stage": t.stage.as_str(),
+                "stage_label": t.stage.label(),
+                "needs_you": needs_you,
+                "engine": t.engine,
+                "depends_on": t.depends_on,
+            }));
+        }
+        for (i, stage) in COLUMNS.iter().enumerate() {
+            let ids: Vec<String> = b.columns[i]
+                .iter()
+                .filter_map(|&ti| b.tickets.get(ti))
+                .map(|t| t.id.clone())
+                .collect();
+            columns.push(json!({
+                "stage": stage.as_str(),
+                "label": stage.label(),
+                "tickets": ids,
+            }));
+        }
+        let (label, tid) = next_action(b);
+        next_label = Some(label.to_string());
+        next_ticket = tid;
+    }
+    let ticket_count = tickets.len();
+    let board_json = board.as_ref().map(|_| {
+        json!({
+            "tickets": ticket_count,
+            "needs_you": needs,
+            "columns": columns,
+            "next": {"label": next_label, "ticket": next_ticket},
+        })
+    });
+    let mut projects: Vec<Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for k in &view.known {
+        let path = Path::new(&k.root);
+        if !path.is_dir() {
+            continue;
+        }
+        let cards = read_tickets(path).len();
+        let name = crate::folder::directory_of(path)
+            .map(|d| d.name)
+            .unwrap_or_else(|_| k.root.clone());
+        projects.push(json!({
+            "name": name,
+            "root": k.root,
+            "cards": cards,
+            "pinned": crate::folder::is_pinned(&view.pins, &k.root),
+            "archived": k.archived,
+            "current": crate::folder::same_root(&k.root, &project_s),
+            "source": "known",
+        }));
+        seen.push(k.root.clone());
+    }
+    for (name, path, cards) in scan_projects(&root, dir) {
+        let root_s = path.display().to_string();
+        if seen.iter().any(|s| crate::folder::same_root(s, &root_s)) {
+            continue;
+        }
+        projects.push(json!({
+            "name": name,
+            "root": root_s,
+            "cards": cards,
+            "pinned": crate::folder::is_pinned(&view.pins, &root_s),
+            "archived": false,
+            "current": crate::folder::same_root(&root_s, &project_s),
+            "source": "work",
+        }));
+    }
+    let mut out = json!({
+        "updated": now,
+        "app": if view.app { "running" } else { "closed" },
+        "pid": view.pid,
+        "loop": dir.display().to_string(),
+        "layout": view.layout,
+        "screen": view.screen,
+        "selected": view.selected,
+        "running": st.running,
+        "current": st.current,
+        "project": if project_s.is_empty() { Value::Null } else { json!(project_s) },
+        "project_name": project_name,
+        "board": board_json,
+        "tickets": tickets,
+        "next": {"label": next_label, "ticket": next_ticket},
+        "projects": projects,
+        "park": st.park,
+        "notes": st.notes,
+        "asks": st.asks,
+        "answers": st.answers,
+        "commands": COMMANDS_V2,
+    });
+    if let Some(team) = out
+        .as_object_mut()
+        .map(|o| o.entry("team").or_insert(Value::Null))
+    {
+        *team = json!({
+            "manager_model": view.manager_model,
+            "assistant_model": view.assistant_model,
+            "engines": view.engines.iter().map(|e| json!({
+                "id": e.id,
+                "label": e.label,
+                "state": e.state,
+                "action": e.action,
+                "detail": e.detail,
+            })).collect::<Vec<_>>(),
+        });
+    }
+    if let Some(activity) = out
+        .as_object_mut()
+        .map(|o| o.entry("activity").or_insert(Value::Null))
+    {
+        *activity = json!(
+            view.activity
+                .iter()
+                .map(|a| json!({
+                    "time": a.time,
+                    "project": a.project,
+                    "chat": a.chat,
+                    "what": a.what,
+                    "detail": a.detail,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    out
+}
+
+/// Write `info.json` when the text changed (temp file + replace).
+pub fn write_info_json(dir: &Path, value: &Value) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create loop folder: {}", e))?;
+    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    let target = info_path(dir);
+    if let Ok(old) = fs::read_to_string(&target)
+        && old == text
+    {
+        return Ok(());
+    }
+    let tmp = dir.join("info.json.tmp");
+    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("cannot write info.json: {}", e))?;
+    if fs::rename(&tmp, &target).is_err() {
+        fs::copy(&tmp, &target).map_err(|e| format!("cannot replace info.json: {}", e))?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+/// The last `info.json` when it came from a live app process.
+fn read_live_info(dir: &Path) -> Option<Value> {
+    let text = fs::read_to_string(info_path(dir)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    if v.get("app").and_then(Value::as_str) != Some("running") {
+        return None;
+    }
+    let pid = v.get("pid").and_then(Value::as_u64)? as u32;
+    if pid == 0 || !crate::instance::pid_running(pid) {
+        return None;
+    }
+    Some(v)
+}
+
+/// Full info for the CLI/HTTP callers: the live app's `info.json` when the
+/// app is running, else an offline snapshot from settings, disk and loop files.
+pub fn info_for_cli(dir: &Path) -> Value {
+    let _ = ensure_files(dir);
+    if let Some(live) = read_live_info(dir) {
+        return live;
+    }
+    let now = now_stamp();
+    let st = read_state(dir);
+    let settings = crate::config::load_settings();
+    let ui = crate::ui_state::load_ui_state();
+    let layout = if settings.one_ui { "one" } else { "old" };
+    let screen = if settings.one_ui {
+        "home".to_string()
+    } else {
+        ui.screen.clone()
+    };
+    let feed = crate::chat_activity::scan();
+    let activity = feed
+        .events
+        .iter()
+        .map(|e| ActivityRow {
+            time: e.time.clone(),
+            project: e.project.clone(),
+            chat: e.chat.clone(),
+            what: e.what.clone(),
+            detail: e.detail.clone(),
+        })
+        .collect();
+    let view = ViewInfo {
+        app: false,
+        pid: 0,
+        layout: layout.to_string(),
+        screen,
+        selected: None,
+        manager_model: settings.team_manager_model.clone(),
+        assistant_model: settings.team_assistant_model.clone(),
+        engines: Vec::new(),
+        activity,
+        known: settings.known_dirs.clone(),
+        pins: settings.factory_pins.clone(),
+    };
+    info_json(dir, &st, &now, &view)
+}
+
+/// Short human summary of an info snapshot.
+pub fn info_text(v: &Value) -> String {
+    let s = |ptr: &str| {
+        v.pointer(ptr)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut out = String::new();
+    if s("/app") == "running" {
+        out.push_str(&format!(
+            "app: running (pid {})\n",
+            v.get("pid").and_then(Value::as_u64).unwrap_or(0)
+        ));
+    } else {
+        out.push_str("app: closed\n");
+    }
+    out.push_str(&format!(
+        "layout: {} · screen: {}\n",
+        s("/layout"),
+        s("/screen")
+    ));
+    let current = s("/current");
+    let project = s("/project");
+    if project.is_empty() {
+        out.push_str("project: -\n");
+    } else {
+        out.push_str(&format!(
+            "project: {} ({})\n",
+            if current.is_empty() {
+                "-".to_string()
+            } else {
+                current.clone()
+            },
+            project
+        ));
+    }
+    if let Some(b) = v.get("board").filter(|b| b.is_object()) {
+        let n = b.get("tickets").and_then(Value::as_u64).unwrap_or(0);
+        let needs = b
+            .get("needs_you")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let label = b
+            .pointer("/next/label")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let ticket = b.pointer("/next/ticket").and_then(Value::as_str);
+        let next = match ticket {
+            Some(t) if !t.is_empty() => format!("{} (card {})", label, t),
+            _ => label.to_string(),
+        };
+        out.push_str(&format!(
+            "board: {} tickets · {} need you · next: {}\n",
+            n, needs, next
+        ));
+    } else {
+        out.push_str("board: -\n");
+    }
+    out.push_str(&format!(
+        "loop: running {} · current {}\n",
+        if v.get("running").and_then(Value::as_bool).unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        },
+        if current.is_empty() {
+            "-".to_string()
+        } else {
+            current.clone()
+        }
+    ));
+    if let Some(projects) = v.get("projects").and_then(Value::as_array)
+        && !projects.is_empty()
+    {
+        let names: Vec<String> = projects
+            .iter()
+            .map(|p| {
+                let name = p.get("name").and_then(Value::as_str).unwrap_or("?");
+                let cards = p.get("cards").and_then(Value::as_u64).unwrap_or(0);
+                let mut tags: Vec<&str> = Vec::new();
+                if p.get("current").and_then(Value::as_bool) == Some(true) {
+                    tags.push("open");
+                }
+                if p.get("pinned").and_then(Value::as_bool) == Some(true) {
+                    tags.push("pinned");
+                }
+                if p.get("archived").and_then(Value::as_bool) == Some(true) {
+                    tags.push("archived");
+                }
+                format!(
+                    "{} ({} cards{})",
+                    name,
+                    cards,
+                    if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", tags.join(", "))
+                    }
+                )
+            })
+            .collect();
+        out.push_str(&format!("projects: {}\n", names.join(" · ")));
+    }
+    if let Some(engines) = v.pointer("/team/engines").and_then(Value::as_array)
+        && !engines.is_empty()
+    {
+        let rows: Vec<String> = engines
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} [{}]",
+                    e.get("label").and_then(Value::as_str).unwrap_or("?"),
+                    e.get("state").and_then(Value::as_str).unwrap_or("?")
+                )
+            })
+            .collect();
+        out.push_str(&format!("engines: {}\n", rows.join(" · ")));
+    }
+    if let Some(ans) = v
+        .get("answers")
+        .and_then(Value::as_array)
+        .and_then(|a| a.last())
+        .and_then(Value::as_str)
+    {
+        out.push_str(&format!("last answer: {}\n", ans));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -721,20 +1587,72 @@ pub fn append_command(dir: &Path, text: &str, now: &str) -> Result<String, Strin
     Ok(id)
 }
 
+/// True when the control port in `ctl.env` accepts a local connection.
+fn app_running_now() -> bool {
+    let path = crate::config::buffdeck_home().join("ctl.env");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let mut port = 0u16;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("BUFFDECK_CTL_PORT=") {
+            port = v.trim().parse().unwrap_or(0);
+        }
+    }
+    if port == 0 {
+        return false;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
 /// Append one command, wait briefly for its result, and return the result
-/// line. The local processor runs when no other loop tick writes the result.
+/// line. When the running app owns the loop folder it does the work (so the
+/// real UI moves); otherwise the local processor runs the command.
 pub fn submit_and_wait(dir: &Path, text: &str, wait: Duration) -> Result<String, String> {
+    ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
+    let now = now_stamp();
+    let id = append_command(dir, text, &now)?;
+    let live_app = dir == loop_dir() && app_running_now();
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(line) = find_result(dir, &id) {
+            return Ok(line);
+        }
+        if !live_app {
+            process_pending(dir, &now_stamp())?;
+            if let Some(line) = find_result(dir, &id) {
+                return Ok(line);
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The app did not answer in time: run the local processor as a fallback.
+    process_pending(dir, &now_stamp())?;
+    if let Some(line) = find_result(dir, &id) {
+        return Ok(line);
+    }
+    Err(format!("no result yet for {}", id))
+}
+
+/// Append one command and wait for the running app tick to write its result.
+/// Never processes the command locally (used by the app's HTTP control route).
+pub fn submit_and_wait_http(
+    dir: &Path,
+    text: &str,
+    wait: Duration,
+) -> Result<(String, Option<String>), String> {
     ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
     let now = now_stamp();
     let id = append_command(dir, text, &now)?;
     let deadline = Instant::now() + wait;
     loop {
         if let Some(line) = find_result(dir, &id) {
-            return Ok(line);
-        }
-        process_pending(dir, &now_stamp())?;
-        if let Some(line) = find_result(dir, &id) {
-            return Ok(line);
+            let answer = find_answer(dir, &id);
+            return Ok((line, answer));
         }
         if Instant::now() >= deadline {
             break;
@@ -745,17 +1663,23 @@ pub fn submit_and_wait(dir: &Path, text: &str, wait: Duration) -> Result<String,
 }
 
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | ask <text> | start next | stop | note <text> | park <text>";
+commands: refresh | open <project> | start <idea> | start next | stop | home | board | team | settings | one | old | select <card> | ask <text> | note <text> | park <text>";
 
-/// `buffdeck ctl state` prints `state.md`; `buffdeck ctl "<command>"` appends
-/// one command, waits briefly, and prints its result line. Exit code 0 on
-/// `ok`, 1 on `fail`, 2 on usage error.
+/// `buffdeck ctl state [--json]` prints `state.md` or the JSON snapshot;
+/// `buffdeck ctl info [--json]` prints a summary or JSON; `buffdeck ctl
+/// "<command>"` appends one command, waits briefly, and prints its result
+/// line (plus `answer: <text>` for `ask`). Exit code 0 on `ok`, 1 on `fail`,
+/// 2 on usage error.
 pub fn cli(args: &[String]) -> i32 {
     let dir = loop_dir();
     match args.first().map(String::as_str) {
         None => {
             eprintln!("{}", USAGE);
             2
+        }
+        Some("help") | Some("-h") | Some("--help") => {
+            println!("{}", USAGE);
+            0
         }
         Some("state") if args.len() == 1 => {
             if let Err(e) = ensure_files(&dir) {
@@ -773,6 +1697,28 @@ pub fn cli(args: &[String]) -> i32 {
                 }
             }
         }
+        Some("state") if args.len() == 2 && args[1] == "--json" => {
+            if let Err(e) = ensure_files(&dir) {
+                eprintln!("buffdeck ctl: {}", e);
+                return 1;
+            }
+            let v = info_for_cli(&dir);
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            0
+        }
+        Some("info") => {
+            if let Err(e) = ensure_files(&dir) {
+                eprintln!("buffdeck ctl: {}", e);
+                return 1;
+            }
+            let v = info_for_cli(&dir);
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            } else {
+                print!("{}", info_text(&v));
+            }
+            0
+        }
         _ => {
             let text = args.join(" ");
             if text.trim().is_empty() {
@@ -782,7 +1728,14 @@ pub fn cli(args: &[String]) -> i32 {
             match submit_and_wait(&dir, &text, Duration::from_millis(1500)) {
                 Ok(line) => {
                     println!("{}", line);
-                    if result_ok(&line) { 0 } else { 1 }
+                    let ok = result_ok(&line);
+                    if ok
+                        && let Some(id) = result_id(&line)
+                        && let Some(answer) = find_answer(&dir, &id)
+                    {
+                        println!("answer: {}", answer);
+                    }
+                    if ok { 0 } else { 1 }
                 }
                 Err(e) => {
                     eprintln!("buffdeck ctl: {}", e);
@@ -1292,6 +2245,143 @@ mod tests {
         assert!(third.contains("updated: 2026-12-22 22:00:00"), "{}", third);
         assert!(third.contains("running: no"), "{}", third);
 
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn v2_commands_parse_and_offline_limits() {
+        assert_eq!(
+            parse_command("start a todo app"),
+            Command::StartProject("a todo app".into())
+        );
+        assert_eq!(parse_command("home"), Command::Show("home".into()));
+        assert_eq!(parse_command("old ui"), Command::Show("old".into()));
+        assert_eq!(parse_command("one layout"), Command::Show("one".into()));
+        assert_eq!(parse_command("show team"), Command::Show("team".into()));
+        assert_eq!(parse_command("select 002"), Command::Select("002".into()));
+        assert_eq!(parse_command("card 001"), Command::Select("001".into()));
+        assert_eq!(parse_command("show moon"), Command::Show("moon".into()));
+        assert_eq!(COMMANDS_V2.len(), 15);
+
+        let dir = temp_loop("v2");
+        ensure_files(&dir).unwrap();
+        push_line(&dir, "v1", "2026-12-22 20:00:00", "home");
+        push_line(&dir, "v2", "2026-12-22 20:00:01", "select 001");
+        push_line(&dir, "v3", "2026-12-22 20:00:02", "show moon");
+        let out = process_pending(&dir, "2026-12-22 20:00:03").unwrap();
+        let status = |id: &str| {
+            out.iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, s)| s.clone())
+                .unwrap()
+        };
+        assert_eq!(status("v1"), "fail: home needs BuffDeck running");
+        assert_eq!(status("v2"), "fail: select needs BuffDeck running");
+        assert_eq!(
+            status("v3"),
+            "fail: unknown screen: moon (home, board, team, settings, old, one)"
+        );
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn offline_note_ask_answer_and_info_snapshot() {
+        let dir = temp_loop("v2info");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        ensure_files(&dir).unwrap();
+        push_line(&dir, "n1", "2026-12-22 20:00:00", "open alpha");
+        push_line(
+            &dir,
+            "n2",
+            "2026-12-22 20:00:01",
+            "note keep the loop small",
+        );
+        push_line(&dir, "n3", "2026-12-22 20:00:02", "ask what is next?");
+        let out = process_pending(&dir, "2026-12-22 20:00:03").unwrap();
+        assert!(out.iter().all(|(_, s)| s == "ok"), "{:?}", out);
+        let context = fs::read_to_string(work_root(&dir).join("alpha").join("context.md")).unwrap();
+        assert!(context.contains("keep the loop small"), "{}", context);
+        let answer = find_answer(&dir, "n3").expect("answer saved");
+        assert!(answer.contains("ANSWER QUESTIONS (card 001)"), "{}", answer);
+        let st = parse_state(&fs::read_to_string(state_path(&dir)).unwrap());
+        let alpha = work_root(&dir).join("alpha");
+        for q in [
+            "status",
+            "digest",
+            "board",
+            "projects",
+            "next",
+            "explain grilling",
+            "help",
+        ] {
+            let a = answer_question(&dir, q, Some(&alpha), &st, "");
+            assert!(!a.is_empty(), "empty answer for {}", q);
+        }
+        assert!(answer_question(&dir, "board", Some(&alpha), &st, "").contains("GRILLING 1"));
+        assert!(
+            answer_question(&dir, "projects", Some(&alpha), &st, "").contains("alpha (1 cards)")
+        );
+        assert!(
+            answer_question(&dir, "status", Some(&alpha), &st, "crew ready").contains("crew ready")
+        );
+
+        let view = ViewInfo {
+            app: false,
+            pid: 0,
+            layout: "old".into(),
+            screen: "workbench".into(),
+            selected: None,
+            manager_model: "auto".into(),
+            assistant_model: "auto".into(),
+            engines: vec![EngineInfo {
+                id: "freecode".into(),
+                label: "freecode".into(),
+                state: "ready".into(),
+                action: "fc".into(),
+                detail: "ok".into(),
+            }],
+            activity: vec![ActivityRow {
+                time: "10:00:00".into(),
+                project: "alpha".into(),
+                chat: "Buffy".into(),
+                what: "chat opened".into(),
+                detail: "".into(),
+            }],
+            known: vec![KnownDir {
+                root: alpha.display().to_string(),
+                last_used: 1,
+                archived: false,
+            }],
+            pins: vec![alpha.display().to_string()],
+        };
+        let info = info_json(&dir, &st, "2026-12-22 20:00:04", &view);
+        assert_eq!(info["app"], "closed");
+        assert_eq!(info["layout"], "old");
+        assert_eq!(info["screen"], "workbench");
+        assert_eq!(info["board"]["tickets"], 1);
+        assert_eq!(info["next"]["label"], "ANSWER QUESTIONS");
+        assert_eq!(info["next"]["ticket"], "001");
+        assert_eq!(info["tickets"][0]["id"], "001");
+        assert_eq!(info["projects"][0]["name"], "alpha");
+        assert_eq!(info["projects"][0]["pinned"], true);
+        assert_eq!(info["team"]["engines"][0]["state"], "ready");
+        assert_eq!(info["activity"][0]["what"], "chat opened");
+        assert!(!info["commands"].as_array().unwrap().is_empty());
+        let text = info_text(&info);
+        assert!(text.contains("app: closed"), "{}", text);
+        assert!(text.contains("alpha (1 cards, open, pinned)"), "{}", text);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn loop_lock_keeps_one_processor_and_releases() {
+        let dir = temp_loop("lock");
+        ensure_files(&dir).unwrap();
+        let held = lock_loop(&dir).expect("first lock");
+        assert!(lock_loop(&dir).is_none());
+        drop(held);
+        let again = lock_loop(&dir).expect("lock after drop");
+        drop(again);
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 }

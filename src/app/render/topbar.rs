@@ -117,7 +117,9 @@ impl AppView {
                 .text_color(hx(p.lime))
                 .child(icon(IconName::Sparkles, p.lime, 13.))
                 .child("ONE")
-                .when(!compact, |el| el.child(pill("HOME", p.lime, 0.10, p.lime)))
+                .when(!compact, |el| {
+                    el.child(pill("EASY PATH", p.lime, 0.10, p.lime))
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.one_ui = true;
                     this.one.screen = crate::views_one::OneScreen::Home;
@@ -125,6 +127,41 @@ impl AppView {
                     cx.notify();
                 })),
         );
+
+        // One click back to the old screens from the ONE layout, so both ways
+        // stay in the top bar (old is the default; ONE is the easy path).
+        if one_on {
+            bar = bar.child(
+                div()
+                    .id("top-old")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(hxa(p.amber, 0.06))
+                    .border_color(hxa(p.amber, 0.4))
+                    .hover(|s| s.bg(hxa(p.amber, 0.18)).border_color(hxa(p.amber, 0.8)))
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(10.5))
+                    .text_color(hx(p.amber))
+                    .child("OLD UI")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.one_ui = false;
+                        this.nav = Nav::Workbench;
+                        this.save_settings();
+                        this.toast(
+                            "Old screens are on. The ONE button stays in the top bar.",
+                            pal().cyan,
+                        );
+                        cx.notify();
+                    })),
+            );
+        }
 
         // PC, live status and peer chips stay on wide windows only, so the
         // top bar keeps one quiet row on a narrow window.

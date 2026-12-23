@@ -180,6 +180,56 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
             };
             write_http(stream, status, "application/json", &out.to_string());
         }
+        ("GET", "/ctl/buffy-info") => {
+            let dir = crate::buffy_ctl::loop_dir();
+            let v = crate::buffy_ctl::info_for_cli(&dir);
+            write_http(stream, 200, "application/json", &v.to_string());
+        }
+        ("POST", "/ctl/buffy-command") => {
+            let Ok(v) = serde_json::from_str::<Value>(&req.body) else {
+                write_http(
+                    stream,
+                    400,
+                    "application/json",
+                    &err_json("bad JSON").to_string(),
+                );
+                return true;
+            };
+            let cmd = v
+                .get("command")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim();
+            if cmd.is_empty() {
+                write_http(
+                    stream,
+                    400,
+                    "application/json",
+                    &err_json("missing command").to_string(),
+                );
+                return true;
+            }
+            let dir = crate::buffy_ctl::loop_dir();
+            match crate::buffy_ctl::submit_and_wait_http(
+                &dir,
+                cmd,
+                std::time::Duration::from_millis(1800),
+            ) {
+                Ok((line, answer)) => {
+                    let ok = crate::buffy_ctl::result_ok(&line);
+                    let out = json!({"ok": ok, "result": line, "answer": answer});
+                    write_http(
+                        stream,
+                        if ok { 200 } else { 400 },
+                        "application/json",
+                        &out.to_string(),
+                    );
+                }
+                Err(e) => {
+                    write_http(stream, 400, "application/json", &err_json(&e).to_string());
+                }
+            }
+        }
         _ => return false,
     }
     true

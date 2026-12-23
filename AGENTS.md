@@ -663,25 +663,41 @@ computer.
   unread mesh notes (`agent_mesh::unread_count`, peek-only, refreshed at most
   every 2 s by `wb_poll`).
 
-## Buffy Loop control layer (v1, 2026-12-22)
+## Buffy Loop native control layer (v2, 2026-12-22)
 
-Text control layer for the Buffy Loop, `src/buffy_ctl.rs` (no UI changes).
-Control folder: `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` overrides it
-for tests); work root is its parent (`C:\Users\B1NDL\Work`). Files:
-`state.md` (snapshot BuffDeck writes: updated, loop, running, current,
-project, board, next, projects, park, notes, asks), `commands.md`
-(append-only inbox, one command per line `- <id> | <time> | <command>`;
-bare lines get `line-<n>`), `results.md` (one result per command `- <id> |
-<time> | ok` or `fail: <reason>`; ids in results are never processed again),
-`unsorted.md` (raw barks that matched nothing). Commands v1: `refresh`,
-`open <project>`, `ask <text>`, `start next`, `stop`, `note <text>`,
-`park <text>`. `ok` is written only after the effect is visible (state.md
-read back); unknown lines stay in `commands.md`, get `fail: unknown command`,
-and go to `unsorted.md`. CLI: `buffdeck ctl state` prints `state.md`;
-`buffdeck ctl "<command>"` appends one command, waits briefly, prints its
-result line (exit 0 ok, 1 fail). Local files only: zero network, zero paid
-calls, read-only on repos and chats (only tickets are read for the snapshot;
-the only writes are in the control folder). Tests: `buffy_ctl::tests` 6.
+Native text/JSON control surface for the Buffy Loop. `src/buffy_ctl.rs` holds
+the protocol, CLI and tests; `src/app/tick/buffy.rs` (`tick_buffy`) polls the
+loop folder inside the app tick (250 ms; state/info written at most every
+1 s), applies commands to the real UI state, and verifies each effect in
+`state.md` before writing `ok`. A `process.lock` (15 s stale) keeps one
+processor between the app tick and the offline CLI fallback. Control folder:
+`C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` overrides it for tests); work
+root is its parent. Files: `state.md` (snapshot: updated, loop, running,
+current, project, board, next, layout, screen, selected, projects, park,
+notes, asks, answers), `info.json` (app written: app, pid, layout, screen,
+selected, running, current, project, board, tickets, next, projects, team,
+activity, park, notes, asks, answers, commands), `commands.md` (append-only
+inbox `- <id> | <time> | <command>`; bare lines get `line-<n>`), `results.md`
+(`- <id> | <time> | ok` or `fail: <reason>`; result ids are never processed
+again), `unsorted.md` (raw barks that matched nothing). Commands (15):
+`start <idea>`, `home`, `board`, `team`, `settings`, `one`, `old`,
+`select <card>`, `refresh`, `open <project>`, `ask <text>`, `start next`,
+`stop`, `note <text>`, `park <text>`. UI commands (`home|board|team|settings|
+one|old`, `open`, `select`, `start next`, `stop`) need the app running and
+fail with `<cmd> needs BuffDeck running` offline; `start <idea>`, `note`,
+`ask`, `park`, `refresh` work offline. `ok` only after the effect is visible
+(state.md read back); unknown lines stay in `commands.md`, get `fail: unknown
+command`, and go to `unsorted.md`. CLI: `buffdeck ctl state [--json]`,
+`buffdeck ctl info [--json]`, `buffdeck ctl "<command>"` (prints the result
+line, plus an `answer:` line after `ask`; exit 0 ok, 1 fail), `buffdeck ctl
+help`; `buffdeck-msg ctl ...` is an alias. HTTP (local control server, same
+token): `GET /ctl/buffy-info` and `POST /ctl/buffy-command` with JSON
+`{"command": "..."}`. Old UI remains the default (`Settings.one_ui` default
+false); the top bar `ONE` button shows an `EASY PATH` pill, and `top-old`
+(`OLD UI`) shows only in the ONE layout to jump back to the old screens.
+Local files only: zero network, zero paid calls, read-only on repos and
+chats (writes only in the control folder, plus the project `context.md` note
+and the project made by `start <idea>`). Tests: `buffy_ctl::tests` 9.
 
 ## Chat activity feed (2026-12-22)
 

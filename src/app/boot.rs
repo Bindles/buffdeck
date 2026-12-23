@@ -151,6 +151,8 @@ impl AppView {
             live_inflight: [0; MAX_CHAT_TABS],
             nav: start_nav,
             one: crate::views_one::OneUi::default(),
+            buffy_last_ms: 0,
+            buffy_write_ms: 0,
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
             incognito_tabs: Default::default(),

@@ -26,6 +26,10 @@ pub struct AppView {
     pub nav: Nav,
     /// ONE thin-slice layout state (4 rail buttons, BOARD selection, walk report).
     pub one: crate::views_one::OneUi,
+    /// Last time the Buffy loop tick polled commands (ms).
+    pub buffy_last_ms: i64,
+    /// Last time the Buffy loop tick wrote state.md + info.json (ms).
+    pub buffy_write_ms: i64,
     /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],

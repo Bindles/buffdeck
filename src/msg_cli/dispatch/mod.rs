@@ -97,6 +97,11 @@ pub fn cli(args: &[String]) -> i32 {
     if cmd == "one" {
         return one_cli(rest);
     }
+    // Native Buffy control (same as `buffdeck ctl ...`): drive the app and
+    // read its state through the loop folder; read/note/ask work closed.
+    if cmd == "ctl" {
+        return crate::buffy_ctl::cli(rest);
+    }
     if cmd == "ask-free" {
         return crate::studio::cli(rest);
     }

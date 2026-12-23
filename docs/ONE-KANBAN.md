@@ -425,6 +425,22 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ## 10. Log
 
+- 2026-12-22 (Buffy Loop native control layer v2 — app-driven control +
+  info): `src/buffy_ctl.rs` v2 (15 commands: adds `start <idea>`, `home`,
+  `board`, `team`, `settings`, `one`, `old`, `select <card>`; `info
+  [--json]`, `state --json`, `answer:` output), new `src/app/tick/buffy.rs`
+  app tick bridge (`tick_buffy`, 250 ms poll, 1 s state/info write, drives
+  the real UI, verifies `state.md`, `process.lock`), `state.md`
+  layout/screen/selected/answers, `info.json`, HTTP `GET /ctl/buffy-info` +
+  `POST /ctl/buffy-command`, `buffdeck-msg ctl` alias, top bar `ONE` +
+  `EASY PATH` pill and `OLD UI` button inside ONE; old UI stays the default
+  (`one_ui` false). Evidence (Windows): `cargo test --bin buffdeck buffy_ctl`
+  9 passed; full bin tests 851 passed / 0 failed / 7 ignored; fmt 0; clippy
+  `-D warnings` 0; live temp-home app run 26/26 checks passed (old/workbench
+  at start, 10 ctl commands + HTTP command applied with state/info/context
+  effects, HTTP info 200, WM_CLOSE exit 0). Not verified: on-screen look of
+  the top bar buttons; release build + windowed e2e not re-run at entry
+  time.
 - 2026-12-22 (Buffy Loop text control layer v1): new `src/buffy_ctl.rs` +
   `mod buffy_ctl;` and `buffdeck ctl` dispatch in `src/main.rs`. Control
   folder `C:\Users\B1NDL\Work\loop` (`BUFFDECK_LOOP_DIR` override):
