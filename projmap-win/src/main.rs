@@ -3999,9 +3999,11 @@ mod tests {
         assert_eq!(palette_window(10, 9, 7), 3..10);
         assert_eq!(palette_window(3, 2, 7), 0..3);
         assert_eq!(palette_window(0, 0, 7), 0..0);
+        assert_eq!(palette_window(10, 99, 7), 3..10);
         assert_eq!(clamp_palette_index(0, 99), 0);
         assert_eq!(clamp_palette_index(3, 99), 2);
         assert_eq!(palette_position_label(10, 9, 7), "4-10 of 10");
+        assert_eq!(palette_position_label(3, 2, 7), "1-3 of 3");
         assert_eq!(palette_position_label(0, 0, 7), "no matches");
     }
 
