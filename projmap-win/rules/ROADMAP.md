@@ -1,7 +1,7 @@
 # Roadmap: projmap
 
 Goal: harden the Windows ProjMap app described in projmap-win/README.md with tests and honest docs.
-Hours: 3 of 10 done
+Hours: 5 of 10 done
 
 ## Cards
 
@@ -47,14 +47,14 @@ Hours: 3 of 10 done
 
 ## Group B
 
-Group B hours: 3 of 10 done (B1 done 3h; B2-B5 safe 7h)
+Group B hours: 5 of 10 done (B1-B2 done 5h; B3-B5 safe 5h)
 
 - [x] B1 App list, search and sort tests (3h)
   Extract the pure project list, palette and status logic in `src/main.rs` into testable functions and cover the view filters, fuzzy search, sort modes, frecency order and status lines.
   files: projmap-win/src/main.rs
   done when: tests cover all four views, name fuzzy search, Name/Health/Recent sort, palette frecency order, frecent bands, and status lines for no repo, needs setup, dirty, just born, active and resting; `cargo test --manifest-path projmap-win/Cargo.toml` passes and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` is clean.
 
-- [ ] B2 Git info and branch count tests (2h)
+- [x] B2 Git info and branch count tests (2h)
   Cover `git_info` and `count_branches` with real temp repos: origin remote, upstream fallback, no remote, reflog subject, worktree `.git` file with `commondir`, loose and packed branches.
   files: projmap-win/src/projects.rs
   done when: tests cover each git info field and branch count case with temp folders (no visible app window); `cargo test --manifest-path projmap-win/Cargo.toml` passes and fmt check is clean.

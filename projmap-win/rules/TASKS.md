@@ -1,10 +1,4 @@
-Now: B2 Git info and branch count tests
-
-- [ ] Read rules/RULES.md, README launch notes and `git_info` / `count_branches` in `projmap-win/src/projects.rs`.
-- [ ] Write failing tests with temp git repos for origin, upstream fallback, no remote, reflog subject, worktree `.git` + `commondir`, and loose/packed branches.
-- [ ] Run tests + fmt, tick B2 and move B3 steps in.
-
-Next safe: B3 Registry path and discovery edge tests
+Now: B3 Registry path and discovery edge tests
 
 - [ ] Read rules/RULES.md, `Registry::load_from`, `add_existing_named`, `create_project` and discovery in `projmap-win/src/projects.rs`.
 - [ ] Write failing tests for relative paths, preferred names, bad create names leaving nothing behind, skipped folders and broken map with no backup.

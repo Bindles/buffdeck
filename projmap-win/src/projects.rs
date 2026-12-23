@@ -209,28 +209,7 @@ pub fn git_info(path: &Path) -> GitInfo {
         .unwrap_or_default();
     let cfg = fs::read_to_string(git_dir.join("config")).unwrap_or_default();
     let remote = parse_origin_url(&cfg);
-    let last_commit = fs::read_to_string(git_dir.join("logs").join("HEAD"))
-        .ok()
-        .and_then(|log| {
-            log.lines()
-                .last()
-                .and_then(|line| line.split_once('\t'))
-                .map(|(_, msg)| {
-                    let msg = msg.trim();
-                    for op in [
-                        "commit (initial): ",
-                        "commit (amend): ",
-                        "commit (merge): ",
-                        "commit: ",
-                    ] {
-                        if let Some(rest) = msg.strip_prefix(op) {
-                            return rest.to_string();
-                        }
-                    }
-                    msg.to_string()
-                })
-        })
-        .unwrap_or_default();
+    let last_commit = last_commit_subject(&git_dir);
     GitInfo {
         is_repo: true,
         branch,
@@ -240,16 +219,58 @@ pub fn git_info(path: &Path) -> GitInfo {
     }
 }
 
-/// Count local branches from git files (no subprocess). Handles worktrees via
-/// `commondir` and both loose refs and packed-refs.
-fn count_branches(git_dir: &Path) -> u64 {
-    let common = fs::read_to_string(git_dir.join("commondir"))
+/// Last real commit subject from a reflog, skipping reset and checkout lines.
+fn commit_subject_from_log(log: &str) -> Option<String> {
+    for line in log.lines().rev() {
+        let Some((_, msg)) = line.split_once('\t') else {
+            continue;
+        };
+        let msg = msg.trim();
+        for op in [
+            "commit (initial): ",
+            "commit (amend): ",
+            "commit (merge): ",
+            "commit: ",
+        ] {
+            if let Some(rest) = msg.strip_prefix(op) {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Shared git folder for a worktree, else the folder itself.
+fn common_git_dir(git_dir: &Path) -> PathBuf {
+    fs::read_to_string(git_dir.join("commondir"))
         .ok()
         .map(|s| {
             let p = PathBuf::from(s.trim());
             if p.is_absolute() { p } else { git_dir.join(p) }
         })
-        .unwrap_or_else(|| git_dir.to_path_buf());
+        .unwrap_or_else(|| git_dir.to_path_buf())
+}
+
+/// Read the last commit subject from this git folder's reflog; a worktree
+/// reflog only records resets, so fall back to the common repo reflog.
+fn last_commit_subject(git_dir: &Path) -> String {
+    if let Some(subject) = fs::read_to_string(git_dir.join("logs").join("HEAD"))
+        .ok()
+        .and_then(|log| commit_subject_from_log(&log))
+    {
+        return subject;
+    }
+    let common = common_git_dir(git_dir);
+    fs::read_to_string(common.join("logs").join("HEAD"))
+        .ok()
+        .and_then(|log| commit_subject_from_log(&log))
+        .unwrap_or_default()
+}
+
+/// Count local branches from git files (no subprocess). Handles worktrees via
+/// `commondir` and both loose refs and packed-refs.
+fn count_branches(git_dir: &Path) -> u64 {
+    let common = common_git_dir(git_dir);
     let mut names: HashSet<String> = HashSet::new();
     let mut stack = vec![common.join("refs").join("heads")];
     while let Some(dir) = stack.pop() {
@@ -1486,6 +1507,100 @@ mod tests {
             None => unsafe { std::env::remove_var("FREEBUFF_DESKTOP_STATE_PATH") },
         }
         assert_eq!(got, custom);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn init_repo(path: &Path) -> GitInfo {
+        fs::create_dir_all(path).unwrap();
+        run_git(path, &["init", "-q"]).unwrap();
+        run_git(path, &["config", "user.email", "test@example.com"]).unwrap();
+        run_git(path, &["config", "user.name", "Test"]).unwrap();
+        fs::write(path.join("README.md"), "# repo\n").unwrap();
+        run_git(path, &["add", "README.md"]).unwrap();
+        run_git(path, &["commit", "-q", "-m", "first commit"]).unwrap();
+        git_info(path)
+    }
+
+    #[test]
+    fn git_info_reads_origin_upstream_fallback_and_no_remote() {
+        let root = temp_root("git-info");
+        let dir = root.join("demo");
+        let info = init_repo(&dir);
+        assert!(info.is_repo);
+        assert!(!info.branch.is_empty());
+        assert_eq!(info.last_commit, "first commit");
+        assert_eq!(info.github, "");
+        assert_eq!(info.branches, 1);
+
+        run_git(
+            &dir,
+            &["remote", "add", "origin", "https://github.com/me/demo.git"],
+        )
+        .unwrap();
+        let info = git_info(&dir);
+        assert_eq!(info.github, "https://github.com/me/demo");
+
+        run_git(&dir, &["remote", "remove", "origin"]).unwrap();
+        run_git(
+            &dir,
+            &["remote", "add", "upstream", "git@github.com:me/up.git"],
+        )
+        .unwrap();
+        let info = git_info(&dir);
+        assert_eq!(info.github, "https://github.com/me/up");
+
+        run_git(&dir, &["commit", "-q", "--amend", "-m", "amended subject"]).unwrap();
+        assert_eq!(git_info(&dir).last_commit, "amended subject");
+
+        let plain = root.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let none = git_info(&plain);
+        assert!(!none.is_repo);
+        assert_eq!(none.branch, "");
+        assert_eq!(none.github, "");
+        assert_eq!(none.last_commit, "");
+        assert_eq!(none.branches, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_info_handles_worktree_branches_packed_refs_and_detached_head() {
+        let root = temp_root("git-branches");
+        let main = root.join("main");
+        init_repo(&main);
+        run_git(&main, &["branch", "feature/one"]).unwrap();
+        run_git(&main, &["branch", "packed-two"]).unwrap();
+        assert_eq!(count_branches(&git_dir(&main).unwrap()), 3);
+        run_git(&main, &["pack-refs", "--all"]).unwrap();
+        assert_eq!(count_branches(&git_dir(&main).unwrap()), 3);
+        assert_eq!(git_info(&main).branches, 3);
+
+        let wt = root.join("wt");
+        let wt_out = Command::new("git")
+            .args(["worktree", "add", "-q", "-b", "wt-branch"])
+            .arg(&wt)
+            .current_dir(&main)
+            .output()
+            .unwrap();
+        assert!(
+            wt_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&wt_out.stderr)
+        );
+        assert!(main.join(".git").is_dir());
+        assert!(wt.join(".git").is_file(), "worktree has a .git file");
+        let info = git_info(&wt);
+        assert!(info.is_repo);
+        assert_eq!(info.branch, "wt-branch");
+        assert_eq!(info.last_commit, "first commit");
+        assert_eq!(
+            info.branches, 4,
+            "common repo branches include the worktree branch"
+        );
+
+        let head = run_git(&main, &["rev-parse", "--short", "HEAD"]).unwrap();
+        run_git(&main, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(git_info(&main).branch, head);
         let _ = fs::remove_dir_all(&root);
     }
 }
