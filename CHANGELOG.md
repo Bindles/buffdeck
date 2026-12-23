@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 2: events, `changes`, `wait` (2026-12-23):** when `seq`
+  rises the app tick diffs old and new state and appends one compact JSON
+  event per change to `<loop>/agent/events.jsonl` (seq, time, kind, what,
+  short id, changed facts; rotates at 5 MB). New `buffdeck agent changes
+  [--since c-N]` prints events newer than the cursor and exits 0. New
+  `buffdeck agent wait [--since c-N] [--timeout SECS]` blocks until a newer
+  event appears, prints it and exits 0, or exits 3 on timeout.
 - **agentview slice 1: `buffdeck agent view` (2026-12-23):** new
   `src/buffy_agent.rs` and `docs/AGENTVIEW.md`. One compact JSON snapshot of
   BuffDeck state (`seq`, `cursor` `c-<seq>`, short stable ids, app, project,

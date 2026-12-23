@@ -29,9 +29,11 @@ pub(super) const ONE_HELP: [&str; 3] = [
 ];
 
 /// Help lines for agentview (`agent`).
-pub(super) const AGENT_HELP: [&str; 2] = [
+pub(super) const AGENT_HELP: [&str; 4] = [
     "  buffdeck-msg agent view [--text] [--brief] [--section NAME]   one compact JSON snapshot of BuffDeck state (agentview; read-only, local, works with BuffDeck closed)",
-    "                                             same as `buffdeck agent view`; `changes`, `wait`, `do`, `lease`, `log` come in later steps",
+    "  buffdeck-msg agent changes [--since c-N]  print event lines newer than the cursor (one compact JSON object per line), exit 0",
+    "  buffdeck-msg agent wait [--since c-N] [--timeout SECS]  block until a newer event appears; print it and exit 0, or exit 3 on timeout",
+    "                                             same as `buffdeck agent ...`; `do`, `lease`, `log` come in later steps",
 ];
 
 /// Help lines for the main workflow preset (`workflow`).

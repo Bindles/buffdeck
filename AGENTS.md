@@ -718,10 +718,17 @@ voice, asks (`a-<n>`), answers, leases (`agent/leases/*.json`), gate
 (`plan_mode`, `freebuff_ack`, `freebuff_auto_ack`, `can_write`), last_results,
 errors (from `results.md` and strict readers), park. Hooks for the next steps:
 `events_path` (`agent/events.jsonl`), `ledger_path`, `leases_dir`,
-`parse_cursor`; planned verbs (`changes`, `wait`, `do`, `lease`, `log`,
+`parse_cursor`. **Step 2 (built, 2026-12-23):** when `seq` rises,
+`write_view` diffs the old and new snapshot and appends one compact event per
+change to `<loop>/agent/events.jsonl` (`seq`, `time`, `kind`, `what`, `id` +
+small facts; kinds state/card/queue/chat/ask/lead/voice/action/error; rotates
+to `events.1.jsonl` at 5 MB). `buffdeck agent changes [--since c-N]` prints
+events with seq > N and exits 0; `buffdeck agent wait [--since c-N]
+[--timeout SECS]` polls every 50 ms, prints new events and exits 0, or exits
+3 on timeout (default 60 s). Planned verbs (`do`, `lease`, `log`,
 `report-bug`, `stats`) exit 2 with a clear message. Local files only, no
 HTML/screenshots/mouse/UI Automation, zero network. Tests:
-`buffy_agent::tests` 6.
+`buffy_agent::tests` 10.
 
 ## Chat activity feed (2026-12-22)
 

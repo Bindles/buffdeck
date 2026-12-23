@@ -10,36 +10,38 @@
 //!   (`tick_buffy`), at most every 1 s and on change. Read-only for Buffy.
 //! - `agent/seq.json`: writer state for `seq` (`{"seq": N, "hash": "..."}`).
 //!   `seq` goes up only when the snapshot data changes; `cursor` is `c-<seq>`.
+//! - `agent/events.jsonl`: append-only event log, one compact JSON object per
+//!   line (`seq`, `time`, `kind`, `what`, `id`, and a few facts). The app
+//!   appends events when `seq` rises; `changes --since <cursor>` and `wait`
+//!   read it. Rotated to `agent/events.1.jsonl` at 5 MB.
 //!
-//! Hooks for the next steps in `research/agent-interface/DESIGN.md` (not built
-//! in this slice): `events_path` (`agent/events.jsonl`) with `changes --since
-//! <cursor>` and `wait`, `ledger_path` (`agent/ledger.jsonl`), `leases_dir`
-//! (`agent/leases/`), and the `gate` block (`can_write`, acks) that `do` verbs
-//! will check. The snapshot shape is already stable for them: every list is
-//! always a list, optional fields are `null`, ids are short and stable.
+//! Reads: `view`, `changes --since <cursor>`, `wait --since <cursor>
+//! --timeout N`. Hooks for the next steps in `research/agent-interface/DESIGN.md`
+//! (not built yet): `ledger_path` (`agent/ledger.jsonl`), `leases_dir`
+//! (`agent/leases/`), and the `gate` block (`can_write`, acks) that `do`
+//! verbs will check. The snapshot shape is already stable for them: every
+//! list is always a list, optional fields are `null`, ids are short and stable.
 
 // The hook helpers (events, ledger, cursor parse) are called by the next
 // agentview steps; this slice keeps the API ready, like `buffy_ctl`.
 #![allow(dead_code)]
 
-use std::fs;
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 /// How many recent results and errors the snapshot keeps.
 pub const MAX_RESULTS: usize = 5;
 
+/// Rotate `events.jsonl` to `events.1.jsonl` when it grows past this size.
+pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
+
 /// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 7] = [
-    "changes",
-    "wait",
-    "do",
-    "lease",
-    "log",
-    "report-bug",
-    "stats",
-];
+pub const PLANNED: [&str; 5] = ["do", "lease", "log", "report-bug", "stats"];
 
 /// Loop folder subfolder for agentview files.
 pub fn agent_dir(dir: &Path) -> PathBuf {
@@ -585,8 +587,340 @@ pub fn build_view(
     })
 }
 
+/// Snapshot text without the clock fields (for "did anything change?").
+fn content_key(v: &Value) -> String {
+    let mut key = v.clone();
+    if let Some(o) = key.as_object_mut() {
+        o.remove("time");
+        o.remove("state_age_s");
+    }
+    serde_json::to_string(&key).unwrap_or_default()
+}
+
+fn event(seq: u64, now: &str, kind: &str, what: &str, id: Value) -> Value {
+    json!({"seq": seq, "time": now, "kind": kind, "what": what, "id": id})
+}
+
+fn with_key(mut ev: Value, key: &str, value: Value) -> Value {
+    if let Some(o) = ev.as_object_mut() {
+        o.insert(key.to_string(), value);
+    }
+    ev
+}
+
+fn by_id(list: Option<&Value>) -> HashMap<String, &Value> {
+    let mut map = HashMap::new();
+    for item in list.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(id) = item["id"].as_str() {
+            map.insert(id.to_string(), item);
+        }
+    }
+    map
+}
+
+/// Diff two snapshots into compact events for the new `seq`. Each event has
+/// `seq`, `time`, `kind`, `what`, `id` (a short stable id, or `null`) and the
+/// small facts that changed (`from`/`to`, `stage`, `state`, `ok`, ...).
+pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let null = Value::Null;
+    let project_id = if new["project"].is_object() {
+        new["project"]["id"].clone()
+    } else {
+        null.clone()
+    };
+    if old["app"]["layout"] != new["app"]["layout"] || old["app"]["screen"] != new["app"]["screen"]
+    {
+        out.push(with_key(
+            with_key(
+                event(seq, now, "state", "screen", project_id.clone()),
+                "layout",
+                new["app"]["layout"].clone(),
+            ),
+            "screen",
+            new["app"]["screen"].clone(),
+        ));
+    }
+    if old["project"]["id"] != new["project"]["id"] {
+        out.push(event(
+            seq,
+            now,
+            "state",
+            "project",
+            new["project"]["id"].clone(),
+        ));
+    }
+    if old["running"] != new["running"] {
+        out.push(with_key(
+            event(seq, now, "state", "running", project_id.clone()),
+            "on",
+            new["running"].clone(),
+        ));
+    }
+    if old["gate"] != new["gate"] {
+        out.push(with_key(
+            with_key(
+                event(seq, now, "state", "gate", null.clone()),
+                "can_write",
+                new["gate"]["can_write"].clone(),
+            ),
+            "plan_mode",
+            new["gate"]["plan_mode"].clone(),
+        ));
+    }
+    if old["voice"] != new["voice"] {
+        out.push(with_key(
+            with_key(
+                event(seq, now, "voice", "voice", null.clone()),
+                "mute",
+                new["voice"]["mute"].clone(),
+            ),
+            "send_target",
+            new["voice"]["send_target"].clone(),
+        ));
+    }
+    // Cards: added, moved, needs-you, next, removed.
+    let old_cards = by_id(old.pointer("/board/cards"));
+    let new_cards = by_id(new.pointer("/board/cards"));
+    for c in new["board"]["cards"].as_array().into_iter().flatten() {
+        let id = c["id"].as_str().unwrap_or("");
+        match old_cards.get(id) {
+            None => out.push(with_key(
+                with_key(
+                    event(seq, now, "card", "added", c["id"].clone()),
+                    "stage",
+                    c["stage"].clone(),
+                ),
+                "title",
+                c["title"].clone(),
+            )),
+            Some(o) if o["stage"] != c["stage"] => out.push(with_key(
+                with_key(
+                    event(seq, now, "card", "moved", c["id"].clone()),
+                    "from",
+                    o["stage"].clone(),
+                ),
+                "to",
+                c["stage"].clone(),
+            )),
+            Some(o) if o["needs_you"] != c["needs_you"] => out.push(with_key(
+                event(seq, now, "card", "needs_you", c["id"].clone()),
+                "needs_you",
+                c["needs_you"].clone(),
+            )),
+            Some(o) if o["next"] != c["next"] => out.push(with_key(
+                event(seq, now, "card", "next", c["id"].clone()),
+                "next",
+                c["next"].clone(),
+            )),
+            Some(_) => {}
+        }
+    }
+    let mut removed: Vec<&String> = old_cards
+        .keys()
+        .filter(|id| !new_cards.contains_key(*id))
+        .collect();
+    removed.sort();
+    for id in removed {
+        out.push(event(seq, now, "card", "removed", json!(id)));
+    }
+    // Queue rows: added, state change, ready change, removed.
+    let old_queue = by_id(Some(&old["queue"]));
+    let new_queue = by_id(Some(&new["queue"]));
+    for q in new["queue"].as_array().into_iter().flatten() {
+        let id = q["id"].as_str().unwrap_or("");
+        match old_queue.get(id) {
+            None => out.push(with_key(
+                with_key(
+                    event(seq, now, "queue", "added", q["id"].clone()),
+                    "state",
+                    q["state"].clone(),
+                ),
+                "title",
+                q["title"].clone(),
+            )),
+            Some(o) if o["state"] != q["state"] => out.push(with_key(
+                with_key(
+                    event(seq, now, "queue", "changed", q["id"].clone()),
+                    "from",
+                    o["state"].clone(),
+                ),
+                "to",
+                q["state"].clone(),
+            )),
+            Some(o) if o["ready"] != q["ready"] => out.push(with_key(
+                event(seq, now, "queue", "ready", q["id"].clone()),
+                "ready",
+                q["ready"].clone(),
+            )),
+            Some(_) => {}
+        }
+    }
+    let mut removed: Vec<&String> = old_queue
+        .keys()
+        .filter(|id| !new_queue.contains_key(*id))
+        .collect();
+    removed.sort();
+    for id in removed {
+        out.push(event(seq, now, "queue", "removed", json!(id)));
+    }
+    // Chats: opened, reply, running, closed.
+    let old_chats = by_id(Some(&old["chats"]));
+    let new_chats = by_id(Some(&new["chats"]));
+    for c in new["chats"].as_array().into_iter().flatten() {
+        let id = c["id"].as_str().unwrap_or("");
+        match old_chats.get(id) {
+            None => out.push(with_key(
+                event(seq, now, "chat", "opened", c["id"].clone()),
+                "title",
+                c["title"].clone(),
+            )),
+            Some(o) if o["last_reply_at"] != c["last_reply_at"] => out.push(with_key(
+                event(seq, now, "chat", "reply", c["id"].clone()),
+                "at",
+                c["last_reply_at"].clone(),
+            )),
+            Some(o) if o["running"] != c["running"] => out.push(with_key(
+                event(seq, now, "chat", "running", c["id"].clone()),
+                "running",
+                c["running"].clone(),
+            )),
+            Some(_) => {}
+        }
+    }
+    let mut removed: Vec<&String> = old_chats
+        .keys()
+        .filter(|id| !new_chats.contains_key(*id))
+        .collect();
+    removed.sort();
+    for id in removed {
+        out.push(event(seq, now, "chat", "closed", json!(id)));
+    }
+    // Asks: new ones only.
+    let old_asks = by_id(Some(&old["asks"]));
+    for a in new["asks"].as_array().into_iter().flatten() {
+        let id = a["id"].as_str().unwrap_or("");
+        if !old_asks.contains_key(id) {
+            out.push(with_key(
+                with_key(
+                    event(seq, now, "ask", "asked", a["id"].clone()),
+                    "from",
+                    a["from"].clone(),
+                ),
+                "text",
+                a["text"].clone(),
+            ));
+        }
+    }
+    // Leases: taken and released (kind `state`).
+    let old_leases = by_id(Some(&old["leases"]));
+    let new_leases = by_id(Some(&new["leases"]));
+    for l in new["leases"].as_array().into_iter().flatten() {
+        let id = l["id"].as_str().unwrap_or("");
+        if !old_leases.contains_key(id) {
+            out.push(event(seq, now, "state", "lease", l["id"].clone()));
+        }
+    }
+    let mut removed: Vec<&String> = old_leases
+        .keys()
+        .filter(|id| !new_leases.contains_key(*id))
+        .collect();
+    removed.sort();
+    for id in removed {
+        out.push(event(seq, now, "state", "lease_end", json!(id)));
+    }
+    // Team: lead and engine states.
+    if old["team"]["lead"] != new["team"]["lead"] {
+        out.push(event(seq, now, "lead", "lead", new["team"]["lead"].clone()));
+    }
+    let old_eng = by_id(old.pointer("/team/engines"));
+    for e in new
+        .pointer("/team/engines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = e["id"].as_str().unwrap_or("");
+        let changed = match old_eng.get(id) {
+            Some(o) => o["state"] != e["state"],
+            None => true,
+        };
+        if changed {
+            out.push(with_key(
+                event(seq, now, "lead", "engine", e["id"].clone()),
+                "state",
+                e["state"].clone(),
+            ));
+        }
+    }
+    // Action results from the ctl loop and strict-reader errors.
+    let old_results = by_id(Some(&old["last_results"]));
+    for r in new["last_results"].as_array().into_iter().flatten() {
+        let id = r["id"].as_str().unwrap_or("");
+        if !old_results.contains_key(id) {
+            out.push(with_key(
+                with_key(
+                    event(seq, now, "action", "result", r["id"].clone()),
+                    "ok",
+                    r["ok"].clone(),
+                ),
+                "status",
+                r["status"].clone(),
+            ));
+        }
+    }
+    let old_errors: Vec<String> = old["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| e.to_string())
+        .collect();
+    for e in new["errors"].as_array().into_iter().flatten() {
+        if old_errors.contains(&e.to_string()) {
+            continue;
+        }
+        let (id, text) = match e {
+            Value::String(s) => (null.clone(), s.clone()),
+            other => (
+                other["id"].clone(),
+                other["error"].as_str().unwrap_or("").to_string(),
+            ),
+        };
+        out.push(with_key(
+            event(seq, now, "error", "error", id),
+            "error",
+            json!(text),
+        ));
+    }
+    out
+}
+
+/// Append events to `agent/events.jsonl`; rotate to `events.1.jsonl` at 5 MB.
+fn append_events(dir: &Path, events: &[Value]) -> Result<(), String> {
+    fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
+    let path = events_path(dir);
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() >= EVENTS_ROTATE_BYTES
+    {
+        let _ = fs::rename(&path, agent_dir(dir).join("events.1.jsonl"));
+    }
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("cannot open events.jsonl: {}", e))?;
+    let mut buf = String::new();
+    for e in events {
+        buf.push_str(&serde_json::to_string(e).unwrap_or_default());
+        buf.push('\n');
+    }
+    f.write_all(buf.as_bytes())
+        .map_err(|e| format!("cannot write events.jsonl: {}", e))
+}
+
 /// Write `<loop>/agent/view.json` with the next `seq` when the data changed.
-/// Called by the app tick (`tick_buffy`). Returns the `seq` of the snapshot.
+/// When the data changed, append one event per change to
+/// `agent/events.jsonl`. Called by the app tick (`tick_buffy`).
 pub fn write_view(
     dir: &Path,
     info: &Value,
@@ -594,6 +928,9 @@ pub fn write_view(
     gate: &Gate,
     voice_dir: &Path,
 ) -> Result<u64, String> {
+    let old: Option<Value> = fs::read_to_string(view_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
     let base = build_view(dir, info, now, 0, gate, voice_dir);
     let mut key = base.clone();
     if let Some(o) = key.as_object_mut() {
@@ -609,9 +946,72 @@ pub fn write_view(
         o.insert("seq".into(), json!(seq));
         o.insert("cursor".into(), json!(make_cursor(seq)));
     }
+    let events = match &old {
+        Some(prev) if content_key(prev) != content_key(&view) => diff_events(prev, &view, seq, now),
+        Some(_) => Vec::new(),
+        None => vec![event(
+            seq,
+            now,
+            "state",
+            "init",
+            view["project"]["id"].clone(),
+        )],
+    };
     let text = serde_json::to_string(&view).unwrap_or_default();
     write_atomic(&view_path(dir), &text, "view.json.tmp")?;
+    if !events.is_empty() {
+        append_events(dir, &events)?;
+    }
     Ok(seq)
+}
+
+/// All events from the log (`events.1.jsonl` then `events.jsonl`), in order.
+pub fn read_events(dir: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    for name in ["events.1.jsonl", "events.jsonl"] {
+        let Ok(text) = fs::read_to_string(agent_dir(dir).join(name)) else {
+            continue;
+        };
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(t)
+                && v.is_object()
+            {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// Events with `seq` greater than `since` (the `changes --since` filter).
+pub fn events_since(dir: &Path, since: u64) -> Vec<Value> {
+    read_events(dir)
+        .into_iter()
+        .filter(|e| e["seq"].as_u64().unwrap_or(0) > since)
+        .collect()
+}
+
+/// Block until an event with `seq > since` appears or `timeout` passes.
+/// Returns the new events, or an empty list on timeout. Polls every 50 ms.
+pub fn wait_for_events(dir: &Path, since: u64, timeout: Duration) -> Vec<Value> {
+    let start = Instant::now();
+    loop {
+        let found = events_since(dir, since);
+        if !found.is_empty() {
+            return found;
+        }
+        let Some(left) = timeout.checked_sub(start.elapsed()) else {
+            return Vec::new();
+        };
+        if left.is_zero() {
+            return Vec::new();
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
 }
 
 fn age_secs(path: &Path) -> Option<u64> {
@@ -955,6 +1355,12 @@ fn print_usage() {
     println!("      --text       short plain text for voice or a small model");
     println!("      --brief      cut long lists and verbose fields");
     println!("      --section X  print one top-level block (e.g. board, queue, gate)");
+    println!("  buffdeck agent changes [--since c-N]");
+    println!("      print event lines with seq > N (one compact JSON object per line), exit 0");
+    println!("  buffdeck agent wait [--since c-N] [--timeout SECS]");
+    println!(
+        "      block until a newer event appears (default timeout 60 s); print it and exit 0, or exit 3 on timeout"
+    );
     println!("  buffdeck agent help");
     println!();
     println!(
@@ -1003,6 +1409,127 @@ fn cli_view(args: &[String]) -> i32 {
     }
 }
 
+fn parse_since(text: &str) -> Result<u64, String> {
+    parse_cursor(text)
+        .ok_or_else(|| format!("bad cursor '{}' (expected c-<seq>, e.g. c-431)", text))
+}
+
+fn print_events(events: &[Value]) {
+    for e in events {
+        println!("{}", serde_json::to_string(e).unwrap_or_default());
+    }
+}
+
+fn cli_changes(args: &[String]) -> i32 {
+    let mut since = 0u64;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--since" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("buffdeck agent changes: --since needs a cursor");
+                    return 2;
+                };
+                match parse_since(v) {
+                    Ok(n) => since = n,
+                    Err(e) => {
+                        eprintln!("buffdeck agent changes: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--since=") => {
+                match parse_since(&other["--since=".len()..]) {
+                    Ok(n) => since = n,
+                    Err(e) => {
+                        eprintln!("buffdeck agent changes: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            other => {
+                eprintln!("buffdeck agent changes: unknown option '{}'", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    print_events(&events_since(&dir, since));
+    0
+}
+
+fn cli_wait(args: &[String]) -> i32 {
+    let mut since = 0u64;
+    let mut timeout = 60u64;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--since" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("buffdeck agent wait: --since needs a cursor");
+                    return 2;
+                };
+                match parse_since(v) {
+                    Ok(n) => since = n,
+                    Err(e) => {
+                        eprintln!("buffdeck agent wait: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            "--timeout" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("buffdeck agent wait: --timeout needs seconds");
+                    return 2;
+                };
+                match v.trim().parse::<u64>() {
+                    Ok(n) => timeout = n.min(3600),
+                    Err(_) => {
+                        eprintln!("buffdeck agent wait: bad timeout '{}' (seconds)", v);
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--since=") => {
+                match parse_since(&other["--since=".len()..]) {
+                    Ok(n) => since = n,
+                    Err(e) => {
+                        eprintln!("buffdeck agent wait: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--timeout=") => {
+                match other["--timeout=".len()..].trim().parse::<u64>() {
+                    Ok(n) => timeout = n.min(3600),
+                    Err(_) => {
+                        eprintln!("buffdeck agent wait: bad timeout");
+                        return 2;
+                    }
+                }
+            }
+            other => {
+                eprintln!("buffdeck agent wait: unknown option '{}'", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    let new = wait_for_events(&dir, since, Duration::from_secs(timeout));
+    if new.is_empty() {
+        return 3;
+    }
+    print_events(&new);
+    0
+}
+
 /// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
 pub fn cli(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -1015,6 +1542,8 @@ pub fn cli(args: &[String]) -> i32 {
             0
         }
         "view" | "state" => cli_view(&args[1..]),
+        "changes" => cli_changes(&args[1..]),
+        "wait" => cli_wait(&args[1..]),
         other => {
             eprintln!("buffdeck agent: unknown command '{}'", other);
             eprintln!(
@@ -1457,8 +1986,27 @@ mod tests {
         );
         // CLI: help is 0, an unknown or planned verb is 2, view cli prints via loop_dir.
         assert_eq!(cli(&["help".to_string()]), 0);
-        assert_eq!(cli(&["changes".to_string()]), 2);
+        assert_eq!(cli(&["do".to_string()]), 2);
+        assert_eq!(cli(&["lease".to_string()]), 2);
         assert_eq!(cli(&[]), 2);
+        // Bad cursor and missing flag values are usage errors (exit 2).
+        assert_eq!(
+            cli(&[
+                "changes".to_string(),
+                "--since".to_string(),
+                "431".to_string()
+            ]),
+            2
+        );
+        assert_eq!(cli(&["wait".to_string(), "--since".to_string()]), 2);
+        assert_eq!(
+            cli(&[
+                "wait".to_string(),
+                "--timeout".to_string(),
+                "abc".to_string()
+            ]),
+            2
+        );
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 
@@ -1512,5 +2060,196 @@ mod tests {
         fs::write(view_path(&dir), serde_json::to_string(&fake).unwrap()).unwrap();
         assert!(read_live_view(&dir).is_none());
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    fn sample_dir(tag: &str) -> (PathBuf, PathBuf, Value) {
+        let dir = temp_loop(tag);
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let info = sample_info(&dir, &voice);
+        (dir, voice, info)
+    }
+
+    #[test]
+    fn events_append_when_seq_rises() {
+        let (dir, voice, info) = sample_dir("events");
+        let gate = Gate::default();
+        // First write: one init event with the project id.
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap(),
+            1
+        );
+        let first = read_events(&dir);
+        assert_eq!(first.len(), 1, "{:?}", first);
+        assert_eq!(first[0]["seq"], 1);
+        assert_eq!(first[0]["kind"], "state");
+        assert_eq!(first[0]["what"], "init");
+        assert_eq!(first[0]["id"], "p-alpha");
+        assert_eq!(first[0]["time"], "2026-12-23 01:10:02");
+        // Same data: same seq, no new events.
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:03", &gate, &voice).unwrap(),
+            1
+        );
+        assert_eq!(read_events(&dir).len(), 1);
+        // A change raises seq and appends events for each changed thing.
+        let mut changed = info.clone();
+        changed["screen"] = json!("team");
+        changed["running"] = json!(true);
+        changed["tickets"][0]["stage"] = json!("building");
+        changed["asks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("2026-12-23 01:10:04 | move job 2 to done"));
+        assert_eq!(
+            write_view(&dir, &changed, "2026-12-23 01:10:04", &gate, &voice).unwrap(),
+            2
+        );
+        let all = read_events(&dir);
+        assert!(all.len() > 2, "{:?}", all);
+        let fresh: Vec<&Value> = all.iter().filter(|e| e["seq"] == 2).collect();
+        assert!(fresh.iter().all(|e| e["kind"].is_string()
+            && e.get("id").is_some()
+            && e["time"] == "2026-12-23 01:10:04"));
+        let has = |kind: &str, what: &str, id: &str| {
+            fresh
+                .iter()
+                .any(|e| e["kind"] == kind && e["what"] == what && e["id"] == id)
+        };
+        assert!(has("state", "screen", "p-alpha"), "{:?}", fresh);
+        assert!(has("state", "running", "p-alpha"), "{:?}", fresh);
+        assert!(has("card", "moved", "001"), "{:?}", fresh);
+        assert!(has("ask", "asked", "a-2"), "{:?}", fresh);
+        let moved = fresh
+            .iter()
+            .find(|e| e["kind"] == "card" && e["what"] == "moved")
+            .unwrap();
+        assert_eq!(moved["from"], "grilling");
+        assert_eq!(moved["to"], "building");
+        let ask = fresh.iter().find(|e| e["kind"] == "ask").unwrap();
+        assert_eq!(ask["text"], "move job 2 to done");
+        // The log is append-only: one compact JSON object per line.
+        let raw = fs::read_to_string(events_path(&dir)).unwrap();
+        for line in raw.lines() {
+            assert!(!line.trim().is_empty());
+            let v: Value = serde_json::from_str(line).unwrap();
+            assert!(v["seq"].is_u64() && v["kind"].is_string() && v["what"].is_string());
+            assert!(line.len() < 400, "line too long: {}", line);
+        }
+        assert_eq!(raw.lines().count(), all.len());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn changes_filter_since_cursor() {
+        let (dir, voice, info) = sample_dir("since");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let mut second = info.clone();
+        second["screen"] = json!("team");
+        write_view(&dir, &second, "2026-12-23 01:10:03", &gate, &voice).unwrap();
+        let mut third = second.clone();
+        third["running"] = json!(true);
+        write_view(&dir, &third, "2026-12-23 01:10:04", &gate, &voice).unwrap();
+
+        // Cursor c-1: only the newer lines (seq > 1).
+        let since: u64 = parse_cursor("c-1").unwrap();
+        let new = events_since(&dir, since);
+        assert!(!new.is_empty());
+        assert!(new.iter().all(|e| e["seq"].as_u64().unwrap() > 1));
+        assert!(new.iter().any(|e| e["seq"] == 2));
+        assert!(new.iter().any(|e| e["seq"] == 3));
+        // Cursor at the head: nothing new.
+        assert!(events_since(&dir, 3).is_empty());
+        // Cursor 0: every event, in order.
+        let all = events_since(&dir, 0);
+        let seqs: Vec<u64> = all.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+        let mut sorted = seqs.clone();
+        sorted.sort();
+        assert_eq!(seqs, sorted);
+        assert_eq!(seqs[0], 1);
+        assert_eq!(*seqs.last().unwrap(), 3);
+        // A corrupt line is skipped, never a crash.
+        let mut raw = fs::read_to_string(events_path(&dir)).unwrap();
+        raw.push_str("not json\n");
+        fs::write(events_path(&dir), raw).unwrap();
+        assert_eq!(read_events(&dir).len(), all.len());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn wait_returns_on_new_event() {
+        let (dir, voice, info) = sample_dir("waitok");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        assert!(events_since(&dir, 1).is_empty());
+        let dir2 = dir.clone();
+        let mut changed = info.clone();
+        changed["screen"] = json!("team");
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            write_view(&dir2, &changed, "2026-12-23 01:10:05", &gate, &voice)
+        });
+        let start = Instant::now();
+        let new = wait_for_events(&dir, 1, Duration::from_secs(2));
+        let elapsed = start.elapsed();
+        assert_eq!(handle.join().unwrap().unwrap(), 2);
+        assert!(!new.is_empty(), "wait returned nothing");
+        assert!(new.iter().all(|e| e["seq"] == 2));
+        assert!(new.iter().any(|e| e["what"] == "screen"));
+        assert!(
+            elapsed >= Duration::from_millis(100),
+            "returned too early: {:?}",
+            elapsed
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "waited to timeout: {:?}",
+            elapsed
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn wait_times_out_with_exit_3() {
+        let (dir, voice, info) = sample_dir("waittimeout");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        // An event already newer than the cursor returns at once.
+        assert!(!wait_for_events(&dir, 0, Duration::from_millis(10)).is_empty());
+        // No new event: wait returns empty after the timeout, never early.
+        let start = Instant::now();
+        let none = wait_for_events(&dir, 1, Duration::from_millis(150));
+        assert!(none.is_empty());
+        assert!(
+            start.elapsed() >= Duration::from_millis(140),
+            "{:?}",
+            start.elapsed()
+        );
+        // CLI: changes exits 0, wait exits 3 on timeout (BUFFDECK_LOOP_DIR override).
+        let root = crate::buffy_ctl::work_root(&dir);
+        let old_env = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: no other test reads BUFFDECK_LOOP_DIR; restored below.
+        unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", &dir) };
+        let changes = cli(&[
+            "changes".to_string(),
+            "--since".to_string(),
+            "c-0".to_string(),
+        ]);
+        let wait = cli(&[
+            "wait".to_string(),
+            "--since".to_string(),
+            "c-1".to_string(),
+            "--timeout".to_string(),
+            "0".to_string(),
+        ]);
+        match old_env {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_LOOP_DIR") },
+        }
+        assert_eq!(changes, 0, "changes --since c-0 must exit 0");
+        assert_eq!(wait, 3, "wait must exit 3 on timeout");
+        let _ = fs::remove_dir_all(root);
     }
 }
