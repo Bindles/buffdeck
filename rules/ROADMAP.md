@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 2 of 10 done
+Hours: 4 of 10 done
 
 ## Cards
 
@@ -37,16 +37,16 @@ Hours: 2 of 10 done
 
 ## Group B
 
-Group B hours: 2 of 10 done (B3 done 2h; B4-B6 safe 5h; B2 and C1 need Nick 3h)
+Group B hours: 4 of 10 done (B3-B4 done 4h; B5-B6 safe 3h; B2 and C1 need Nick 3h)
 
 - [x] B3 DIR-POWER: one CLI directory actions (2h)
   Add `buffdeck-msg one start|open|list|archive|unarchive` on the same folder registry the ONE UI uses; `one run` stays parked with REMOTE-1.
   files: src/folder.rs, src/msg_cli/one.rs, src/msg_cli/help.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, TASKS.md
   done when: `cargo test --bin buffdeck msg_cli::one` passes with tests that each command changes `Settings.known_dirs` / `last_cwd` like the UI, `one list --all` shows archived and missing folders, a moved folder re-resolves, and archive never deletes; `cargo test --bin buffdeck` and `cargo build --release` pass.
 
-- [ ] B4 DIR-INDEX: chat directory grouping (2h)
+- [x] B4 DIR-INDEX: chat directory grouping (2h)
   Build a small directory index in `src/one/dir.rs` that groups chats under `folder::directory_of_chat`, keeps loose chats in one bucket off boards, and re-resolves a moved folder root.
-  files: src/folder.rs, src/one/mod.rs, src/one/dir.rs, src/main.rs, docs/ONE-KANBAN.md
+  files: src/folder.rs, src/one/mod.rs, src/one/dir.rs, src/main.rs, docs/ONE-KANBAN.md, CHANGELOG.md, TASKS.md
   done when: `cargo test --bin buffdeck one::dir` passes with tests for chats grouped by directory, loose chats off boards, and a moved folder re-resolving; `cargo test --bin buffdeck` and `cargo build --release` pass.
 
 - [ ] B5 USAGE-1: per-directory usage rows (2h)

@@ -315,6 +315,16 @@ pub fn same_root(a: &str, b: &str) -> bool {
     }
 }
 
+/// Stable map key for a directory root (trim trailing separators; lowercase on Windows).
+pub fn root_key(root: &str) -> String {
+    let r = root.trim().trim_end_matches(['/', '\\']);
+    if cfg!(windows) {
+        r.to_ascii_lowercase()
+    } else {
+        r.to_string()
+    }
+}
+
 fn project_slug(idea: &str) -> String {
     let s = slug(idea);
     if s == "ticket" {

@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE directory index (B4 DIR-INDEX, 2026-12-23):** `src/one/dir.rs` adds
+  `DirectoryIndex::build` to group chats under their canonical directory root
+  with `folder::directory_of_chat` and `folder::root_key`. Loose chats (no
+  absolute path) stay in one bucket and never appear on a board. A chat in a
+  missing folder keeps its old root and group; `re_resolve_moved` moves a
+  group to the new canonical root when the folder moves. Lookups by root and
+  chat key are O(1).
 - **ONE CLI directory actions (B3 DIR-POWER, 2026-12-23):** `buffdeck-msg one
   start <dir> "<idea>"`, `one open <dir>`, `one list [--all] [--json]`,
   `one archive <dir>` and `one unarchive <dir>` now work with BuffDeck closed.

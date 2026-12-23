@@ -52,6 +52,7 @@ mod msg_cli;
 mod night;
 mod notify;
 mod onboarding;
+mod one;
 mod panel;
 mod peers;
 mod phone;
