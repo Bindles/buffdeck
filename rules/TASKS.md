@@ -9,12 +9,19 @@ Group D safe cards: D1-D2 done, D3-D6 open (ENG-1, TEAM-1, CREW-1, ORCH-1). B2 S
 - [x] Implemented `CrewChoice`, `CrewMove`, `order_for`, `crew_plan` and `next_crew` in `src/engine.rs` without changing the existing supply pool behavior; fixed two test fixtures (all-out also cools the third member; wrap starts at the last member).
 - [x] Ran `cargo test --bin buffdeck engine::` (26 passed), full `cargo test --bin buffdeck` (1018 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (9 test + 2 bin pre-existing warnings, no new warnings); updated docs/ONE-KANBAN.md and CHANGELOG.md, ticked D3 and moved D4 steps here.
 
-## D4 TEAM-1: Buffy and Assistant picks plus boot crew
+## Done: D4 TEAM-1: Buffy and Assistant picks plus boot crew
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md lines 362-398, 624-627 and 645-650, docs/ONE-KANBAN.md TEAM-1, `src/config/settings.rs`, `src/folder.rs`, `src/board.rs` and `src/views_one/mod.rs` next action.
-- [ ] Add `src/team.rs` and `mod team;` in `src/main.rs`; write failing tests for `ModelChoice` (AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst), `boot_crew` with zero Freebuff, `project_next`, `new_project` and `open_project` in temp folders.
-- [ ] Implement `src/team.rs` using `engine::crew_plan`, `folder::start_project`/`ensure_layout` and the board next action; confirm at least 14 tests pass.
-- [ ] Run `cargo test --bin buffdeck team::`, full `cargo test --bin buffdeck`, `cargo fmt --check` and `cargo clippy --all-targets` (no new warnings); update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; tick D4 and move D5 steps here.
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md lines 362-398, 624-627 and 645-650, docs/ONE-KANBAN.md TEAM-1, `src/config/settings.rs`, `src/folder.rs`, `src/board.rs` and `src/views_one/mod.rs` next action.
+- [x] Added `src/team.rs` and `mod team;` in `src/main.rs`; wrote 19 failing tests for `ModelChoice` (AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst), `boot_crew` with zero Freebuff, `project_next`, `new_project` and `open_project` in temp folders; first run failed to compile with 51 errors on the missing items.
+- [x] Implemented `src/team.rs` with `ModelChoice`, `BootCrew`, `boot_crew`, `project_next`, `new_project` and `open_project` using `engine::crew_plan`, `folder::start_project`/`ensure_layout` and `views_one::next_action`; 19 team tests pass.
+- [x] Ran `cargo test --bin buffdeck team::` (19 passed), full `cargo test --bin buffdeck` (1037 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (9 test + 2 bin pre-existing warnings after switching two test builders to struct update syntax, no new warnings); updated docs/ONE-KANBAN.md and CHANGELOG.md, ticked D4 and moved D5 steps here.
+
+## D5 CREW-1: companion job and reroute on stall
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md lines 595-622, docs/ONE-KANBAN.md CREW-1, `src/one/mod.rs`, `src/board.rs`, `src/engine.rs` and `src/folder.rs`.
+- [ ] Add `src/one/crew.rs` and `pub mod crew;` in `src/one/mod.rs`; write failing tests for the companion job (review next ticket, prep next step during a build, take over the same building ticket on a lead stall, never a duplicate build, standby) and auto-select on limit/picker/session-busy via `engine::next_crew`.
+- [ ] Implement the companion job planner and auto-select wrapper; confirm all crew tests pass.
+- [ ] Run `cargo test --bin buffdeck one::crew`, full `cargo test --bin buffdeck`, `cargo fmt --check` and `cargo clippy --all-targets` (no new warnings); update docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; tick D5 and move D6 steps here.
 
 ## Done: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
 

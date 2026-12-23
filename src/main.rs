@@ -76,6 +76,7 @@ mod snapshots;
 mod spellfix;
 mod stats;
 mod studio;
+mod team;
 mod teams;
 mod templates;
 mod terminal_buffer;

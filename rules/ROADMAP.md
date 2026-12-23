@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 21 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 4 of 10 done)
+Hours: 23 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 6 of 10 done)
 
 ## Cards
 
@@ -99,7 +99,7 @@ Group C hours: 10 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h, C4
 
 ## Group D: parked ONE cards (spec-settled, no Nick)
 
-Group D hours: 4 of 10 done (FACT-WIRE, FACT-UI, ENG-1 done; TEAM-1, CREW-1, ORCH-1 open). CLI-1 and ACCT-1 are left alone; B2 and C1 still need Nick.
+Group D hours: 6 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1 done; CREW-1, ORCH-1 open). CLI-1 and ACCT-1 are left alone; B2 and C1 still need Nick.
 
 - [x] D1 FACT-WIRE: app tick schedules factory work
   Add `src/app/tick/factories.rs` with tick scheduling (≤ 4 runs, one per factory, round-robin, home PC only, present/takeover, lease), lease renew/release, signed peer factory commands and takeover settings; show the takeover switch on TEAM.
@@ -121,11 +121,11 @@ Group D hours: 4 of 10 done (FACT-WIRE, FACT-UI, ENG-1 done; TEAM-1, CREW-1, ORC
   closes: docs/ONE-SPEC.md lines 595-637 (§5.9 Crew plan, Auto-select, Locked and loaded) and lines 898-908 (§8 Layer 2 engine fallback); docs/ONE-KANBAN.md line 136 (stream 3) and line 161 (ENG-1 row); README.md line 7 (lead + companion + two fallbacks, auto-selected, zero Freebuff needed).
   done when: `cargo test --bin buffdeck engine::` passes with crew tests for order, distinct engines, zero-Freebuff plan with 3+ engines, limit/picker/busy/stopped reroute, all-out NEEDS YOU with reset time, paid never chosen and no duplicate engine; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass. (Done: 13 new engine tests, 26 engine tests total; full 1018 passed / 0 failed / 7 ignored; fmt clean; clippy 9 test + 2 bin warnings, same as baseline.)
 
-- [ ] D4 TEAM-1: Buffy and Assistant picks plus boot crew (2h)
+- [x] D4 TEAM-1: Buffy and Assistant picks plus boot crew (2h)
   Add `src/team.rs` with `ModelChoice` (AutoFreeFirst, Pinned, BuiltinRules manager-only), bad-value sanitising to AutoFreeFirst, `boot_crew()` resolving both picks and the four crew roles from Settings and engine sources, `project_next`, `new_project` and `open_project` (start/open a folder, add missing brain files, pick the crew silently and return the board next action).
   files: src/team.rs, src/main.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
   closes: docs/ONE-SPEC.md lines 362-398 (§5.3 TEAM roles and model picks), lines 624-627 (Locked and loaded) and lines 645-650 (Start creates everything, crew picked silently); docs/ONE-KANBAN.md line 162 (TEAM-1 row); README.md line 7 (Buffy the manager + an Assistant).
-  done when: `cargo test --bin buffdeck team::` passes with at least 14 tests for AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst, boot crew with zero Freebuff, project_next, new_project and open_project in temp folders; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass.
+  done when: `cargo test --bin buffdeck team::` passes with at least 14 tests for AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst, boot crew with zero Freebuff, project_next, new_project and open_project in temp folders; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass. (Done: 19 team tests; full 1037 passed / 0 failed / 7 ignored; fmt clean; clippy 9 test + 2 bin warnings, same as baseline.)
 
 - [ ] D5 CREW-1: companion job and reroute on stall (2h)
   Add `src/one/crew.rs` with the companion job: review a ticket in REVIEW, prepare the next step while the lead builds, take over the same building ticket when the lead stalls, and never start a duplicate build. Add the companion auto-select wrapper over `engine::next_crew` for limit, picker and session-busy events.

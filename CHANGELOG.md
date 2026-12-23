@@ -8,6 +8,12 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE TEAM picks and boot crew (D4 TEAM-1, 2026-12-23):** `src/team.rs`
+  adds `ModelChoice` (Auto — free first, Pinned, Built-in rules manager-only;
+  empty, paid, control and over-long values fall back to Auto), `boot_crew()`
+  (Buffy, Assistant and the engine crew from Settings and ready sources),
+  `project_next`, `new_project` and `open_project` (start or repair a folder,
+  build its board, pick the crew silently and return the first step). 19 tests.
 - **ONE crew plan and auto-select (D3 ENG-1, 2026-12-23):** `src/engine.rs` adds
   `order_for` (ready free sources, non-Freebuff before Freebuff), `crew_plan`
   (up to four roles on distinct engines: lead, companion, fallback 1,
