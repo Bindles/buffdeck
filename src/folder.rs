@@ -353,6 +353,76 @@ pub fn touch_known_dir(known: &mut Vec<KnownDir>, root: &str, now_ms: u64, cap: 
     *known != before
 }
 
+/// Project folders split into CLI listing groups: active, archived and missing.
+pub struct KnownList<'a> {
+    pub active: Vec<&'a KnownDir>,
+    pub archived: Vec<&'a KnownDir>,
+    pub missing: Vec<&'a KnownDir>,
+}
+
+/// List remembered folders. Without `include_all` only active existing folders
+/// are returned; with it, archived existing folders and missing folders get
+/// their own groups. Missing folders stay in the registry and are never removed.
+pub fn list_known(known: &[KnownDir], include_all: bool) -> KnownList<'_> {
+    let mut active = Vec::new();
+    let mut archived = Vec::new();
+    let mut missing = Vec::new();
+    for k in known {
+        if !Path::new(&k.root).is_dir() {
+            if include_all {
+                missing.push(k);
+            }
+        } else if k.archived {
+            if include_all {
+                archived.push(k);
+            }
+        } else {
+            active.push(k);
+        }
+    }
+    let sort = |v: &mut Vec<&KnownDir>| {
+        v.sort_by(|a, b| {
+            b.last_used
+                .cmp(&a.last_used)
+                .then_with(|| a.root.cmp(&b.root))
+        });
+    };
+    sort(&mut active);
+    sort(&mut archived);
+    sort(&mut missing);
+    KnownList {
+        active,
+        archived,
+        missing,
+    }
+}
+
+/// Open an existing folder for the directory registry: canonicalize it, update
+/// a missing known row with the same folder name (a moved folder re-resolves to
+/// its new root), or add it as a new row. Keeps `last_used` fresh.
+pub fn open_known_path(
+    known: &mut Vec<KnownDir>,
+    path: &Path,
+    now_ms: u64,
+) -> Result<Directory, String> {
+    let dir = directory_of(path)?;
+    let root = dir.root.to_string_lossy().to_string();
+    let name = dir.name.clone();
+    let moved = known.iter_mut().find(|k| {
+        !same_root(&k.root, &root)
+            && name_of(Path::new(&k.root)) == name
+            && !Path::new(&k.root).is_dir()
+    });
+    if let Some(k) = moved {
+        k.root = root;
+        k.last_used = now_ms;
+        sort_known(known);
+    } else {
+        touch_known_dir(known, &root, now_ms, KNOWN_DIRS_CAP);
+    }
+    Ok(dir)
+}
+
 /// Pin or unpin a factory. Returns `Ok(true)` when pinned now, `Ok(false)`
 /// when unpinned, and an error when a 5th pin is requested.
 pub fn toggle_pin(pins: &mut Vec<String>, root: &str) -> Result<bool, String> {

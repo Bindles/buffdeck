@@ -22,10 +22,15 @@ pub(super) const TOOL_HELP: [&str; 6] = [
 ];
 
 /// Help lines for the ONE thin slice (`one`).
-pub(super) const ONE_HELP: [&str; 3] = [
+pub(super) const ONE_HELP: [&str; 8] = [
     "  buffdeck-msg one walktest <dir> [--json]  run the folder walk test on a project directory (works with BuffDeck closed)",
     "  buffdeck-msg one board <dir> [--json]      show the board read from docs/tickets/*.md in a project directory",
     "  buffdeck-msg one fallback --dry <file> [--json]  read a CLI screen text (picker or session-busy blocker), print the free pick + keys, send nothing",
+    "  buffdeck-msg one start <dir> \"<idea>\"      create a project folder under <dir>, add it to known_dirs and make it last_cwd (works with BuffDeck closed)",
+    "  buffdeck-msg one open <dir>                add or re-resolve a project folder and make it last_cwd (works with BuffDeck closed)",
+    "  buffdeck-msg one list [--all] [--json]     list active project folders; --all adds archived and missing groups",
+    "  buffdeck-msg one archive <dir>             hide a project folder from HOME (never deletes the folder)",
+    "  buffdeck-msg one unarchive <dir>           show an archived project folder on HOME again",
 ];
 
 /// Help lines for agentview (`agent`).

@@ -519,7 +519,9 @@ not just an identity:
   UI and CLI call the same directory API (`src/folder.rs` + `src/msg_cli/
   one.rs`): `buffdeck-msg one start <dir> "<idea>"`, `one open <dir>`,
   `one list [--all]`, `one archive <dir>`, `one unarchive <dir>`,
-  `one run <dir> [--pc <PC>]`.
+  `one run <dir> [--pc <PC>]`. Built 2026-12-23: `one start|open|list|archive|
+  unarchive` run with the app closed against `Settings.known_dirs`; `one run`
+  waits on REMOTE-1.
 - **A directory is self-contained and portable**: its brain files, tickets,
   specs, reviews, run logs, takeover digest and usage rows travel with the
   folder (copy it or git-sync it to another PC and the whole project comes

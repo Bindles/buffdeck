@@ -1,3 +1,37 @@
+## Now: B4 DIR-INDEX: chat directory grouping
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.8, docs/ONE-KANBAN.md DIR-INDEX, src/folder.rs and tests/fixtures/one.
+- [ ] Write failing `one::dir` tests for chats grouped by directory, loose chats in one bucket off boards, and a moved folder re-resolving.
+- [ ] Add `src/one/dir.rs` (and module wiring), update docs and run `cargo test --bin buffdeck one::dir` plus full tests and release build.
+
+Next safe: B5 USAGE-1: per-directory usage rows
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 and §5.8, docs/ONE-KANBAN.md USAGE-1 and `ChatSummary.prompt_tokens` usage.
+- [ ] Write failing `usage::` tests for fixture totals, estimate label, missing/corrupt rows and no secret fields.
+- [ ] Add `src/usage.rs` (and module wiring), update docs and run `cargo test --bin buffdeck usage::` plus full tests and release build.
+
+Next safe: B6 GUIDE-1: one-page ONE guide
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md, docs/ONE-KANBAN.md and current ONE controls in src/views_one.
+- [ ] Write `docs/ONE-GUIDE.md` (<= 100 lines) with the 6 glossary terms and current controls; align stale built/parked rows in docs/ONE-KANBAN.md.
+- [ ] Run `git diff --check` and the full checks, then tick B6.
+
+## Waiting: B2 SLICE-REL-1: release build and user walk
+
+needs Nick: the hotpush pushes, the running app must be closed by hand, the release exe restarted on port 8791, and Nick walks the §6.1 checklist.
+
+- [ ] Close the running app with Nick (do not kill it unasked), run `scripts/dual-os-hotpush.ps1 -Message "..."` so the release builds, pushes and exits 0.
+- [ ] Start the release exe (port 8791) and confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
+- [ ] Ask Nick to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in TASKS.md; tick B2 in rules/ROADMAP.md.
+
+## Waiting: C1 WB8b: OpenCode and Kilo live spike notes
+
+needs Nick: his OpenCode and Kilo provider sign-ins and the installed CLIs in a temp home.
+
+- [ ] Read rules/RULES.md, then docs/WORKBENCH-ROADMAP.md WB8b and docs/spikes/2026-12-19-provider-spikes.md.
+- [ ] Run OpenCode and Kilo live in a temp home with Nick signed in by hand, and record dates, commands and limits.
+- [ ] Write docs/spikes/opencode.md and docs/spikes/kilo.md with checked date and URLs; link both from docs/WORKBENCH-ROADMAP.md; tick C1 in rules/ROADMAP.md.
+
 ## Done: C2 Docs truth pass after the agentview work
 
 - [x] Read rules/RULES.md, then docs/AGENTVIEW.md, the `buffdeck agent help` text in src/buffy_agent.rs, TASKS.md and CHANGELOG.md.

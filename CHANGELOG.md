@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE CLI directory actions (B3 DIR-POWER, 2026-12-23):** `buffdeck-msg one
+  start <dir> "<idea>"`, `one open <dir>`, `one list [--all] [--json]`,
+  `one archive <dir>` and `one unarchive <dir>` now work with BuffDeck closed.
+  They use the same `Settings.known_dirs` and `last_cwd` state as the ONE UI;
+  `one list --all` adds archived and missing groups, a moved folder re-resolves
+  to its new root by folder name, and archive never deletes the folder. `one
+  run <dir> [--pc <PC>]` stays parked with REMOTE-1.
 - **ONE fallback tick: live model picker and busy-session blocker (2026-12-23):**
   the app tick (`tick_one_fallback` in `src/app/tick/one.rs`, planned by the
   pure state in `src/views_one/fallback.rs`) scans each live Freebuff CLI tab

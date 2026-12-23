@@ -184,7 +184,7 @@ integrator).
 | EFFORT-1 (cond.) | `src/effort.rs` | `effort_for(step, attempt)` + switch, only if spike wins | ≥ 8 tests; default OFF; never max default |
 | START-1 | `src/views_one/home.rs`, `src/team.rs` (extend) | **DONE 2026-12-22** (in `src/views_one/mod.rs` + `src/folder.rs`): HOME first block `What do you want to build?` + **Start** creates folder, brain files, first card (GRILLING); ONE layout default ON | tests: Start makes folder + card + step with no provider/model question; first-run HOME 2 blocks; e2e `one-start` |
 | CALM-1 | `src/views_one/{home,projects}.rs`, `src/config/` (`known_dirs`) | **DONE 2026-12-22**: HOME ≤ 4 projects + one search line (≤ 8 rows, archived after active; `ARCHIVED` pill; `set_known_archived`); `Archive` / `Unarchive` UI button still open | tests: 30 known dirs → HOME shows 4; archive hides and restores; ≤ 3 blocks / ≤ 12 controls |
-| DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | directory-root actions in UI + CLI: `one start|open|list|archive|unarchive|run <dir>`; `Settings.known_dirs` registry; missing-folder group | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes |
+| DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | **DONE 2026-12-23 (CLI directory actions)**: `buffdeck-msg one start|open|list|archive|unarchive` updates `Settings.known_dirs` + `last_cwd` with the app closed; `one list --all` adds archived + missing groups; moved folder re-resolves; archive never deletes. `one run <dir> [--pc <PC>]` stays parked with REMOTE-1 | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes |
 | REMOTE-1 | `src/control/remote/`, `src/views_one/factories.rs`, `src/app/tick/factories.rs` | `Runs on <PC>` menu + one-click move/run/open/stop/take over here over signed peer calls; offline waits | tests: one signed call per move; lease before run; offline no silent move; e2e `one-remote` |
 | SUPPLY-1 | `src/engine.rs`, `src/team.rs`, `src/app/tick/one.rs` | `free_pool` (≥ 3 ready sources on different engines, zero Freebuff), refill, same-tick rotate, `Cooling` + reset time, auto-resume, activity line; **v6: lends an idle engine from a paired PC via the factory lease** | tests: limit → next source in one tick; all out → auto-resume; never Paid; zero-Freebuff pool ≥ 3; paired-PC lend; e2e `one-supply` |
 
@@ -369,7 +369,7 @@ suite 807 passed / 0 failed / 7 ignored.
 | 12 | Calm projects (v5) | With 30+ folders HOME shows ≤ 4 factories + `+N more · Find a project`; the full list opens in one search; Archive hides a project and Unarchive brings it back |
 | 13 | One-click PC (v5) | Pick a paired online PC on the `Runs on <PC>` chip → it starts the factory there; `Take over here` moves it back; an offline PC waits with a plain line |
 | 14 | Never run out (v5) | Limit + no free picker row (or busy session) → next source in the same tick; all sources out → reset time shown and work resumes by itself when capacity returns; no paid row ever picked |
-| 15 | Directory power (v5) | `buffdeck-msg one start|open|list|archive|unarchive|run <dir>` works with the app closed and matches the UI state |
+| 15 | Directory power (v5) | `buffdeck-msg one start|open|list|archive|unarchive` works with the app closed and matches the UI state; `one run <dir> [--pc]` waits on REMOTE-1 |
 
 ## 7. Risk register
 
