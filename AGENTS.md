@@ -699,6 +699,30 @@ Local files only: zero network, zero paid calls, read-only on repos and
 chats (writes only in the control folder, plus the project `context.md` note
 and the project made by `start <idea>`). Tests: `buffy_ctl::tests` 9.
 
+## agentview, slice 1: view (2026-12-23)
+
+The second door on the same state, made for Buffy (design:
+`research/agent-interface/DESIGN.md`; guide: `docs/AGENTVIEW.md`). Read-only
+in this slice; humanview is unchanged. `src/buffy_agent.rs` builds and renders
+one compact JSON snapshot; `tick_buffy` writes it to `<loop>/agent/view.json`
+beside `info.json` (every write tick, from the same `info` value), with
+`agent/seq.json` holding `seq`/hash so `seq` rises only when the data changes
+and `cursor` is `c-<seq>`. CLI: `buffdeck agent view [--text] [--brief]
+[--section NAME]`, `buffdeck agent help`; `buffdeck-msg agent` alias. When the
+app is closed the snapshot is built from disk (`app.state: closed`) and keeps
+the last known `seq`. Snapshot blocks: seq, cursor, time, state_age_s, app,
+project, projects (ids `p-<name>`), running, board (columns, cards, next),
+queue (`<work>/buffy/QUEUE.md` table first, else `<loop>/queue.md` checkboxes;
+ids `q-<n>`), chats from the chat activity feed (`ch-<slug>`), pcs, team,
+voice, asks (`a-<n>`), answers, leases (`agent/leases/*.json`), gate
+(`plan_mode`, `freebuff_ack`, `freebuff_auto_ack`, `can_write`), last_results,
+errors (from `results.md` and strict readers), park. Hooks for the next steps:
+`events_path` (`agent/events.jsonl`), `ledger_path`, `leases_dir`,
+`parse_cursor`; planned verbs (`changes`, `wait`, `do`, `lease`, `log`,
+`report-bug`, `stats`) exit 2 with a clear message. Local files only, no
+HTML/screenshots/mouse/UI Automation, zero network. Tests:
+`buffy_agent::tests` 6.
+
 ## Chat activity feed (2026-12-22)
 
 Live read-only chat activity in the dashboard from the buffy-voice speaker.

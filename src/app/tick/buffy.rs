@@ -409,6 +409,21 @@ impl AppView {
             if let Err(e) = buffy_ctl::write_info_json(&dir, &info) {
                 bd_log!(info, "buffy", "cannot write info.json: {}", e);
             }
+            // agentview: the same state for Buffy, in one compact JSON file.
+            let gate = crate::buffy_agent::Gate {
+                plan_mode: false,
+                freebuff_ack: self.settings.freebuff_ack,
+                freebuff_auto_ack: self.settings.freebuff_automation_ack,
+            };
+            if let Err(e) = crate::buffy_agent::write_view(
+                &dir,
+                &info,
+                &now,
+                &gate,
+                &crate::chat_activity::voice_dir(),
+            ) {
+                bd_log!(info, "buffy", "cannot write agent/view.json: {}", e);
+            }
         }
         dirty
     }

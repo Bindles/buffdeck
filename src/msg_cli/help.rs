@@ -28,6 +28,12 @@ pub(super) const ONE_HELP: [&str; 3] = [
     "  buffdeck-msg one fallback --dry <file> [--json]  read a CLI screen text (picker or session-busy blocker), print the free pick + keys, send nothing",
 ];
 
+/// Help lines for agentview (`agent`).
+pub(super) const AGENT_HELP: [&str; 2] = [
+    "  buffdeck-msg agent view [--text] [--brief] [--section NAME]   one compact JSON snapshot of BuffDeck state (agentview; read-only, local, works with BuffDeck closed)",
+    "                                             same as `buffdeck agent view`; `changes`, `wait`, `do`, `lease`, `log` come in later steps",
+];
+
 /// Help lines for the main workflow preset (`workflow`).
 pub(super) const WORKFLOW_HELP: [&str; 2] = [
     "  buffdeck-msg workflow status [--json]      show the main workflow preset, role routing, capabilities and Freebuff caps (works with BuffDeck closed)",
@@ -275,6 +281,9 @@ pub(super) fn print_help() {
         println!("{}", line);
     }
     for line in TOOL_HELP {
+        println!("{}", line);
+    }
+    for line in AGENT_HELP {
         println!("{}", line);
     }
     for line in WORKFLOW_HELP {

@@ -102,6 +102,10 @@ pub fn cli(args: &[String]) -> i32 {
     if cmd == "ctl" {
         return crate::buffy_ctl::cli(rest);
     }
+    // agentview (same as `buffdeck agent ...`): one compact JSON read of state.
+    if cmd == "agent" {
+        return crate::buffy_agent::cli(rest);
+    }
     if cmd == "ask-free" {
         return crate::studio::cli(rest);
     }

@@ -8,6 +8,16 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 1: `buffdeck agent view` (2026-12-23):** new
+  `src/buffy_agent.rs` and `docs/AGENTVIEW.md`. One compact JSON snapshot of
+  BuffDeck state (`seq`, `cursor` `c-<seq>`, short stable ids, app, project,
+  projects, board, queue, chats, team, voice, asks, leases, gate,
+  last_results, errors) printed by `buffdeck agent view [--text] [--brief]
+  [--section NAME]` and `buffdeck-msg agent view`. The app tick
+  (`tick_buffy`) writes `<loop>/agent/view.json` beside `info.json`; with the
+  app closed the snapshot is built from disk. Read-only; humanview and
+  `buffdeck ctl` are unchanged. Hooks for `changes`/`wait`/`do`/`lease`/`log`
+  are in place; those verbs are not built yet.
 - **Buffy Loop native control layer (v2, 2026-12-22):** `src/buffy_ctl.rs`
   now drives the real app. New commands `start <idea>`, `home`, `board`,
   `team`, `settings`, `one`, `old`, `select <card>` join v1 (`refresh`,

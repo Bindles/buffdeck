@@ -1,0 +1,1516 @@
+//! agentview: the second door on the BuffDeck state, made for Buffy (slice 1).
+//!
+//! One local JSON snapshot of the whole BuffDeck state in one call: no HTML,
+//! no screenshots, no mouse, no UI Automation, no network, no paid calls.
+//! humanview (the old screens and ONE layout) stays as it is; agentview only
+//! reads the same state.
+//!
+//! Files in the loop folder (`crate::buffy_ctl::loop_dir()`):
+//! - `agent/view.json`: the snapshot. The running app writes it from the tick
+//!   (`tick_buffy`), at most every 1 s and on change. Read-only for Buffy.
+//! - `agent/seq.json`: writer state for `seq` (`{"seq": N, "hash": "..."}`).
+//!   `seq` goes up only when the snapshot data changes; `cursor` is `c-<seq>`.
+//!
+//! Hooks for the next steps in `research/agent-interface/DESIGN.md` (not built
+//! in this slice): `events_path` (`agent/events.jsonl`) with `changes --since
+//! <cursor>` and `wait`, `ledger_path` (`agent/ledger.jsonl`), `leases_dir`
+//! (`agent/leases/`), and the `gate` block (`can_write`, acks) that `do` verbs
+//! will check. The snapshot shape is already stable for them: every list is
+//! always a list, optional fields are `null`, ids are short and stable.
+
+// The hook helpers (events, ledger, cursor parse) are called by the next
+// agentview steps; this slice keeps the API ready, like `buffy_ctl`.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// How many recent results and errors the snapshot keeps.
+pub const MAX_RESULTS: usize = 5;
+
+/// Planned verbs from DESIGN.md that are not built yet (clear error text).
+pub const PLANNED: [&str; 7] = [
+    "changes",
+    "wait",
+    "do",
+    "lease",
+    "log",
+    "report-bug",
+    "stats",
+];
+
+/// Loop folder subfolder for agentview files.
+pub fn agent_dir(dir: &Path) -> PathBuf {
+    dir.join("agent")
+}
+
+/// Snapshot path: `<loop>/agent/view.json`.
+pub fn view_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("view.json")
+}
+
+/// Hook for `changes`/`wait`: append-only event log `<loop>/agent/events.jsonl`.
+pub fn events_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("events.jsonl")
+}
+
+/// Hook for `do`/`log`: append-only action ledger `<loop>/agent/ledger.jsonl`.
+pub fn ledger_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("ledger.jsonl")
+}
+
+/// Hook for `lease take|release`: `<loop>/agent/leases/`.
+pub fn leases_dir(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("leases")
+}
+
+/// Writer state for `seq` (`agent/seq.json`). Buffy never reads this directly.
+pub fn seq_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("seq.json")
+}
+
+/// Cursor string for a sequence number: `c-431`.
+pub fn make_cursor(seq: u64) -> String {
+    format!("c-{}", seq)
+}
+
+/// Parse `c-431` back to `431` (the hook for `--since`). Any other text is `None`.
+pub fn parse_cursor(cursor: &str) -> Option<u64> {
+    cursor.trim().strip_prefix("c-")?.parse::<u64>().ok()
+}
+
+/// Gate facts for the `gate` block. `can_write` is derived from the app state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// PLAN mode on the visible chat (false until the app exposes it).
+    pub plan_mode: bool,
+    /// Freebuff fair-use ack (`Settings.freebuff_ack`).
+    pub freebuff_ack: bool,
+    /// Freebuff automation ack (`Settings.freebuff_automation_ack`).
+    pub freebuff_auto_ack: bool,
+}
+
+/// What `buffdeck agent view` prints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewOptions {
+    /// Short plain text instead of JSON.
+    pub text: bool,
+    /// Cut long lists and verbose fields.
+    pub brief: bool,
+    /// Print one top-level section as JSON.
+    pub section: Option<String>,
+}
+
+fn fnv64(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:016x}", hash)
+}
+
+fn write_atomic(path: &Path, text: &str, tmp_name: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    let tmp = path.with_file_name(tmp_name);
+    fs::write(&tmp, text.as_bytes())
+        .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+    if fs::rename(&tmp, path).is_err() {
+        fs::copy(&tmp, path).map_err(|e| format!("cannot replace {}: {}", path.display(), e))?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+/// Next `seq` for this snapshot data hash. Same hash keeps the same `seq`;
+/// a new hash raises it by one. A missing or corrupt `seq.json` starts at 1.
+pub fn next_seq(dir: &Path, hash: &str) -> Result<u64, String> {
+    let prev = fs::read_to_string(seq_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| {
+            Some((
+                v.get("seq")?.as_u64()?,
+                v.get("hash")?.as_str()?.to_string(),
+            ))
+        });
+    if let Some((seq, old_hash)) = &prev
+        && old_hash == hash
+    {
+        return Ok(*seq);
+    }
+    let seq = prev.map(|(s, _)| s + 1).unwrap_or(1);
+    let text = serde_json::to_string(&json!({"seq": seq, "hash": hash})).unwrap_or_default();
+    write_atomic(&seq_path(dir), &text, "seq.json.tmp")?;
+    Ok(seq)
+}
+
+// ---------------------------------------------------------------------------
+// Strict readers for the small local files
+// ---------------------------------------------------------------------------
+
+/// Lowercase id slug: letters and digits stay, the rest becomes one `-`.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "x".to_string() } else { out }
+}
+
+/// Shared queue (`<work>/buffy/QUEUE.md`): a markdown table `| # | Job | State |`
+/// plus a `Next job: #N` line. Strict: bad rows go to `errors`, never panic.
+pub fn parse_shared_queue(text: &str) -> (Vec<Value>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut next_job: Option<u32> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Next job:") {
+            let n = rest
+                .trim()
+                .trim_start_matches('#')
+                .split_whitespace()
+                .next()
+                .and_then(|w| w.trim_end_matches('.').parse::<u32>().ok());
+            if let Some(n) = n {
+                next_job = Some(n);
+            } else {
+                errors.push(format!("queue: bad Next job line: {}", cut(t, 60)));
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if !t.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = t.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() < 3 {
+            errors.push(format!("queue: bad row: {}", cut(t, 60)));
+            continue;
+        }
+        let first = cells[0];
+        let is_header = first == "#"
+            || cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':'));
+        if is_header {
+            continue;
+        }
+        let Ok(n) = first.parse::<u32>() else {
+            errors.push(format!("queue: bad row: {}", cut(t, 60)));
+            continue;
+        };
+        let title = cells[1].to_string();
+        let state = cells[2]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let ready = state == "open" && next_job == Some(n);
+        rows.push(json!({
+            "id": format!("q-{}", n),
+            "n": n,
+            "title": title,
+            "state": state,
+            "ready": ready,
+        }));
+    }
+    (rows, errors)
+}
+
+/// Local queue (`<loop>/queue.md`): one card per line, `- [ ] task` or `- [x] task`.
+pub fn parse_loop_queue(text: &str) -> (Vec<Value>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut n = 0u32;
+    for line in text.lines() {
+        let t = line.trim();
+        let (state, rest) = if let Some(r) = t.strip_prefix("- [ ]") {
+            ("open", r)
+        } else if let Some(r) = t.strip_prefix("- [x]").or_else(|| t.strip_prefix("- [X]")) {
+            ("done", r)
+        } else {
+            continue;
+        };
+        n += 1;
+        rows.push(json!({
+            "id": format!("q-{}", n),
+            "n": n,
+            "title": rest.trim(),
+            "state": state,
+            "ready": false,
+        }));
+    }
+    (rows, Vec::new())
+}
+
+/// Read the queue: shared `buffy/QUEUE.md` first, else local `queue.md`.
+pub fn read_queue(dir: &Path) -> (Vec<Value>, Vec<String>) {
+    let root = crate::buffy_ctl::work_root(dir);
+    let shared = root.join("buffy").join("QUEUE.md");
+    if shared.is_file()
+        && let Ok(text) = fs::read_to_string(&shared)
+    {
+        return parse_shared_queue(&text);
+    }
+    if let Ok(text) = fs::read_to_string(dir.join("queue.md")) {
+        return parse_loop_queue(&text);
+    }
+    (Vec::new(), Vec::new())
+}
+
+/// Read results from `results.md`: `(last_results, last_errors)`.
+pub fn read_results(dir: &Path) -> (Vec<Value>, Vec<Value>) {
+    let Ok(text) = fs::read_to_string(crate::buffy_ctl::results_path(dir)) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut recent: Vec<Value> = Vec::new();
+    let mut errors: Vec<Value> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let body = t.strip_prefix("- ").unwrap_or(t);
+        let parts: Vec<&str> = body.split('|').map(str::trim).collect();
+        if parts.len() < 3 || parts[0].is_empty() {
+            continue;
+        }
+        let id = parts[0];
+        let time = parts[1];
+        let status = parts[2..].join(" | ");
+        let ok = status == "ok";
+        recent.push(json!({
+            "id": id,
+            "time": time,
+            "ok": ok,
+            "status": status,
+        }));
+        if let Some(reason) = status.strip_prefix("fail:") {
+            errors.push(json!({
+                "id": id,
+                "time": time,
+                "error": reason.trim(),
+            }));
+        }
+    }
+    if recent.len() > MAX_RESULTS {
+        recent.drain(0..recent.len() - MAX_RESULTS);
+    }
+    if errors.len() > MAX_RESULTS {
+        errors.drain(0..errors.len() - MAX_RESULTS);
+    }
+    (recent, errors)
+}
+
+/// Active leases (`agent/leases/*.json`). Empty until `lease take` exists.
+pub fn read_leases(dir: &Path) -> (Vec<Value>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    let Ok(rd) = fs::read_dir(leases_dir(dir)) else {
+        return (rows, errors);
+    };
+    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    files.sort();
+    for path in files {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let parsed = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let Some(v) = parsed else {
+            errors.push(format!("leases: bad file: {}", name));
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        rows.push(json!({
+            "id": v.get("id").and_then(Value::as_str).unwrap_or(&stem),
+            "owner": v.get("owner").and_then(Value::as_str),
+            "what": v.get("what").and_then(Value::as_str),
+            "expires": v.get("expires").and_then(Value::as_str),
+        }));
+    }
+    (rows, errors)
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn str_or_null(v: Option<&Value>) -> Value {
+    match v.and_then(Value::as_str) {
+        Some(s) => json!(s),
+        None => Value::Null,
+    }
+}
+
+fn build_chats(info: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut used: Vec<String> = Vec::new();
+    for row in info["activity"].as_array().into_iter().flatten() {
+        let title = row["chat"].as_str().unwrap_or("").trim();
+        if title.is_empty() || out.iter().any(|c| c["title"].as_str() == Some(title)) {
+            continue;
+        }
+        let mut id = format!("ch-{}", slug(title));
+        let mut k = 2;
+        while used.contains(&id) {
+            id = format!("ch-{}-{}", slug(title), k);
+            k += 1;
+        }
+        used.push(id.clone());
+        let project = row["project"].as_str().unwrap_or("").trim();
+        let project = if project.is_empty() || project.eq_ignore_ascii_case("Buffy thread") {
+            Value::Null
+        } else {
+            json!(project)
+        };
+        out.push(json!({
+            "id": id,
+            "title": title,
+            "project": project,
+            "running": false,
+            "last_reply_at": row["time"].as_str().unwrap_or(""),
+        }));
+    }
+    out
+}
+
+fn build_asks(info: &Value) -> Vec<Value> {
+    info["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, a)| {
+            let raw = a.as_str().unwrap_or("");
+            let (time, text) = raw.split_once(" | ").unwrap_or(("-", raw));
+            json!({
+                "id": format!("a-{}", i + 1),
+                "from": "nick",
+                "time": time,
+                "text": text,
+            })
+        })
+        .collect()
+}
+
+fn build_voice(dir: &Path, voice_dir: &Path) -> Value {
+    let target = fs::read_to_string(voice_dir.join("target.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("target").and_then(Value::as_str).map(str::to_string));
+    json!({
+        "mute": dir.join("voice.mute").exists(),
+        "speaking": false,
+        "send_target": target,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The snapshot
+// ---------------------------------------------------------------------------
+
+/// Build the agentview snapshot from the `info.json` value plus the small
+/// strict readers. Stable shape: every list is a list, optional fields are
+/// `null`. Pure given the files in `dir`, `info`, `gate` and `voice_dir`.
+pub fn build_view(
+    dir: &Path,
+    info: &Value,
+    now: &str,
+    seq: u64,
+    gate: &Gate,
+    voice_dir: &Path,
+) -> Value {
+    let app_state = info["app"].as_str().unwrap_or("closed");
+    let app_pid = info["pid"].as_u64().unwrap_or(0);
+    let project_path = info["project"].as_str().unwrap_or("");
+    let project_name = info["project_name"].as_str().unwrap_or("");
+    let project = if project_path.is_empty() {
+        Value::Null
+    } else {
+        let name = if project_name.is_empty() {
+            Path::new(project_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            project_name.to_string()
+        };
+        json!({
+            "id": format!("p-{}", slug(&name)),
+            "name": name,
+            "path": project_path,
+        })
+    };
+    let projects: Vec<Value> = info["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let name = p["name"].as_str().unwrap_or("");
+            json!({
+                "id": format!("p-{}", slug(name)),
+                "name": name,
+                "path": p["root"].as_str().unwrap_or(""),
+                "cards": p["cards"].as_u64().unwrap_or(0),
+                "pinned": p["pinned"].as_bool().unwrap_or(false),
+                "archived": p["archived"].as_bool().unwrap_or(false),
+                "current": p["current"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect();
+    let next_ticket = info["next"]["ticket"].as_str().map(str::to_string);
+    let cards: Vec<Value> = info["tickets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            let id = t["id"].as_str().unwrap_or("");
+            let depends: Vec<Value> = t["depends_on"].as_array().cloned().unwrap_or_default();
+            json!({
+                "id": id,
+                "title": t["title"].as_str().unwrap_or(""),
+                "stage": t["stage"].as_str().unwrap_or(""),
+                "needs_you": t["needs_you"].as_bool().unwrap_or(false),
+                "engine": t.get("engine").cloned().unwrap_or(Value::Null),
+                "depends_on": depends,
+                "next": next_ticket.as_deref() == Some(id),
+            })
+        })
+        .collect();
+    let columns: Vec<Value> = info
+        .pointer("/board/columns")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let ids: Vec<Value> = c["tickets"].as_array().cloned().unwrap_or_default();
+            json!({
+                "stage": c["stage"].as_str().unwrap_or(""),
+                "cards": ids,
+            })
+        })
+        .collect();
+    let next = match info["next"]["label"].as_str() {
+        Some(label) => json!({"label": label, "card": str_or_null(info["next"].get("ticket"))}),
+        None => Value::Null,
+    };
+    let (queue, mut errors) = read_queue(dir);
+    let (leases, lease_errors) = read_leases(dir);
+    errors.extend(lease_errors);
+    let (last_results, last_errors) = read_results(dir);
+    let engines: Vec<Value> = info
+        .pointer("/team/engines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            json!({
+                "id": e["id"].as_str().unwrap_or(""),
+                "label": e["label"].as_str().unwrap_or(""),
+                "state": e["state"].as_str().unwrap_or(""),
+                "action": e["action"].as_str().unwrap_or(""),
+                "detail": e["detail"].as_str().unwrap_or(""),
+            })
+        })
+        .collect();
+    let team = json!({
+        "lead": str_or_null(info.pointer("/team/manager_model")),
+        "assistant": str_or_null(info.pointer("/team/assistant_model")),
+        "engines": engines,
+    });
+    let gate_json = json!({
+        "plan_mode": gate.plan_mode,
+        "freebuff_ack": gate.freebuff_ack,
+        "freebuff_auto_ack": gate.freebuff_auto_ack,
+        "can_write": app_state == "running",
+    });
+    json!({
+        "seq": seq,
+        "cursor": make_cursor(seq),
+        "time": now,
+        "state_age_s": 0,
+        "app": {
+            "state": app_state,
+            "pid": app_pid,
+            "layout": info["layout"].as_str().unwrap_or(""),
+            "screen": info["screen"].as_str().unwrap_or(""),
+        },
+        "project": project,
+        "projects": projects,
+        "running": info["running"].as_bool().unwrap_or(false),
+        "board": {
+            "columns": columns,
+            "cards": cards,
+            "next": next,
+        },
+        "queue": queue,
+        "chats": build_chats(info),
+        "pcs": [],
+        "team": team,
+        "voice": build_voice(dir, voice_dir),
+        "asks": build_asks(info),
+        "answers": info["answers"].as_array().cloned().unwrap_or_default(),
+        "leases": leases,
+        "gate": gate_json,
+        "last_results": last_results,
+        "errors": errors.into_iter().map(Value::String).chain(last_errors).collect::<Vec<_>>(),
+        "park": info["park"].as_array().cloned().unwrap_or_default(),
+    })
+}
+
+/// Write `<loop>/agent/view.json` with the next `seq` when the data changed.
+/// Called by the app tick (`tick_buffy`). Returns the `seq` of the snapshot.
+pub fn write_view(
+    dir: &Path,
+    info: &Value,
+    now: &str,
+    gate: &Gate,
+    voice_dir: &Path,
+) -> Result<u64, String> {
+    let base = build_view(dir, info, now, 0, gate, voice_dir);
+    let mut key = base.clone();
+    if let Some(o) = key.as_object_mut() {
+        o.insert("seq".into(), json!(0));
+        o.insert("cursor".into(), json!(make_cursor(0)));
+        o.insert("time".into(), json!(""));
+        o.insert("state_age_s".into(), json!(0));
+    }
+    let hash = fnv64(&serde_json::to_string(&key).unwrap_or_default());
+    let seq = next_seq(dir, &hash)?;
+    let mut view = base;
+    if let Some(o) = view.as_object_mut() {
+        o.insert("seq".into(), json!(seq));
+        o.insert("cursor".into(), json!(make_cursor(seq)));
+    }
+    let text = serde_json::to_string(&view).unwrap_or_default();
+    write_atomic(&view_path(dir), &text, "view.json.tmp")?;
+    Ok(seq)
+}
+
+fn age_secs(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+/// Last `seq` written by the app (`view.json`, else `seq.json`), 0 if none.
+fn last_seq(dir: &Path) -> u64 {
+    for path in [view_path(dir), seq_path(dir)] {
+        if let Some(seq) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("seq").and_then(Value::as_u64))
+        {
+            return seq;
+        }
+    }
+    0
+}
+
+/// The live app's `agent/view.json` when it came from a running app process.
+fn read_live_view(dir: &Path) -> Option<Value> {
+    let path = view_path(dir);
+    let text = fs::read_to_string(&path).ok()?;
+    let mut v: Value = serde_json::from_str(&text).ok()?;
+    if v.pointer("/app/state").and_then(Value::as_str) != Some("running") {
+        return None;
+    }
+    let pid = v.pointer("/app/pid").and_then(Value::as_u64)? as u32;
+    if pid == 0 || !crate::instance::pid_running(pid) {
+        return None;
+    }
+    if let Some(age) = age_secs(&path)
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert("state_age_s".into(), json!(age));
+    }
+    Some(v)
+}
+
+/// The snapshot for a CLI call: the live `agent/view.json` when the app is
+/// running (one local file read), else the same shape built from disk in one
+/// pass with `app.state: "closed"` and the last known `seq`.
+pub fn current_view(dir: &Path) -> Value {
+    let _ = crate::buffy_ctl::ensure_files(dir);
+    if let Some(view) = read_live_view(dir) {
+        return view;
+    }
+    let info = crate::buffy_ctl::info_for_cli(dir);
+    let settings = crate::config::load_settings();
+    let gate = Gate {
+        plan_mode: false,
+        freebuff_ack: settings.freebuff_ack,
+        freebuff_auto_ack: settings.freebuff_automation_ack,
+    };
+    let seq = last_seq(dir);
+    let mut view = build_view(
+        dir,
+        &info,
+        &crate::buffy_ctl::now_stamp(),
+        seq,
+        &gate,
+        &crate::chat_activity::voice_dir(),
+    );
+    if let Some(age) = age_secs(&view_path(dir))
+        && let Some(o) = view.as_object_mut()
+    {
+        o.insert("state_age_s".into(), json!(age));
+    }
+    view
+}
+
+// ---------------------------------------------------------------------------
+// Output forms
+// ---------------------------------------------------------------------------
+
+/// Brief snapshot: cut long lists and verbose fields, keep enough to act.
+pub fn brief_view(v: &Value) -> Value {
+    let pick = |ptr: &str| v.pointer(ptr).cloned().unwrap_or(Value::Null);
+    let list = |ptr: &str| {
+        v.pointer(ptr)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    json!({
+        "seq": pick("/seq"),
+        "cursor": pick("/cursor"),
+        "time": pick("/time"),
+        "state_age_s": pick("/state_age_s"),
+        "app": pick("/app"),
+        "project": pick("/project"),
+        "running": pick("/running"),
+        "projects": list("/projects").iter().map(|p| json!({
+            "id": p["id"], "name": p["name"], "cards": p["cards"],
+            "pinned": p["pinned"], "current": p["current"],
+        })).collect::<Vec<_>>(),
+        "board": {
+            "next": pick("/board/next"),
+            "cards": list("/board/cards").iter().map(|c| json!({
+                "id": c["id"], "stage": c["stage"],
+                "needs_you": c["needs_you"], "next": c["next"],
+            })).collect::<Vec<_>>(),
+        },
+        "queue": pick("/queue"),
+        "chats": list("/chats").iter().map(|c| json!({
+            "id": c["id"], "title": c["title"], "running": c["running"],
+        })).collect::<Vec<_>>(),
+        "team": {
+            "lead": pick("/team/lead"),
+            "engines": list("/team/engines").iter().map(|e| json!({
+                "id": e["id"], "state": e["state"],
+            })).collect::<Vec<_>>(),
+        },
+        "voice": pick("/voice"),
+        "asks": pick("/asks"),
+        "leases": pick("/leases"),
+        "gate": pick("/gate"),
+        "last_results": pick("/last_results"),
+        "errors": pick("/errors"),
+    })
+}
+
+/// Short plain text for voice or a small model (`view --text`).
+pub fn view_text(v: &Value) -> String {
+    let s = |ptr: &str| {
+        v.pointer(ptr)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let u = |ptr: &str| v.pointer(ptr).and_then(Value::as_u64).unwrap_or(0);
+    let yes = |b: bool| if b { "on" } else { "off" };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "app: {} (pid {}) · {}/{}\n",
+        s("/app/state"),
+        u("/app/pid"),
+        s("/app/layout"),
+        s("/app/screen")
+    ));
+    out.push_str(&format!(
+        "seq: {} ({}) · {} · age {}s\n",
+        u("/seq"),
+        s("/cursor"),
+        s("/time"),
+        u("/state_age_s")
+    ));
+    if let Some(p) = v.get("project").filter(|p| p.is_object()) {
+        out.push_str(&format!(
+            "project: {} ({}) · {}\n",
+            p["name"].as_str().unwrap_or(""),
+            p["id"].as_str().unwrap_or(""),
+            p["path"].as_str().unwrap_or("")
+        ));
+    } else {
+        out.push_str("project: -\n");
+    }
+    let projects = v["projects"].as_array().map(Vec::len).unwrap_or(0);
+    let current = v["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["current"].as_bool() == Some(true))
+        .and_then(|p| p["name"].as_str())
+        .unwrap_or("-");
+    out.push_str(&format!(
+        "projects: {} · current {} · running {}\n",
+        projects,
+        current,
+        if v["running"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    let cards = v["board"]["cards"].as_array().map(Vec::len).unwrap_or(0);
+    let needs = v["board"]["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["needs_you"].as_bool() == Some(true))
+        .count();
+    let next = match v["board"]["next"].as_object() {
+        Some(n) => format!(
+            "{} (card {})",
+            n.get("label").and_then(Value::as_str).unwrap_or(""),
+            n.get("card").and_then(Value::as_str).unwrap_or("-")
+        ),
+        None => "-".to_string(),
+    };
+    out.push_str(&format!(
+        "board: {} cards, {} need you · next: {}\n",
+        cards, needs, next
+    ));
+    let queue: Vec<String> = v["queue"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            format!(
+                "{} {}: {}",
+                q["id"].as_str().unwrap_or(""),
+                q["state"].as_str().unwrap_or(""),
+                q["title"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    out.push_str(&format!(
+        "queue: {}\n",
+        if queue.is_empty() {
+            "-".to_string()
+        } else {
+            queue.join(" · ")
+        }
+    ));
+    let chats: Vec<String> = v["chats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            format!(
+                "{} \"{}\" last {}",
+                c["id"].as_str().unwrap_or(""),
+                c["title"].as_str().unwrap_or(""),
+                c["last_reply_at"].as_str().unwrap_or("-")
+            )
+        })
+        .collect();
+    out.push_str(&format!(
+        "chats: {}\n",
+        if chats.is_empty() {
+            "-".to_string()
+        } else {
+            chats.join(" · ")
+        }
+    ));
+    out.push_str(&format!(
+        "asks: {} · leases: {}\n",
+        v["asks"].as_array().map(Vec::len).unwrap_or(0),
+        v["leases"].as_array().map(Vec::len).unwrap_or(0)
+    ));
+    out.push_str(&format!(
+        "gate: {} · freebuff ack {} · auto ack {} · can write {}\n",
+        if v["gate"]["plan_mode"].as_bool().unwrap_or(false) {
+            "plan"
+        } else {
+            "build"
+        },
+        yes(v["gate"]["freebuff_ack"].as_bool().unwrap_or(false)),
+        yes(v["gate"]["freebuff_auto_ack"].as_bool().unwrap_or(false)),
+        if v["gate"]["can_write"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    let last: Vec<String> = v["last_results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            format!(
+                "{} {}",
+                r["id"].as_str().unwrap_or(""),
+                r["status"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    out.push_str(&format!(
+        "last: {}\n",
+        if last.is_empty() {
+            "-".to_string()
+        } else {
+            last.join(" · ")
+        }
+    ));
+    let errs: Vec<String> = v["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            e.as_str().map(str::to_string).unwrap_or_else(|| {
+                format!(
+                    "{}: {}",
+                    e["id"].as_str().unwrap_or(""),
+                    e["error"].as_str().unwrap_or("")
+                )
+            })
+        })
+        .collect();
+    out.push_str(&format!(
+        "errors: {}\n",
+        if errs.is_empty() {
+            "none".to_string()
+        } else {
+            errs.join(" · ")
+        }
+    ));
+    out
+}
+
+/// Render the snapshot as compact JSON (or brief JSON, one section, or text).
+pub fn render(view: &Value, opts: &ViewOptions) -> Result<String, String> {
+    if let Some(section) = &opts.section {
+        let key = section.trim();
+        let value = view
+            .get(key)
+            .ok_or_else(|| format!("no section: {} (sections: {})", key, section_list(view)))?;
+        return serde_json::to_string(value).map_err(|e| e.to_string());
+    }
+    if opts.text {
+        return Ok(view_text(view).trim_end().to_string());
+    }
+    let v = if opts.brief {
+        brief_view(view)
+    } else {
+        view.clone()
+    };
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+fn section_list(view: &Value) -> String {
+    view.as_object()
+        .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+fn print_usage() {
+    println!("buffdeck agent — agentview: one compact JSON snapshot of BuffDeck (read-only)");
+    println!();
+    println!("usage:");
+    println!("  buffdeck agent view [--text] [--brief] [--section NAME]");
+    println!("      print the whole snapshot as one compact JSON line");
+    println!("      --text       short plain text for voice or a small model");
+    println!("      --brief      cut long lists and verbose fields");
+    println!("      --section X  print one top-level block (e.g. board, queue, gate)");
+    println!("  buffdeck agent help");
+    println!();
+    println!(
+        "planned for later steps (not built yet): {}",
+        PLANNED.join(", ")
+    );
+}
+
+fn cli_view(args: &[String]) -> i32 {
+    let mut opts = ViewOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--text" => opts.text = true,
+            "--brief" => opts.brief = true,
+            "--section" => {
+                i += 1;
+                let Some(name) = args.get(i) else {
+                    eprintln!("buffdeck agent view: --section needs a name");
+                    return 2;
+                };
+                opts.section = Some(name.clone());
+            }
+            other if other.starts_with("--section=") => {
+                opts.section = Some(other["--section=".len()..].to_string());
+            }
+            other => {
+                eprintln!("buffdeck agent view: unknown option '{}'", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    let view = current_view(&dir);
+    match render(&view, &opts) {
+        Ok(text) => {
+            println!("{}", text);
+            0
+        }
+        Err(e) => {
+            eprintln!("buffdeck agent view: {}", e);
+            1
+        }
+    }
+}
+
+/// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
+pub fn cli(args: &[String]) -> i32 {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        print_usage();
+        return 2;
+    };
+    match cmd {
+        "help" | "-h" | "--help" | "?" => {
+            print_usage();
+            0
+        }
+        "view" | "state" => cli_view(&args[1..]),
+        other => {
+            eprintln!("buffdeck agent: unknown command '{}'", other);
+            eprintln!(
+                "planned for later steps (not built yet): {}",
+                PLANNED.join(", ")
+            );
+            print_usage();
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffy_ctl::{ActivityRow, EngineInfo, LoopState, ViewInfo, info_json};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_loop(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "buffdeck-agentview-{}-{}-{}",
+            std::process::id(),
+            tag,
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let dir = root.join("loop");
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn add_project(loop_dir: &Path, name: &str, ticket: Option<(&str, &str)>) {
+        let path = crate::buffy_ctl::work_root(loop_dir).join(name);
+        fs::create_dir_all(&path).unwrap();
+        if let Some((id, stage)) = ticket {
+            let tickets = path.join("docs").join("tickets");
+            fs::create_dir_all(&tickets).unwrap();
+            fs::write(
+                tickets.join(format!("{}-card.md", id)),
+                format!(
+                    "---\nid: {}\ntitle: Card {}\nstage: {}\n---\n",
+                    id, id, stage
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    fn sample_info(dir: &Path, voice: &Path) -> Value {
+        let alpha = crate::buffy_ctl::work_root(dir).join("alpha");
+        let st = LoopState {
+            running: false,
+            current: Some("alpha".into()),
+            project: Some(alpha.clone()),
+            park: vec!["later: try kanban".into()],
+            notes: vec![],
+            asks: vec!["2026-12-23 01:00:00 | move job 2 to done".into()],
+            answers: vec!["c-1 | move job 2 to done => ok".into()],
+        };
+        let view = ViewInfo {
+            app: true,
+            pid: 29564,
+            layout: "old".into(),
+            screen: "board".into(),
+            selected: Some("001".into()),
+            manager_model: "auto".into(),
+            assistant_model: "auto".into(),
+            engines: vec![EngineInfo {
+                id: "freebuff-cli".into(),
+                label: "Freebuff CLI".into(),
+                state: "ready".into(),
+                action: "launch".into(),
+                detail: "ok".into(),
+            }],
+            activity: vec![
+                ActivityRow {
+                    time: "19:27:31".into(),
+                    project: "Buffy thread".into(),
+                    chat: "Buffy".into(),
+                    what: "reply read aloud".into(),
+                    detail: "pong".into(),
+                },
+                ActivityRow {
+                    time: "19:20:00".into(),
+                    project: "alpha".into(),
+                    chat: "Alpha chat".into(),
+                    what: "chat opened".into(),
+                    detail: "".into(),
+                },
+            ],
+            known: vec![crate::folder::KnownDir {
+                root: alpha.display().to_string(),
+                last_used: 1,
+                archived: false,
+            }],
+            pins: vec![alpha.display().to_string()],
+        };
+        let info = info_json(dir, &st, "2026-12-23 01:10:02", &view);
+        let _ = voice;
+        info
+    }
+
+    fn queue_file(dir: &Path, text: &str) {
+        let buffy = crate::buffy_ctl::work_root(dir).join("buffy");
+        fs::create_dir_all(&buffy).unwrap();
+        fs::write(buffy.join("QUEUE.md"), text).unwrap();
+    }
+
+    #[test]
+    fn view_has_stable_shape_and_short_ids() {
+        let dir = temp_loop("shape");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        queue_file(
+            &dir,
+            "| # | Job | State |\n| --- | --- | --- |\n| 1 | first job | done |\n| 2 | contrib folder, map INDEX | open |\n\nNext job: #2.\n",
+        );
+        let voice = dir.join("voice");
+        fs::create_dir_all(&voice).unwrap();
+        fs::write(voice.join("target.json"), "{\"target\":\"buffy\"}").unwrap();
+        fs::write(dir.join("voice.mute"), "1").unwrap();
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        crate::buffy_ctl::record_result(&dir, "c-8", "2026-12-23 01:00:00", "ok").unwrap();
+        crate::buffy_ctl::record_result(
+            &dir,
+            "c-9",
+            "2026-12-23 01:00:01",
+            "fail: project not found: nope",
+        )
+        .unwrap();
+        let info = sample_info(&dir, &voice);
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let v = build_view(&dir, &info, "2026-12-23 01:10:02", 7, &gate, &voice);
+
+        // Every top-level block is present, even when empty.
+        for key in [
+            "seq",
+            "cursor",
+            "time",
+            "state_age_s",
+            "app",
+            "project",
+            "projects",
+            "running",
+            "board",
+            "queue",
+            "chats",
+            "pcs",
+            "team",
+            "voice",
+            "asks",
+            "answers",
+            "leases",
+            "gate",
+            "last_results",
+            "errors",
+            "park",
+        ] {
+            assert!(v.get(key).is_some(), "missing key {}", key);
+        }
+        assert_eq!(v["seq"], 7);
+        assert_eq!(v["cursor"], "c-7");
+        assert_eq!(v["state_age_s"], 0);
+        // App, project and short ids.
+        assert_eq!(v["app"]["state"], "running");
+        assert_eq!(v["app"]["layout"], "old");
+        assert_eq!(v["app"]["screen"], "board");
+        assert_eq!(v["project"]["id"], "p-alpha");
+        assert_eq!(v["project"]["name"], "alpha");
+        assert_eq!(v["projects"][0]["id"], "p-alpha");
+        assert_eq!(v["projects"][0]["pinned"], true);
+        assert_eq!(v["projects"][0]["current"], true);
+        assert_eq!(v["projects"][0]["path"], info["projects"][0]["root"]);
+        // Board: cards with next flag, columns as card id lists.
+        assert_eq!(v["board"]["cards"][0]["id"], "001");
+        assert_eq!(v["board"]["cards"][0]["next"], true);
+        assert_eq!(v["board"]["cards"][0]["depends_on"], json!([]));
+        assert!(v["board"]["cards"][0]["engine"].is_null());
+        assert_eq!(v["board"]["columns"][0]["stage"], "inbox");
+        assert_eq!(v["board"]["columns"][1]["stage"], "grilling");
+        assert_eq!(v["board"]["columns"][1]["cards"], json!(["001"]));
+        assert_eq!(v["board"]["cards"][0]["stage"], "grilling");
+        assert_eq!(v["board"]["next"]["label"], "ANSWER QUESTIONS");
+        assert_eq!(v["board"]["next"]["card"], "001");
+        // Queue from the shared table: stable q-<n> ids, first open job ready.
+        assert_eq!(v["queue"][0]["id"], "q-1");
+        assert_eq!(v["queue"][0]["state"], "done");
+        assert_eq!(v["queue"][0]["ready"], false);
+        assert_eq!(v["queue"][1]["id"], "q-2");
+        assert_eq!(v["queue"][1]["n"], 2);
+        assert_eq!(v["queue"][1]["title"], "contrib folder, map INDEX");
+        assert_eq!(v["queue"][1]["state"], "open");
+        assert_eq!(v["queue"][1]["ready"], true);
+        // Chats from activity: short stable ids, Buffy thread has null project.
+        assert_eq!(v["chats"][0]["id"], "ch-buffy");
+        assert!(v["chats"][0]["project"].is_null());
+        assert_eq!(v["chats"][0]["running"], false);
+        assert_eq!(v["chats"][0]["last_reply_at"], "19:27:31");
+        assert_eq!(v["chats"][1]["id"], "ch-alpha-chat");
+        assert_eq!(v["chats"][1]["project"], "alpha");
+        // Voice and gate.
+        assert_eq!(v["voice"]["mute"], true);
+        assert_eq!(v["voice"]["speaking"], false);
+        assert_eq!(v["voice"]["send_target"], "buffy");
+        assert_eq!(v["gate"]["freebuff_ack"], true);
+        assert_eq!(v["gate"]["freebuff_auto_ack"], false);
+        assert_eq!(v["gate"]["can_write"], true);
+        // Asks get short ids; answers and park stay lists.
+        assert_eq!(v["asks"][0]["id"], "a-1");
+        assert_eq!(v["asks"][0]["text"], "move job 2 to done");
+        assert_eq!(v["answers"][0], "c-1 | move job 2 to done => ok");
+        assert_eq!(v["park"][0], "later: try kanban");
+        assert_eq!(v["pcs"], json!([]));
+        assert_eq!(v["leases"], json!([]));
+        // Last results and errors come from results.md.
+        assert_eq!(v["last_results"].as_array().unwrap().len(), 2);
+        assert_eq!(v["last_results"][0]["id"], "c-8");
+        assert_eq!(v["last_results"][0]["ok"], true);
+        assert_eq!(v["last_results"][1]["ok"], false);
+        assert_eq!(v["errors"][0]["id"], "c-9");
+        assert_eq!(v["errors"][0]["error"], "project not found: nope");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn seq_rises_on_change_and_holds_when_same() {
+        let dir = temp_loop("seq");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        let voice = dir.join("voice");
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let info = sample_info(&dir, &voice);
+        let gate = Gate::default();
+
+        assert_eq!(next_seq(&dir, "hash-a").unwrap(), 1);
+        assert_eq!(next_seq(&dir, "hash-a").unwrap(), 1);
+
+        let now = "2026-12-23 01:10:02";
+        assert_eq!(write_view(&dir, &info, now, &gate, &voice).unwrap(), 2);
+        let first: Value =
+            serde_json::from_str(&fs::read_to_string(view_path(&dir)).unwrap()).unwrap();
+        assert_eq!(first["seq"], 2);
+        assert_eq!(first["cursor"], "c-2");
+        assert_eq!(first["time"], now);
+        // Same data: same seq, cursor and file.
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:03", &gate, &voice).unwrap(),
+            2
+        );
+        // A change raises seq by one.
+        let mut changed = info.clone();
+        changed["screen"] = json!("team");
+        assert_eq!(write_view(&dir, &changed, now, &gate, &voice).unwrap(), 3);
+        let next: Value =
+            serde_json::from_str(&fs::read_to_string(view_path(&dir)).unwrap()).unwrap();
+        assert_eq!(next["seq"], 3);
+        assert_eq!(next["cursor"], "c-3");
+        assert_eq!(next["app"]["screen"], "team");
+        // Corrupt seq.json starts fresh, never panics.
+        fs::write(seq_path(&dir), "not json").unwrap();
+        assert_eq!(next_seq(&dir, "hash-b").unwrap(), 1);
+        // Cursor helpers round trip and the hook paths are fixed.
+        assert_eq!(parse_cursor("c-431"), Some(431));
+        assert_eq!(parse_cursor("  c-0 "), Some(0));
+        assert_eq!(parse_cursor("431"), None);
+        assert_eq!(parse_cursor("x-1"), None);
+        assert_eq!(events_path(&dir), dir.join("agent").join("events.jsonl"));
+        assert_eq!(ledger_path(&dir), dir.join("agent").join("ledger.jsonl"));
+        assert_eq!(leases_dir(&dir), dir.join("agent").join("leases"));
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn queue_readers_are_strict_and_report_bad_rows() {
+        let (rows, errors) = parse_shared_queue(
+            "| # | Job | State |\n| --- | --- | --- |\n| 2 | two | open |\n| x | bad | open |\n| 3 | no cells |\nNext job: #2\n",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "q-2");
+        assert_eq!(rows[0]["ready"], true);
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert!(errors[0].starts_with("queue: bad row:"), "{:?}", errors);
+
+        let (loop_rows, loop_errors) = parse_loop_queue(
+            "# header\n- [x] keep loop files\n- [ ] live board v1\n- [ ] next card\n",
+        );
+        assert!(loop_errors.is_empty());
+        assert_eq!(loop_rows.len(), 3);
+        assert_eq!(loop_rows[0]["id"], "q-1");
+        assert_eq!(loop_rows[0]["state"], "done");
+        assert_eq!(loop_rows[1]["state"], "open");
+        assert_eq!(loop_rows[1]["title"], "live board v1");
+        assert_eq!(loop_rows[2]["id"], "q-3");
+        assert_eq!(loop_rows[2]["ready"], false);
+
+        // Fallback: local loop/queue.md when no shared QUEUE.md exists.
+        let dir = temp_loop("localq");
+        fs::write(dir.join("queue.md"), "- [ ] one job\n").unwrap();
+        let (q, e) = read_queue(&dir);
+        assert!(e.is_empty());
+        assert_eq!(q[0]["title"], "one job");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn results_and_leases_are_capped_and_bad_files_are_errors() {
+        let dir = temp_loop("files");
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        for i in 0..8 {
+            let status = if i % 2 == 0 {
+                "ok"
+            } else {
+                "fail: something broke"
+            };
+            crate::buffy_ctl::record_result(
+                &dir,
+                &format!("c-{}", i),
+                "2026-12-23 01:00:00",
+                status,
+            )
+            .unwrap();
+        }
+        let (results, errors) = read_results(&dir);
+        assert_eq!(results.len(), MAX_RESULTS);
+        assert_eq!(results[0]["id"], "c-3");
+        assert_eq!(results[4]["id"], "c-7");
+        assert_eq!(errors.len(), 4);
+        assert_eq!(errors[0]["id"], "c-1");
+        assert_eq!(errors[0]["error"], "something broke");
+
+        fs::create_dir_all(leases_dir(&dir)).unwrap();
+        fs::write(
+            leases_dir(&dir).join("l-42.json"),
+            "{\"id\":\"l-42\",\"owner\":\"buffy-0\",\"what\":\"chat:ch-buffy\",\"expires\":\"01:12\"}",
+        )
+        .unwrap();
+        fs::write(leases_dir(&dir).join("bad.json"), "{oops").unwrap();
+        let (leases, lease_errors) = read_leases(&dir);
+        assert_eq!(leases.len(), 1);
+        assert_eq!(leases[0]["id"], "l-42");
+        assert_eq!(leases[0]["what"], "chat:ch-buffy");
+        assert_eq!(lease_errors, vec!["leases: bad file: bad.json".to_string()]);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn render_json_text_brief_section_and_hooks() {
+        let dir = temp_loop("render");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        let voice = dir.join("voice");
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let info = sample_info(&dir, &voice);
+        let v = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            5,
+            &Gate {
+                plan_mode: false,
+                freebuff_ack: true,
+                freebuff_auto_ack: false,
+            },
+            &voice,
+        );
+        // Default: one compact JSON line.
+        let json_line = render(&v, &ViewOptions::default()).unwrap();
+        assert!(!json_line.contains('\n'), "must be one line");
+        assert!(json_line.starts_with("{\"seq\":5,"), "{}", json_line);
+        let parsed: Value = serde_json::from_str(&json_line).unwrap();
+        assert_eq!(parsed["cursor"], "c-5");
+        // Brief: keeps the action fields, drops titles and columns.
+        let brief = brief_view(&v);
+        assert!(brief["board"].get("columns").is_none());
+        assert!(brief["board"]["cards"][0].get("title").is_none());
+        assert_eq!(brief["board"]["cards"][0]["id"], "001");
+        assert_eq!(brief["gate"]["freebuff_ack"], true);
+        let brief_line = render(
+            &v,
+            &ViewOptions {
+                brief: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !brief_line.contains("\"title\":\"Card 001\""),
+            "{}",
+            brief_line
+        );
+        // One section: just that block as JSON.
+        let sec = render(
+            &v,
+            &ViewOptions {
+                section: Some("gate".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sec).unwrap()["can_write"],
+            true
+        );
+        assert!(
+            render(
+                &v,
+                &ViewOptions {
+                    section: Some("nope".into()),
+                    ..Default::default()
+                }
+            )
+            .unwrap_err()
+            .contains("no section: nope")
+        );
+        // Text: short plain lines with the same facts.
+        let text = view_text(&v);
+        assert!(
+            text.contains("app: running (pid 29564) · old/board"),
+            "{}",
+            text
+        );
+        assert!(text.contains("seq: 5 (c-5)"), "{}", text);
+        assert!(text.contains("project: alpha (p-alpha)"), "{}", text);
+        assert!(
+            text.contains("next: ANSWER QUESTIONS (card 001)"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("gate: build · freebuff ack on · auto ack off · can write yes"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("chats: ch-buffy \"Buffy\" last 19:27:31"),
+            "{}",
+            text
+        );
+        // CLI: help is 0, an unknown or planned verb is 2, view cli prints via loop_dir.
+        assert_eq!(cli(&["help".to_string()]), 0);
+        assert_eq!(cli(&["changes".to_string()]), 2);
+        assert_eq!(cli(&[]), 2);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn write_view_marks_closed_and_can_write_false() {
+        let dir = temp_loop("closed");
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let info = json!({
+            "app": "closed",
+            "pid": 0,
+            "layout": "old",
+            "screen": "workbench",
+            "running": false,
+            "current": null,
+            "project": null,
+            "project_name": null,
+            "board": null,
+            "tickets": [],
+            "next": {"label": null, "ticket": null},
+            "projects": [],
+            "park": [],
+            "asks": [],
+            "answers": [],
+            "team": {"manager_model": null, "assistant_model": null, "engines": []},
+            "activity": [],
+        });
+        let view = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            0,
+            &Gate::default(),
+            &dir.join("voice"),
+        );
+        assert_eq!(view["project"], Value::Null);
+        assert_eq!(view["board"]["next"], Value::Null);
+        assert_eq!(view["board"]["cards"], json!([]));
+        assert_eq!(view["chats"], json!([]));
+        assert_eq!(view["team"]["lead"], Value::Null);
+        assert_eq!(view["voice"]["send_target"], Value::Null);
+        assert_eq!(view["gate"]["can_write"], false);
+        let text = view_text(&view);
+        assert!(text.contains("app: closed (pid 0)"), "{}", text);
+        assert!(text.contains("project: -"), "{}", text);
+        assert!(text.contains("errors: none"), "{}", text);
+        // Stale live view (dead pid) is not trusted by the live reader.
+        let mut fake = view.clone();
+        fake["app"] =
+            json!({"state": "running", "pid": 999_999_999u32, "layout": "old", "screen": "board"});
+        fs::create_dir_all(agent_dir(&dir)).unwrap();
+        fs::write(view_path(&dir), serde_json::to_string(&fake).unwrap()).unwrap();
+        assert!(read_live_view(&dir).is_none());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+}

@@ -10,6 +10,7 @@ mod backup;
 mod board;
 mod brain;
 mod budgets;
+mod buffy_agent;
 mod buffy_ctl;
 mod build;
 mod bus;
@@ -160,6 +161,9 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("ctl") {
         std::process::exit(buffy_ctl::cli(&args[2..]));
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("agent") {
+        std::process::exit(buffy_agent::cli(&args[2..]));
     }
     if args.get(1).map(|s| s.as_str()) == Some("--scan-bench") {
         let n = args
