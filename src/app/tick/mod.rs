@@ -5,6 +5,7 @@ use super::*;
 mod bounds;
 mod buffy;
 mod commands;
+pub(crate) mod factories;
 mod finish;
 mod one;
 mod peers;
@@ -56,6 +57,7 @@ impl AppView {
         let live_reqs = self.tick_live_requests(now);
         dirty = self.tick_terms(now, cx, dirty);
         dirty = self.tick_one_fallback(now, dirty);
+        dirty = self.tick_one_factories(now, dirty);
         dirty = self.tick_scan_request(now, live_reqs, cx, dirty);
         dirty = self.tick_peers(now, cx, dirty);
         dirty = self.tick_finish(now, cx, dirty);

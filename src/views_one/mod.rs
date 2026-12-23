@@ -2090,6 +2090,66 @@ impl AppView {
                 })),
             );
 
+        // Takeover when I'm away (D1, default OFF; away after 10 min).
+        let takeover_on = self.settings.takeover_when_away;
+        let away_mins = self.settings.away_after_mins;
+        let takeover_line = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child("Takeover when I'm away. OFF: motion stops starting new runs while you are away. ON: Buffy keeps the same 4 slots moving while away."),
+            )
+            .child(
+                one_btn(
+                    "one-away-after",
+                    format!("AWAY AFTER {} MIN", away_mins),
+                    p.cyan,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let next = match this.settings.away_after_mins {
+                        10 => 30,
+                        30 => 60,
+                        _ => 10,
+                    };
+                    this.settings.away_after_mins = next;
+                    this.save_settings();
+                    this.toast(format!("Away after {} min", next), pal().cyan);
+                    cx.notify();
+                })),
+            )
+            .child(
+                one_btn(
+                    "one-takeover-toggle",
+                    if takeover_on { "ON" } else { "OFF" },
+                    if takeover_on { p.lime } else { p.muted },
+                    takeover_on,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.takeover_when_away = !this.settings.takeover_when_away;
+                    let on = this.settings.takeover_when_away;
+                    this.save_settings();
+                    this.toast(
+                        if on {
+                            "Takeover when I'm away: ON"
+                        } else {
+                            "Takeover when I'm away: OFF"
+                        },
+                        pal().cyan,
+                    );
+                    cx.notify();
+                })),
+            );
+
         // Home PCs: this PC plus paired PCs with their online state.
         let own = if self.settings.machine_name.trim().is_empty() {
             crate::config::hostname()
@@ -2135,6 +2195,7 @@ impl AppView {
             .w_full()
             .child(crew)
             .child(motion_line)
+            .child(takeover_line)
             .child(fallback_line)
             .child(training_line)
             .child(help_line(&pcs_line))

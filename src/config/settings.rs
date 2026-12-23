@@ -153,6 +153,12 @@ pub struct Settings {
     /// ONE TEAM: keep 4 factories in motion (default ON).
     #[serde(default = "default_true")]
     pub factories_in_motion: bool,
+    /// ONE TEAM: Takeover when I'm away (D1, default OFF).
+    #[serde(default)]
+    pub takeover_when_away: bool,
+    /// ONE TEAM: Away after this many minutes (D1, default 10).
+    #[serde(default = "default_away_after_mins")]
+    pub away_after_mins: u32,
     /// Pinned factory folders (up to 4). Per PC, never in the project folder.
     #[serde(default)]
     pub factory_pins: Vec<String>,
@@ -184,6 +190,14 @@ fn default_true() -> bool {
 
 fn default_manager_model() -> String {
     "auto".into()
+}
+
+pub const DEFAULT_AWAY_AFTER_MINS: u32 = 10;
+pub const MIN_AWAY_AFTER_MINS: u32 = 1;
+pub const MAX_AWAY_AFTER_MINS: u32 = 240;
+
+fn default_away_after_mins() -> u32 {
+    DEFAULT_AWAY_AFTER_MINS
 }
 
 fn default_assistant_model() -> String {
@@ -264,6 +278,8 @@ impl Default for Settings {
             team_manager_model: default_manager_model(),
             team_assistant_model: default_assistant_model(),
             factories_in_motion: true,
+            takeover_when_away: false,
+            away_after_mins: DEFAULT_AWAY_AFTER_MINS,
             factory_pins: Vec::new(),
             factory_home_pc: std::collections::BTreeMap::new(),
             auto_model_fallback: false,

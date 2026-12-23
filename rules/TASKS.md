@@ -1,6 +1,22 @@
-## Active: Group C
+## Active: Group D
 
-Group C is done (C1–C4, 10h): no safe Group C card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
+Group D: FACT-WIRE is done; next is D2 FACT-UI (HOME factory strip, `Runs on <PC>` chip and menu, PROJECT header chip). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
+
+## Active: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.1 HOME factories, §5.2 PROJECT header, §5.11 chip/menu, docs/ONE-KANBAN.md FACT-UI and REMOTE-1, `src/views_one/mod.rs` HOME and BOARD, `src/factory.rs`, `src/folder.rs`, `src/control/remote/factories.rs`.
+- [ ] Write failing row tests in `src/views_one/factories.rs` for 4 HOME slots (pinned first, then hottest), pin, state text, home PC chip (`this PC` or `Runs on <PC>` + `· offline`), menu rows/actions (this PC, paired PC online/offline, `Open on <PC>`, `Stop`, `Take over here`), `+N next up`, other-PC read-only chip, and the PROJECT header pin + chip.
+- [ ] Implement the HOME 4-slot strip and PROJECT header pin + chip with the chip menu; choosing another PC sets `factory_home_pc`, pins the factory, sends one signed `/factory-action` call and shows `Runs on <PC>` (offline waits, no silent move); `Open on <PC>`, `Stop`, `Take over here` use the signed factory actions.
+- [ ] Run `cargo test --bin buffdeck views_one::factories`, full `cargo test --bin buffdeck`, release build and fmt check.
+- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick D2, stage only card files and rules files, commit naming FACT-UI.
+
+## Done: D1 FACT-WIRE: app tick schedules factory work
+
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 and D1/D13/D14, docs/ONE-KANBAN.md FACT-WIRE, `src/factory.rs`, `src/app/tick/one.rs`, `src/app/tick/buffy.rs`, `src/config/settings.rs`, `src/control/remote/factories.rs` and `src/views_one/mod.rs` TEAM.
+- [x] Wrote 10 failing tests in `src/app/tick/factories.rs` for motion OFF, away without/with takeover, home PC only, live lease blocks the other PC, 4-run cap, next ready ticket in same tick cycle, BUILDING/NEEDS YOU behavior, lease claim/release, peer fleet uses and settings defaults; first run failed 9 and passed 1.
+- [x] Implemented `src/app/tick/factories.rs` (`plan_factories`, `ensure_lease`, `release_if_ours`, `peer_uses_from_snapshots`, `tick_one_factories`), `Settings.takeover_when_away` and `Settings.away_after_mins`, app tick hook, and TEAM takeover switch + `Away after [10] min` button.
+- [x] Ran `cargo test --bin buffdeck tick::factories` (10 passed), full `cargo test --bin buffdeck` (999 passed, 0 failed, 7 ignored), release build (exit 0) and fmt check (clean).
+- [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; staged only card files and rules files for the FACT-WIRE commit.
 
 ## Done: C1 FACT-1: hot list and factory slots
 

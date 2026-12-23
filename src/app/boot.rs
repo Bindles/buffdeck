@@ -317,6 +317,7 @@ impl AppView {
             shortcuts_prev_focus: None,
             shortcut_capture: None,
             term_ui: Default::default(),
+            factory_tick: Default::default(),
             panel_ui: Default::default(),
             history_ui: Default::default(),
             stats_ui: Default::default(),

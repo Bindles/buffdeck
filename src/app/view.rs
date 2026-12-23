@@ -28,6 +28,8 @@ pub struct AppView {
     pub one: crate::views_one::OneUi,
     /// FALL-WIRE-1: per-tab memory for the live model picker / busy blocker.
     pub one_fallback: crate::views_one::fallback::FallbackTickState,
+    /// FACT-WIRE: factory scheduling, presence clock and local leases.
+    pub factory_tick: crate::app::tick::factories::FactoryTickState,
     /// Last time the Buffy loop tick polled commands (ms).
     pub buffy_last_ms: i64,
     /// Last time the Buffy loop tick wrote state.md + info.json (ms).

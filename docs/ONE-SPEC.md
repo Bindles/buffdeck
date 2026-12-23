@@ -496,6 +496,22 @@ project hot on their own.
   (`Settings.factories_in_motion`, default ON). OFF = the board only (the old
   manual way).
 
+Built 2026-12-23 (FACT-WIRE): `src/app/tick/factories.rs` adds the tick
+scheduler (`plan_factories`, `ensure_lease`, `release_if_ours`,
+`peer_uses_from_snapshots`, `tick_one_factories`) and `src/app/tick/mod.rs`
+calls it each tick. It starts at most 4 runs, one per factory, round-robin
+after the last started, on the home PC only, while present (focused window,
+not brain-away) or `Settings.takeover_when_away` is ON (default OFF; TEAM
+shows the switch and `Away after [10] min`, `Settings.away_after_mins`
+default 10). A ticket in BUILDING/REVIEW or a started run on the same ready
+ticket holds the run; when the ticket changes, the next ready ticket starts in
+the same tick cycle. A live lease of another PC blocks that factory; this PC
+renews its own 30 s lease each tick and releases it when the run ends. Signed
+`/factory-action` commands `open`, `stop` and `run` are applied in the tick;
+`lease` is handled by the route. 10 `app::tick::factories` tests. The tick
+claims the lease and records the selected run; the engine execution step still
+stays outside this card.
+
 **Home PC (keep the right project on the right PC).**
 - Each factory has exactly **one home PC**. Default: the PC with the most
   recent token use for that project (local token estimate first; peer fleet

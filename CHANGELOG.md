@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE factory tick wiring (FACT-WIRE, 2026-12-23):** `src/app/tick/factories.rs`
+  schedules factories in motion each tick: at most 4 runs, one per factory,
+  round-robin after the last started, on the home PC only, while present or
+  Takeover when I'm away is ON (`Settings.takeover_when_away`, default OFF;
+  `Settings.away_after_mins`, default 10). A live lease of another PC blocks a
+  factory; this PC renews its own lease and releases it when the run ends.
+  Signed factory commands `open`, `stop` and `run` are applied in the tick.
+  TEAM shows the takeover switch and `Away after [10] min` button. 10 tests.
 - **ONE free supply pool (C4 SUPPLY-1, 2026-12-23):** `src/engine.rs` adds the
   pure free pool: `free_pool` counts ready free sources only (paid rows are
   never picked), `pool_from_statuses` builds it from uptime statuses and
