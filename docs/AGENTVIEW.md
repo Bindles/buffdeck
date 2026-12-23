@@ -17,6 +17,7 @@ buffdeck agent view --text                   # same facts, short plain text
 buffdeck agent view --brief                  # cut long lists and verbose fields
 buffdeck agent view --section board          # one top-level block as JSON
 buffdeck agent view --section gate
+buffdeck agent view --batch --file plan.json  # read-only batch: one JSON result line per call, in order
 buffdeck agent changes --since c-431      # event lines newer than the cursor, exit 0
 buffdeck agent wait --since c-431 --timeout 60   # block until a newer event; exit 0 new, 3 timeout
 buffdeck agent do open --project misc2      # one action, one JSON result (ok/error)
@@ -27,6 +28,8 @@ buffdeck agent do stop                       # destructive while a run is live: 
 buffdeck agent do stop --confirm k-93ab      # single-use token, 60 s, online only
 buffdeck agent do chat-send --chat ch-buffy --text "ping"   # destructive: token + both Freebuff acks + idle chat
 buffdeck agent do chat-send --chat ch-buffy --text "ping" --confirm k-93ab
+buffdeck agent do report-bug --title T --body B [--where W]   # append agent/bugs.jsonl, no token
+buffdeck agent do --raw open --project misc2  # send and return at once (raw:true, sent:true, no proof)
 buffdeck agent log --last 20               # recent action ledger lines as short text
 buffdeck agent lease take --what chat:buffy --ttl 120   # soft lock, refused while held
 buffdeck agent lease release --id l-42     # release a lease you own
@@ -413,18 +416,81 @@ CHAT: TEXT"`, works offline and writes no outbox line. `--key` replays the
 first confirmed result. The ledger records `level: "destructive"`,
 `confirm:true|false`, args `chat` and `text`, and redacts secrets.
 
+## Batch, report-bug and raw: DESIGN step 9 (built)
+
+**Read-only batch.** `buffdeck agent view --batch --file plan.json` runs a
+JSON list of read-only calls against one snapshot and prints one compact JSON
+result per call, in order, one per line:
+
+```json
+[
+  {"verb": "view", "args": {"section": "gate"}},
+  {"verb": "changes", "args": {"since": "c-0"}},
+  {"verb": "log", "args": {"last": 5}},
+  {"verb": "wait", "args": {"since": "c-0", "timeout": 0}}
+]
+```
+
+- Allowed verbs: `view` (`args`: `text`, `brief`, `section`), `changes`
+  (`args`: `since`), `wait` (`args`: `since`, `timeout` max 60 s), `log`
+  (`args`: `last` 1..10000). All other verbs are refused.
+- Each result line is `{"ok":true,"index":i,"verb":"view","result":...}`
+  or `{"ok":false,"index":i,"verb":...,"error":...,"hint":...}`. `view`
+  result is the snapshot (or brief / section / text string); `changes` and
+  `wait` result is the event list; `log` result is a list of short text lines.
+- A destructive verb (`card-delete`, `project-archive`, `chat-send`,
+  `chat-stop`, and `stop` while `running:true`) gets its own error line
+  `destructive verb not allowed in a batch: <verb>` with a hint to run it
+  alone with `do` and `--confirm`. Other non-read verbs get
+  `not a read verb for view --batch: <verb>`. Nothing is sent, nothing is
+  written (no outbox, bugs, ledger, confirm token or ctl line), and the rest
+  of the batch still runs.
+- A bad call (not an object, missing verb, bad args, unknown section, bad
+  cursor) gets an error line and the batch keeps going too.
+- Caps: the file must be at most 64 KB (`BATCH_MAX_BYTES`) and hold at most
+  50 calls (`BATCH_MAX_CALLS`). A missing file, bad JSON, a non-list, a file
+  that is too large or too many calls prints one JSON error line and exits 2.
+  `--batch` cannot be combined with `--text`, `--brief` or `--section`.
+- Exit code: 0 when every call is `ok:true`, 1 when any line is `ok:false`,
+  2 for a plan or usage error.
+
+**`report-bug`.** 
+
+```sh
+buffdeck agent do report-bug --title T --body B [--where W] [--key K] [--dry-run]
+```
+
+Writes one line `{id, time, title, body, where, commit}` to
+`<loop>/agent/bugs.jsonl`, reads it back, and prints it with `ok:true`:
+`{"ok":true,"id":"act-...","did":"report bug: T","time":"...",
+"title":"T","body":"B","where":"W","commit":"abc1234",
+"proof":{"bug":"act-...","file":"bugs.jsonl"},"cursor":"c-<seq>"}`.
+`--title` (max 200 chars) and `--body` (max 8000 chars) are required;
+`--where` (max 120 chars) is optional and reads as `null` when left out.
+`commit` is the short git commit of the BuffDeck source, or `null` when git
+cannot be read. It is a plain write verb: it needs the app gate (app running,
+`can_write`, PLAN off), takes no confirm token, writes only `bugs.jsonl`
+(no ctl line), redacts secrets in title/body/where, works with `--dry-run`
+(`would: "file bug: T"`) and `--key`, and writes one ledger line.
+
+**`do --raw`.** `buffdeck agent do --raw VERB ...` (or `VERB ... --raw`) sends
+the ctl line to `commands.md` and returns at once with the bare JSON result
+`{"ok":true,"raw":true,"sent":true,"id":...,"did":...,"cursor":...}`
+and no `proof`. `ok:true` only means the ctl line was written; the caller
+waits for the app tick itself. Dry-run, `--key`, the app gate and the confirm
+token for destructive verbs still apply. `--raw` does not change
+`chat-send` or `report-bug` (both already return after their local write).
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
-- Unknown or planned verbs (`report-bug`, `stats`) exit 2 with a clear
-  message today. `card-delete`, `project-archive` and `chat-stop` have the
-  `destructive` level ready for when they are built.
+- Unknown or planned verbs (`stats`) exit 2 with a clear message today.
+  `card-delete`, `project-archive` and `chat-stop` have the `destructive`
+  level ready for when they are built.
 
-## What DESIGN still has after step 8
+## What DESIGN still has after step 9
 
-- Step 9: `--batch --file plan.json`, `report-bug` (`agent/bugs.jsonl`), and
-  `do --raw` (return at once, no proof).
 - Step 10: HTTP `GET /ctl/agent/view` and `POST /ctl/agent/do`, same token
   auth.
 - Step 11: docs + Buffy guide + `agent stats` from the ledger.

@@ -34,7 +34,7 @@
 //! --timeout N`, `log --last N`. The snapshot shape is stable: every list is
 //! always a list, optional fields are `null`, ids are short and stable.
 //! Steps still planned from `research/agent-interface/DESIGN.md`:
-//! `report-bug`, `stats`, `--batch`, `do --raw`, HTTP routes.
+//! `stats`, HTTP routes.
 
 // The hook helpers (events, ledger, cursor parse) are called by the next
 // agentview steps; this slice keeps the API ready, like `buffy_ctl`.
@@ -57,7 +57,7 @@ pub const MAX_RESULTS: usize = 5;
 pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 2] = ["report-bug", "stats"];
+pub const PLANNED: [&str; 1] = ["stats"];
 
 /// Who agentview actions are attributed to in the ledger.
 pub const LEDGER_WHO: &str = "buffy-0";
@@ -102,6 +102,23 @@ pub const CHAT_OUTBOX: &str = "chat-outbox.jsonl";
 pub fn chat_outbox_path(dir: &Path) -> PathBuf {
     agent_dir(dir).join(CHAT_OUTBOX)
 }
+
+/// Name of the bug report file inside `agent/`.
+pub const BUGS_FILE: &str = "bugs.jsonl";
+
+/// `report-bug` lines: `<loop>/agent/bugs.jsonl`.
+pub fn bugs_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join(BUGS_FILE)
+}
+
+/// Largest `view --batch` plan file in bytes.
+pub const BATCH_MAX_BYTES: usize = 64 * 1024;
+
+/// Most calls one `view --batch` plan may hold.
+pub const BATCH_MAX_CALLS: usize = 50;
+
+/// Longest wait a `view --batch` call may request, in seconds.
+pub const BATCH_WAIT_MAX_SECS: u64 = 60;
 
 /// Cursor string for a sequence number: `c-431`.
 pub fn make_cursor(seq: u64) -> String {
@@ -1679,7 +1696,7 @@ pub fn current_view(dir: &Path) -> Value {
 // ---------------------------------------------------------------------------
 
 /// The `do` verbs: the 15 ctl verbs plus `chat-send` (outbox only, no ctl).
-pub const DO_VERBS: [&str; 16] = [
+pub const DO_VERBS: [&str; 17] = [
     "open",
     "home",
     "board",
@@ -1696,6 +1713,7 @@ pub const DO_VERBS: [&str; 16] = [
     "stop",
     "refresh",
     "chat-send",
+    "report-bug",
 ];
 
 /// Default seconds `do` waits for the app tick to apply a verb.
@@ -1716,6 +1734,10 @@ pub struct DoRequest {
     pub card: String,
     /// Target chat for `chat-send` (id like `ch-buffy`, or the chat title).
     pub chat: String,
+    /// `report-bug` fields (`--where` is optional).
+    pub title: String,
+    pub body: String,
+    pub where_: Option<String>,
     pub project: Option<String>,
     pub timeout_secs: u64,
     /// `--dry-run`: return `would` and change nothing (works offline).
@@ -1724,6 +1746,8 @@ pub struct DoRequest {
     pub key: Option<String>,
     /// `--confirm TOKEN`: single-use confirm token for a destructive verb.
     pub confirm: Option<String>,
+    /// `--raw`: send the ctl line and return at once, no proof.
+    pub raw: bool,
 }
 
 /// A `do` parse or unknown-verb failure (before any action is sent).
@@ -1804,7 +1828,14 @@ fn parse_timeout(v: &str) -> Result<u64, DoFailure> {
 /// written as `--name=value`) and plain words for verbs that take text.
 /// Unknown verbs and bad arguments fail before anything is sent.
 pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
-    let Some(verb) = args.first().map(|s| s.trim().to_ascii_lowercase()) else {
+    // `do --raw VERB ...` and `do VERB ... --raw` are both accepted.
+    let mut raw = false;
+    let mut start = 0;
+    while args.get(start).map(|s| s.as_str()) == Some("--raw") {
+        raw = true;
+        start += 1;
+    }
+    let Some(verb) = args.get(start).map(|s| s.trim().to_ascii_lowercase()) else {
         return Err(do_fail("do needs a verb", verbs_hint(), true));
     };
     let mut project: Option<String> = None;
@@ -1812,12 +1843,15 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
     let mut chat: Option<String> = None;
     let mut text: Option<String> = None;
     let mut idea: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut body: Option<String> = None;
+    let mut where_: Option<String> = None;
     let mut timeout_secs = DO_TIMEOUT_SECS;
     let mut dry_run = false;
     let mut key: Option<String> = None;
     let mut confirm: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
-    let mut i = 1;
+    let mut i = start + 1;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
@@ -1826,6 +1860,10 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             "--chat" => chat = Some(flag_value(args, &mut i, "--chat")?),
             "--text" => text = Some(flag_value(args, &mut i, "--text")?),
             "--idea" => idea = Some(flag_value(args, &mut i, "--idea")?),
+            "--title" => title = Some(flag_value(args, &mut i, "--title")?),
+            "--body" => body = Some(flag_value(args, &mut i, "--body")?),
+            "--where" => where_ = Some(flag_value(args, &mut i, "--where")?),
+            "--raw" => raw = true,
             "--timeout" => {
                 let v = flag_value(args, &mut i, "--timeout")?;
                 timeout_secs = parse_timeout(&v)?;
@@ -1853,6 +1891,15 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             }
             other if other.starts_with("--idea=") => {
                 idea = Some(inline_value("--idea", &other["--idea=".len()..])?)
+            }
+            other if other.starts_with("--title=") => {
+                title = Some(inline_value("--title", &other["--title=".len()..])?)
+            }
+            other if other.starts_with("--body=") => {
+                body = Some(inline_value("--body", &other["--body=".len()..])?)
+            }
+            other if other.starts_with("--where=") => {
+                where_ = Some(inline_value("--where", &other["--where=".len()..])?)
             }
             other if other.starts_with("--timeout=") => {
                 timeout_secs = parse_timeout(&other["--timeout=".len()..])?;
@@ -1887,6 +1934,9 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             || chat.is_some()
             || text.is_some()
             || idea.is_some()
+            || title.is_some()
+            || body.is_some()
+            || where_.is_some()
         {
             Err(do_fail(
                 format!("{} takes no arguments", verb),
@@ -1903,6 +1953,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
         dry_run,
         key,
         confirm,
+        raw,
         ..Default::default()
     };
     match verb.as_str() {
@@ -1972,6 +2023,65 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             req.ctl_text = format!("start {}", idea);
             req.did = format!("start: {}", idea);
             req.text = idea;
+        }
+        "report-bug" => {
+            if !rest.is_empty() {
+                return Err(do_fail(
+                    "report-bug takes --title T --body B [--where W]",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            let t = crate::buffy_ctl::clean_text(&title.clone().unwrap_or_default());
+            if t.is_empty() {
+                return Err(do_fail(
+                    "report-bug needs a title (--title T)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            if t.chars().count() > 200 {
+                return Err(do_fail(
+                    "report-bug --title is too long (max 200 chars)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            let b = body.clone().unwrap_or_default();
+            let b = b.replace("\r\n", "\n").replace('\r', "\n");
+            let b = b.trim().to_string();
+            if b.is_empty() {
+                return Err(do_fail(
+                    "report-bug needs a body (--body B)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            if b.chars().count() > 8000 {
+                return Err(do_fail(
+                    "report-bug --body is too long (max 8000 chars)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            let w = where_
+                .clone()
+                .map(|s| crate::buffy_ctl::clean_text(&s))
+                .filter(|s| !s.is_empty());
+            if let Some(w) = &w
+                && w.chars().count() > 120
+            {
+                return Err(do_fail(
+                    "report-bug --where is too long (max 120 chars)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            req.title = t.clone();
+            req.body = b.clone();
+            req.where_ = w.clone();
+            req.ctl_text = format!("report-bug {} {} {}", t, b, w.as_deref().unwrap_or("-"));
+            req.did = format!("report bug: {}", t);
         }
         "home" | "board" | "team" | "settings" | "one" | "old" => {
             no_args(&verb)?;
@@ -2333,6 +2443,7 @@ pub fn do_args(req: &DoRequest) -> Value {
         "note" => json!({"project": req.project, "text": req.text}),
         "park" | "ask" | "start" => json!({"text": req.text}),
         "chat-send" => json!({"chat": req.chat, "text": req.text}),
+        "report-bug" => json!({"title": req.title, "body": req.body, "where": req.where_}),
         _ => json!({}),
     }
 }
@@ -2358,6 +2469,7 @@ pub fn dry_run_would(req: &DoRequest, view: &Value) -> String {
         "stop" => "stop the current run".to_string(),
         "refresh" => "refresh the project list".to_string(),
         "chat-send" => format!("send to chat {}: {}", req.chat, req.text),
+        "report-bug" => format!("file bug: {}", req.title),
         other => format!("show {}", other),
     }
 }
@@ -2713,6 +2825,9 @@ pub fn run_do_with_voice(
     if let Some(chat) = chat_target {
         return chat_send_write(dir, req, &chat, level, started, view_before);
     }
+    if req.verb == "report-bug" {
+        return report_bug_write(dir, req, level, started, view_before);
+    }
     let id = match next_action_id(dir) {
         Ok(i) => i,
         Err(e) => {
@@ -2729,6 +2844,20 @@ pub fn run_do_with_voice(
     );
     if let Err(e) = append_command(dir, &line) {
         let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+        record_action(dir, req, level, started, &out);
+        return out;
+    }
+    // `--raw`: the ctl line is in `commands.md`; return at once, no proof.
+    if req.raw {
+        let seq = view_before["seq"].as_u64().unwrap_or(0);
+        let out = json!({
+            "ok": true,
+            "raw": true,
+            "sent": true,
+            "id": id,
+            "did": req.did,
+            "cursor": make_cursor(seq),
+        });
         record_action(dir, req, level, started, &out);
         return out;
     }
@@ -2872,6 +3001,333 @@ fn chat_send_write(
     });
     record_action(dir, req, level, started, &out);
     out
+}
+
+fn append_bug(dir: &Path, line: &Value) -> Result<(), String> {
+    fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(bugs_path(dir))
+        .map_err(|e| format!("cannot open {}: {}", BUGS_FILE, e))?;
+    writeln!(f, "{}", serde_json::to_string(line).unwrap_or_default())
+        .map_err(|e| format!("cannot write {}: {}", BUGS_FILE, e))
+}
+
+/// Lines written by `report-bug`, oldest first. Bad lines are skipped.
+pub fn read_bugs(dir: &Path) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(bugs_path(dir)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(Value::is_object)
+        .collect()
+}
+
+/// Short git commit of the BuffDeck source, when it can be read locally.
+fn build_commit() -> Value {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "--short", "HEAD"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() || !s.chars().all(|c| c.is_ascii_alphanumeric()) {
+                Value::Null
+            } else {
+                json!(s)
+            }
+        }
+        _ => Value::Null,
+    }
+}
+
+/// Write one `report-bug` line to `agent/bugs.jsonl`, read it back, and
+/// return the printed result with `ok:true`. No confirm token: it writes only
+/// that file.
+fn report_bug_write(
+    dir: &Path,
+    req: &DoRequest,
+    level: &str,
+    started: Instant,
+    view_before: &Value,
+) -> Value {
+    let id = match next_action_id(dir) {
+        Ok(i) => i,
+        Err(e) => {
+            let out = json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
+    };
+    let time = crate::buffy_ctl::now_stamp();
+    let title = crate::control::redact_secrets(&req.title);
+    let body = crate::control::redact_secrets(&req.body);
+    let where_ = match &req.where_ {
+        Some(w) => json!(crate::control::redact_secrets(w)),
+        None => Value::Null,
+    };
+    let commit = build_commit();
+    let line = json!({
+        "id": id,
+        "time": time,
+        "title": title,
+        "body": body,
+        "where": where_,
+        "commit": commit,
+    });
+    if let Err(e) = append_bug(dir, &line) {
+        let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+        record_action(dir, req, level, started, &out);
+        return out;
+    }
+    let seen = read_bugs(dir).iter().any(|b| {
+        b["id"].as_str() == Some(id.as_str())
+            && b["title"] == json!(title)
+            && b["body"] == json!(body)
+    });
+    if !seen {
+        let out = json!({
+            "ok": false,
+            "id": id,
+            "error": "report-bug line was not read back",
+            "hint": DO_HINT_VIEW,
+        });
+        record_action(dir, req, level, started, &out);
+        return out;
+    }
+    let seq = view_before["seq"].as_u64().unwrap_or(0);
+    let out = json!({
+        "ok": true,
+        "id": id,
+        "did": req.did,
+        "time": time,
+        "title": title,
+        "body": body,
+        "where": where_,
+        "commit": commit,
+        "proof": {"bug": id, "file": BUGS_FILE},
+        "cursor": make_cursor(seq),
+    });
+    record_action(dir, req, level, started, &out);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Read-only batch: `buffdeck agent view --batch --file plan.json` (DESIGN step 9)
+// ---------------------------------------------------------------------------
+
+/// Read verbs `view --batch` accepts.
+pub const BATCH_READ_VERBS: [&str; 4] = ["view", "changes", "wait", "log"];
+
+/// Parse a batch plan: a JSON list of `{"verb": ..., "args": {...}}` objects.
+/// Refuses a file over `BATCH_MAX_BYTES` or a list over `BATCH_MAX_CALLS`.
+pub fn parse_batch_plan(text: &str) -> Result<Vec<Value>, String> {
+    if text.len() > BATCH_MAX_BYTES {
+        return Err(format!(
+            "batch file is too large ({} bytes; max {} bytes)",
+            text.len(),
+            BATCH_MAX_BYTES
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("batch file is not valid JSON: {}", e))?;
+    let Some(items) = value.as_array() else {
+        return Err("batch file must be a JSON list of calls".to_string());
+    };
+    if items.len() > BATCH_MAX_CALLS {
+        return Err(format!(
+            "batch file has too many calls ({}; max {})",
+            items.len(),
+            BATCH_MAX_CALLS
+        ));
+    }
+    Ok(items.clone())
+}
+
+fn batch_error(index: usize, verb: Value, error: String, hint: &str) -> Value {
+    json!({
+        "ok": false,
+        "index": index,
+        "verb": verb,
+        "error": error,
+        "hint": hint,
+    })
+}
+
+fn batch_arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+    args.get(name)
+}
+
+/// Run one batch call and return its result line. Read verbs only; a
+/// destructive verb (or any non-read verb) is refused with a clear error and
+/// nothing is sent. `view` is the snapshot taken before the batch.
+pub fn run_batch_item(dir: &Path, index: usize, item: &Value, view: &Value) -> Value {
+    let Some(obj) = item.as_object() else {
+        return batch_error(
+            index,
+            Value::Null,
+            "bad batch call: expected an object with verb".to_string(),
+            "each call is {\"verb\": \"view\", \"args\": {...}}",
+        );
+    };
+    let verb = obj
+        .get("verb")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if verb.is_empty() {
+        return batch_error(
+            index,
+            Value::Null,
+            "bad batch call: missing verb".to_string(),
+            "each call is {\"verb\": \"view\", \"args\": {...}}",
+        );
+    }
+    let null_args = json!({});
+    let args = match obj.get("args") {
+        None | Some(Value::Null) => &null_args,
+        Some(v) if v.is_object() => v,
+        Some(_) => {
+            return batch_error(
+                index,
+                json!(verb),
+                "bad batch call: args must be an object".to_string(),
+                "each call is {\"verb\": \"view\", \"args\": {...}}",
+            );
+        }
+    };
+    if verb_level(&verb) == "destructive" || action_level(&verb, view) == "destructive" {
+        return batch_error(
+            index,
+            json!(verb),
+            format!("destructive verb not allowed in a batch: {}", verb),
+            "view --batch runs read verbs only; run a destructive verb alone with buffdeck agent do and --confirm",
+        );
+    }
+    if !BATCH_READ_VERBS.contains(&verb.as_str()) {
+        return batch_error(
+            index,
+            json!(verb),
+            format!("not a read verb for view --batch: {}", verb),
+            "view --batch runs read verbs only: view, changes, wait, log",
+        );
+    }
+    let result: Result<Value, (String, String)> = (|| match verb.as_str() {
+        "view" => {
+            let mut opts = ViewOptions::default();
+            if let Some(v) = batch_arg(args, "text") {
+                opts.text = v.as_bool().ok_or((
+                    "args.text must be true or false".to_string(),
+                    DO_HINT_VIEW.to_string(),
+                ))?;
+            }
+            if let Some(v) = batch_arg(args, "brief") {
+                opts.brief = v.as_bool().ok_or((
+                    "args.brief must be true or false".to_string(),
+                    DO_HINT_VIEW.to_string(),
+                ))?;
+            }
+            if let Some(v) = batch_arg(args, "section") {
+                let s = v.as_str().ok_or((
+                    "args.section must be a string".to_string(),
+                    DO_HINT_VIEW.to_string(),
+                ))?;
+                opts.section = Some(s.to_string());
+            }
+            render(view, &opts)
+                .map(|text| {
+                    if opts.text {
+                        json!(text)
+                    } else {
+                        serde_json::from_str::<Value>(&text).unwrap_or(json!(text))
+                    }
+                })
+                .map_err(|e| (e, DO_HINT_VIEW.to_string()))
+        }
+        "changes" => {
+            let since = match batch_arg(args, "since") {
+                None | Some(Value::Null) => 0,
+                Some(v) => match v.as_str() {
+                    Some(s) => parse_since(s).map_err(|e| (e, DO_HINT_VIEW.to_string()))?,
+                    None => {
+                        return Err((
+                            "args.since must be a cursor like c-431".to_string(),
+                            DO_HINT_VIEW.to_string(),
+                        ));
+                    }
+                },
+            };
+            Ok(json!(events_since(dir, since)))
+        }
+        "wait" => {
+            let since = match batch_arg(args, "since") {
+                None | Some(Value::Null) => 0,
+                Some(v) => match v.as_str() {
+                    Some(s) => parse_since(s).map_err(|e| (e, DO_HINT_VIEW.to_string()))?,
+                    None => {
+                        return Err((
+                            "args.since must be a cursor like c-431".to_string(),
+                            DO_HINT_VIEW.to_string(),
+                        ));
+                    }
+                },
+            };
+            let timeout = match batch_arg(args, "timeout") {
+                None | Some(Value::Null) => 60,
+                Some(v) => v.as_u64().ok_or((
+                    "args.timeout must be seconds".to_string(),
+                    DO_HINT_VIEW.to_string(),
+                ))?,
+            };
+            let timeout = timeout.min(BATCH_WAIT_MAX_SECS);
+            Ok(json!(wait_for_events(
+                dir,
+                since,
+                Duration::from_secs(timeout)
+            )))
+        }
+        "log" => {
+            let last = match batch_arg(args, "last") {
+                None | Some(Value::Null) => LOG_DEFAULT_LAST,
+                Some(v) => v.as_u64().filter(|n| (1..=10_000).contains(n)).ok_or((
+                    "args.last must be 1..10000".to_string(),
+                    DO_HINT_VIEW.to_string(),
+                ))? as usize,
+            };
+            let all = read_ledger(dir);
+            let start = all.len().saturating_sub(last);
+            let lines: Vec<Value> = all[start..]
+                .iter()
+                .map(|l| json!(ledger_line_text(l)))
+                .collect();
+            Ok(json!(lines))
+        }
+        _ => Err((
+            format!("not a read verb: {}", verb),
+            DO_HINT_VIEW.to_string(),
+        )),
+    })();
+    match result {
+        Ok(result) => json!({"ok": true, "index": index, "verb": verb, "result": result}),
+        Err((error, hint)) => batch_error(index, json!(verb), error, &hint),
+    }
+}
+
+/// Run a read-only batch plan: one result line per call, in order. A bad or
+/// refused call gets its own error line and the batch keeps going; only a bad
+/// plan (not JSON, not a list, too large, too many calls) is an `Err`.
+pub fn run_batch(dir: &Path, plan_text: &str) -> Result<Vec<Value>, String> {
+    let items = parse_batch_plan(plan_text)?;
+    let view = current_view(dir);
+    Ok(items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| run_batch_item(dir, i, item, &view))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -3500,6 +3956,14 @@ fn print_usage() {
     println!("      --text       short plain text for voice or a small model");
     println!("      --brief      cut long lists and verbose fields");
     println!("      --section X  print one top-level block (e.g. board, queue, gate)");
+    println!("  buffdeck agent view --batch --file plan.json");
+    println!(
+        "      run a JSON list of read-only calls (view, changes, wait, log), one JSON result line per call, in order"
+    );
+    println!(
+        "      destructive or non-read verbs are refused with an error line; the batch keeps going (max {} calls, {} bytes)",
+        BATCH_MAX_CALLS, BATCH_MAX_BYTES
+    );
     println!("  buffdeck agent changes [--since c-N]");
     println!("      print event lines with seq > N (one compact JSON object per line), exit 0");
     println!("  buffdeck agent wait [--since c-N] [--timeout SECS]");
@@ -3523,12 +3987,18 @@ fn print_usage() {
     println!(
         "             no live turn and Nick not active in chat; writes agent/chat-outbox.jsonl (no window)"
     );
+    println!(
+        "             report-bug --title T --body B [--where W]  append a bug line to agent/bugs.jsonl (no token)"
+    );
     println!("      flags: --dry-run  return would + dry_run:true, change nothing (works offline)");
     println!(
         "             --key K    idempotency: a retry with the same key returns the first stored result"
     );
     println!(
         "             --confirm T  single-use confirm token for a destructive verb (60 s; offline never)"
+    );
+    println!(
+        "             --raw      ctl verbs: send the command and return at once (raw:true, sent:true, no proof)"
     );
     println!("  buffdeck agent log [--last N]");
     println!(
@@ -3548,14 +4018,38 @@ fn print_usage() {
     );
 }
 
+fn batch_usage(msg: &str) -> i32 {
+    let out = json!({
+        "ok": false,
+        "error": msg,
+        "hint": "call: buffdeck agent view --batch --file plan.json",
+    });
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    2
+}
+
 fn cli_view(args: &[String]) -> i32 {
     let mut opts = ViewOptions::default();
+    let mut batch = false;
+    let mut file: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
         match a {
             "--text" => opts.text = true,
             "--brief" => opts.brief = true,
+            "--batch" => batch = true,
+            "--file" => {
+                i += 1;
+                let Some(name) = args.get(i) else {
+                    eprintln!("buffdeck agent view: --file needs a path");
+                    return 2;
+                };
+                file = Some(name.clone());
+            }
+            other if other.starts_with("--file=") => {
+                file = Some(other["--file=".len()..].to_string());
+            }
             "--section" => {
                 i += 1;
                 let Some(name) = args.get(i) else {
@@ -3575,6 +4069,48 @@ fn cli_view(args: &[String]) -> i32 {
         i += 1;
     }
     let dir = crate::buffy_ctl::loop_dir();
+    if batch {
+        let Some(path) = file else {
+            return batch_usage("view --batch needs --file plan.json");
+        };
+        if opts.text || opts.brief || opts.section.is_some() {
+            return batch_usage(
+                "view --batch cannot be combined with --text, --brief or --section",
+            );
+        }
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) => return batch_usage(&format!("cannot read batch file '{}': {}", path, e)),
+        };
+        if meta.len() > BATCH_MAX_BYTES as u64 {
+            return batch_usage(&format!(
+                "batch file is too large ({} bytes; max {} bytes)",
+                meta.len(),
+                BATCH_MAX_BYTES
+            ));
+        }
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => return batch_usage(&format!("cannot read batch file '{}': {}", path, e)),
+        };
+        return match run_batch(&dir, &text) {
+            Ok(lines) => {
+                let mut all_ok = true;
+                for line in &lines {
+                    if line["ok"].as_bool() != Some(true) {
+                        all_ok = false;
+                    }
+                    println!("{}", serde_json::to_string(line).unwrap_or_default());
+                }
+                if all_ok { 0 } else { 1 }
+            }
+            Err(e) => batch_usage(&e),
+        };
+    }
+    if file.is_some() {
+        eprintln!("buffdeck agent view: --file needs --batch");
+        return 2;
+    }
     let view = current_view(&dir);
     match render(&view, &opts) {
         Ok(text) => {
@@ -6595,6 +7131,457 @@ mod tests {
         assert_eq!(res["ok"], true, "{}", res);
         assert_eq!(res["sent"], true);
         assert_eq!(read_chat_outbox(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn batch_runs_read_calls_in_order_and_has_caps() {
+        let (dir, voice, info) = sample_dir("batch_ok");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        append_ledger(
+            &dir,
+            &json!({"time": "2026-12-23 01:00:00", "id": "act-1", "ok": true, "level": "write", "verb": "open", "args": {}, "ms": 1}),
+        )
+        .unwrap();
+        let plan = r#"[
+            {"verb": "view", "args": {"section": "gate"}},
+            {"verb": "changes", "args": {"since": "c-0"}},
+            {"verb": "log", "args": {"last": 2}},
+            {"verb": "view", "args": {"brief": true}},
+            {"verb": "view", "args": {"text": true}},
+            {"verb": "wait", "args": {"since": "c-99", "timeout": 0}}
+        ]"#;
+        let lines = run_batch(&dir, plan).unwrap();
+        assert_eq!(lines.len(), 6, "{:?}", lines);
+        for (i, l) in lines.iter().enumerate() {
+            assert_eq!(l["ok"], true, "line {}: {}", i, l);
+            assert_eq!(l["index"], i as u64);
+        }
+        assert_eq!(lines[0]["verb"], "view");
+        assert_eq!(lines[0]["result"]["can_write"], false);
+        assert!(
+            lines[1]["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "state"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2]["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s.as_str().unwrap().contains("open")),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[3]["result"]["board"]["cards"][0]
+                .get("title")
+                .is_none()
+        );
+        assert!(
+            lines[4]["result"].as_str().unwrap().contains("app: closed"),
+            "{}",
+            lines[4]
+        );
+        assert_eq!(lines[5]["result"], json!([]));
+        // Caps: too many calls, too large text, not a list, not JSON.
+        let many: Vec<Value> = (0..=BATCH_MAX_CALLS)
+            .map(|_| json!({"verb": "view"}))
+            .collect();
+        let err = parse_batch_plan(&serde_json::to_string(&many).unwrap()).unwrap_err();
+        assert!(err.contains("too many calls"), "{}", err);
+        let big = format!("[{}]", " ".repeat(BATCH_MAX_BYTES + 1));
+        let err = parse_batch_plan(&big).unwrap_err();
+        assert!(err.contains("too large"), "{}", err);
+        assert!(
+            parse_batch_plan("\"nope\"")
+                .unwrap_err()
+                .contains("JSON list")
+        );
+        assert!(
+            parse_batch_plan("{oops")
+                .unwrap_err()
+                .contains("not valid JSON")
+        );
+        // CLI: one JSON line per call, exit 0 when all ok; bad plan exits 2.
+        let root = crate::buffy_ctl::work_root(&dir);
+        let plan_path = root.join("plan.json");
+        fs::write(
+            &plan_path,
+            r#"[{"verb": "view", "args": {"section": "gate"}}, {"verb": "log", "args": {"last": 1}}]"#,
+        )
+        .unwrap();
+        let bad_path = root.join("bad.json");
+        fs::write(&bad_path, "{oops").unwrap();
+        let old_env = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: no other test reads BUFFDECK_LOOP_DIR; restored below.
+        unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", &dir) };
+        let ok_code = cli(&args(&[
+            "view",
+            "--batch",
+            "--file",
+            plan_path.to_str().unwrap(),
+        ]));
+        let bad_code = cli(&args(&[
+            "view",
+            "--batch",
+            "--file",
+            bad_path.to_str().unwrap(),
+        ]));
+        let missing_code = cli(&args(&["view", "--batch"]));
+        match old_env {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_LOOP_DIR") },
+        }
+        assert_eq!(ok_code, 0);
+        assert_eq!(bad_code, 2);
+        assert_eq!(missing_code, 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn batch_refuses_destructive_verb_and_keeps_going() {
+        let (dir, voice, info) = sample_dir("batch_destructive");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let plan = r#"[
+            {"verb": "view", "args": {"section": "gate"}},
+            {"verb": "chat-send", "args": {"chat": "ch-buffy", "text": "hi"}},
+            {"verb": "card-delete", "args": {"card": "001"}},
+            {"verb": "open", "args": {"project": "alpha"}},
+            {"verb": "view", "args": {"section": "gate"}}
+        ]"#;
+        let lines = run_batch(&dir, plan).unwrap();
+        assert_eq!(lines.len(), 5, "{:?}", lines);
+        assert_eq!(lines[0]["ok"], true);
+        assert_eq!(lines[1]["ok"], false);
+        let err = lines[1]["error"].as_str().unwrap();
+        assert!(
+            err.contains("destructive verb not allowed in a batch: chat-send"),
+            "{}",
+            err
+        );
+        assert!(
+            lines[1]["hint"].as_str().unwrap().contains("--confirm"),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2]["error"]
+                .as_str()
+                .unwrap()
+                .contains("destructive verb not allowed in a batch: card-delete"),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(lines[3]["ok"], false);
+        assert!(
+            lines[3]["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a read verb for view --batch: open"),
+            "{}",
+            lines[3]
+        );
+        assert_eq!(lines[4]["ok"], true);
+        // Nothing was sent or written.
+        assert!(read_chat_outbox(&dir).is_empty());
+        assert!(read_ledger(&dir).is_empty());
+        assert!(read_bugs(&dir).is_empty());
+        assert!(!confirm_path(&dir).exists());
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        // `stop` is destructive only while a run is live.
+        let item = json!({"verb": "stop", "args": {}});
+        let running = json!({"running": true});
+        let res = run_batch_item(&dir, 0, &item, &running);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .contains("destructive verb not allowed in a batch: stop"),
+            "{}",
+            res
+        );
+        let idle = json!({"running": false});
+        let res = run_batch_item(&dir, 0, &item, &idle);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a read verb for view --batch: stop"),
+            "{}",
+            res
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn batch_continues_past_a_bad_call() {
+        let (dir, voice, info) = sample_dir("batch_bad");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let plan = r#"[
+            {"verb": "view", "args": {"section": "gate"}},
+            "not an object",
+            {"verb": "view"},
+            {"verb": "dance", "args": {}},
+            {"verb": "view", "args": {"section": "nope"}},
+            {"verb": "changes", "args": {"since": "bad"}},
+            {"verb": "view", "args": {"section": "gate"}}
+        ]"#;
+        let lines = run_batch(&dir, plan).unwrap();
+        assert_eq!(lines.len(), 7, "{:?}", lines);
+        assert_eq!(lines[0]["ok"], true);
+        assert_eq!(lines[1]["ok"], false);
+        assert!(
+            lines[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("expected an object"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(lines[2]["ok"], true);
+        assert_eq!(lines[3]["ok"], false);
+        assert!(
+            lines[3]["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a read verb for view --batch: dance"),
+            "{}",
+            lines[3]
+        );
+        assert_eq!(lines[4]["ok"], false);
+        assert!(
+            lines[4]["error"]
+                .as_str()
+                .unwrap()
+                .contains("no section: nope"),
+            "{}",
+            lines[4]
+        );
+        assert_eq!(lines[5]["ok"], false);
+        assert!(
+            lines[5]["error"].as_str().unwrap().contains("bad cursor"),
+            "{}",
+            lines[5]
+        );
+        assert_eq!(lines[6]["ok"], true);
+        assert_eq!(lines[6]["index"], 6);
+        // A bad plan is a plan error, not a batch result.
+        assert!(run_batch(&dir, "not json").is_err());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn report_bug_appends_and_reads_back() {
+        let (dir, voice, info) = sample_dir("bugs");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let view = test_view(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice);
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert_eq!(read_bugs(&dir).len(), 0);
+        let req = parse_do_request(&args(&[
+            "report-bug",
+            "--title",
+            "agent queue stuck",
+            "--body",
+            "queue-take never clears after an error",
+            "--where",
+            "agentview",
+        ]))
+        .unwrap();
+        assert_eq!(req.verb, "report-bug");
+        assert_eq!(req.title, "agent queue stuck");
+        assert_eq!(req.body, "queue-take never clears after an error");
+        assert_eq!(req.where_.as_deref(), Some("agentview"));
+        assert_eq!(req.did, "report bug: agent queue stuck");
+        assert_eq!(action_level(&req.verb, &view), "write");
+        let res = run_do_from_view(&dir, &req, Duration::from_secs(1), &view);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["did"], "report bug: agent queue stuck");
+        assert_eq!(res["title"], "agent queue stuck");
+        assert_eq!(res["body"], "queue-take never clears after an error");
+        assert_eq!(res["where"], "agentview");
+        assert_eq!(res["cursor"], "c-5");
+        assert_eq!(res["proof"]["bug"], res["id"]);
+        assert_eq!(res["proof"]["file"], BUGS_FILE);
+        assert!(res["commit"].is_string() || res["commit"].is_null());
+        let id = res["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("act-"), "{}", id);
+        assert!(res["time"].as_str().unwrap().len() >= 19);
+        // One line in agent/bugs.jsonl, exactly the fields asked for.
+        let raw = fs::read_to_string(bugs_path(&dir)).unwrap();
+        assert_eq!(raw.lines().count(), 1, "{}", raw);
+        let stored: Value = serde_json::from_str(raw.trim()).unwrap();
+        for key in ["id", "time", "title", "body", "where", "commit"] {
+            assert!(stored.get(key).is_some(), "missing key {}: {}", key, stored);
+        }
+        assert_eq!(stored["id"], id.as_str());
+        assert_eq!(stored["title"], "agent queue stuck");
+        assert_eq!(stored["body"], "queue-take never clears after an error");
+        assert_eq!(stored["where"], "agentview");
+        let readback = read_bugs(&dir);
+        assert_eq!(readback.len(), 1);
+        assert_eq!(readback[0], stored);
+        // No token, no ctl line, one write ledger line.
+        assert!(!confirm_path(&dir).exists());
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let ledger = read_ledger(&dir);
+        assert_eq!(ledger.len(), 1, "{:?}", ledger);
+        assert_eq!(ledger[0]["verb"], "report-bug");
+        assert_eq!(ledger[0]["level"], "write");
+        assert_eq!(ledger[0]["ok"], true);
+        assert_eq!(ledger[0]["args"]["title"], "agent queue stuck");
+        assert_eq!(ledger[0]["args"]["where"], "agentview");
+        assert_eq!(ledger[0]["confirm"], false);
+        // `where` is optional and reads as null.
+        let no_where = parse_do_request(&args(&["report-bug", "--title=t", "--body=b"])).unwrap();
+        assert!(no_where.where_.is_none());
+        let res2 = run_do_from_view(&dir, &no_where, Duration::from_secs(1), &view);
+        assert_eq!(res2["ok"], true, "{}", res2);
+        assert!(res2["where"].is_null());
+        assert_eq!(read_bugs(&dir).len(), 2);
+        // `--key` replays the first result and appends nothing.
+        let key_req = parse_do_request(&args(&[
+            "report-bug",
+            "--title",
+            "k",
+            "--body",
+            "b",
+            "--key",
+            "bug-1",
+        ]))
+        .unwrap();
+        let first = run_do_from_view(&dir, &key_req, Duration::from_secs(1), &view);
+        assert_eq!(first["ok"], true, "{}", first);
+        assert_eq!(read_bugs(&dir).len(), 3);
+        let again = run_do_from_view(&dir, &key_req, Duration::from_secs(1), &view);
+        assert_eq!(again["replayed"], true, "{}", again);
+        assert_eq!(again["id"], first["id"]);
+        assert_eq!(read_bugs(&dir).len(), 3);
+        // Dry-run works offline and appends nothing.
+        let mut closed_info = info.clone();
+        closed_info["app"] = json!("closed");
+        let closed = test_view(&dir, &closed_info, "2026-12-23 01:10:02", 5, &gate, &voice);
+        let dry = parse_do_request(&args(&[
+            "report-bug",
+            "--title",
+            "T",
+            "--body",
+            "B",
+            "--dry-run",
+        ]))
+        .unwrap();
+        let res = run_do_from_view(&dir, &dry, Duration::from_secs(1), &closed);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["dry_run"], true);
+        assert_eq!(res["would"], "file bug: T");
+        assert_eq!(read_bugs(&dir).len(), 3);
+        // Secrets are redacted in the bug line.
+        let secret = parse_do_request(&args(&[
+            "report-bug",
+            "--title",
+            "leak",
+            "--body",
+            "token=supersecret123",
+        ]))
+        .unwrap();
+        let res = run_do_from_view(&dir, &secret, Duration::from_secs(1), &view);
+        assert_eq!(res["ok"], true, "{}", res);
+        let raw = fs::read_to_string(bugs_path(&dir)).unwrap();
+        assert!(!raw.contains("supersecret123"), "{}", raw);
+        assert!(raw.contains("[redacted]"), "{}", raw);
+        // Missing title or body is a usage error.
+        assert!(
+            parse_do_request(&args(&["report-bug", "--body", "b"]))
+                .unwrap_err()
+                .usage
+        );
+        assert!(
+            parse_do_request(&args(&["report-bug", "--title", "t"]))
+                .unwrap_err()
+                .usage
+        );
+        assert!(
+            parse_do_request(&args(&["report-bug", "t", "b"]))
+                .unwrap_err()
+                .usage
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn do_raw_returns_bare_json_without_proof() {
+        let (dir, voice, info) = sample_dir("do_raw");
+        let gate = Gate::default();
+        let view = test_view(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice);
+        let before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let req = parse_do_request(&args(&["--raw", "select", "--card", "001"])).unwrap();
+        assert_eq!(req.verb, "select");
+        assert!(req.raw);
+        assert_eq!(req.ctl_text, "select 001");
+        let req2 = parse_do_request(&args(&["select", "--card", "001", "--raw"])).unwrap();
+        assert!(req2.raw);
+        let started = Instant::now();
+        let res = run_do_from_view(&dir, &req, Duration::from_secs(5), &view);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "raw must return at once: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["raw"], true);
+        assert_eq!(res["sent"], true);
+        assert_eq!(res["did"], "select 001");
+        assert_eq!(res["cursor"], "c-5");
+        let id = res["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("act-"), "{}", id);
+        // No proof: the bare object is the whole output, one JSON object.
+        assert!(res.get("proof").is_none(), "{}", res);
+        let text = serde_json::to_string(&res).unwrap();
+        assert!(!text.contains('\n'));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed.is_object());
+        assert_eq!(parsed["id"], id.as_str());
+        // The ctl line was sent; the app tick applies it later.
+        let commands = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let new_lines: Vec<&str> = commands
+            .lines()
+            .filter(|l| !before.contains(l) && !l.trim().is_empty())
+            .collect();
+        assert_eq!(new_lines.len(), 1, "{:?}", new_lines);
+        assert!(new_lines[0].contains("| select 001"), "{}", new_lines[0]);
+        let ledger = read_ledger(&dir);
+        assert_eq!(ledger.len(), 1, "{:?}", ledger);
+        assert_eq!(ledger[0]["ok"], true);
+        assert_eq!(ledger[0]["verb"], "select");
+        assert!(ledger[0]["proof"].is_null());
+        // `--raw` alone is a usage error.
+        assert!(parse_do_request(&args(&["--raw"])).unwrap_err().usage);
+        // Key replay returns the stored raw result.
+        let keyed = parse_do_request(&args(&["--raw", "home", "--key", "raw-1"])).unwrap();
+        let first = run_do_from_view(&dir, &keyed, Duration::from_secs(1), &view);
+        assert_eq!(first["raw"], true, "{}", first);
+        let again = run_do_from_view(&dir, &keyed, Duration::from_secs(1), &view);
+        assert_eq!(again["replayed"], true, "{}", again);
+        assert_eq!(again["raw"], true);
+        assert_eq!(again["id"], first["id"]);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }

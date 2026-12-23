@@ -811,7 +811,24 @@ sent:true, chat, title, outbox, proof{chat,outbox,line}, cursor`. Agentview
 types into no window and writes no ctl command; outbox delivery is step 12.
 `--dry-run` returns `would: "send to chat CHAT: TEXT"` (offline, no outbox);
 `--key` replays the confirmed result. Ledger: level destructive, `confirm`,
-args `chat`/`text`, redacted. Tests: `buffy_agent::tests` 31.
+args `chat`/`text`, redacted. **Step 9 (built, 2026-12-23):** read-only
+batch, report-bug, `do --raw`. `buffdeck agent view --batch --file plan.json`
+runs a JSON list of read-only calls (`{verb, args}`: `view` text/brief/section,
+`changes` since, `wait` since/timeout max 60 s, `log` last 1..10000) against
+one snapshot and prints one JSON line per call in order:
+`{ok:true,index,verb,result}` or `{ok:false,index,verb,error,hint}`. A
+destructive verb (or `stop` while running) is refused with `destructive verb
+not allowed in a batch: <verb>`; other non-read verbs get `not a read verb for
+view --batch: <verb>`; bad calls get an error line; nothing is sent or
+written and the batch keeps going. Caps 64 KB / 50 calls; a bad plan prints
+one JSON error and exits 2; exit 0 all ok, 1 any error line. `do report-bug
+--title T --body B [--where W]` (write, no token, app gate, dry-run `file
+bug: T`, `--key`) appends `{id,time,title,body,where,commit}` to
+`<loop>/agent/bugs.jsonl` (secrets redacted, `where` null when omitted,
+`commit` = short git HEAD or null), reads it back and prints it with
+`ok:true`. `do --raw VERB ...` (or `VERB ... --raw`) appends the ctl line and
+returns at once with `{ok:true,raw:true,sent:true,id,did,cursor}`, no proof.
+Planned verbs now `stats`. Tests: `buffy_agent::tests` 36.
 
 ## Chat activity feed (2026-12-22)
 

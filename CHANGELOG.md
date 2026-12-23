@@ -8,6 +8,17 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 9: read-only batch, report-bug and do --raw
+  (2026-12-23):** `buffdeck agent view --batch --file plan.json` runs a JSON
+  list of read-only calls (`view`, `changes`, `wait`, `log`) and prints one
+  JSON result line per call, in order. Destructive or other non-read verbs
+  are refused with a clear error line, nothing is sent or written, and the
+  batch keeps going; bad calls also get an error line. Caps: 64 KB and 50
+  calls. New `buffdeck agent do report-bug --title T --body B [--where W]`
+  appends `{id, time, title, body, where, commit}` to
+  `<loop>/agent/bugs.jsonl`, reads it back, and prints it with `ok:true` (no
+  confirm token). New `buffdeck agent do --raw VERB ...` sends a ctl verb and
+  returns at once with `raw:true, sent:true` and no `proof`.
 - **agentview slice 8: chats from files and chat-send (2026-12-23):**
   `view.chats` now reads chat `state` (`running`, `waiting`, `done`, `idle` or
   `null`) and `running` from the read-only Freebuff Desktop/CLI files, with no
