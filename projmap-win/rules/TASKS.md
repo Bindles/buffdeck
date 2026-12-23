@@ -1,18 +1,18 @@
-Now: A5 Freebuff state path candidates
+Now: A6 Freebuff state local-projects scan
 
 - [ ] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
-- [ ] Find `freebuff_state_path`, `freebuff_state_candidates_in` and `pick_freebuff_state_path` in projmap-win/src/projects.rs.
-- [ ] Confirm tests cover the override env var, `.config\freebuff-desktop`, APPDATA, Electron userData, the `.bak` fallback, and an empty AppData folder that must not win. Add a failing test first for any missing case.
+- [ ] Find `freebuff_projects` in projmap-win/src/projects.rs; confirm tests load a temp state file with local projects and one with corrupt JSON.
+- [ ] Add a failing test first if corrupt JSON plus `local-projects/` scanning is not covered, then fix the code.
 - [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
-- [ ] Update README/docs if the candidate text differs, tick A5 in rules/ROADMAP.md and move card A6 steps into rules/TASKS.md.
+- [ ] Update README/docs if needed, tick A6 in rules/ROADMAP.md and move card A7 steps into rules/TASKS.md.
 
-## Waiting: A1 Binary discovery tests
+## Done: A5 Freebuff state path candidates
 
-waiting on Nick: the Windows lookup code is BuffDeck's `src/project/projmap.rs` (`projmap_bin_in_dirs`, `projmap_fallback_paths`), not `projmap-win/src/main.rs`; its temp-folder tests already live in BuffDeck `src/project/tests.rs`, and this run may stage only projmap files and the projmap rules files, not BuffDeck source.
-
-## Waiting: A2 Launch and focus parsing tests
-
-waiting on Nick: the `tasklist` CSV parse and window-title check used to restore and focus ProjMap live in BuffDeck `src/project/projmap.rs` and BuffDeck `src/project/tests.rs`, not `projmap-win/src/main.rs`; touching BuffDeck source is outside the allowed projmap files.
+- [x] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
+- [x] Found `freebuff_state_path`, `freebuff_state_candidates_in`, and `pick_freebuff_state_path` in projmap-win/src/projects.rs. Existing tests already cover the override env var (`FREEBUFF_DESKTOP_STATE_PATH`), `%USERPROFILE%\.config\freebuff-desktop`, `%APPDATA%\freebuff-desktop`, `%APPDATA%\Freebuff`, the `.bak` fallback, and existing AppData folders without a state file losing to the profile default.
+- [x] Added no new behaviour; no missing test case was found. README text matched the candidate order and empty-AppData rule.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (29 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] Ticked A5 in rules/ROADMAP.md and moved card A6 steps into rules/TASKS.md.
 
 ## Done: A4 Open folder and Open GitHub
 

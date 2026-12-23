@@ -25,7 +25,7 @@ Hours: 0 of 10 done
   files: projmap-win/src/main.rs
   done when: tests cover a folder with spaces and a normalised https GitHub link.
 
-- [ ] A5 Freebuff state path candidates
+- [x] A5 Freebuff state path candidates
   Cover the read-only state path order: override env var, `.config\freebuff-desktop`, APPDATA, Electron userData.
   files: projmap-win/src/main.rs
   done when: tests cover each candidate, the `.bak` fallback, and an empty AppData folder that must not win.
