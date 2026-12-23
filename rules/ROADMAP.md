@@ -99,7 +99,7 @@ Group C hours: 10 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h, C4
 
 ## Group D: parked factory cards (spec-settled, no Nick)
 
-Group D hours: 1 of 2 done (FACT-WIRE done; FACT-UI open).
+Group D hours: 2 of 2 done (FACT-WIRE done; FACT-UI done). No safe Group D card remains; CLI-1 and ACCT-1 are left alone; B2 and C1 still need Nick.
 
 - [x] D1 FACT-WIRE: app tick schedules factory work
   Add `src/app/tick/factories.rs` with tick scheduling (≤ 4 runs, one per factory, round-robin, home PC only, present/takeover, lease), lease renew/release, signed peer factory commands and takeover settings; show the takeover switch on TEAM.
@@ -108,8 +108,9 @@ Group D hours: 1 of 2 done (FACT-WIRE done; FACT-UI open).
   follows spec lines: §5.7 "While the app is open and the user is present... one live run per factory, 4 runs max... round-robin", "only on its home PC", "Away: motion stops starting new runs... unless Takeover when I'm away is ON (D1, default OFF)", "a per-factory lease... renewed every tick"; §5.3 TEAM "Takeover when I'm away with Away after [10] min".
   done when: `cargo test --bin buffdeck tick::factories` passes with tests for never 2 PCs on one factory, no runs when motion OFF, present/takeover, home PC only, round-robin cap 4, next ticket in same tick cycle, lease renew/release and peer uses; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: 10 tests; full 999 passed / 0 failed / 7 ignored; release and fmt pass.)
 
-- [ ] D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
+- [x] D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
   Add `src/views_one/factories.rs` with the HOME 4-slot strip (pin, state, home PC chip with menu, `+N next up`) and the PROJECT header pin + chip, following §5.1/§5.2/§5.11.
-  files: src/views_one/factories.rs, src/views_one/mod.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
+  files: src/views_one/factories.rs, src/views_one/mod.rs, src/app/mod.rs, src/app/tick/factories.rs, src/views_one/factories.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
   closes: ONE-KANBAN FACT-UI row and REMOTE-1 HOME chip/menu; ONE-SPEC §5.1 factory strip, §5.2 PROJECT header, §5.11 chip menu.
-  done when: row tests cover 4 slots, pin, next up, home PC chip/menu text, other-PC read-only chip and offline text, and the PROJECT header chip; `cargo test --bin buffdeck views_one::factories`, `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass.
+  follows spec lines: §5.1 "one compact row per slot — project name, state (`Building ticket 2 of 5`, `Queued`, `Needs you: 1 question`, `Waiting`), a pin toggle, and a home PC chip (`this PC` or `Runs on <PC>`, a one-click menu)"; "Below: one line `+N next up` ... and `Find a project`"; "HOME never lists more than 4 projects"; §5.2 "Top: project name, one small pin toggle, the home PC chip"; §5.11 "this PC, each paired PC with its state (`<PC> · online`, `<PC> · offline`), then `Open on <PC>`, `Stop`, `Take over here`"; "Offline is safe and plain: the chip reads `Runs on <PC> · offline` ... no silent move".
+  done when: row tests cover 4 slots, pin, next up, home PC chip/menu text, other-PC read-only chip and offline text, and the PROJECT header chip; `cargo test --bin buffdeck views_one::factories`, `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: 6 tests; full 1005 passed / 0 failed / 7 ignored; release and fmt pass. e2e not run.)

@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE factory strip and `Runs on <PC>` chip (FACT-UI, 2026-12-23):**
+  `src/views_one/factories.rs` adds the shared chip label (`this PC`,
+  `Runs on <PC>`, `Runs on <PC> · offline`), the chip menu (this PC, paired
+  PCs with state, `Open on <PC>`, `Stop`, `Take over here`), the HOME 4-row
+  factory strip (pinned first, hottest, then recent; pin, state,
+  `+N next up`) and the PROJECT header pin + chip. Moving to another PC sets
+  `factory_home_pc`, pins the factory and sends one signed `lease` call;
+  offline keeps the home PC with a plain message and no silent move.
+  6 `views_one::factories` tests.
 - **ONE factory tick wiring (FACT-WIRE, 2026-12-23):** `src/app/tick/factories.rs`
   schedules factories in motion each tick: at most 4 runs, one per factory,
   round-robin after the last started, on the home PC only, while present or

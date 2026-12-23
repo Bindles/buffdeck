@@ -1,14 +1,14 @@
 ## Active: Group D
 
-Group D: FACT-WIRE is done; next is D2 FACT-UI (HOME factory strip, `Runs on <PC>` chip and menu, PROJECT header chip). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
+Group D is done (FACT-WIRE, FACT-UI): no safe Group D card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
 
-## Active: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
+## Done: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.1 HOME factories, §5.2 PROJECT header, §5.11 chip/menu, docs/ONE-KANBAN.md FACT-UI and REMOTE-1, `src/views_one/mod.rs` HOME and BOARD, `src/factory.rs`, `src/folder.rs`, `src/control/remote/factories.rs`.
-- [ ] Write failing row tests in `src/views_one/factories.rs` for 4 HOME slots (pinned first, then hottest), pin, state text, home PC chip (`this PC` or `Runs on <PC>` + `· offline`), menu rows/actions (this PC, paired PC online/offline, `Open on <PC>`, `Stop`, `Take over here`), `+N next up`, other-PC read-only chip, and the PROJECT header pin + chip.
-- [ ] Implement the HOME 4-slot strip and PROJECT header pin + chip with the chip menu; choosing another PC sets `factory_home_pc`, pins the factory, sends one signed `/factory-action` call and shows `Runs on <PC>` (offline waits, no silent move); `Open on <PC>`, `Stop`, `Take over here` use the signed factory actions.
-- [ ] Run `cargo test --bin buffdeck views_one::factories`, full `cargo test --bin buffdeck`, release build and fmt check.
-- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick D2, stage only card files and rules files, commit naming FACT-UI.
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §5.1 HOME factories, §5.2 PROJECT header, §5.11 chip/menu, docs/ONE-KANBAN.md FACT-UI and REMOTE-1, `src/views_one/mod.rs` HOME and BOARD, `src/factory.rs`, `src/folder.rs`, `src/control/remote/factories.rs`.
+- [x] Wrote 6 failing row tests in `src/views_one/factories.rs` for chip labels, menu entries/order, state lines, 4-slot order + next up, other-PC read-only offline chip, and the shared PROJECT chip; first run: 6 failed.
+- [x] Implemented `src/views_one/factories.rs` helpers and wired HOME 4-slot strip + pin + state + chip menu + next-up line and PROJECT header pin + chip in `src/views_one/mod.rs`; move sets `factory_home_pc`, pins, sends one signed `lease` call; `Open on <PC>`, `Stop`, `Take over here` use signed `open`/`stop`; peer tick treats its own live lease as home PC.
+- [x] Ran `cargo test --bin buffdeck views_one::factories` (6 passed), `views_one::` (22 passed), full `cargo test --bin buffdeck` (1005 passed, 0 failed, 7 ignored), release build (exit 0) and fmt check (clean).
+- [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; staged only card files and rules files for the FACT-UI commit.
 
 ## Done: D1 FACT-WIRE: app tick schedules factory work
 

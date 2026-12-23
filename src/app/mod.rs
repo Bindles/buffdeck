@@ -49,7 +49,7 @@ mod render;
 mod sending;
 mod sessions;
 mod tabs;
-mod tick;
+pub(crate) mod tick;
 mod view;
 
 #[cfg(test)]

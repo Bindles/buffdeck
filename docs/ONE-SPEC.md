@@ -702,8 +702,18 @@ models.
   and the lease marker; REMOTE-1b adds the signed `/factory-action` route and
   client call for `run`, `stop`, `lease`, `open` (agent/control trust,
   30/min rate limit, lease required before run, one signed call per move,
-  offline waits with no silent move). The HOME `Runs on <PC>` chip/menu stays
-  in the parked FACT-UI row.
+  offline waits with no silent move). Built 2026-12-23 (FACT-UI):
+  `src/views_one/factories.rs` adds the shared chip label (`this PC` /
+  `Runs on <PC>` / `Runs on <PC> · offline`), the chip menu (this PC, paired
+  PCs with online/offline state, `Open on <PC>`, `Stop`, `Take over here`),
+  the HOME 4-row factory strip (pinned first, hottest, then recent; pin; state;
+  chip; `+N next up` line) and the PROJECT header pin + chip. Moving a factory
+  sets `factory_home_pc` and pins it on a move to another PC, sends one signed
+  `/factory-action` `lease` call so that PC claims the lease and runs it;
+  an offline PC stays the home PC with a plain message and no silent move.
+  The signed `open` and `stop` calls back `Open on <PC>`, `Stop` and
+  `Take over here`. 6 `views_one::factories` tests; e2e `one-factories`,
+  `one-home-pc` and `one-remote` are not run yet.
 
 ## 6. Unified engine layer ("run them all as one app")
 

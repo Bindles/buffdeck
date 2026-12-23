@@ -103,6 +103,13 @@ pub fn plan_factories(t: &FactoryTick<'_>) -> FactoryPlan {
         }
     }
     let home_of = |root: &str| -> String {
+        // A live lease held by this PC means this PC is the home PC (a peer
+        // claimed it for a one-click move before its local settings changed).
+        if let Some(owner) = (t.lease_owner)(root)
+            && owner.eq_ignore_ascii_case(t.this_pc)
+        {
+            return t.this_pc.to_string();
+        }
         let key = crate::folder::root_key(root);
         let over = t
             .overrides
@@ -696,6 +703,10 @@ mod tests {
         assert!(out.runs.is_empty());
         let stale = |_r: &str| None;
         let out = plan_for(&uses, &[], &overrides, None, &[], &stale);
+        assert_eq!(out.started.len(), 1);
+        // A live lease held by this PC lets this PC run it.
+        let own = |_r: &str| Some("PC-A".to_string());
+        let out = plan_for(&uses, &[], &overrides, None, &[], &own);
         assert_eq!(out.started.len(), 1);
         let _ = fs::remove_dir_all(base);
     }

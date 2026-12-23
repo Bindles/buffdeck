@@ -6,6 +6,7 @@
 //! Project truth lives in the folder's files; the UI keeps only selection state
 //! (`OneUi`).
 
+pub mod factories;
 pub mod fallback;
 
 use gpui_kit::assets::IconName;
@@ -38,6 +39,18 @@ pub const ONE_NAV: [(OneScreen, &str, IconName); 4] = [
     (OneScreen::Settings, "SETTINGS", IconName::Settings),
 ];
 
+struct HomeRowView {
+    root: String,
+    name: String,
+    pinned: bool,
+    archived: bool,
+    current: bool,
+    state: String,
+    home_pc: String,
+    pc_label: String,
+    read_only: bool,
+}
+
 /// UI state of the ONE layout. Project truth is never stored here.
 pub struct OneUi {
     pub screen: OneScreen,
@@ -47,6 +60,8 @@ pub struct OneUi {
     pub linted_root: String,
     /// Last reply from the Assistant panel on HOME.
     pub assistant_reply: String,
+    /// Project root whose `Runs on <PC>` chip menu is open.
+    pub factory_menu_root: Option<String>,
 }
 
 impl Default for OneUi {
@@ -57,6 +72,7 @@ impl Default for OneUi {
             walk_report: None,
             linted_root: String::new(),
             assistant_reply: String::new(),
+            factory_menu_root: None,
         }
     }
 }
@@ -303,6 +319,49 @@ fn one_btn(
             .text_color(hx(if filled { p.bg_deep } else { accent }))
         })
         .child(label)
+}
+
+/// The `Runs on <PC>` chip menu: this PC, paired PCs with online state, then
+/// `Open on <PC>`, `Stop`, `Take over here` (ONE-SPEC §5.11).
+fn factory_menu_view(
+    root: &str,
+    home_pc: &str,
+    this_pc: &str,
+    pcs: &[factories::PcOption],
+    cx: &mut Context<AppView>,
+) -> Div {
+    let p = pal();
+    let lines = factories::chip_menu(this_pc, home_pc, pcs);
+    let slug: u32 = root.bytes().map(|b| b as u32).sum();
+    let mut menu = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .w_full()
+        .p(px(8.))
+        .rounded(px(0.))
+        .bg(hx(p.bg_deep))
+        .border_1()
+        .border_color(hx(p.border_hi));
+    for (i, line) in lines.into_iter().enumerate() {
+        let r = root.to_string();
+        let action = line.action.clone();
+        menu = menu.child(
+            one_btn(
+                format!("one-pc-menu-{}-{}", slug, i),
+                line.text,
+                p.cyan,
+                false,
+            )
+            .w_full()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let root = r.clone();
+                let action = action.clone();
+                this.one_factory_menu_action(&root, action, cx);
+            })),
+        );
+    }
+    menu
 }
 
 /// 1970s Unix panel: square, flat, one border, a `-- TITLE --` mono bar.
@@ -869,25 +928,296 @@ impl AppView {
         }
     }
 
-    fn one_project_status(root: &str) -> String {
-        let b = crate::board::board_from_folder(std::path::Path::new(root));
-        let needs = b.needs_you.len();
-        if b.tickets.is_empty() {
-            "No tickets yet".to_string()
-        } else if needs > 0 {
-            format!(
-                "{} ticket{} · {} needs you",
-                b.tickets.len(),
-                if b.tickets.len() == 1 { "" } else { "s" },
-                needs
-            )
-        } else {
-            format!(
-                "{} ticket{}",
-                b.tickets.len(),
-                if b.tickets.len() == 1 { "" } else { "s" }
-            )
+    /// This PC name, paired PC options with online state, and coarse peer use.
+    fn one_peer_ui(&self) -> (String, Vec<factories::PcOption>, Vec<crate::factory::PcUse>) {
+        let this_pc = crate::control::remote::factories::this_pc(&self.settings);
+        let mut pcs: Vec<factories::PcOption> = Vec::new();
+        let mut input: Vec<(String, Option<crate::fleet::MachineSnapshot>)> = Vec::new();
+        for p in &self.peer_states {
+            let name = p
+                .snapshot
+                .as_ref()
+                .map(|s| s.machine_name.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| p.addr.trim().to_string());
+            if name.is_empty() {
+                continue;
+            }
+            if !pcs.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+                pcs.push(factories::PcOption {
+                    name: name.clone(),
+                    online: p.ok && p.snapshot.is_some(),
+                });
+            }
+            input.push((name, p.snapshot.clone()));
         }
+        let peer_uses = crate::app::tick::factories::peer_uses_from_snapshots(&input);
+        (this_pc, pcs, peer_uses)
+    }
+
+    fn one_factory_home(
+        &self,
+        root: &str,
+        peer_uses: &[crate::factory::PcUse],
+        this_pc: &str,
+    ) -> String {
+        let key = folder::root_key(root);
+        let over = self
+            .settings
+            .factory_home_pc
+            .iter()
+            .find(|(k, _)| folder::root_key(k) == key)
+            .map(|(_, v)| v.as_str());
+        crate::factory::home_pc_for(root, this_pc, &self.factory_tick.uses, peer_uses, over)
+    }
+
+    fn one_home_factory_row(
+        &self,
+        list: Div,
+        row: HomeRowView,
+        this_pc: &str,
+        pcs: &[factories::PcOption],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = pal();
+        let name = row.name.clone();
+        let root_click = row.root.clone();
+        let root_pin = row.root.clone();
+        let root_chip = row.root.clone();
+        let pinned = row.pinned;
+        let chip_root = row.root.clone();
+        let pc_label = row.pc_label.clone();
+        let read_only = row.read_only;
+        let pin_el = div()
+            .id(format!("one-pin-{}", name))
+            .flex_none()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(0.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(hxa(if pinned { p.lime } else { p.border_hi }, 0.6))
+            .bg(hxa(if pinned { p.lime } else { p.text }, 0.08))
+            .font_family(FONT_MONO)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(8.5))
+            .text_color(hx(if pinned { p.lime } else { p.muted }))
+            .hover(|s| s.border_color(hxa(p.lime, 0.8)))
+            .child(if pinned { "UNPIN" } else { "PIN" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let root = root_pin.clone();
+                this.one_toggle_pin(&root, cx);
+            }));
+        let chip_el = one_btn(
+            format!("one-home-pc-{}", name),
+            pc_label,
+            if read_only { p.amber } else { p.cyan },
+            false,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            let root = root_chip.clone();
+            let open = this
+                .one
+                .factory_menu_root
+                .as_deref()
+                .map(|r| folder::same_root(r, &root))
+                .unwrap_or(false);
+            this.one.factory_menu_root = if open { None } else { Some(root) };
+            cx.notify();
+        }));
+        let row_el = div()
+            .id(format!("one-proj-{}", name))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(0.))
+            .cursor_pointer()
+            .bg(if row.current {
+                hxa(p.cyan, 0.12)
+            } else {
+                hx(p.bg_deep)
+            })
+            .border_1()
+            .border_color(if row.current {
+                hxa(p.cyan, 0.5)
+            } else {
+                hx(p.border)
+            })
+            .hover(|s| s.border_color(hxa(p.cyan, 0.55)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let root = root_click.clone();
+                this.one_open_dir(&root, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(11.5))
+                                    .text_color(hx(p.text))
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .when(pinned, |el| el.child(pill("PINNED", p.lime, 0.12, p.lime))),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.))
+                            .text_color(hx(p.muted))
+                            .truncate()
+                            .child(row.root.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(if row.archived { p.muted } else { p.text_soft }))
+                    .flex_none()
+                    .child(row.state.clone()),
+            )
+            .when(row.archived, |el| {
+                el.child(pill("ARCHIVED", p.muted, 0.12, p.muted))
+            })
+            .when(row.current, |el| {
+                el.child(pill("OPEN", p.cyan, 0.12, p.cyan))
+            })
+            .child(chip_el)
+            .child(pin_el);
+        let menu_open = self
+            .one
+            .factory_menu_root
+            .as_deref()
+            .map(|r| folder::same_root(r, &chip_root))
+            .unwrap_or(false);
+        if menu_open {
+            list.child(row_el)
+                .child(factory_menu_view(&row.root, &row.home_pc, this_pc, pcs, cx))
+        } else {
+            list.child(row_el)
+        }
+    }
+
+    fn one_factory_move_home(&mut self, root: &str, target: &str, cx: &mut Context<Self>) {
+        let (this_pc, _pcs, _peer_uses) = self.one_peer_ui();
+        match crate::control::remote::factories::move_home_pc(
+            &mut self.settings,
+            root,
+            target,
+            &this_pc,
+        ) {
+            Ok(canon) => {
+                self.save_settings();
+                if target.eq_ignore_ascii_case(&this_pc) {
+                    self.toast("Factory runs on this PC.", pal().lime);
+                } else {
+                    let reply = self.control.send_factory_action(target, &canon, "lease");
+                    let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
+                    if ok {
+                        self.toast(format!("Runs on {}.", target), pal().lime);
+                    } else {
+                        let err = reply.get("error").and_then(|v| v.as_str()).unwrap_or(
+                            "That PC is offline; the factory waits there, no silent move.",
+                        );
+                        self.toast(err.to_string(), pal().amber);
+                    }
+                }
+            }
+            Err(e) => self.toast(e, pal().amber),
+        }
+        cx.notify();
+    }
+
+    fn one_factory_menu_action(
+        &mut self,
+        root: &str,
+        action: factories::ChipAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.one.factory_menu_root = None;
+        let (this_pc, _pcs, peer_uses) = self.one_peer_ui();
+        let home = self.one_factory_home(root, &peer_uses, &this_pc);
+        match action {
+            factories::ChipAction::PickPc(pc) => {
+                self.one_factory_move_home(root, &pc, cx);
+                return;
+            }
+            factories::ChipAction::OpenOn(pc) => {
+                if pc.is_empty() || pc.eq_ignore_ascii_case(&this_pc) {
+                    self.one_open_dir(root, cx);
+                    return;
+                }
+                let reply = self.control.send_factory_action(&pc, root, "open");
+                if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    self.toast(format!("Opening on {}.", pc), pal().lime);
+                } else {
+                    let err = reply
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Could not open on that PC.");
+                    self.toast(err.to_string(), pal().amber);
+                }
+            }
+            factories::ChipAction::Stop => {
+                if home.eq_ignore_ascii_case(&this_pc) {
+                    crate::control::remote::factories::release_lease(std::path::Path::new(root));
+                    self.factory_tick
+                        .running
+                        .retain(|r| !folder::same_root(&r.root, root));
+                    self.factory_tick
+                        .leased
+                        .retain(|r| !folder::same_root(r, root));
+                    self.toast("Factory stopped.", pal().cyan);
+                } else {
+                    let reply = self.control.send_factory_action(&home, root, "stop");
+                    if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        self.toast(format!("Factory stopped on {}.", home), pal().cyan);
+                    } else {
+                        let err = reply
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("That PC is offline; the factory waits there.");
+                        self.toast(err.to_string(), pal().amber);
+                    }
+                }
+            }
+            factories::ChipAction::TakeOverHere => {
+                let old = home;
+                match crate::control::remote::factories::move_home_pc(
+                    &mut self.settings,
+                    root,
+                    &this_pc,
+                    &this_pc,
+                ) {
+                    Ok(canon) => {
+                        self.save_settings();
+                        if !old.is_empty() && !old.eq_ignore_ascii_case(&this_pc) {
+                            let _ = self.control.send_factory_action(&old, &canon, "stop");
+                        }
+                        self.toast("Factory runs on this PC.", pal().lime);
+                    }
+                    Err(e) => self.toast(e, pal().amber),
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn render_one_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -924,148 +1254,89 @@ impl AppView {
             )
             .into_any_element();
 
-        // Block 2: at most 4 factories (pinned first), then one search line.
+        // Block 2: at most 4 factories (pinned first, hottest, then recent),
+        // each with pin, state, and the `this PC` / `Runs on <PC>` chip menu.
         let find = self.input_text("onefind").trim().to_string();
         let searching = !find.is_empty();
-        let limit = if searching {
-            crate::folder::SEARCH_PROJECTS
-        } else {
-            crate::folder::HOME_PROJECTS
-        };
-        let (rows, total) = crate::folder::home_factories(
-            &self.settings.known_dirs,
-            &self.settings.factory_pins,
-            &find,
-            limit,
-        );
         let cur = self.settings.last_cwd.trim().to_string();
         let pins = self.settings.factory_pins.clone();
-
+        let (this_pc, pcs, peer_uses) = self.one_peer_ui();
+        let mut count_line = String::new();
         let mut list = div().flex().flex_col().gap_1().w_full();
-        if rows.is_empty() {
-            list = list.child(help_line(if searching {
-                "No project matches that name."
-            } else {
-                "No projects yet. Type an idea above and press START."
-            }));
-        }
-        for kd in &rows {
-            let name = crate::folder::directory_of(std::path::Path::new(&kd.root))
-                .map(|d| d.name)
-                .unwrap_or_else(|_| kd.root.clone());
-            let current = !kd.archived && crate::folder::same_root(&kd.root, &cur);
-            let root_click = kd.root.clone();
-            let root_pin = kd.root.clone();
-            let pinned = crate::folder::is_pinned(&pins, &kd.root);
-            let status = if kd.archived {
-                "Archived".to_string()
-            } else {
-                Self::one_project_status(&kd.root)
-            };
-            let pin_el = div()
-                .id(format!("one-pin-{}", name))
-                .flex_none()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(0.))
-                .cursor_pointer()
-                .border_1()
-                .border_color(hxa(if pinned { p.lime } else { p.border_hi }, 0.6))
-                .bg(hxa(if pinned { p.lime } else { p.text }, 0.08))
-                .font_family(FONT_MONO)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(8.5))
-                .text_color(hx(if pinned { p.lime } else { p.muted }))
-                .hover(|s| s.border_color(hxa(p.lime, 0.8)))
-                .child(if pinned { "UNPIN" } else { "PIN" })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let root = root_pin.clone();
-                    this.one_toggle_pin(&root, cx);
-                }));
-            let row = div()
-                .id(format!("one-proj-{}", name))
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(0.))
-                .cursor_pointer()
-                .bg(if current {
-                    hxa(p.cyan, 0.12)
-                } else {
-                    hx(p.bg_deep)
-                })
-                .border_1()
-                .border_color(if current {
-                    hxa(p.cyan, 0.5)
-                } else {
-                    hx(p.border)
-                })
-                .hover(|s| s.border_color(hxa(p.cyan, 0.55)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let root = root_click.clone();
-                    this.one_open_dir(&root, cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(11.5))
-                                        .text_color(hx(p.text))
-                                        .truncate()
-                                        .child(name),
-                                )
-                                .when(pinned, |el| el.child(pill("PINNED", p.lime, 0.12, p.lime))),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(p.muted))
-                                .truncate()
-                                .child(kd.root.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .text_color(hx(if kd.archived { p.muted } else { p.text_soft }))
-                        .flex_none()
-                        .child(status),
-                )
-                .child(if kd.archived {
-                    pill("ARCHIVED", p.muted, 0.12, p.muted)
-                } else {
-                    pill("this PC", p.muted, 0.1, p.muted)
-                })
-                .when(current, |el| el.child(pill("OPEN", p.cyan, 0.12, p.cyan)))
-                .child(pin_el);
-            list = list.child(row);
-        }
-
-        let count_line = if searching {
-            format!("{} match{}", total, if total == 1 { "" } else { "es" })
-        } else if total > rows.len() {
-            format!("+{} more · search to find any project", total - rows.len())
+        if searching {
+            let (rows, total) = crate::folder::home_factories(
+                &self.settings.known_dirs,
+                &pins,
+                &find,
+                crate::folder::SEARCH_PROJECTS,
+            );
+            count_line = format!("{} match{}", total, if total == 1 { "" } else { "es" });
+            if rows.is_empty() {
+                list = list.child(help_line("No project matches that name."));
+            }
+            for kd in rows {
+                let name = crate::folder::directory_of(std::path::Path::new(&kd.root))
+                    .map(|d| d.name)
+                    .unwrap_or_else(|_| kd.root.clone());
+                let home = self.one_factory_home(&kd.root, &peer_uses, &this_pc);
+                let online = home.eq_ignore_ascii_case(&this_pc)
+                    || pcs
+                        .iter()
+                        .find(|p| p.name.eq_ignore_ascii_case(&home))
+                        .map(|p| p.online)
+                        .unwrap_or(false);
+                let row = HomeRowView {
+                    state: if kd.archived {
+                        "Archived".to_string()
+                    } else {
+                        factories::factory_state_line(std::path::Path::new(&kd.root))
+                    },
+                    pc_label: factories::chip_label(&this_pc, &home, online),
+                    read_only: !home.eq_ignore_ascii_case(&this_pc),
+                    home_pc: home,
+                    pinned: crate::folder::is_pinned(&pins, &kd.root),
+                    archived: kd.archived,
+                    current: !kd.archived && crate::folder::same_root(&kd.root, &cur),
+                    root: kd.root.clone(),
+                    name,
+                };
+                list = self.one_home_factory_row(list, row, &this_pc, &pcs, cx);
+            }
         } else {
-            String::new()
-        };
+            let strip = factories::home_strip(
+                &self.settings.known_dirs,
+                &pins,
+                &self.factory_tick.uses,
+                &peer_uses,
+                &self.settings.factory_home_pc,
+                &this_pc,
+                &pcs,
+                crate::util::now_ms().max(0) as u64,
+                &cur,
+            );
+            if !strip.line.is_empty() {
+                count_line = format!("{} · search to find any project", strip.line);
+            }
+            if strip.rows.is_empty() {
+                list = list.child(help_line(
+                    "No projects yet. Type an idea above and press START.",
+                ));
+            }
+            for r in strip.rows {
+                let row = HomeRowView {
+                    root: r.root,
+                    name: r.name,
+                    pinned: r.pinned,
+                    archived: r.archived,
+                    current: r.current,
+                    state: r.state,
+                    home_pc: r.home_pc,
+                    pc_label: r.pc_label,
+                    read_only: r.read_only,
+                };
+                list = self.one_home_factory_row(list, row, &this_pc, &pcs, cx);
+            }
+        }
         let projects_body = list
             .child(
                 div()
@@ -1182,12 +1453,15 @@ impl AppView {
                 p.cyan,
                 start_body,
             ))
-            .child(unix_card(
-                "FACTORIES",
-                "up to 4 in view · pin any project · one search line · archive hides, never deletes",
-                p.lime,
-                projects_body.into_any_element(),
-            ))
+            .child(
+                unix_card(
+                    "FACTORIES",
+                    "up to 4 in view · pin any project · one search line · archive hides, never deletes",
+                    p.lime,
+                    projects_body.into_any_element(),
+                )
+                .id("one-factories"),
+            )
             .child(unix_card(
                 "FREEBUFF · CHATS & QUEUE",
                 "read-only · Desktop + CLI · local state only, no API or model calls",
@@ -1286,10 +1560,58 @@ impl AppView {
             None
         };
 
+        // PROJECT header: pin toggle + the `Runs on <PC>` chip menu (§5.2, §5.11).
+        let (hdr_this_pc, hdr_pcs, hdr_peer_uses) = self.one_peer_ui();
+        let hdr_home = self.one_factory_home(&root_key, &hdr_peer_uses, &hdr_this_pc);
+        let hdr_online = hdr_home.eq_ignore_ascii_case(&hdr_this_pc)
+            || hdr_pcs
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&hdr_home))
+                .map(|p| p.online)
+                .unwrap_or(false);
+        let hdr_chip = factories::chip_label(&hdr_this_pc, &hdr_home, hdr_online);
+        let hdr_pinned = folder::is_pinned(&self.settings.factory_pins, &root_key);
+        let hdr_root_pin = root_key.clone();
+        let hdr_root_chip = root_key.clone();
         let header_right = div()
             .flex()
             .items_center()
             .gap_2()
+            .child(
+                one_btn(
+                    "one-board-pin",
+                    if hdr_pinned { "UNPIN" } else { "PIN" },
+                    p.lime,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let root = hdr_root_pin.clone();
+                    this.one_toggle_pin(&root, cx);
+                })),
+            )
+            .child(
+                one_btn(
+                    "one-board-pc",
+                    hdr_chip,
+                    if hdr_home.eq_ignore_ascii_case(&hdr_this_pc) {
+                        p.cyan
+                    } else {
+                        p.amber
+                    },
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let root = hdr_root_chip.clone();
+                    let open = this
+                        .one
+                        .factory_menu_root
+                        .as_deref()
+                        .map(|r| folder::same_root(r, &root))
+                        .unwrap_or(false);
+                    this.one.factory_menu_root = if open { None } else { Some(root) };
+                    cx.notify();
+                })),
+            )
             .child(
                 one_btn(
                     "one-archive",
@@ -1422,7 +1744,23 @@ impl AppView {
                 "DIR  {}  ·  the one source of truth: tickets, specs, notes and evidence live in this folder",
                 root.display()
             )))
-            .child(help_line(&plan.line()));
+            .child(help_line(&plan.line()))
+            .when(
+                self.one
+                    .factory_menu_root
+                    .as_deref()
+                    .map(|r| folder::same_root(r, &root_key))
+                    .unwrap_or(false),
+                |el| {
+                    el.child(factory_menu_view(
+                        &root_key,
+                        &hdr_home,
+                        &hdr_this_pc,
+                        &hdr_pcs,
+                        cx,
+                    ))
+                },
+            );
 
         let mut page = div()
             .id("one-board-scroll")
