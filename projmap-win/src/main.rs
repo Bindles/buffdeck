@@ -288,6 +288,11 @@ fn explorer_arg(target: &str) -> String {
     format!("\"{}\"", target.trim())
 }
 
+/// Printable characters accepted in path and query text inputs.
+fn accepts_text_input_char(c: char) -> bool {
+    !c.is_control()
+}
+
 fn short_path(p: &str) -> String {
     let home = projects::home_dir().to_string_lossy().to_string();
     if p == home {
@@ -1543,10 +1548,7 @@ impl ProjMapApp {
                     if let Some(ch) = ev.keystroke.key_char.as_deref() {
                         let mut changed = false;
                         for c in ch.chars() {
-                            if (c.is_ascii_alphanumeric()
-                                || matches!(c, '-' | '_' | '.' | '/' | '~' | ' '))
-                                && self.add_path.len() < 200
-                            {
+                            if accepts_text_input_char(c) && self.add_path.len() < 200 {
                                 self.add_path.push(c);
                                 changed = true;
                             }
@@ -2319,7 +2321,7 @@ impl Render for ProjMapApp {
                     div()
                         .text_xs()
                         .text_color(rgb(DIM))
-                        .child("Use a full path, or ~/… for a folder in your home."),
+                        .child("Use a full path, or ~/… (or ~\\… on Windows) for a folder in your home."),
                 );
             modal = Some(modal_backdrop().child(panel));
         }
@@ -3954,9 +3956,9 @@ fn main() {
 mod tests {
     use super::{
         ACCENT, DAY, DIM, GREEN, MainTab, PALETTE_ROWS, RED, RemoveConfirm, SortMode, ViewKind,
-        YELLOW, clamp_palette_index, cmd_start_args, cmd_terminal_args, explorer_arg,
-        frecent_score, freebuff_empty_line, fuzzy_match_chars, matches_view, needs_hand,
-        palette_position_label, palette_results_for, palette_window, status_info,
+        YELLOW, accepts_text_input_char, clamp_palette_index, cmd_start_args, cmd_terminal_args,
+        explorer_arg, frecent_score, freebuff_empty_line, fuzzy_match_chars, matches_view,
+        needs_hand, palette_position_label, palette_results_for, palette_window, status_info,
         visible_projects_for, wt_chat_args, wt_terminal_args,
     };
 
@@ -3976,6 +3978,19 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn text_input_accepts_full_paths_and_home_shortcuts() {
+        for c in "C:\\Users\\José\\My Projects (2026) & more\\c++".chars() {
+            assert!(accepts_text_input_char(c), "must accept {c:?}");
+        }
+        for c in "~/\\-_. ".chars() {
+            assert!(accepts_text_input_char(c), "must accept {c:?}");
+        }
+        for c in ['\n', '\r', '\t', '\0', '\u{7f}'] {
+            assert!(!accepts_text_input_char(c), "must reject {c:?}");
+        }
     }
 
     #[test]

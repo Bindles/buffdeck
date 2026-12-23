@@ -1,3 +1,17 @@
+## D2 VERBATIM-PATH
+
+- [ ] Read rules/RULES.md, README lines 104-106, `Registry::load_from` and `add_existing_named` in `projmap-win/src/projects.rs`.
+- [ ] Add failing tests for stripping `\\?\` and `\\?\UNC\` prefixes, add-existing with a verbatim path helper, and loading a map with verbatim paths; confirm they fail.
+- [ ] Normalise canonical linked paths and loaded map/removed paths with the plain-path helper; update README test note.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D2 and move D3 steps here.
+
+## Done: D1 ADD-PATH-INPUT
+
+- [x] Read rules/RULES.md, README lines 3-6 and 106, *Add folder* key handling in `projmap-win/src/main.rs`, and `add_existing_named` in `projmap-win/src/projects.rs`.
+- [x] Added failing tests `text_input_accepts_full_paths_and_home_shortcuts` and `home_shortcuts_expand_with_both_separators`; first run failed on missing helpers.
+- [x] Added `accepts_text_input_char` (all printable chars) for the Add folder input and `expand_user_path` for `~`, `~/` and `~\`; updated the modal hint and README test note.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (54 passed, 0 failed), `cargo clippy --manifest-path projmap-win/Cargo.toml` (21 existing warnings, no new) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked D1 and committed.
+
 ## Done: C6 STATE-FALLBACK
 
 - [x] Read rules/RULES.md, projmap-win/README.md lines 76-86, and `freebuff_state_candidates_in`/`pick_freebuff_state_path`/`freebuff_state_path` in `projmap-win/src/projects.rs`.

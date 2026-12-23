@@ -113,3 +113,37 @@ Group C hours: 10 of 10 done (C1-C6 done; no safe card left in Group C).
   files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md lines 76-86 ("looks at these candidates in order and picks the first one that has `state.json` or `state.json.bak`. When none has a state file, it keeps the profile default") and line 101.
   done when: tests cover a live override winning, a missing override falling through to profile state, a `.bak` only override, and no state file anywhere keeping the profile default; tests and fmt check pass.
+
+## Group D
+
+Group D hours: 2 of 10 done (D1-D5: safe cards; no Nick-needed cards).
+
+- [x] D1 ADD-PATH-INPUT: accept full Windows folder paths in Add folder (2h)
+  The Add folder modal says "Use a full path, or ~/… for a folder in your home", but the input only accepts ASCII letters, digits, `-_. /~` and space. A full Windows path (`C:\Users\...`), paths with parentheses/`&`/non-ASCII names, or a `~\` home path cannot be typed. Accept every printable character for the path input, expand both `~/` and `~\` home shortcuts, and update the modal hint.
+  files: projmap-win/src/main.rs, projmap-win/src/projects.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 3-6 ("Windows build of ProjMap ... local map of your coding projects") and line 106 ("existing-folder link and remove (present or missing entry, folder untouched...)").
+  done when: tests cover drive colon/backslash, spaces, parentheses, `&`, non-ASCII, rejected control chars, and `~`, `~/`, `~\` home expansion; add-existing still links a temp folder; tests and fmt check pass.
+
+- [ ] D2 VERBATIM-PATH: strip `\\?\` from canonical Windows paths (3h)
+  `fs::canonicalize` on Windows returns a verbatim path (`\\?\C:\...`, `\\?\UNC\server\share\...`). The map then stores that form, so the folder path display and launches look odd, `short_path` never shortens it to `~`, and discovery can add the same folder again under the plain path. Strip the verbatim prefix on linked folders and when loading the map, and keep removed paths in the same plain form.
+  files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 104 ("map load/save/backup and discovery") and line 106 ("existing-folder link and remove ... removed entry stays off the map after reload").
+  done when: tests cover `\\?\C:\...`, `\\?\UNC\server\share\...` and plain paths passing through, add-existing using the plain path, and loading a map with verbatim paths normalising them; tests and fmt check pass.
+
+- [ ] D3 FREEBUFF-TAB-ONLY: show the Freebuff list only on the Freebuff tab (1h)
+  The Freebuff list still renders at the bottom of the Projects card view and project detail whenever Freebuff Desktop has entries (`self.tab == MainTab::Freebuff || !self.desk.is_empty()`). Use the tab visibility helpers so the Freebuff list shows only on the Freebuff tab.
+  files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 73 ("The **Freebuff** tab reads the Freebuff Desktop project index.").
+  done when: tests assert the tab section helper shows Freebuff only for the Freebuff tab even with entries, and `shows_projects`/`shows_freebuff` are used by the render conditions; tests and fmt check pass.
+
+- [ ] D4 GH-LINK-CASE: normalise GitHub links regardless of scheme/host case (2h)
+  `gh_link` only recognises lowercase `https://github.com/`, `http://www.github.com/` and `git@github.com:` prefixes, so a valid remote like `HTTPS://GITHUB.COM/me/demo.git` stays uppercase instead of the normalised `https://github.com/...` link. Match the scheme/host prefixes without case sensitivity and keep the repository path case.
+  files: projmap-win/src/projects.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 65-69 ("plain http(s) URLs (no query string or fragment, such as the normalised `https://github.com/...` link)").
+  done when: tests cover uppercase HTTPS/GITHUB, mixed-case `www`, uppercase `git@GitHub.com:` and preserved path case; lowercase links keep working; tests and fmt check pass.
+
+- [ ] D5 QUERY-INPUT: search and Quick jump accept full names and Windows paths (2h)
+  The search and Quick jump inputs only accept ASCII letters, digits, `-_. /` and space. Existing folders can have non-ASCII names or characters such as `(` `)` `&` `+`, and Quick jump matches on the Windows path (`C:\...`). Accept every printable character in both inputs (keeping the length limits).
+  files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 112-114 ("project list views, fuzzy search, sort modes, palette ... frecency and status lines").
+  done when: tests cover printable punctuation, accents, colon and backslash accepted by the shared text-input helper, control chars rejected, and fuzzy path matching for a Windows path; tests and fmt check pass.

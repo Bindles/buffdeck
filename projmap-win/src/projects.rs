@@ -105,6 +105,18 @@ pub fn default_root() -> PathBuf {
     home_dir().join("Projects")
 }
 
+/// Expand a typed `~`, `~/…` or `~\…` path against the home folder.
+pub fn expand_user_path(raw: &str, home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        home.join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
 pub fn validate_name(name: &str) -> Result<(), String> {
     if name.ends_with(' ') || name.ends_with('.') {
         return Err("Name cannot end with a space or dot.".into());
@@ -754,13 +766,7 @@ impl Registry {
             return Err("Type a folder path.".into());
         }
         let home = home_dir();
-        let expanded = if raw == "~" {
-            home
-        } else if let Some(rest) = raw.strip_prefix("~/") {
-            home.join(rest)
-        } else {
-            PathBuf::from(raw)
-        };
+        let expanded = expand_user_path(raw, &home);
         let abs = if expanded.is_absolute() {
             expanded
         } else {
@@ -1083,6 +1089,25 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn home_shortcuts_expand_with_both_separators() {
+        let home = Path::new("C:\\Users\\me");
+        assert_eq!(expand_user_path("~", home), PathBuf::from("C:\\Users\\me"));
+        assert_eq!(
+            expand_user_path("~/Projects/demo", home),
+            home.join("Projects/demo")
+        );
+        assert_eq!(expand_user_path("~\\demo", home), home.join("demo"));
+        assert_eq!(
+            expand_user_path("relative/demo", home),
+            PathBuf::from("relative/demo")
+        );
+        assert_eq!(
+            expand_user_path("C:\\work\\demo", home),
+            PathBuf::from("C:\\work\\demo")
+        );
     }
 
     #[test]

@@ -103,7 +103,8 @@ ProjMap window.
 
 - **projmap-win tests cover:** map load/save/backup and discovery; project
   create (with Windows-safe name checks: no device names or trailing dots/spaces),
-  existing-folder link and remove (present or missing entry, folder untouched,
+  existing-folder link (full Windows paths, printable characters and `~`/`~\`
+  home shortcuts) and remove (present or missing entry, folder untouched,
   removed entry stays off the map after reload); checks and structure repair; git
   info and branch counts (origin/upstream remote, reflog, worktree `.git` +
   `commondir`, packed refs, detached HEAD); stats scans, formatting and health;
