@@ -736,10 +736,21 @@ id (`agent/actions.json`), appends the ctl line to `commands.md`, waits for the
 app tick's verified result in `results.md` (same verify-then-ok path as ctl),
 then returns `ok:true, id, did, proof` (new `seq` + changed fact), `cursor`
 `c-<seq>`, or `ok:false, id, error, hint`. A timeout is an error, never `ok`.
-`note --project P` refuses another open project. Planned verbs (`lease`,
-`log`, `report-bug`, `stats`) exit 2. Local files only, no
+`note --project P` refuses another open project. **Step 4 (built,
+2026-12-23):** `do` accepts `--dry-run` (returns `dry_run:true`, `id:null`,
+`would`, `needs_confirm:false`, `cursor`; changes nothing; works offline) and
+`--key K` (1..120 chars; a retry returns the first stored non-dry-run result
+with `replayed:true`, sends no second command and writes no ledger line; keys
+check before the gate, so a retry works with the app closed). Every call (ok,
+fail, timeout, refusal with `id:null`, dry-run) appends one compact line to
+`<loop>/agent/ledger.jsonl`: id, key, time, who (`buffy-0`), level (`write`),
+verb, args, dry_run, ok, proof, error, would, ms, result; every string in
+args/proof/error/would/result goes through `control::redact_secrets`. New
+`buffdeck agent log [--last N]` (default 20, max 10000; empty ledger prints
+`no actions yet`, exit 0; bad flag exit 2) prints lines as short text.
+Planned verbs (`lease`, `report-bug`, `stats`) exit 2. Local files only, no
 HTML/screenshots/mouse/UI Automation, zero network. Tests:
-`buffy_agent::tests` 14.
+`buffy_agent::tests` 18.
 
 ## Chat activity feed (2026-12-22)
 

@@ -15,12 +15,17 @@
 //!   appends events when `seq` rises; `changes --since <cursor>` and `wait`
 //!   read it. Rotated to `agent/events.1.jsonl` at 5 MB.
 //!
+//! - `agent/ledger.jsonl`: append-only action ledger, one compact JSON line
+//!   per `do` call (ok, fail, timeout, refusal, dry-run), with `--key`
+//!   idempotency: a retry with the same key returns the first stored result
+//!   and does not send a second command. `agent log --last N` prints the last
+//!   lines as short text. Secrets are redacted with `control::redact_secrets`.
+//!
 //! Reads: `view`, `changes --since <cursor>`, `wait --since <cursor>
-//! --timeout N`. Hooks for the next steps in `research/agent-interface/DESIGN.md`
-//! (not built yet): `ledger_path` (`agent/ledger.jsonl`), `leases_dir`
-//! (`agent/leases/`), and the `gate` block (`can_write`, acks) that `do`
-//! verbs will check. The snapshot shape is already stable for them: every
-//! list is always a list, optional fields are `null`, ids are short and stable.
+//! --timeout N`, `log --last N`. Hooks for the next steps in
+//! `research/agent-interface/DESIGN.md` (not built yet): `leases_dir`
+//! (`agent/leases/`). The snapshot shape is stable: every list is always a
+//! list, optional fields are `null`, ids are short and stable.
 
 // The hook helpers (events, ledger, cursor parse) are called by the next
 // agentview steps; this slice keeps the API ready, like `buffy_ctl`.
@@ -41,7 +46,13 @@ pub const MAX_RESULTS: usize = 5;
 pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 4] = ["lease", "log", "report-bug", "stats"];
+pub const PLANNED: [&str; 3] = ["lease", "report-bug", "stats"];
+
+/// Who agentview actions are attributed to in the ledger.
+pub const LEDGER_WHO: &str = "buffy-0";
+
+/// Default number of lines `buffdeck agent log` prints.
+pub const LOG_DEFAULT_LAST: usize = 20;
 
 /// Loop folder subfolder for agentview files.
 pub fn agent_dir(dir: &Path) -> PathBuf {
@@ -1131,6 +1142,10 @@ pub struct DoRequest {
     pub card: String,
     pub project: Option<String>,
     pub timeout_secs: u64,
+    /// `--dry-run`: return `would` and change nothing (works offline).
+    pub dry_run: bool,
+    /// `--key K`: idempotency key; a retry returns the first stored result.
+    pub key: Option<String>,
 }
 
 /// A `do` parse or unknown-verb failure (before any action is sent).
@@ -1181,6 +1196,31 @@ fn inline_value(name: &str, value: &str) -> Result<String, DoFailure> {
     }
 }
 
+fn clean_key(raw: &str) -> Result<String, DoFailure> {
+    let key = raw.trim();
+    if key.is_empty() || key.len() > 120 || key.chars().any(char::is_control) {
+        return Err(do_fail(
+            "bad --key (1..120 chars, one line)",
+            "call: buffdeck agent help",
+            true,
+        ));
+    }
+    Ok(key.to_string())
+}
+
+fn parse_timeout(v: &str) -> Result<u64, DoFailure> {
+    v.trim()
+        .parse::<u64>()
+        .map(|n| n.clamp(1, 120))
+        .map_err(|_| {
+            do_fail(
+                format!("bad timeout '{}' (seconds)", v),
+                "call: buffdeck agent help",
+                true,
+            )
+        })
+}
+
 /// Parse `buffdeck agent do <verb> [flags...]` into the ctl text it maps to.
 /// Accepts `--project`, `--card`, `--text`, `--idea`, `--timeout` (or flags
 /// written as `--name=value`) and plain words for verbs that take text.
@@ -1194,6 +1234,8 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
     let mut text: Option<String> = None;
     let mut idea: Option<String> = None;
     let mut timeout_secs = DO_TIMEOUT_SECS;
+    let mut dry_run = false;
+    let mut key: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -1205,17 +1247,12 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             "--idea" => idea = Some(flag_value(args, &mut i, "--idea")?),
             "--timeout" => {
                 let v = flag_value(args, &mut i, "--timeout")?;
-                timeout_secs = v
-                    .trim()
-                    .parse::<u64>()
-                    .map(|n| n.clamp(1, 120))
-                    .map_err(|_| {
-                        do_fail(
-                            format!("bad timeout '{}' (seconds)", v),
-                            "call: buffdeck agent help",
-                            true,
-                        )
-                    })?;
+                timeout_secs = parse_timeout(&v)?;
+            }
+            "--dry-run" => dry_run = true,
+            "--key" => {
+                let v = flag_value(args, &mut i, "--key")?;
+                key = Some(clean_key(&v)?);
             }
             other if other.starts_with("--project=") => {
                 project = Some(inline_value("--project", &other["--project=".len()..])?)
@@ -1230,18 +1267,10 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
                 idea = Some(inline_value("--idea", &other["--idea=".len()..])?)
             }
             other if other.starts_with("--timeout=") => {
-                let v = &other["--timeout=".len()..];
-                timeout_secs = v
-                    .trim()
-                    .parse::<u64>()
-                    .map(|n| n.clamp(1, 120))
-                    .map_err(|_| {
-                        do_fail(
-                            format!("bad timeout '{}' (seconds)", v),
-                            "call: buffdeck agent help",
-                            true,
-                        )
-                    })?;
+                timeout_secs = parse_timeout(&other["--timeout=".len()..])?;
+            }
+            other if other.starts_with("--key=") => {
+                key = Some(clean_key(&other["--key=".len()..])?);
             }
             other if other.starts_with("--") => {
                 return Err(do_fail(
@@ -1279,6 +1308,8 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
     let mut req = DoRequest {
         verb: verb.clone(),
         timeout_secs,
+        dry_run,
+        key,
         ..Default::default()
     };
     match verb.as_str() {
@@ -1520,11 +1551,188 @@ pub fn build_proof(view: &Value, req: &DoRequest, answer: Option<String>) -> Val
     proof
 }
 
+// ---------------------------------------------------------------------------
+// Ledger, dry-run, idempotency (DESIGN step 4)
+// ---------------------------------------------------------------------------
+
+/// Permission level for a verb (`read` / `write` / `destructive`).
+/// All 15 `do` verbs are `write` today; step 5 adds the destructive set.
+pub fn verb_level(_verb: &str) -> &'static str {
+    "write"
+}
+
+/// The action arguments as a small JSON object for `args` in the ledger.
+pub fn do_args(req: &DoRequest) -> Value {
+    match req.verb.as_str() {
+        "open" => json!({"project": req.project}),
+        "select" => json!({"card": req.card}),
+        "note" => json!({"project": req.project, "text": req.text}),
+        "park" | "ask" | "start" => json!({"text": req.text}),
+        _ => json!({}),
+    }
+}
+
+/// The short `would` text for `--dry-run`: what the call would do.
+pub fn dry_run_would(req: &DoRequest, view: &Value) -> String {
+    let open = view
+        .pointer("/project/name")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+    match req.verb.as_str() {
+        "open" => format!("open project {}", req.project.as_deref().unwrap_or("")),
+        "select" => format!("select card {}", req.card),
+        "note" => format!(
+            "write note in {}: {}",
+            req.project.as_deref().unwrap_or(open),
+            req.text
+        ),
+        "park" => format!("park: {}", req.text),
+        "ask" => format!("ask: {}", req.text),
+        "start" => format!("start new project from idea: {}", req.text),
+        "start-next" => "start the next action".to_string(),
+        "stop" => "stop the current run".to_string(),
+        "refresh" => "refresh the project list".to_string(),
+        other => format!("show {}", other),
+    }
+}
+
+/// Redact secrets in every string value (reuses `control::redact_secrets`).
+fn redact_value(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(crate::control::redact_secrets(s)),
+        Value::Array(a) => Value::Array(a.iter().map(redact_value).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, val)| (k.clone(), redact_value(val)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn append_ledger(dir: &Path, line: &Value) -> Result<(), String> {
+    fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger_path(dir))
+        .map_err(|e| format!("cannot open ledger.jsonl: {}", e))?;
+    let text = serde_json::to_string(line).unwrap_or_default();
+    writeln!(f, "{}", text).map_err(|e| format!("cannot write ledger.jsonl: {}", e))
+}
+
+/// All ledger lines, oldest first. Corrupt lines are skipped, never a crash.
+pub fn read_ledger(dir: &Path) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(ledger_path(dir)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(Value::is_object)
+        .collect()
+}
+
+/// First stored result for an idempotency key (dry-run lines do not count).
+pub fn find_key_result(dir: &Path, key: &str) -> Option<Value> {
+    read_ledger(dir).into_iter().find_map(|line| {
+        if line["key"].as_str() != Some(key) || line["dry_run"].as_bool() == Some(true) {
+            return None;
+        }
+        line.get("result").filter(|r| r.is_object()).cloned()
+    })
+}
+
+/// Append one ledger line for a `do` result (ok, fail, timeout, refusal,
+/// dry-run) and keep the result so a `--key` retry can return it.
+fn record_action(dir: &Path, req: &DoRequest, started: Instant, out: &Value) -> Value {
+    let proof = out.get("proof").cloned().unwrap_or(Value::Null);
+    let error = out.get("error").cloned().unwrap_or(Value::Null);
+    let would = out.get("would").cloned().unwrap_or(Value::Null);
+    let line = json!({
+        "id": out.get("id").cloned().unwrap_or(Value::Null),
+        "key": req.key,
+        "time": crate::buffy_ctl::now_stamp(),
+        "who": LEDGER_WHO,
+        "level": verb_level(&req.verb),
+        "verb": req.verb,
+        "args": redact_value(&do_args(req)),
+        "dry_run": req.dry_run,
+        "ok": out["ok"].as_bool().unwrap_or(false),
+        "proof": redact_value(&proof),
+        "error": redact_value(&error),
+        "would": redact_value(&would),
+        "ms": started.elapsed().as_millis() as u64,
+        "result": redact_value(out),
+    });
+    let _ = append_ledger(dir, &line);
+    line
+}
+
+/// Short plain text for one ledger line (`buffdeck agent log`).
+pub fn ledger_line_text(v: &Value) -> String {
+    let s = |ptr: &str| {
+        v.pointer(ptr)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let status = if v["dry_run"].as_bool().unwrap_or(false) {
+        "dry-run"
+    } else if v["ok"].as_bool().unwrap_or(false) {
+        "ok"
+    } else {
+        "fail"
+    };
+    let id = v["id"].as_str().unwrap_or("-");
+    let args: Vec<String> = v["args"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter(|(_, val)| !val.is_null())
+                .map(|(k, val)| match val {
+                    Value::String(t) => format!("{}={}", k, t),
+                    other => format!("{}={}", k, other),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = format!(
+        "{} {} {} {} {}{}",
+        s("/time"),
+        id,
+        status,
+        s("/level"),
+        s("/verb"),
+        if args.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", args.join(" "))
+        }
+    );
+    if let Some(k) = v["key"].as_str() {
+        out.push_str(&format!(" key={}", k));
+    }
+    if let Some(w) = v["would"].as_str() {
+        out.push_str(&format!(" would=\"{}\"", w));
+    }
+    if v["proof"].is_object() {
+        out.push_str(&format!(" proof={}", v["proof"]));
+    }
+    if let Some(e) = v["error"].as_str() {
+        out.push_str(&format!(" error=\"{}\"", e));
+    }
+    out.push_str(&format!(" {}ms", v["ms"].as_u64().unwrap_or(0)));
+    out
+}
+
 /// Run one `do` call against a snapshot taken just before it (the gate check
 /// uses that snapshot). Returns the one-line JSON result value:
 /// `ok`, `id`, `did`, `proof`, `cursor` on success; `ok:false`, `id`,
-/// `error`, `hint` on failure or refusal. Nothing is sent when the gate
-/// refuses, and `ok` is only true when the app tick wrote an `ok` result.
+/// `error`, `hint` on failure or refusal; `ok`, `dry_run`, `id`, `would`,
+/// `needs_confirm`, `cursor` for `--dry-run`; the stored first result with
+/// `replayed:true` for a repeated `--key`. Nothing is sent when the gate
+/// refuses or on a dry-run, and `ok` is only true when the app tick wrote an
+/// `ok` result. Every call writes one ledger line (a replay writes none).
 pub fn run_do_from_view(
     dir: &Path,
     req: &DoRequest,
@@ -1532,9 +1740,7 @@ pub fn run_do_from_view(
     view_before: &Value,
 ) -> Value {
     let _ = crate::buffy_ctl::ensure_files(dir);
-    if let Err((error, hint)) = check_gate(view_before, &req.verb) {
-        return json!({"ok": false, "id": Value::Null, "error": error, "hint": hint});
-    }
+    let started = Instant::now();
     // `note --project P` only writes in the open project; refuse another one.
     if req.verb == "note"
         && let Some(want) = &req.project
@@ -1546,7 +1752,7 @@ pub fn run_do_from_view(
             && !pid.eq_ignore_ascii_case(want)
             && !pid.eq_ignore_ascii_case(&want_id)
         {
-            return json!({
+            let out = json!({
                 "ok": false,
                 "id": Value::Null,
                 "error": format!(
@@ -1556,13 +1762,47 @@ pub fn run_do_from_view(
                 ),
                 "hint": format!("call: buffdeck agent do open --project {}", want),
             });
+            record_action(dir, req, started, &out);
+            return out;
         }
+    }
+    // Dry-run: describe the effect, change nothing, work offline too.
+    if req.dry_run {
+        let seq = view_before["seq"].as_u64().unwrap_or(0);
+        let would = dry_run_would(req, view_before);
+        let out = json!({
+            "ok": true,
+            "dry_run": true,
+            "id": Value::Null,
+            "would": would,
+            "needs_confirm": false,
+            "cursor": make_cursor(seq),
+        });
+        record_action(dir, req, started, &out);
+        return out;
+    }
+    // Idempotency: same key returns the first stored result, no second send.
+    if let Some(key) = &req.key
+        && let Some(first) = find_key_result(dir, key)
+    {
+        let mut replay = first;
+        if let Some(o) = replay.as_object_mut() {
+            o.insert("replayed".into(), json!(true));
+        }
+        return replay;
+    }
+    if let Err((error, hint)) = check_gate(view_before, &req.verb) {
+        let out = json!({"ok": false, "id": Value::Null, "error": error, "hint": hint});
+        record_action(dir, req, started, &out);
+        return out;
     }
     let before_seq = view_before["seq"].as_u64().unwrap_or(0);
     let id = match next_action_id(dir) {
         Ok(i) => i,
         Err(e) => {
-            return json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+            let out = json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+            record_action(dir, req, started, &out);
+            return out;
         }
     };
     let line = format!(
@@ -1572,15 +1812,19 @@ pub fn run_do_from_view(
         req.ctl_text
     );
     if let Err(e) = append_command(dir, &line) {
-        return json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+        let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+        record_action(dir, req, started, &out);
+        return out;
     }
     let Some(result) = wait_result(dir, &id, timeout) else {
-        return json!({
+        let out = json!({
             "ok": false,
             "id": id,
             "error": format!("no result from BuffDeck within {} s", timeout.as_secs()),
             "hint": DO_HINT_VIEW,
         });
+        record_action(dir, req, started, &out);
+        return out;
     };
     let status = result
         .splitn(3, '|')
@@ -1599,7 +1843,9 @@ pub fn run_do_from_view(
         } else {
             error
         };
-        return json!({"ok": false, "id": id, "error": error, "hint": DO_HINT_VIEW});
+        let out = json!({"ok": false, "id": id, "error": error, "hint": DO_HINT_VIEW});
+        record_action(dir, req, started, &out);
+        return out;
     }
     let view_after = wait_view_change(dir, before_seq, Duration::from_millis(1000));
     let seq = view_after["seq"].as_u64().unwrap_or(before_seq);
@@ -1609,13 +1855,15 @@ pub fn run_do_from_view(
         None
     };
     let proof = build_proof(&view_after, req, answer);
-    json!({
+    let out = json!({
         "ok": true,
         "id": id,
         "did": req.did,
         "proof": proof,
         "cursor": make_cursor(seq),
-    })
+    });
+    record_action(dir, req, started, &out);
+    out
 }
 
 /// Run one `do` call: read the current snapshot for the gate, then send the
@@ -1907,6 +2155,14 @@ fn print_usage() {
     println!(
         "             start-next | stop | refresh      (writes use the app tick; --timeout SECS, default 5)"
     );
+    println!("      flags: --dry-run  return would + dry_run:true, change nothing (works offline)");
+    println!(
+        "             --key K    idempotency: a retry with the same key returns the first stored result"
+    );
+    println!("  buffdeck agent log [--last N]");
+    println!(
+        "      print the last N lines of the action ledger (agent/ledger.jsonl) as short text (default 20)"
+    );
     println!("  buffdeck agent help");
     println!();
     println!(
@@ -2095,6 +2351,60 @@ fn cli_do(args: &[String]) -> i32 {
     }
 }
 
+fn parse_last(v: &str) -> Result<usize, String> {
+    match v.trim().parse::<usize>() {
+        Ok(n) if (1..=10_000).contains(&n) => Ok(n),
+        _ => Err(format!("bad --last '{}' (1..10000)", v)),
+    }
+}
+
+fn cli_log(args: &[String]) -> i32 {
+    let mut last = LOG_DEFAULT_LAST;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--last" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("buffdeck agent log: --last needs a number");
+                    return 2;
+                };
+                match parse_last(v) {
+                    Ok(n) => last = n,
+                    Err(e) => {
+                        eprintln!("buffdeck agent log: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--last=") => match parse_last(&other["--last=".len()..]) {
+                Ok(n) => last = n,
+                Err(e) => {
+                    eprintln!("buffdeck agent log: {}", e);
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("buffdeck agent log: unknown option '{}'", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    let all = read_ledger(&dir);
+    if all.is_empty() {
+        println!("no actions yet");
+        return 0;
+    }
+    let start = all.len().saturating_sub(last);
+    for v in &all[start..] {
+        println!("{}", ledger_line_text(v));
+    }
+    0
+}
+
 /// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
 pub fn cli(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -2110,6 +2420,7 @@ pub fn cli(args: &[String]) -> i32 {
         "changes" => cli_changes(&args[1..]),
         "wait" => cli_wait(&args[1..]),
         "do" => cli_do(&args[1..]),
+        "log" => cli_log(&args[1..]),
         other => {
             eprintln!("buffdeck agent: unknown command '{}'", other);
             eprintln!(
@@ -2552,8 +2863,12 @@ mod tests {
         );
         // CLI: help is 0, an unknown or planned verb is 2, view cli prints via loop_dir.
         assert_eq!(cli(&["help".to_string()]), 0);
-        assert_eq!(cli(&["log".to_string()]), 2);
         assert_eq!(cli(&["lease".to_string()]), 2);
+        assert_eq!(cli(&["log".to_string(), "--bogus".to_string()]), 2);
+        assert_eq!(
+            cli(&["log".to_string(), "--last".to_string(), "abc".to_string()]),
+            2
+        );
         assert_eq!(cli(&[]), 2);
         // Bad cursor and missing flag values are usage errors (exit 2).
         assert_eq!(
@@ -2929,6 +3244,354 @@ mod tests {
         let id2 = next_action_id(&dir).unwrap();
         assert_ne!(id, id2);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn do_parses_dry_run_and_key_flags() {
+        let r = parse_do_request(&args(&[
+            "open",
+            "--project",
+            "alpha",
+            "--dry-run",
+            "--key",
+            "open-alpha",
+        ]))
+        .unwrap();
+        assert!(r.dry_run);
+        assert_eq!(r.key.as_deref(), Some("open-alpha"));
+        assert_eq!(r.ctl_text, "open alpha");
+        let eq = parse_do_request(&args(&["select", "--card=001", "--key=k-1"])).unwrap();
+        assert_eq!(eq.key.as_deref(), Some("k-1"));
+        assert!(!eq.dry_run);
+        // Bad keys are usage errors before anything is sent.
+        assert!(
+            parse_do_request(&args(&["open", "alpha", "--key", ""]))
+                .unwrap_err()
+                .usage
+        );
+        assert!(
+            parse_do_request(&args(&["open", "alpha", "--key"]))
+                .unwrap_err()
+                .usage
+        );
+        let long = "k".repeat(121);
+        assert!(
+            parse_do_request(&args(&["open", "alpha", "--key", &long]))
+                .unwrap_err()
+                .error
+                .contains("bad --key")
+        );
+        // dry-run and key are flags, not verb arguments.
+        assert!(parse_do_request(&args(&["home", "--dry-run", "--key", "h-1"])).is_ok());
+    }
+
+    #[test]
+    fn do_dry_run_changes_nothing_and_writes_dry_run_line() {
+        let dir = temp_loop("do_dry");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        // Offline snapshot: dry-run still works (gate closed).
+        let mut info = live_info(0, "workbench");
+        info["app"] = json!("closed");
+        let closed = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            4,
+            &Gate::default(),
+            &voice,
+        );
+        assert_eq!(closed["gate"]["can_write"], false);
+        let before_commands = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let req = parse_do_request(&args(&[
+            "open",
+            "--project",
+            "alpha",
+            "--dry-run",
+            "--key",
+            "dry-1",
+        ]))
+        .unwrap();
+        let res = run_do_from_view(&dir, &req, Duration::from_secs(1), &closed);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["dry_run"], true);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["would"], "open project alpha");
+        assert_eq!(res["needs_confirm"], false);
+        assert_eq!(res["cursor"], "c-4");
+        assert!(res.get("did").is_none());
+        // Nothing was sent.
+        assert_eq!(
+            before_commands,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        // Ledger has one dry-run line with the would text.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 1, "{:?}", lines);
+        assert_eq!(lines[0]["ok"], true);
+        assert_eq!(lines[0]["dry_run"], true);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[0]["verb"], "open");
+        assert_eq!(lines[0]["level"], "write");
+        assert_eq!(lines[0]["who"], LEDGER_WHO);
+        assert_eq!(lines[0]["key"], "dry-1");
+        assert_eq!(lines[0]["args"]["project"], "alpha");
+        assert_eq!(lines[0]["would"], "open project alpha");
+        assert!(lines[0]["ms"].is_u64());
+        // `would` text for other verbs.
+        let select = parse_do_request(&args(&["select", "--card", "001", "--dry-run"])).unwrap();
+        assert_eq!(dry_run_would(&select, &closed), "select card 001");
+        let note = parse_do_request(&args(&[
+            "note",
+            "--text",
+            "hello",
+            "--project",
+            "alpha",
+            "--dry-run",
+        ]))
+        .unwrap();
+        assert_eq!(dry_run_would(&note, &closed), "write note in alpha: hello");
+        let next = parse_do_request(&args(&["start-next", "--dry-run"])).unwrap();
+        assert_eq!(dry_run_would(&next, &closed), "start the next action");
+        // A dry-run with a key does not satisfy a later real call with that key.
+        assert!(find_key_result(&dir, "dry-1").is_none());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn do_same_key_runs_once_and_returns_stored_result() {
+        let dir = temp_loop("do_key");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let pid = std::process::id();
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let info = live_info(pid, "workbench");
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let dir2 = dir.clone();
+        let voice2 = voice.clone();
+        let tick = std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if !crate::buffy_ctl::pending_commands(&dir2)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let out = crate::buffy_ctl::process_pending(&dir2, "2026-12-23 01:11:00").unwrap();
+            let st = crate::buffy_ctl::read_state(&dir2);
+            let view = ViewInfo {
+                app: true,
+                pid,
+                layout: "one".into(),
+                screen: "board".into(),
+                selected: None,
+                manager_model: "auto".into(),
+                assistant_model: "auto".into(),
+                engines: Vec::new(),
+                activity: Vec::new(),
+                known: Vec::new(),
+                pins: Vec::new(),
+            };
+            let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
+            write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            out
+        });
+        let req = parse_do_request(&args(&[
+            "open",
+            "--project",
+            "alpha",
+            "--key",
+            "open-alpha",
+        ]))
+        .unwrap();
+        let first = run_do(&dir, &req, Duration::from_secs(3));
+        assert_eq!(tick.join().unwrap()[0].1, "ok");
+        assert_eq!(first["ok"], true, "{}", first);
+        let id = first["id"].as_str().unwrap().to_string();
+        assert_eq!(first["proof"]["project"], "alpha");
+        assert!(first.get("replayed").is_none());
+        let commands_after_first =
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert_eq!(commands_after_first.matches(&id).count(), 1);
+        let ledger_after_first = read_ledger(&dir);
+        assert_eq!(ledger_after_first.len(), 1, "{:?}", ledger_after_first);
+        assert_eq!(ledger_after_first[0]["key"], "open-alpha");
+        assert_eq!(ledger_after_first[0]["id"], id.as_str());
+        assert_eq!(ledger_after_first[0]["ok"], true);
+        assert_eq!(ledger_after_first[0]["proof"]["seq"], 2);
+
+        // Same key again: first stored result, no second command, no new line.
+        let again = run_do(&dir, &req, Duration::from_secs(1));
+        assert_eq!(again["ok"], true, "{}", again);
+        assert_eq!(again["replayed"], true);
+        assert_eq!(again["id"], id.as_str());
+        assert_eq!(again["did"], "open alpha");
+        assert_eq!(again["proof"], first["proof"]);
+        assert_eq!(again["cursor"], first["cursor"]);
+        assert_eq!(
+            commands_after_first,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        assert_eq!(read_ledger(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn ledger_records_timeout_and_refusal_and_log_prints_short_text() {
+        let dir = temp_loop("do_ledger");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let pid = std::process::id();
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let info = live_info(pid, "workbench");
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        // No app tick: the call times out, and the timeout goes in the ledger.
+        let req =
+            parse_do_request(&args(&["open", "--project", "alpha", "--key", "timeout-1"])).unwrap();
+        let res = run_do(&dir, &req, Duration::from_millis(150));
+        assert_eq!(res["ok"], false, "{}", res);
+        let id = res["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("act-"), "{}", res);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .contains("no result from BuffDeck"),
+            "{}",
+            res
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 1, "{:?}", lines);
+        assert_eq!(lines[0]["ok"], false);
+        assert_eq!(lines[0]["dry_run"], false);
+        assert_eq!(lines[0]["id"], id.as_str());
+        assert_eq!(lines[0]["key"], "timeout-1");
+        assert_eq!(lines[0]["error"], res["error"]);
+        assert!(lines[0]["ms"].is_u64());
+        // Retry with the same key returns the stored timeout, no second send.
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let retry = run_do(&dir, &req, Duration::from_millis(50));
+        assert_eq!(retry["replayed"], true, "{}", retry);
+        assert_eq!(retry["ok"], false);
+        assert_eq!(retry["id"], id.as_str());
+        assert_eq!(retry["error"], res["error"]);
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        assert_eq!(read_ledger(&dir).len(), 1);
+
+        // Refusal: closed snapshot, a new key. Nothing sent, one ledger line.
+        let mut closed_info = live_info(0, "workbench");
+        closed_info["app"] = json!("closed");
+        let closed = build_view(
+            &dir,
+            &closed_info,
+            "2026-12-23 01:10:03",
+            1,
+            &Gate::default(),
+            &voice,
+        );
+        let refused =
+            parse_do_request(&args(&["select", "--card", "001", "--key", "refused-1"])).unwrap();
+        let res = run_do_from_view(&dir, &refused, Duration::from_secs(1), &closed);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["error"], "select needs BuffDeck running");
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 2, "{:?}", lines);
+        assert_eq!(lines[1]["ok"], false);
+        assert_eq!(lines[1]["id"], Value::Null);
+        assert_eq!(lines[1]["key"], "refused-1");
+        assert_eq!(lines[1]["error"], "select needs BuffDeck running");
+
+        // Short text for `agent log`.
+        let timeout_text = ledger_line_text(&lines[0]);
+        assert!(
+            timeout_text.contains("fail write open project=alpha key=timeout-1"),
+            "{}",
+            timeout_text
+        );
+        assert!(
+            timeout_text.contains("error=\"no result from BuffDeck"),
+            "{}",
+            timeout_text
+        );
+        assert!(timeout_text.ends_with("ms"), "{}", timeout_text);
+        let refused_text = ledger_line_text(&lines[1]);
+        assert!(
+            refused_text.contains("- fail write select card=001 key=refused-1"),
+            "{}",
+            refused_text
+        );
+        assert!(
+            refused_text.contains("error=\"select needs BuffDeck running\""),
+            "{}",
+            refused_text
+        );
+
+        // Secrets are redacted in args and in the stored result.
+        let secret = parse_do_request(&args(&[
+            "note",
+            "--text",
+            "token=supersecret123",
+            "--dry-run",
+        ]))
+        .unwrap();
+        let res = run_do_from_view(&dir, &secret, Duration::from_secs(1), &closed);
+        assert_eq!(res["dry_run"], true, "{}", res);
+        let raw = fs::read_to_string(ledger_path(&dir)).unwrap();
+        assert!(
+            !raw.contains("supersecret123"),
+            "secret leaked into ledger: {}",
+            raw
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines[2]["would"].as_str().unwrap().contains("[redacted]"),
+            "{}",
+            lines[2]
+        );
+        let dry_text = ledger_line_text(&lines[2]);
+        assert!(dry_text.contains("dry-run write note"), "{}", dry_text);
+        assert!(dry_text.contains("would=\"write note in -"), "{}", dry_text);
+
+        // `agent log` CLI: exit 0 with --last, 2 on bad flags; empty ledger is fine.
+        let root = crate::buffy_ctl::work_root(&dir);
+        let old_env = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: no other test reads BUFFDECK_LOOP_DIR; restored below.
+        unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", &dir) };
+        let log = cli(&args(&["log", "--last", "2"]));
+        let empty_dir = temp_loop("do_ledger_empty");
+        unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", &empty_dir) };
+        let empty_log = cli(&args(&["log"]));
+        match old_env {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_LOOP_DIR") },
+        }
+        assert_eq!(log, 0);
+        assert_eq!(empty_log, 0);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&empty_dir));
     }
 
     #[test]

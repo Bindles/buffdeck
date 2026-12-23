@@ -5,8 +5,8 @@ Date: 2026-12-23. Design: `research/agent-interface/DESIGN.md`.
 BuffDeck has one state and two doors:
 
 - **humanview**: the old screens and the ONE layout. Unchanged.
-- **agentview**: one compact JSON snapshot for Buffy. Local only, read-only
-  in this slice, no HTML, no screenshots, no mouse, no UI Automation, no
+- **agentview**: one compact JSON snapshot and small actions for Buffy.
+  Local only, no HTML, no screenshots, no mouse, no UI Automation, no
   network, no paid calls.
 
 ## Command
@@ -21,6 +21,9 @@ buffdeck agent changes --since c-431      # event lines newer than the cursor, e
 buffdeck agent wait --since c-431 --timeout 60   # block until a newer event; exit 0 new, 3 timeout
 buffdeck agent do open --project misc2      # one action, one JSON result (ok/error)
 buffdeck agent do select --card 001
+buffdeck agent do open --project misc2 --dry-run    # would + dry_run:true, changes nothing
+buffdeck agent do open --project misc2 --key open-misc2  # retry returns the first result
+buffdeck agent log --last 20               # recent action ledger lines as short text
 buffdeck agent help
 ```
 
@@ -186,23 +189,57 @@ How one call works:
 5. `note --project P` writes `context.md` in the open project only; another
    project is refused with a hint to open it first.
 
+## Dry-run, keys, ledger: DESIGN step 4 (built)
+
+Every `do` call accepts two more flags:
+
+- `--dry-run`: return `{"ok":true,"dry_run":true,"id":null,"would":"open
+  project misc2","needs_confirm":false,"cursor":"c-431"}` and change
+  nothing. No command line is sent. Dry-run works offline (gate closed).
+  `would` is short text: `open project P`, `show board`, `select card ID`,
+  `write note in P: T`, `park: T`, `ask: T`, `start new project from idea:
+  T`, `start the next action`, `stop the current run`, `refresh the
+  project list`. `note --project P` still refuses another open project.
+- `--key K` (1..120 chars, one line): idempotency key. If the ledger already
+  holds a non-dry-run result for `K`, `do` returns that first stored result
+  with `"replayed":true` and adds no command line and no ledger line. A
+  timeout is stored too, so a retry with the same key returns the timeout
+  and never sends a second command. A dry-run line does not count for a key.
+  Keys are checked before the gate, so a retry works even with the app closed.
+
+Every call writes one line to `agent/ledger.jsonl` (append-only):
+
+```json
+{"id":"act-0112-0007","key":"open-misc2","time":"2026-12-23 01:10:05","who":"buffy-0","level":"write","verb":"open","args":{"project":"misc2"},"dry_run":false,"ok":true,"proof":{"seq":432,"project":"misc2"},"error":null,"would":null,"ms":14,"result":{"ok":true,"id":"act-0112-0007","did":"open misc2","proof":{"seq":432,"project":"misc2"},"cursor":"c-432"}}
+```
+
+- ok, fail, timeout, refusal (`id:null`) and dry-run each get one line.
+- `result` is the exact JSON printed by the call, so `--key` can replay it.
+- No secrets: every string in `args`, `proof`, `error`, `would` and `result`
+  goes through `control::redact_secrets` before the line is written.
+- `buffdeck agent log [--last N]` prints the last N lines (default 20) as
+  short text, e.g. `2026-12-23 01:10:05 act-0112-0007 ok write open
+  project=misc2 key=open-misc2 proof={"seq":432,"project":"misc2"} 14ms`.
+  An empty ledger prints `no actions yet` and exits 0.
+
 ## Hooks for the next steps (not built yet)
 
-- `buffy_agent::ledger_path` = `agent/ledger.jsonl` and `leases_dir` =
-  `agent/leases/` are already read into the `leases` block when files exist.
+- `buffy_agent::leases_dir` = `agent/leases/` is already read into the
+  `leases` block when files exist.
+- `verb_level` returns `write` for all 15 verbs today; step 5 adds the
+  destructive set and confirm tokens.
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
-- Unknown or planned verbs (`lease`, `log`, `report-bug`, `stats`) exit 2
-  with a clear message today.
+- Unknown or planned verbs (`lease`, `report-bug`, `stats`) exit 2 with a
+  clear message today.
 
-## Next step (DESIGN step 4)
+## Next step (DESIGN step 5)
 
-`--dry-run` for write verbs (return `dry_run:true` and `would`, change
-nothing), `--key <text>` idempotency (same key returns the stored first
-result and does not run twice), and the append-only action ledger
-`agent/ledger.jsonl` (id, key, time, who, level, verb, args, ok, proof, ms)
-with `buffdeck agent log --last N`. Then step 5: confirm tokens for
-destructive verbs.
+Permission levels (`read`/`write`/`destructive`) and confirm tokens for
+`destructive` verbs: a destructive verb without `--confirm` returns
+`ok:false`, `needs_confirm:true`, `confirm_token`, `expires_s:60`; the call
+repeats with `--confirm <token>`; tokens are single use and expire in 60 s,
+and never run from the offline fallback.
 
 ## Hard rules kept
 

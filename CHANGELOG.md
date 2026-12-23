@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 4: dry-run, `--key` idempotency, ledger (2026-12-23):**
+  every `buffdeck agent do` call accepts `--dry-run` (returns `dry_run:true`,
+  `would`, `needs_confirm:false`, changes nothing, works offline) and
+  `--key K` (a repeat with the same key returns the first stored result with
+  `replayed:true` and sends no second command). Every call (ok, fail,
+  timeout, refusal, dry-run) appends one line to `<loop>/agent/ledger.jsonl`
+  with id, key, time, who, level, verb, args, dry_run, ok, proof, error,
+  would, ms and the result (secrets redacted). New `buffdeck agent log
+  [--last N]` prints recent lines as short text.
 - **agentview slice 3: `buffdeck agent do <verb>` (2026-12-23):** one
   action per call for the 15 ctl verbs (`open`, `home`/`board`/`team`/
   `settings`/`one`/`old`, `select`, `note`, `park`, `ask`, `start`,
