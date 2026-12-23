@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 23 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 6 of 10 done)
+Hours: 25 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 8 of 10 done)
 
 ## Cards
 
@@ -99,7 +99,7 @@ Group C hours: 10 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h, C4
 
 ## Group D: parked ONE cards (spec-settled, no Nick)
 
-Group D hours: 6 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1 done; CREW-1, ORCH-1 open). CLI-1 and ACCT-1 are left alone; B2 and C1 still need Nick.
+Group D hours: 8 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1 done; ORCH-1 open). CLI-1 and ACCT-1 are left alone; B2 and C1 still need Nick.
 
 - [x] D1 FACT-WIRE: app tick schedules factory work
   Add `src/app/tick/factories.rs` with tick scheduling (≤ 4 runs, one per factory, round-robin, home PC only, present/takeover, lease), lease renew/release, signed peer factory commands and takeover settings; show the takeover switch on TEAM.
@@ -127,11 +127,11 @@ Group D hours: 6 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1 done; CREW-1, ORC
   closes: docs/ONE-SPEC.md lines 362-398 (§5.3 TEAM roles and model picks), lines 624-627 (Locked and loaded) and lines 645-650 (Start creates everything, crew picked silently); docs/ONE-KANBAN.md line 162 (TEAM-1 row); README.md line 7 (Buffy the manager + an Assistant).
   done when: `cargo test --bin buffdeck team::` passes with at least 14 tests for AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst, boot crew with zero Freebuff, project_next, new_project and open_project in temp folders; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass. (Done: 19 team tests; full 1037 passed / 0 failed / 7 ignored; fmt clean; clippy 9 test + 2 bin warnings, same as baseline.)
 
-- [ ] D5 CREW-1: companion job and reroute on stall (2h)
+- [x] D5 CREW-1: companion job and reroute on stall (2h)
   Add `src/one/crew.rs` with the companion job: review a ticket in REVIEW, prepare the next step while the lead builds, take over the same building ticket when the lead stalls, and never start a duplicate build. Add the companion auto-select wrapper over `engine::next_crew` for limit, picker and session-busy events.
   files: src/one/crew.rs, src/one/mod.rs, src/main.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
   closes: docs/ONE-SPEC.md lines 603-622 (§5.9 companion distinct job: review, prepare, failover, never duplicate build), docs/ONE-KANBAN.md line 163 (CREW-1 row) and line 390 (companion duplicate risk); docs/ONE-KANBAN.md line 136 (stream 3 CREW-1); README.md line 7.
-  done when: `cargo test --bin buffdeck one::crew` passes with tests for the distinct review job, prep job during a build, takeover of the same ticket on a stall, no duplicate build, standby, and limit/picker/busy auto-select; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass.
+  done when: `cargo test --bin buffdeck one::crew` passes with tests for the distinct review job, prep job during a build, takeover of the same ticket on a stall, no duplicate build, standby, and limit/picker/busy auto-select; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass. (Done: 18 crew tests; full 1055 passed / 0 failed / 7 ignored; fmt clean; clippy 9 test + 2 bin warnings, same as baseline.)
 
 - [ ] D6 ORCH-1: folder plan step machine and gates (2h)
   Add `src/one/plan.rs` with the step machine (Guide → Grill → Spec → Tickets → Implement → Checks → Review → Done; QuickFix skips planning), gates for grill answers, spec approval, review taste and push, dependency-aware ready tickets, reviewer selection on another engine, and `plan_ready`; temp-folder tests keep the folder walk test at 5/5.

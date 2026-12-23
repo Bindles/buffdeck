@@ -8,6 +8,12 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE companion job and crew auto-select (D5 CREW-1, 2026-12-23):**
+  `src/one/crew.rs` adds `companion_job` (take over the same building ticket
+  when the lead stalls, review a ticket in REVIEW, prepare the next planning
+  step alongside a build, or stand by; NEEDS YOU tickets stay with the user;
+  never a second build) and `auto_select`/`reassign_on_event` over
+  `engine::next_crew` for limit, picker, session busy and stopped. 18 tests.
 - **ONE TEAM picks and boot crew (D4 TEAM-1, 2026-12-23):** `src/team.rs`
   adds `ModelChoice` (Auto — free first, Pinned, Built-in rules manager-only;
   empty, paid, control and over-long values fall back to Auto), `boot_crew()`
