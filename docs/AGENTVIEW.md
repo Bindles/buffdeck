@@ -19,6 +19,8 @@ buffdeck agent view --section board          # one top-level block as JSON
 buffdeck agent view --section gate
 buffdeck agent changes --since c-431      # event lines newer than the cursor, exit 0
 buffdeck agent wait --since c-431 --timeout 60   # block until a newer event; exit 0 new, 3 timeout
+buffdeck agent do open --project misc2      # one action, one JSON result (ok/error)
+buffdeck agent do select --card 001
 buffdeck agent help
 ```
 
@@ -137,23 +139,70 @@ prints it and exits 0; on timeout it prints nothing and exits 3. Default
 timeout is 60 s; max 3600 s. `--since` defaults to `c-0` for both. A corrupt
 event line is skipped, never a crash.
 
+## Actions: `do <verb>` (DESIGN step 3, built)
+
+```sh
+buffdeck agent do open --project misc2
+# {"ok":true,"id":"act-0112-0001","did":"open misc2","proof":{"seq":432,"project":"misc2"},"cursor":"c-432"}
+buffdeck agent do open --project nope
+# {"ok":false,"id":"act-0112-0002","error":"project not found: nope","hint":"call: buffdeck agent view"}
+```
+
+One call, one action, one compact JSON line on stdout. Exit 0 when `ok` is
+true, 1 for a failed or refused action, 2 for a usage error. The 15 verbs
+map to the existing `buffdeck ctl` commands:
+
+| Verb | Arguments | ctl command |
+| --- | --- | --- |
+| `open` | `--project P` (or `P`) | `open P` |
+| `home` `board` `team` `settings` `one` `old` | none | same word |
+| `select` | `--card ID` (or `ID`) | `select ID` |
+| `note` | `--text T` (or words), optional `--project P` | `note T` |
+| `park` | `--text T` (or words) | `park T` |
+| `ask` | `--text T` (or words) | `ask T` |
+| `start` | `--idea T` (or words) | `start T` |
+| `start-next` | none | `start next` |
+| `stop` | none | `stop` |
+| `refresh` | none | `refresh` |
+
+Flags may be written `--name value` or `--name=value`. `--timeout SECS`
+(default 5, max 120) sets how long to wait for the app tick's result.
+
+How one call works:
+
+1. **Gate first.** `do` reads the current snapshot. A write needs
+   `app.state == "running"` and `gate.can_write`; PLAN mode refuses writes
+   too. A refused call returns `ok:false`, `id:null`, `error`, `hint`, and
+   sends nothing.
+2. **Short id.** `act-<HHMM>-<nnnn>` (stored in `agent/actions.json`).
+3. **Same path as ctl.** The mapped command line is appended to
+   `commands.md` with that id. The app tick applies it and writes `ok` to
+   `results.md` only after reading `state.md` back (verify-then-ok).
+4. **Proof.** `ok` is true only when the app tick wrote an `ok` result.
+   `proof` has the new `seq` plus the fact that changed (`project`, `layout`
+   and `screen`, `card`, `note`, `park`, `ask` and `answer`, `running` and
+   `next`), and `cursor` is `c-<seq>`. No result in time is an error, never
+   an `ok`. A failed ctl result becomes `ok:false` with the reason.
+5. `note --project P` writes `context.md` in the open project only; another
+   project is refused with a hint to open it first.
+
 ## Hooks for the next steps (not built yet)
 
 - `buffy_agent::ledger_path` = `agent/ledger.jsonl` and `leases_dir` =
   `agent/leases/` are already read into the `leases` block when files exist.
 - `gate` carries `can_write` (app running), `freebuff_ack`,
-  `freebuff_auto_ack` and `plan_mode` for `do <verb>` permission checks.
-- Unknown or planned verbs (`do`, `lease`, `log`, `report-bug`, `stats`) exit
-  2 with a clear message today.
+  `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
+- Unknown or planned verbs (`lease`, `log`, `report-bug`, `stats`) exit 2
+  with a clear message today.
 
-## Next step (DESIGN step 3)
+## Next step (DESIGN step 4)
 
-Add `buffdeck agent do <verb>` for the existing 15 ctl commands (`open`,
-`home`/`board`/`team`/`settings`/`one`/`old`, `select`, `note`, `park`,
-`ask`, `start`, `start-next`, `stop`, `refresh`) with one JSON result per
-call (`ok`, `id`, `did`, `proof`, `cursor` or `error`, `hint`), applied by
-the app tick through the same verify-then-ok path as `tick_buffy`. Then step
-4: `--dry-run`, `--key` idempotency and `agent/ledger.jsonl` + `agent log`.
+`--dry-run` for write verbs (return `dry_run:true` and `would`, change
+nothing), `--key <text>` idempotency (same key returns the stored first
+result and does not run twice), and the append-only action ledger
+`agent/ledger.jsonl` (id, key, time, who, level, verb, args, ok, proof, ms)
+with `buffdeck agent log --last N`. Then step 5: confirm tokens for
+destructive verbs.
 
 ## Hard rules kept
 

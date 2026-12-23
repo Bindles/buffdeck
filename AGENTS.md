@@ -725,10 +725,21 @@ small facts; kinds state/card/queue/chat/ask/lead/voice/action/error; rotates
 to `events.1.jsonl` at 5 MB). `buffdeck agent changes [--since c-N]` prints
 events with seq > N and exits 0; `buffdeck agent wait [--since c-N]
 [--timeout SECS]` polls every 50 ms, prints new events and exits 0, or exits
-3 on timeout (default 60 s). Planned verbs (`do`, `lease`, `log`,
-`report-bug`, `stats`) exit 2 with a clear message. Local files only, no
+3 on timeout (default 60 s). **Step 3 (built, 2026-12-23):**
+`buffdeck agent do <verb>` maps the 15 ctl verbs (`open --project P`, `home|board|team|settings|one|old`,
+`select --card ID`, `note --text T [--project P]`, `park --text T`,
+`ask --text T`, `start --idea T`, `start-next`, `stop`, `refresh`) to one
+compact JSON result per call. Gate first (`check_gate`: write needs app
+running + `gate.can_write`, PLAN off); refused calls return `ok:false`, `id:null`,
+`error`, `hint` and send nothing. Otherwise `run_do` takes an `act-<HHMM>-<nnnn>`
+id (`agent/actions.json`), appends the ctl line to `commands.md`, waits for the
+app tick's verified result in `results.md` (same verify-then-ok path as ctl),
+then returns `ok:true, id, did, proof` (new `seq` + changed fact), `cursor`
+`c-<seq>`, or `ok:false, id, error, hint`. A timeout is an error, never `ok`.
+`note --project P` refuses another open project. Planned verbs (`lease`,
+`log`, `report-bug`, `stats`) exit 2. Local files only, no
 HTML/screenshots/mouse/UI Automation, zero network. Tests:
-`buffy_agent::tests` 10.
+`buffy_agent::tests` 14.
 
 ## Chat activity feed (2026-12-22)
 

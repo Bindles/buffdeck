@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 3: `buffdeck agent do <verb>` (2026-12-23):** one
+  action per call for the 15 ctl verbs (`open`, `home`/`board`/`team`/
+  `settings`/`one`/`old`, `select`, `note`, `park`, `ask`, `start`,
+  `start-next`, `stop`, `refresh`) with one compact JSON result:
+  `ok`, `id`, `did`, `proof`, `cursor`, or `ok:false`, `id`, `error`,
+  `hint`. Calls go through the app tick via `commands.md`/`results.md`
+  with the same verify-then-ok path, only report `ok` after a verified
+  result, and are refused before sending when the write gate is closed
+  (app not running, `can_write` false, or PLAN mode on).
 - **agentview slice 2: events, `changes`, `wait` (2026-12-23):** when `seq`
   rises the app tick diffs old and new state and appends one compact JSON
   event per change to `<loop>/agent/events.jsonl` (seq, time, kind, what,

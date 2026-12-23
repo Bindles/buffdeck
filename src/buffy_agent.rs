@@ -41,7 +41,7 @@ pub const MAX_RESULTS: usize = 5;
 pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 5] = ["do", "lease", "log", "report-bug", "stats"];
+pub const PLANNED: [&str; 4] = ["lease", "log", "report-bug", "stats"];
 
 /// Loop folder subfolder for agentview files.
 pub fn agent_dir(dir: &Path) -> PathBuf {
@@ -1091,6 +1091,541 @@ pub fn current_view(dir: &Path) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Actions: `buffdeck agent do <verb>` (DESIGN step 3)
+// ---------------------------------------------------------------------------
+
+/// The 15 ctl verbs `do` accepts (short agent names).
+pub const DO_VERBS: [&str; 15] = [
+    "open",
+    "home",
+    "board",
+    "team",
+    "settings",
+    "one",
+    "old",
+    "select",
+    "note",
+    "park",
+    "ask",
+    "start",
+    "start-next",
+    "stop",
+    "refresh",
+];
+
+/// Default seconds `do` waits for the app tick to apply a verb.
+pub const DO_TIMEOUT_SECS: u64 = 5;
+
+/// Hint used on read or retry failures.
+pub const DO_HINT_VIEW: &str = "call: buffdeck agent view";
+
+/// One parsed `do` call: the agent verb plus the ctl text it maps to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DoRequest {
+    pub verb: String,
+    /// The ctl command line sent through `commands.md` (`open misc2`, `start next`).
+    pub ctl_text: String,
+    /// Short words for `did` (`open misc2`, `show board`, `select 001`).
+    pub did: String,
+    pub text: String,
+    pub card: String,
+    pub project: Option<String>,
+    pub timeout_secs: u64,
+}
+
+/// A `do` parse or unknown-verb failure (before any action is sent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoFailure {
+    pub error: String,
+    pub hint: String,
+    /// True for usage errors (exit 2), false for an unknown verb (exit 1).
+    pub usage: bool,
+}
+
+fn do_fail(error: impl Into<String>, hint: impl Into<String>, usage: bool) -> DoFailure {
+    DoFailure {
+        error: error.into(),
+        hint: hint.into(),
+        usage,
+    }
+}
+
+fn verbs_hint() -> String {
+    format!(
+        "verbs: {}; read state: buffdeck agent view",
+        DO_VERBS.join(", ")
+    )
+}
+
+fn flag_value(args: &[String], i: &mut usize, name: &str) -> Result<String, DoFailure> {
+    *i += 1;
+    match args.get(*i) {
+        Some(v) if !v.trim().is_empty() => Ok(v.clone()),
+        _ => Err(do_fail(
+            format!("{} needs a value", name),
+            "call: buffdeck agent help",
+            true,
+        )),
+    }
+}
+
+fn inline_value(name: &str, value: &str) -> Result<String, DoFailure> {
+    if value.trim().is_empty() {
+        Err(do_fail(
+            format!("{} needs a value", name),
+            "call: buffdeck agent help",
+            true,
+        ))
+    } else {
+        Ok(value.to_string())
+    }
+}
+
+/// Parse `buffdeck agent do <verb> [flags...]` into the ctl text it maps to.
+/// Accepts `--project`, `--card`, `--text`, `--idea`, `--timeout` (or flags
+/// written as `--name=value`) and plain words for verbs that take text.
+/// Unknown verbs and bad arguments fail before anything is sent.
+pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
+    let Some(verb) = args.first().map(|s| s.trim().to_ascii_lowercase()) else {
+        return Err(do_fail("do needs a verb", verbs_hint(), true));
+    };
+    let mut project: Option<String> = None;
+    let mut card: Option<String> = None;
+    let mut text: Option<String> = None;
+    let mut idea: Option<String> = None;
+    let mut timeout_secs = DO_TIMEOUT_SECS;
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--project" => project = Some(flag_value(args, &mut i, "--project")?),
+            "--card" => card = Some(flag_value(args, &mut i, "--card")?),
+            "--text" => text = Some(flag_value(args, &mut i, "--text")?),
+            "--idea" => idea = Some(flag_value(args, &mut i, "--idea")?),
+            "--timeout" => {
+                let v = flag_value(args, &mut i, "--timeout")?;
+                timeout_secs = v
+                    .trim()
+                    .parse::<u64>()
+                    .map(|n| n.clamp(1, 120))
+                    .map_err(|_| {
+                        do_fail(
+                            format!("bad timeout '{}' (seconds)", v),
+                            "call: buffdeck agent help",
+                            true,
+                        )
+                    })?;
+            }
+            other if other.starts_with("--project=") => {
+                project = Some(inline_value("--project", &other["--project=".len()..])?)
+            }
+            other if other.starts_with("--card=") => {
+                card = Some(inline_value("--card", &other["--card=".len()..])?)
+            }
+            other if other.starts_with("--text=") => {
+                text = Some(inline_value("--text", &other["--text=".len()..])?)
+            }
+            other if other.starts_with("--idea=") => {
+                idea = Some(inline_value("--idea", &other["--idea=".len()..])?)
+            }
+            other if other.starts_with("--timeout=") => {
+                let v = &other["--timeout=".len()..];
+                timeout_secs = v
+                    .trim()
+                    .parse::<u64>()
+                    .map(|n| n.clamp(1, 120))
+                    .map_err(|_| {
+                        do_fail(
+                            format!("bad timeout '{}' (seconds)", v),
+                            "call: buffdeck agent help",
+                            true,
+                        )
+                    })?;
+            }
+            other if other.starts_with("--") => {
+                return Err(do_fail(
+                    format!("unknown option '{}'", other),
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            other => rest.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let pick = |flag: Option<String>, rest: &[String]| -> String {
+        let v = flag
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| rest.join(" "));
+        crate::buffy_ctl::clean_text(&v)
+    };
+    let no_args = |verb: &str| -> Result<(), DoFailure> {
+        if !rest.is_empty()
+            || project.is_some()
+            || card.is_some()
+            || text.is_some()
+            || idea.is_some()
+        {
+            Err(do_fail(
+                format!("{} takes no arguments", verb),
+                "call: buffdeck agent help",
+                true,
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    let mut req = DoRequest {
+        verb: verb.clone(),
+        timeout_secs,
+        ..Default::default()
+    };
+    match verb.as_str() {
+        "open" => {
+            let name = pick(project.clone(), &rest);
+            if name.is_empty() {
+                return Err(do_fail(
+                    "open needs a project (--project NAME)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            req.ctl_text = format!("open {}", name);
+            req.did = format!("open {}", name);
+            req.project = Some(name);
+        }
+        "select" => {
+            let id = pick(card.clone(), &rest);
+            if id.is_empty() {
+                return Err(do_fail(
+                    "select needs a card id (--card ID)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            req.ctl_text = format!("select {}", id);
+            req.did = format!("select {}", id);
+            req.card = id;
+        }
+        "note" => {
+            let t = pick(text.clone(), &rest);
+            if t.is_empty() {
+                return Err(do_fail("note needs text (--text T)", verbs_hint(), true));
+            }
+            req.ctl_text = format!("note {}", t);
+            req.did = format!("note: {}", t);
+            req.text = t;
+            req.project = project.clone();
+        }
+        "park" => {
+            let t = pick(text.clone(), &rest);
+            if t.is_empty() {
+                return Err(do_fail("park needs text (--text T)", verbs_hint(), true));
+            }
+            req.ctl_text = format!("park {}", t);
+            req.did = format!("park: {}", t);
+            req.text = t;
+        }
+        "ask" => {
+            let t = pick(text.clone(), &rest);
+            if t.is_empty() {
+                return Err(do_fail("ask needs text (--text T)", verbs_hint(), true));
+            }
+            req.ctl_text = format!("ask {}", t);
+            req.did = format!("ask: {}", t);
+            req.text = t;
+        }
+        "start" => {
+            let idea = pick(idea.clone(), &rest);
+            if idea.is_empty() {
+                return Err(do_fail(
+                    "start needs an idea (--idea T)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            req.ctl_text = format!("start {}", idea);
+            req.did = format!("start: {}", idea);
+            req.text = idea;
+        }
+        "home" | "board" | "team" | "settings" | "one" | "old" => {
+            no_args(&verb)?;
+            req.ctl_text = verb.clone();
+            req.did = format!("show {}", verb);
+        }
+        "start-next" => {
+            no_args("start-next")?;
+            req.ctl_text = "start next".to_string();
+            req.did = "start-next".to_string();
+        }
+        "stop" => {
+            no_args("stop")?;
+            req.ctl_text = "stop".to_string();
+            req.did = "stop".to_string();
+        }
+        "refresh" => {
+            no_args("refresh")?;
+            req.ctl_text = "refresh".to_string();
+            req.did = "refresh".to_string();
+        }
+        _ => {
+            return Err(do_fail(
+                format!("unknown verb: {}", verb),
+                verbs_hint(),
+                false,
+            ));
+        }
+    }
+    Ok(req)
+}
+
+/// Write gate for `do`: write verbs need the app running, `can_write` true and
+/// PLAN mode off. Returns `(error, hint)` when the call is refused.
+pub fn check_gate(view: &Value, verb: &str) -> Result<(), (String, String)> {
+    let running = view.pointer("/app/state").and_then(Value::as_str) == Some("running");
+    let can_write = view
+        .pointer("/gate/can_write")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !running || !can_write {
+        return Err((
+            format!("{} needs BuffDeck running", verb),
+            "start BuffDeck and call again: buffdeck agent view".to_string(),
+        ));
+    }
+    if view
+        .pointer("/gate/plan_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err((
+            "PLAN mode is on: switch the chat composer to BUILD before agent actions write"
+                .to_string(),
+            DO_HINT_VIEW.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Next short action id: `act-<HHMM>-<nnnn>` (stored in `agent/actions.json`).
+pub fn next_action_id(dir: &Path) -> Result<String, String> {
+    let path = agent_dir(dir).join("actions.json");
+    let prev = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("n").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let hhmm = chrono::Local::now().format("%H%M").to_string();
+    let commands = fs::read_to_string(crate::buffy_ctl::commands_path(dir)).unwrap_or_default();
+    let mut n = prev % 9999 + 1;
+    for _ in 0..20 {
+        let id = format!("act-{}-{:04}", hhmm, n);
+        if crate::buffy_ctl::find_result(dir, &id).is_none() && !commands.contains(&id) {
+            let text = serde_json::to_string(&json!({"n": n})).unwrap_or_default();
+            write_atomic(&path, &text, "actions.json.tmp")?;
+            return Ok(id);
+        }
+        n = n % 9999 + 1;
+    }
+    Err("cannot make a free action id".to_string())
+}
+
+fn append_command(dir: &Path, line: &str) -> Result<(), String> {
+    let path = crate::buffy_ctl::commands_path(dir);
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("cannot open commands.md: {}", e))?;
+    writeln!(f, "{}", line).map_err(|e| format!("cannot write commands.md: {}", e))
+}
+
+/// Wait for the result line of `id`; `None` on timeout.
+fn wait_result(dir: &Path, id: &str, timeout: Duration) -> Option<String> {
+    let start = Instant::now();
+    loop {
+        if let Some(line) = crate::buffy_ctl::find_result(dir, id) {
+            return Some(line);
+        }
+        let left = timeout.checked_sub(start.elapsed())?;
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+/// Wait (up to `timeout`) for the app-written snapshot to pass `before_seq`.
+fn wait_view_change(dir: &Path, before_seq: u64, timeout: Duration) -> Value {
+    let start = Instant::now();
+    loop {
+        let v = current_view(dir);
+        if v["seq"].as_u64().unwrap_or(0) > before_seq {
+            return v;
+        }
+        let left = match timeout.checked_sub(start.elapsed()) {
+            Some(l) if !l.is_zero() => l,
+            _ => return v,
+        };
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
+/// Proof facts for a successful verb: the new `seq` plus what changed.
+pub fn build_proof(view: &Value, req: &DoRequest, answer: Option<String>) -> Value {
+    let seq = view["seq"].as_u64().unwrap_or(0);
+    let mut proof = json!({"seq": seq});
+    let Some(o) = proof.as_object_mut() else {
+        return proof;
+    };
+    match req.verb.as_str() {
+        "open" | "start" => {
+            if let Some(p) = view["project"]["name"].as_str() {
+                o.insert("project".into(), json!(p));
+            }
+        }
+        "home" | "board" | "team" | "settings" | "one" | "old" => {
+            o.insert("layout".into(), view["app"]["layout"].clone());
+            o.insert("screen".into(), view["app"]["screen"].clone());
+        }
+        "select" => {
+            o.insert("card".into(), json!(req.card));
+            o.insert("screen".into(), view["app"]["screen"].clone());
+        }
+        "note" => {
+            if let Some(p) = view["project"]["name"].as_str() {
+                o.insert("project".into(), json!(p));
+            }
+            o.insert("note".into(), json!(req.text));
+        }
+        "park" => {
+            o.insert("park".into(), json!(req.text));
+        }
+        "ask" => {
+            o.insert("ask".into(), json!(req.text));
+            if let Some(a) = answer {
+                o.insert("answer".into(), json!(a));
+            }
+        }
+        "start-next" => {
+            o.insert("running".into(), view["running"].clone());
+            o.insert("next".into(), view["board"]["next"].clone());
+        }
+        "stop" => {
+            o.insert("running".into(), view["running"].clone());
+        }
+        _ => {}
+    }
+    proof
+}
+
+/// Run one `do` call against a snapshot taken just before it (the gate check
+/// uses that snapshot). Returns the one-line JSON result value:
+/// `ok`, `id`, `did`, `proof`, `cursor` on success; `ok:false`, `id`,
+/// `error`, `hint` on failure or refusal. Nothing is sent when the gate
+/// refuses, and `ok` is only true when the app tick wrote an `ok` result.
+pub fn run_do_from_view(
+    dir: &Path,
+    req: &DoRequest,
+    timeout: Duration,
+    view_before: &Value,
+) -> Value {
+    let _ = crate::buffy_ctl::ensure_files(dir);
+    if let Err((error, hint)) = check_gate(view_before, &req.verb) {
+        return json!({"ok": false, "id": Value::Null, "error": error, "hint": hint});
+    }
+    // `note --project P` only writes in the open project; refuse another one.
+    if req.verb == "note"
+        && let Some(want) = &req.project
+    {
+        let current = view_before["project"]["name"].as_str().unwrap_or("");
+        let pid = view_before["project"]["id"].as_str().unwrap_or("");
+        let want_id = format!("p-{}", slug(want));
+        if !current.eq_ignore_ascii_case(want)
+            && !pid.eq_ignore_ascii_case(want)
+            && !pid.eq_ignore_ascii_case(&want_id)
+        {
+            return json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!(
+                    "note acts on the open project ({}); open {} first",
+                    if current.is_empty() { "-" } else { current },
+                    want,
+                ),
+                "hint": format!("call: buffdeck agent do open --project {}", want),
+            });
+        }
+    }
+    let before_seq = view_before["seq"].as_u64().unwrap_or(0);
+    let id = match next_action_id(dir) {
+        Ok(i) => i,
+        Err(e) => {
+            return json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+        }
+    };
+    let line = format!(
+        "- {} | {} | {}",
+        id,
+        crate::buffy_ctl::now_stamp(),
+        req.ctl_text
+    );
+    if let Err(e) = append_command(dir, &line) {
+        return json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+    }
+    let Some(result) = wait_result(dir, &id, timeout) else {
+        return json!({
+            "ok": false,
+            "id": id,
+            "error": format!("no result from BuffDeck within {} s", timeout.as_secs()),
+            "hint": DO_HINT_VIEW,
+        });
+    };
+    let status = result
+        .splitn(3, '|')
+        .nth(2)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if status != "ok" {
+        let error = status
+            .strip_prefix("fail:")
+            .unwrap_or(&status)
+            .trim()
+            .to_string();
+        let error = if error.is_empty() {
+            "action failed".to_string()
+        } else {
+            error
+        };
+        return json!({"ok": false, "id": id, "error": error, "hint": DO_HINT_VIEW});
+    }
+    let view_after = wait_view_change(dir, before_seq, Duration::from_millis(1000));
+    let seq = view_after["seq"].as_u64().unwrap_or(before_seq);
+    let answer = if req.verb == "ask" {
+        crate::buffy_ctl::find_answer(dir, &id)
+    } else {
+        None
+    };
+    let proof = build_proof(&view_after, req, answer);
+    json!({
+        "ok": true,
+        "id": id,
+        "did": req.did,
+        "proof": proof,
+        "cursor": make_cursor(seq),
+    })
+}
+
+/// Run one `do` call: read the current snapshot for the gate, then send the
+/// ctl command through `commands.md` and wait for the app tick's result.
+pub fn run_do(dir: &Path, req: &DoRequest, timeout: Duration) -> Value {
+    let view = current_view(dir);
+    run_do_from_view(dir, req, timeout, &view)
+}
+
+// ---------------------------------------------------------------------------
 // Output forms
 // ---------------------------------------------------------------------------
 
@@ -1361,6 +1896,17 @@ fn print_usage() {
     println!(
         "      block until a newer event appears (default timeout 60 s); print it and exit 0, or exit 3 on timeout"
     );
+    println!("  buffdeck agent do <verb> [flags...]");
+    println!(
+        "      one action per call; prints one JSON line: ok, id, did, proof, cursor (ok:false, id, error, hint on failure)"
+    );
+    println!("      verbs: open --project P | home|board|team|settings|one|old | select --card ID");
+    println!(
+        "             note --text T [--project P] | park --text T | ask --text T | start --idea T"
+    );
+    println!(
+        "             start-next | stop | refresh      (writes use the app tick; --timeout SECS, default 5)"
+    );
     println!("  buffdeck agent help");
     println!();
     println!(
@@ -1530,6 +2076,25 @@ fn cli_wait(args: &[String]) -> i32 {
     0
 }
 
+fn cli_do(args: &[String]) -> i32 {
+    let req = match parse_do_request(args) {
+        Ok(r) => r,
+        Err(f) => {
+            let out = json!({"ok": false, "id": Value::Null, "error": f.error, "hint": f.hint});
+            println!("{}", serde_json::to_string(&out).unwrap_or_default());
+            return if f.usage { 2 } else { 1 };
+        }
+    };
+    let dir = crate::buffy_ctl::loop_dir();
+    let out = run_do(&dir, &req, Duration::from_secs(req.timeout_secs));
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    if out["ok"].as_bool().unwrap_or(false) {
+        0
+    } else {
+        1
+    }
+}
+
 /// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
 pub fn cli(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -1544,6 +2109,7 @@ pub fn cli(args: &[String]) -> i32 {
         "view" | "state" => cli_view(&args[1..]),
         "changes" => cli_changes(&args[1..]),
         "wait" => cli_wait(&args[1..]),
+        "do" => cli_do(&args[1..]),
         other => {
             eprintln!("buffdeck agent: unknown command '{}'", other);
             eprintln!(
@@ -1986,7 +2552,7 @@ mod tests {
         );
         // CLI: help is 0, an unknown or planned verb is 2, view cli prints via loop_dir.
         assert_eq!(cli(&["help".to_string()]), 0);
-        assert_eq!(cli(&["do".to_string()]), 2);
+        assert_eq!(cli(&["log".to_string()]), 2);
         assert_eq!(cli(&["lease".to_string()]), 2);
         assert_eq!(cli(&[]), 2);
         // Bad cursor and missing flag values are usage errors (exit 2).
@@ -2251,5 +2817,307 @@ mod tests {
         assert_eq!(changes, 0, "changes --since c-0 must exit 0");
         assert_eq!(wait, 3, "wait must exit 3 on timeout");
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn live_info(pid: u32, screen: &str) -> Value {
+        json!({
+            "app": "running",
+            "pid": pid,
+            "layout": "old",
+            "screen": screen,
+            "selected": null,
+            "running": false,
+            "current": null,
+            "project": null,
+            "project_name": null,
+            "board": null,
+            "tickets": [],
+            "next": {"label": null, "ticket": null},
+            "projects": [],
+            "park": [],
+            "asks": [],
+            "answers": [],
+            "team": {"manager_model": null, "assistant_model": null, "engines": []},
+            "activity": [],
+        })
+    }
+
+    #[test]
+    fn do_open_runs_through_the_app_tick_with_proof() {
+        let dir = temp_loop("do_ok");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        // View written by a live app (same pid as this test process).
+        let pid = std::process::id();
+        let info = live_info(pid, "workbench");
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap(),
+            1
+        );
+        // Simulated app tick: takes the pending line, applies it with the same
+        // verify-then-ok path (`process_pending`), then writes the new view.
+        let dir2 = dir.clone();
+        let voice2 = voice.clone();
+        let tick = std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if !crate::buffy_ctl::pending_commands(&dir2)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let out = crate::buffy_ctl::process_pending(&dir2, "2026-12-23 01:11:00").unwrap();
+            let st = crate::buffy_ctl::read_state(&dir2);
+            let alpha = crate::buffy_ctl::work_root(&dir2).join("alpha");
+            let view = ViewInfo {
+                app: true,
+                pid,
+                layout: "one".into(),
+                screen: "board".into(),
+                selected: None,
+                manager_model: "auto".into(),
+                assistant_model: "auto".into(),
+                engines: Vec::new(),
+                activity: Vec::new(),
+                known: Vec::new(),
+                pins: Vec::new(),
+            };
+            let _ = alpha;
+            let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
+            let seq = write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            (out, seq)
+        });
+        let req = parse_do_request(&args(&["open", "--project", "alpha"])).unwrap();
+        assert_eq!(req.verb, "open");
+        assert_eq!(req.ctl_text, "open alpha");
+        assert_eq!(req.did, "open alpha");
+        let res = run_do(&dir, &req, Duration::from_secs(3));
+        let (out, seq) = tick.join().unwrap();
+        assert_eq!(out[0].1, "ok");
+        assert_eq!(seq, 2);
+        assert_eq!(res["ok"], true, "{}", res);
+        let id = res["id"].as_str().unwrap();
+        assert!(id.starts_with("act-"), "{}", id);
+        assert_eq!(res["did"], "open alpha");
+        assert_eq!(res["proof"]["project"], "alpha");
+        assert_eq!(res["proof"]["seq"], 2);
+        assert_eq!(res["cursor"], "c-2");
+        // The call went through commands.md and got a verified result line.
+        let commands = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert!(commands.contains(&format!("- {} | ", id)), "{}", commands);
+        assert!(commands.contains("| open alpha"), "{}", commands);
+        let result = crate::buffy_ctl::find_result(&dir, id).unwrap();
+        assert!(crate::buffy_ctl::result_ok(&result), "{}", result);
+        let view: Value =
+            serde_json::from_str(&fs::read_to_string(view_path(&dir)).unwrap()).unwrap();
+        assert_eq!(view["project"]["id"], "p-alpha");
+        assert_eq!(view["seq"], 2);
+        // Second call gets a new action id.
+        let id2 = next_action_id(&dir).unwrap();
+        assert_ne!(id, id2);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn do_parses_verbs_and_refuses_unknown_ones() {
+        let open = parse_do_request(&args(&["open", "misc2"])).unwrap();
+        assert_eq!(open.ctl_text, "open misc2");
+        assert_eq!(open.project.as_deref(), Some("misc2"));
+        assert_eq!(open.timeout_secs, DO_TIMEOUT_SECS);
+        let select = parse_do_request(&args(&["select", "--card", "001"])).unwrap();
+        assert_eq!(select.ctl_text, "select 001");
+        assert_eq!(select.card, "001");
+        assert_eq!(select.did, "select 001");
+        let note = parse_do_request(&args(&[
+            "note",
+            "--text",
+            "keep it small",
+            "--project",
+            "alpha",
+        ]))
+        .unwrap();
+        assert_eq!(note.ctl_text, "note keep it small");
+        assert_eq!(note.project.as_deref(), Some("alpha"));
+        let park = parse_do_request(&args(&["park", "--text=later"])).unwrap();
+        assert_eq!(park.ctl_text, "park later");
+        let ask = parse_do_request(&args(&["ask", "what", "is", "next?"])).unwrap();
+        assert_eq!(ask.ctl_text, "ask what is next?");
+        let start = parse_do_request(&args(&["start", "--idea", "a todo app"])).unwrap();
+        assert_eq!(start.ctl_text, "start a todo app");
+        let next = parse_do_request(&args(&["start-next", "--timeout", "2"])).unwrap();
+        assert_eq!(next.ctl_text, "start next");
+        assert_eq!(next.timeout_secs, 2);
+        for verb in [
+            "home", "board", "team", "settings", "one", "old", "stop", "refresh",
+        ] {
+            let r = parse_do_request(&args(&[verb])).unwrap();
+            assert_eq!(r.ctl_text, verb, "verb {}", verb);
+        }
+        // Unknown verb: ok:false shape with a hint, not a usage error.
+        let err = parse_do_request(&args(&["dance"])).unwrap_err();
+        assert_eq!(err.error, "unknown verb: dance");
+        assert!(err.hint.contains("verbs: open, home"), "{}", err.hint);
+        assert!(!err.usage);
+        // Bad arguments fail before anything is sent.
+        assert!(parse_do_request(&args(&[])).unwrap_err().usage);
+        let missing = parse_do_request(&args(&["open"])).unwrap_err();
+        assert!(
+            missing.error.contains("open needs a project"),
+            "{}",
+            missing.error
+        );
+        assert!(missing.usage);
+        assert!(
+            parse_do_request(&args(&["home", "extra"]))
+                .unwrap_err()
+                .usage
+        );
+        assert!(
+            parse_do_request(&args(&["open", "--bogus", "x"]))
+                .unwrap_err()
+                .usage
+        );
+    }
+
+    #[test]
+    fn do_refuses_when_the_gate_is_closed() {
+        let dir = temp_loop("do_gate");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let info = json!({
+            "app": "closed",
+            "pid": 0,
+            "layout": "old",
+            "screen": "workbench",
+            "running": false,
+            "project": null,
+            "project_name": null,
+            "tickets": [],
+            "next": {"label": null, "ticket": null},
+            "projects": [],
+            "park": [],
+            "asks": [],
+            "answers": [],
+            "team": {"manager_model": null, "assistant_model": null, "engines": []},
+            "activity": [],
+        });
+        let closed = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            1,
+            &Gate::default(),
+            &voice,
+        );
+        let req = parse_do_request(&args(&["open", "--project", "alpha"])).unwrap();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let res = run_do_from_view(&dir, &req, Duration::from_secs(1), &closed);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["error"], "open needs BuffDeck running");
+        assert!(
+            res["hint"]
+                .as_str()
+                .unwrap()
+                .contains("buffdeck agent view")
+        );
+        // Refused before sending: no command line was appended.
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+
+        // PLAN mode on the visible chat refuses writes too.
+        let mut plan = closed.clone();
+        plan["app"]["state"] = json!("running");
+        plan["gate"]["can_write"] = json!(true);
+        plan["gate"]["plan_mode"] = json!(true);
+        let res = run_do_from_view(&dir, &req, Duration::from_secs(1), &plan);
+        assert_eq!(res["ok"], false);
+        assert!(res["error"].as_str().unwrap().contains("PLAN mode is on"));
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+
+        // note --project P refuses when another project is open.
+        let mut running = closed;
+        running["app"]["state"] = json!("running");
+        running["gate"]["can_write"] = json!(true);
+        running["project"] = json!({"id": "p-alpha", "name": "alpha", "path": ""});
+        let note =
+            parse_do_request(&args(&["note", "--text", "hello", "--project", "beta"])).unwrap();
+        let res = run_do_from_view(&dir, &note, Duration::from_secs(1), &running);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert!(
+            res["error"].as_str().unwrap().contains("open beta first"),
+            "{}",
+            res
+        );
+        assert!(
+            res["hint"]
+                .as_str()
+                .unwrap()
+                .contains("agent do open --project beta"),
+            "{}",
+            res
+        );
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn do_app_failure_returns_error_with_hint() {
+        let dir = temp_loop("do_fail");
+        add_project(&dir, "alpha", None);
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let pid = std::process::id();
+        let gate = Gate::default();
+        let info = live_info(pid, "workbench");
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        // App tick applies `select 001`: it fails because no project is open.
+        let dir2 = dir.clone();
+        let tick = std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if !crate::buffy_ctl::pending_commands(&dir2)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            crate::buffy_ctl::process_pending(&dir2, "2026-12-23 01:11:00").unwrap()
+        });
+        let req = parse_do_request(&args(&["select", "--card", "001"])).unwrap();
+        let res = run_do(&dir, &req, Duration::from_secs(3));
+        let out = tick.join().unwrap();
+        assert_eq!(out[0].1, "fail: select needs BuffDeck running");
+        assert_eq!(res["ok"], false, "{}", res);
+        let id = res["id"].as_str().unwrap();
+        assert!(id.starts_with("act-"));
+        assert_eq!(res["error"], "select needs BuffDeck running");
+        assert_eq!(res["hint"], DO_HINT_VIEW);
+        assert!(res.get("did").is_none());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }
