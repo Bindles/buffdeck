@@ -1,7 +1,7 @@
 //! Project stats for the dashboard: files, lines, language mix, git
 //! activity, recent commits, TODO progress and a health score.
 
-use crate::projects::{checks, git_info, Checks};
+use crate::projects::{Checks, checks, git_info};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -29,8 +29,8 @@ const SKIP_DIRS: &[&str] = &[
 
 const BINARY_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "xz", "zst", "bz2",
-    "tar", "so", "a", "o", "bin", "exe", "dll", "dylib", "wasm", "mp3", "mp4", "mov", "avi",
-    "wav", "ogg", "ttf", "otf", "woff", "woff2", "rlib", "rmeta", "svg",
+    "tar", "so", "a", "o", "bin", "exe", "dll", "dylib", "wasm", "mp3", "mp4", "mov", "avi", "wav",
+    "ogg", "ttf", "otf", "woff", "woff2", "rlib", "rmeta", "svg",
 ];
 
 #[derive(Clone, Debug)]
@@ -501,7 +501,12 @@ fn scan_tree(path: &Path) -> Scanned {
 }
 
 fn git_count(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -531,8 +536,8 @@ pub fn project_stats(path: &Path) -> ProjectStats {
             .unwrap_or(false);
         // One git log gives recent commit dates, the recent log, the total
         // count (when under 400 commits) and the first commit date.
-        let log = git_count(path, &["log", "-n", "400", "--format=%at%x1f%h%x1f%s"])
-            .unwrap_or_default();
+        let log =
+            git_count(path, &["log", "-n", "400", "--format=%at%x1f%h%x1f%s"]).unwrap_or_default();
         let mut total_lines = 0u64;
         for line in log.lines() {
             let mut it = line.splitn(3, '\u{1f}');
@@ -867,7 +872,11 @@ mod tests {
         let mut reg = Registry::load_from(root.clone());
         let p = reg.create_project("demo").unwrap();
         let dir = Path::new(&p.path);
-        fs::write(dir.join("main.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        fs::write(
+            dir.join("main.rs"),
+            "fn main() {\n    println!(\"hi\");\n}\n",
+        )
+        .unwrap();
         fs::write(dir.join("TODO.md"), "# TODO\n- [x] done\n- [ ] open\n").unwrap();
         let s = project_stats(dir);
         assert!(s.is_repo);

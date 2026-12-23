@@ -126,12 +126,20 @@ pub fn gh_link(url: &str) -> String {
     if u.is_empty() {
         return String::new();
     }
-    let rest = u
+    // GitHub links open through Explorer, which can mishandle query strings on
+    // some Windows builds. Strip any query or fragment before normalising.
+    let clean = u
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(u)
+        .trim_end_matches('/');
+    let rest = clean
         .strip_prefix("git@github.com:")
-        .or_else(|| u.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| u.strip_prefix("https://github.com/"))
-        .or_else(|| u.strip_prefix("http://github.com/"))
-        .or_else(|| u.strip_prefix("https://www.github.com/"));
+        .or_else(|| clean.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| clean.strip_prefix("https://github.com/"))
+        .or_else(|| clean.strip_prefix("http://github.com/"))
+        .or_else(|| clean.strip_prefix("http://www.github.com/"))
+        .or_else(|| clean.strip_prefix("https://www.github.com/"));
     match rest {
         Some(r) => format!("https://github.com/{}", r.trim_end_matches(".git")),
         None => u.to_string(),
@@ -239,11 +247,7 @@ fn count_branches(git_dir: &Path) -> u64 {
         .ok()
         .map(|s| {
             let p = PathBuf::from(s.trim());
-            if p.is_absolute() {
-                p
-            } else {
-                git_dir.join(p)
-            }
+            if p.is_absolute() { p } else { git_dir.join(p) }
         })
         .unwrap_or_else(|| git_dir.to_path_buf());
     let mut names: HashSet<String> = HashSet::new();
@@ -321,7 +325,8 @@ pub fn ensure_structure(path: &Path, name: &str) -> Result<Vec<String>, String> 
     let mut added: Vec<String> = Vec::new();
     let readme = path.join("README.md");
     if !readme.exists() {
-        fs::write(&readme, readme_stub(name)).map_err(|e| format!("Cannot write README.md: {e}"))?;
+        fs::write(&readme, readme_stub(name))
+            .map_err(|e| format!("Cannot write README.md: {e}"))?;
         added.push("README.md".into());
     }
     let agents = path.join("AGENTS.md");
@@ -705,8 +710,8 @@ impl Registry {
         } else {
             self.root.join(expanded)
         };
-        let path = fs::canonicalize(&abs)
-            .map_err(|_| format!("No such folder: {}", abs.display()))?;
+        let path =
+            fs::canonicalize(&abs).map_err(|_| format!("No such folder: {}", abs.display()))?;
         if !path.is_dir() {
             return Err(format!("Not a folder: {}", path.display()));
         }
@@ -803,14 +808,27 @@ fn freebuff_state_candidates_in(
     };
     if windows {
         let profile = userprofile.unwrap_or(home);
-        push(profile.join(".config").join("freebuff-desktop").join("state.json"));
-        push(home.join(".config").join("freebuff-desktop").join("state.json"));
+        push(
+            profile
+                .join(".config")
+                .join("freebuff-desktop")
+                .join("state.json"),
+        );
+        push(
+            home.join(".config")
+                .join("freebuff-desktop")
+                .join("state.json"),
+        );
         if let Some(roaming) = appdata {
             push(roaming.join("freebuff-desktop").join("state.json"));
             push(roaming.join("Freebuff").join("state.json"));
         }
     } else {
-        push(home.join(".config").join("freebuff-desktop").join("state.json"));
+        push(
+            home.join(".config")
+                .join("freebuff-desktop")
+                .join("state.json"),
+        );
     }
     out
 }
@@ -845,9 +863,7 @@ pub fn freebuff_state_path() -> PathBuf {
         if p.is_absolute() {
             p
         } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(&p))
-                .unwrap_or(p)
+            std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
         }
     });
     let candidates = freebuff_state_candidates_in(
@@ -950,11 +966,7 @@ pub fn freebuff_projects(state_path: &Path) -> Vec<FreebuffProject> {
 pub fn freebuff_lock(path: &Path) -> Option<String> {
     let text = fs::read_to_string(path.join(".freebuff").join("project-id")).ok()?;
     let id = text.trim().to_string();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    if id.is_empty() { None } else { Some(id) }
 }
 
 /// Remove `.freebuff/project-id` so the folder is not tied to a Freebuff
@@ -1014,7 +1026,18 @@ mod tests {
             gh_link("ssh://git@github.com/me/demo.git"),
             "https://github.com/me/demo"
         );
-        assert_eq!(gh_link("https://gitlab.com/me/demo"), "https://gitlab.com/me/demo");
+        assert_eq!(
+            gh_link("https://github.com/me/demo?tab=readme#top"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("http://www.github.com/me/demo.git?x=1"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("https://gitlab.com/me/demo"),
+            "https://gitlab.com/me/demo"
+        );
         assert_eq!(gh_link(""), "");
     }
 
@@ -1066,7 +1089,10 @@ mod tests {
 
         let added = ensure_structure(dir, "fixme").unwrap();
         assert_eq!(added, vec!["TODO.md".to_string()]);
-        assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "custom readme\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("README.md")).unwrap(),
+            "custom readme\n"
+        );
         assert!(checks(dir).all_ok());
 
         let _ = fs::remove_dir_all(&root);
@@ -1191,7 +1217,10 @@ mod tests {
         assert!(list.iter().any(|p| p.name == "Rails of UI"
             && p.path == a.to_string_lossy()
             && p.location == "local"));
-        assert!(list.iter().any(|p| p.name == "local-b" && p.location == "local"));
+        assert!(
+            list.iter()
+                .any(|p| p.name == "local-b" && p.location == "local")
+        );
         assert!(list.iter().any(|p| p.name == "Cloud One"
             && p.path == cloud.to_string_lossy()
             && p.location == "cloud"));
@@ -1252,10 +1281,12 @@ mod tests {
         // A broken main map falls back to the backup.
         fs::write(&restored.map_file, "{ broken json").unwrap();
         let recovered = Registry::load_from(root.clone());
-        assert!(recovered
-            .projects
-            .iter()
-            .any(|q| q.name == "keeper" && q.path == p.path));
+        assert!(
+            recovered
+                .projects
+                .iter()
+                .any(|q| q.name == "keeper" && q.path == p.path)
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1396,10 +1427,11 @@ mod tests {
         );
         assert_eq!(
             candidates,
-            vec![home
-                .join(".config")
-                .join("freebuff-desktop")
-                .join("state.json")]
+            vec![
+                home.join(".config")
+                    .join("freebuff-desktop")
+                    .join("state.json")
+            ]
         );
         let _ = fs::remove_dir_all(&root);
     }

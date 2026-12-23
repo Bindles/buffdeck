@@ -15,12 +15,12 @@ Hours: 0 of 10 done
   files: projmap-win/src/main.rs
   done when: tests cover a running process with a ProjMap window, one without, and malformed CSV; cargo test passes.
 
-- [ ] A3 Project actions with quoted paths
+- [x] A3 Project actions with quoted paths
   Verify New Freebuff chat and Terminal here use `wt.exe` first and the `cmd.exe` fallback with paths that contain spaces.
   files: projmap-win/src/main.rs
   done when: tests prove every path token is passed as its own argument and the fallback string is quoted correctly.
 
-- [ ] A4 Open folder and Open GitHub
+- [x] A4 Open folder and Open GitHub
   Check Explorer gets one quoted argument and GitHub links have no query string.
   files: projmap-win/src/main.rs
   done when: tests cover a folder with spaces and a normalised https GitHub link.
