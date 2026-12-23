@@ -681,9 +681,13 @@ models.
 - **Signed and small**: all remote actions use the existing signed peer calls
   (agent/control trust, rate-limited). The receiver accepts only factory
   actions on a directory root (run, stop, lease, open board); it refuses
-  remote model, provider, account or settings changes. Built 2026-12-23
-  (REMOTE-1a): the `one run` CLI, `Settings.factory_home_pc`, pin-on-move
-  and the lease marker; the signed `/factory-action` route is REMOTE-1b.
+  remote model, provider, account or settings changes. Built 2026-12-23:
+  REMOTE-1a adds the `one run` CLI, `Settings.factory_home_pc`, pin-on-move
+  and the lease marker; REMOTE-1b adds the signed `/factory-action` route and
+  client call for `run`, `stop`, `lease`, `open` (agent/control trust,
+  30/min rate limit, lease required before run, one signed call per move,
+  offline waits with no silent move). The HOME `Runs on <PC>` chip/menu stays
+  in the parked FACT-UI row.
 
 ## 6. Unified engine layer ("run them all as one app")
 

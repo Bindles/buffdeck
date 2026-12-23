@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE signed factory peer actions (C3 REMOTE-1b, 2026-12-23):**
+  `POST /factory-action` on the fleet server and `Control::send_factory_action`
+  accept only `run`, `stop`, `lease`, `open` on a directory root with
+  agent/control trust and a 30/min per-peer limit. A live local lease is
+  required before `run`; `stop` releases it; `open` and `stop` queue commands
+  for the tick. One move sends one signed call, an offline PC waits with no
+  silent move, and settings/accounts/models/shell are refused.
 - **ONE `one run` and home PC map (C2 REMOTE-1a, 2026-12-23):**
   `Settings.factory_home_pc` maps a canonical directory root to one home PC;
   `move_home_pc` pins a factory when it moves to another PC and refuses a 5th

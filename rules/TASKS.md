@@ -1,6 +1,6 @@
 ## Active: Group C
 
-Group C: C1 FACT-1 and C2 REMOTE-1a are done. Next is C3 REMOTE-1b (2h), then C4 SUPPLY-1 (3h). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
+Group C: C1 FACT-1, C2 REMOTE-1a and C3 REMOTE-1b are done. Next is C4 SUPPLY-1 (3h). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
 
 ## Done: C1 FACT-1: hot list and factory slots
 
@@ -18,13 +18,13 @@ Group C: C1 FACT-1 and C2 REMOTE-1a are done. Next is C3 REMOTE-1b (2h), then C4
 - [x] Ran full `cargo test --bin buffdeck` (971 passed, 0 failed, 7 ignored; one unrelated flaky `buffy_agent` test passed alone and the rerun without the release build passed), release build (exit 0) and fmt check (clean).
 - [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; ticked C2, moved C3 steps in, staged only card files and rules files.
 
-## Active: C3 REMOTE-1b: signed factory peer actions and lease (2h)
+## Active: C4 SUPPLY-1: free supply pool (3h)
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.11, docs/ONE-KANBAN.md REMOTE-1, `src/control/remote/fleet.rs`, `src/control/remote/actions.rs`, `src/control/remote/factories.rs`, `src/control/state.rs` and the remote action tests.
-- [ ] Write failing tests for `/factory-action`: signed call accepted, one signed call per move, lease required before run, lease then run, stop releases lease, open queues command, offline send waits with no silent move, trust gate, rate limit, and refusal of settings/account/model/shell and missing root.
-- [ ] Implement `handle_remote_factory_action` and `send_factory_action` in `src/control/remote/factories.rs`, add `/factory-action` to `src/control/remote/fleet.rs`, and add lease/command state in `src/control/state.rs`.
-- [ ] Run `cargo test --bin buffdeck control::remote::factories`, then full `cargo test --bin buffdeck`, release build and fmt check.
-- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C3, move C4 steps in, stage only card files and rules files, commit naming C3.
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §8 (free supply guarantee) and §6, docs/ONE-KANBAN.md SUPPLY-1, `src/uptime.rs`, `src/views_one/mod.rs` team plan/free supply, `src/control/remote/factories.rs` lease, `src/config/settings.rs` provider slots, and `src/providers.rs`.
+- [ ] Write failing tests in `src/engine.rs` for at least 3 ready free sources on different engines with zero Freebuff, limit to next source in one tick, cooling with reset time, all-out auto-resume on return, never Paid, paired-PC leased source, and the one activity line `Buffy moved to another free source.`
+- [ ] Implement `src/engine.rs` (free pool, refill/rotate/cooling/auto-resume, paid never picked, paired-PC leased source, activity line), add `mod engine;` in `src/main.rs`, and show the free-pool count/line on TEAM.
+- [ ] Run `cargo test --bin buffdeck engine::`, then full `cargo test --bin buffdeck`, release build and fmt check.
+- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C4, stage only card files and rules files, commit naming C4; report Group C status.
 
 ## Waiting: B2 SLICE-REL-1: release build and user walk
 

@@ -31,6 +31,7 @@ impl Control {
                 | "/worker-list"
                 | "/worker-cancel"
                 | "/workspace-index"
+                | "/factory-action"
         ) {
             let trust = self.peer_trust(&peer);
             if !trust.allows_chat() {
@@ -40,6 +41,7 @@ impl Control {
                     "/worker-send" => "remote worker jobs need trust agent",
                     "/worker-list" => "remote worker status needs trust agent",
                     "/workspace-index" => "remote workspace index needs trust agent",
+                    "/factory-action" => "remote factory actions need trust agent",
                     _ => "remote worker cancel needs trust agent",
                 };
                 return (
@@ -80,6 +82,11 @@ impl Control {
                         REMOTE_WORKER_ADMIN_PER_MIN,
                         "remote workspace index requests",
                     ),
+                    "/factory-action" => (
+                        g.worker_admin_rate.entry(peer.clone()).or_default(),
+                        REMOTE_WORKER_ADMIN_PER_MIN,
+                        "remote factory actions",
+                    ),
                     _ => (
                         g.worker_admin_rate.entry(peer.clone()).or_default(),
                         REMOTE_WORKER_ADMIN_PER_MIN,
@@ -114,6 +121,7 @@ impl Control {
             "/worker-list" => self.handle_remote_worker_list(&peer, body),
             "/worker-cancel" => self.handle_remote_worker_cancel(&peer, body),
             "/workspace-index" => self.handle_remote_workspace_index(&peer, body),
+            "/factory-action" => self.handle_remote_factory_action(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),
             _ => return (404, err_json("not found")),
         };

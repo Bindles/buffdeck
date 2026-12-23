@@ -57,6 +57,10 @@ pub(crate) struct Inner {
     /// Local task ids and updated_at values already published to peers.
     pub(crate) task_published: BTreeMap<String, i64>,
     pub(crate) task_published_loaded: bool,
+    /// Factory leases accepted from signed peer calls, keyed by canonical root.
+    pub(crate) factory_leases: HashMap<String, crate::control::remote::factories::FactoryLease>,
+    /// Factory commands queued by signed peer calls for the app tick.
+    pub(crate) factory_commands: VecDeque<crate::control::remote::factories::FactoryCommand>,
 }
 
 pub(crate) fn messages_path() -> std::path::PathBuf {
