@@ -30,6 +30,21 @@ release tags use semantic versioning (`vX.Y.Z`).
   throttle, hourly cap, blocklist on re-open, gates off (zero bytes), busy
   blocker (zero bytes + note), paid never chosen and training consent. A real
   Freebuff picker live was not verified in this session.
+- **agentview chat-send lease gate and docs truth pass (2026-12-23):**
+  `buffdeck agent do chat-send` now takes or reuses a chat lease
+  (`chat:<slug>`, canonical title slug via `chat_lease_whats`), refuses while
+  another owner holds it (`chat ch-<slug> is leased by <owner> until HH:MM`),
+  and writes the lease id in the outbox line, result and proof. Outbox
+  delivery requires a live lease on the chat owned by the line's `who`;
+  otherwise the line stays pending with `no live lease for chat <title>`.
+  Docs: `docs/AGENTVIEW.md` title and permission levels now match the tree
+  (`report-bug`, leases as `write`, `chat-send` destructive and built,
+  `card-delete`/`project-archive`/`chat-stop` not built yet) and every verb
+  in the `buffdeck agent help` text is in `docs/AGENTVIEW.md`; `TASKS.md`
+  records the current tree counts. Tests: `buffy_agent::tests` 55 passed
+  (new: a lease-gated chat-send to a fake inbox with no `wake.py`, and the
+  help-text verb check against `docs/AGENTVIEW.md`); full `cargo test --bin
+  buffdeck` 925 passed / 0 failed / 7 ignored; fmt and clippy clean.
 - **agentview slice 12: outbox delivery through the Freebuff CLI injection
   path (2026-12-23):** the app tick (`tick_buffy` → `deliver_outbox` in
   `src/buffy_agent.rs`) takes the oldest pending `agent/chat-outbox.jsonl` line

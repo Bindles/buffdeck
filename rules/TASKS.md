@@ -1,10 +1,30 @@
-Now: B2 SLICE-REL-1: release build and user walk
+## Done: C2 Docs truth pass after the agentview work
+
+- [x] Read rules/RULES.md, then docs/AGENTVIEW.md, the `buffdeck agent help` text in src/buffy_agent.rs, TASKS.md and CHANGELOG.md.
+- [x] Write a failing test that checks every agentview verb in the help text is in docs/AGENTVIEW.md and the permission levels. `agent_help_verbs_are_all_in_agentview_doc` failed first (permission levels did not name `report-bug`), then passed.
+- [x] Update docs/AGENTVIEW.md (verbs, permission levels, counts), TASKS.md and CHANGELOG.md so counts and verbs match the tree.
+- [x] Run `cargo test --bin buffdeck buffy_agent` (55 passed), `cargo fmt --check` (0), `cargo clippy --all-targets -- -D warnings` (0), full `cargo test --bin buffdeck` (925 passed, 7 ignored) and `git diff --check` (0).
+- [x] Tick this card C2 in rules/ROADMAP.md; no card follows it.
+
+## Waiting: B2 SLICE-REL-1: release build and user walk
+
+waiting on Nick: needs a push and an app restart, do with him awake
 
 - [ ] Read rules/RULES.md, then docs/ONE-KANBAN.md for SLICE-REL-1 and `scripts/dual-os-hotpush.ps1`.
 - [ ] Close the running app with the user (do not kill it unasked), then run `scripts/dual-os-hotpush.ps1 -Message "..."` so the release builds, pushes and exits 0.
 - [ ] Start the release exe and confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
 - [ ] Ask the user to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in this file.
 - [ ] Tick this card B2 in rules/ROADMAP.md and move card C1 steps into rules/TASKS.md.
+
+## Waiting: C1 WB8b: OpenCode and Kilo live spike notes
+
+waiting on Nick: the live spike needs his provider sign-in and Kilo installed; the harness only checks `--version`.
+
+- [ ] Read rules/RULES.md, then docs/WORKBENCH-ROADMAP.md WB8b and docs/spikes/2026-12-19-provider-spikes.md.
+- [ ] Run OpenCode and Kilo live in a temp home with Nick signed in by hand, and record dates, commands and limits.
+- [ ] Write docs/spikes/opencode.md and docs/spikes/kilo.md with checked date and URLs; link both from docs/WORKBENCH-ROADMAP.md.
+- [ ] Run the checks, tick this card C1 in rules/ROADMAP.md and move card C2 steps into rules/TASKS.md.
+
 
 ## Done: B1 FALL-WIRE-1: live picker and busy blocker in the tick
 

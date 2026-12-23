@@ -1,4 +1,4 @@
-# agentview: the agent door for BuffDeck (slice 1: view)
+# agentview: the agent door for BuffDeck (DESIGN steps 1–12, built)
 
 Date: 2026-12-23. Design: `research/agent-interface/DESIGN.md`.
 
@@ -259,13 +259,18 @@ Every call writes one line to `agent/ledger.jsonl` (append-only):
 
 Every verb has a level:
 
-- `read`: `view`, `changes`, `wait`, `log`. Always allowed.
-- `write`: the 15 `do` verbs. Allowed when the app runs and `gate.can_write`
-  is true and PLAN mode is off (`check_gate`).
-- `destructive`: `card-delete`, `project-archive`, `chat-send`, `chat-stop`
-  (built in later steps), and `stop` while a run is live (`running: true`).
-  `stop` is `write` when no run is live. `verb_level(verb)` is the static
-  level; `action_level(verb, view)` adds the live-run rule for `stop`.
+- `read`: `view`, `changes`, `wait`, `log` (always allowed); `stats` and
+  `help` also only read and print.
+- `write`: the 15 `do` verbs (`open`, `home`/`board`/`team`/`settings`/`one`/
+  `old`, `select`, `note`, `park`, `ask`, `start`, `start-next`, `stop`,
+  `refresh`), the plain `do` verb `report-bug` (no confirm token), and the
+  leases (`lease take`, `lease release`). Allowed when the app runs and
+  `gate.can_write` is true and PLAN mode is off (`check_gate`).
+- `destructive`: `chat-send` (built, step 8), `card-delete`,
+  `project-archive` and `chat-stop` (level ready; verbs not built yet), and
+  `stop` while a run is live (`running: true`). `stop` is `write` when no run
+  is live. `verb_level(verb)` is the static level; `action_level(verb, view)`
+  adds the live-run rule for `stop`.
 
 A destructive call follows these rules:
 
@@ -660,6 +665,9 @@ network.
   tick delivers the line only while that lease is live. No `wake.py` call is
   made. Tests cover a full send to a fake Freebuff inbox (a fake injector)
   with the outbox and the lease, and prove the lease gate blocks delivery.
+- **Tree counts (2026-12-23, after card B1):** `buffy_agent::tests` 55 passed;
+  full `cargo test --bin buffdeck` 925 passed / 0 failed / 7 ignored; `cargo
+  fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
 
 ## Hard rules kept
 

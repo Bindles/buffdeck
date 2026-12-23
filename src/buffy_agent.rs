@@ -4523,84 +4523,66 @@ fn section_list(view: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn print_usage() {
-    println!(
-        "buffdeck agent — agentview: one compact JSON snapshot of BuffDeck and small safe actions"
-    );
-    println!();
-    println!("usage:");
-    println!("  buffdeck agent view [--text] [--brief] [--section NAME]");
-    println!("      print the whole snapshot as one compact JSON line");
-    println!("      --text       short plain text for voice or a small model");
-    println!("      --brief      cut long lists and verbose fields");
-    println!("      --section X  print one top-level block (e.g. board, queue, gate)");
-    println!("  buffdeck agent view --batch --file plan.json");
-    println!(
-        "      run a JSON list of read-only calls (view, changes, wait, log), one JSON result line per call, in order"
-    );
-    println!(
-        "      destructive or non-read verbs are refused with an error line; the batch keeps going (max {} calls, {} bytes)",
+/// The `buffdeck agent help` text, as one string so tests can check every verb
+/// against `docs/AGENTVIEW.md`.
+fn usage_text() -> String {
+    let mut s = String::new();
+    s.push_str("buffdeck agent — agentview: one compact JSON snapshot of BuffDeck and small safe actions\n");
+    s.push('\n');
+    s.push_str("usage:\n");
+    s.push_str("  buffdeck agent view [--text] [--brief] [--section NAME]\n");
+    s.push_str("      print the whole snapshot as one compact JSON line\n");
+    s.push_str("      --text       short plain text for voice or a small model\n");
+    s.push_str("      --brief      cut long lists and verbose fields\n");
+    s.push_str("      --section X  print one top-level block (e.g. board, queue, gate)\n");
+    s.push_str("  buffdeck agent view --batch --file plan.json\n");
+    s.push_str("      run a JSON list of read-only calls (view, changes, wait, log), one JSON result line per call, in order\n");
+    s.push_str(&format!(
+        "      destructive or non-read verbs are refused with an error line; the batch keeps going (max {} calls, {} bytes)\n",
         BATCH_MAX_CALLS, BATCH_MAX_BYTES
+    ));
+    s.push_str("  buffdeck agent changes [--since c-N]\n");
+    s.push_str("      print event lines with seq > N (one compact JSON object per line), exit 0\n");
+    s.push_str("  buffdeck agent wait [--since c-N] [--timeout SECS]\n");
+    s.push_str("      block until a newer event appears (default timeout 60 s); print it and exit 0, or exit 3 on timeout\n");
+    s.push_str("  buffdeck agent do <verb> [flags...]\n");
+    s.push_str("      one action per call; prints one JSON line: ok, id, did, proof, cursor (ok:false, id, error, hint on failure)\n");
+    s.push_str(
+        "      verbs: open --project P | home|board|team|settings|one|old | select --card ID\n",
     );
-    println!("  buffdeck agent changes [--since c-N]");
-    println!("      print event lines with seq > N (one compact JSON object per line), exit 0");
-    println!("  buffdeck agent wait [--since c-N] [--timeout SECS]");
-    println!(
-        "      block until a newer event appears (default timeout 60 s); print it and exit 0, or exit 3 on timeout"
+    s.push_str("             note --text T [--project P] | park --text T | ask --text T | start --idea T\n");
+    s.push_str("             start-next | stop | refresh      (writes use the app tick; --timeout SECS, default 5)\n");
+    s.push_str("             chat-send --chat CHAT --text T   destructive: needs --confirm, both Freebuff acks,\n");
+    s.push_str("             no live turn and Nick not active in chat; writes agent/chat-outbox.jsonl (no window)\n");
+    s.push_str("             report-bug --title T --body B [--where W]  append a bug line to agent/bugs.jsonl (no token)\n");
+    s.push_str(
+        "      flags: --dry-run  return would + dry_run:true, change nothing (works offline)\n",
     );
-    println!("  buffdeck agent do <verb> [flags...]");
-    println!(
-        "      one action per call; prints one JSON line: ok, id, did, proof, cursor (ok:false, id, error, hint on failure)"
-    );
-    println!("      verbs: open --project P | home|board|team|settings|one|old | select --card ID");
-    println!(
-        "             note --text T [--project P] | park --text T | ask --text T | start --idea T"
-    );
-    println!(
-        "             start-next | stop | refresh      (writes use the app tick; --timeout SECS, default 5)"
-    );
-    println!(
-        "             chat-send --chat CHAT --text T   destructive: needs --confirm, both Freebuff acks,"
-    );
-    println!(
-        "             no live turn and Nick not active in chat; writes agent/chat-outbox.jsonl (no window)"
-    );
-    println!(
-        "             report-bug --title T --body B [--where W]  append a bug line to agent/bugs.jsonl (no token)"
-    );
-    println!("      flags: --dry-run  return would + dry_run:true, change nothing (works offline)");
-    println!(
-        "             --key K    idempotency: a retry with the same key returns the first stored result"
-    );
-    println!(
-        "             --confirm T  single-use confirm token for a destructive verb (60 s; offline never)"
-    );
-    println!(
-        "             --raw      ctl verbs: send the command and return at once (raw:true, sent:true, no proof)"
-    );
-    println!("  buffdeck agent log [--last N]");
-    println!(
-        "      print the last N lines of the action ledger (agent/ledger.jsonl) as short text (default 20)"
-    );
-    println!("  buffdeck agent stats [--days N]");
-    println!(
-        "      compact JSON counts from the ledger: calls per verb, ok/failed, refusals by reason, destructive verbs confirmed, last call time, outbox and bugs line counts; --days N (1..3650) limits the window"
-    );
-    println!("  buffdeck agent lease take --what chat:buffy [--ttl 120] [--owner NAME]");
-    println!(
-        "      take a soft lock in agent/leases/; refused while held, or while Nick was active in chat (8 s)"
-    );
-    println!("  buffdeck agent lease release --id l-42 [--owner NAME]");
-    println!("      release a lease you own (works offline; expired leases can be retaken)");
-    println!("  buffdeck agent help");
-    println!();
-    println!("http (loopback control port, same x-buffdeck-token):");
-    println!("  GET  /ctl/agent/view[?section=NAME]   same JSON as agent view");
-    println!(
-        "  POST /ctl/agent/do                    JSON body: verb + flags (project, card, chat, text, title, body, where, timeout, dry_run, raw, key, confirm); max {} bytes",
+    s.push_str("             --key K    idempotency: a retry with the same key returns the first stored result\n");
+    s.push_str("             --confirm T  single-use confirm token for a destructive verb (60 s; offline never)\n");
+    s.push_str("             --raw      ctl verbs: send the command and return at once (raw:true, sent:true, no proof)\n");
+    s.push_str("  buffdeck agent log [--last N]\n");
+    s.push_str("      print the last N lines of the action ledger (agent/ledger.jsonl) as short text (default 20)\n");
+    s.push_str("  buffdeck agent stats [--days N]\n");
+    s.push_str("      compact JSON counts from the ledger: calls per verb, ok/failed, refusals by reason, destructive verbs confirmed, last call time, outbox and bugs line counts; --days N (1..3650) limits the window\n");
+    s.push_str("  buffdeck agent lease take --what chat:buffy [--ttl 120] [--owner NAME]\n");
+    s.push_str("      take a soft lock in agent/leases/; refused while held, or while Nick was active in chat (8 s)\n");
+    s.push_str("  buffdeck agent lease release --id l-42 [--owner NAME]\n");
+    s.push_str("      release a lease you own (works offline; expired leases can be retaken)\n");
+    s.push_str("  buffdeck agent help\n");
+    s.push('\n');
+    s.push_str("http (loopback control port, same x-buffdeck-token):\n");
+    s.push_str("  GET  /ctl/agent/view[?section=NAME]   same JSON as agent view\n");
+    s.push_str(&format!(
+        "  POST /ctl/agent/do                    JSON body: verb + flags (project, card, chat, text, title, body, where, timeout, dry_run, raw, key, confirm); max {} bytes\n",
         AGENT_HTTP_MAX_BODY
-    );
-    println!("  status: 200 ok, 400 error (same JSON as the CLI), 413 body too large");
+    ));
+    s.push_str("  status: 200 ok, 400 error (same JSON as the CLI), 413 body too large\n");
+    s
+}
+
+fn print_usage() {
+    print!("{}", usage_text());
 }
 
 fn batch_usage(msg: &str) -> i32 {
@@ -9994,5 +9976,61 @@ mod tests {
         assert_eq!(inj.preview, "ping buffy");
         // The queue is drained: no second injection waits.
         assert!(ctl.take_injections().is_empty());
+    }
+
+    #[test]
+    fn agent_help_verbs_are_all_in_agentview_doc() {
+        let help = usage_text();
+        let doc = include_str!("../docs/AGENTVIEW.md");
+        // Top-level commands printed by `buffdeck agent help`.
+        let mut top: Vec<String> = Vec::new();
+        for line in help.lines() {
+            let t = line.trim_start();
+            if let Some(rest) = t.strip_prefix("buffdeck agent ")
+                && let Some(word) = rest.split_whitespace().next()
+                && !word.starts_with('<')
+            {
+                top.push(word.to_string());
+            }
+        }
+        for cmd in [
+            "view", "changes", "wait", "do", "log", "stats", "lease", "help",
+        ] {
+            assert!(top.iter().any(|c| c == cmd), "help text has no `{cmd}`");
+            assert!(doc.contains(cmd), "AGENTVIEW.md does not name `{cmd}`");
+        }
+        // Every `do` verb in the help text is in AGENTVIEW.md, and each one is
+        // named in the permission levels section (write or destructive).
+        let levels = doc
+            .split("## Permission levels")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .expect("AGENTVIEW.md has a Permission levels section");
+        for verb in [
+            "open",
+            "home",
+            "board",
+            "team",
+            "settings",
+            "one",
+            "old",
+            "select",
+            "note",
+            "park",
+            "ask",
+            "start",
+            "start-next",
+            "stop",
+            "refresh",
+            "chat-send",
+            "report-bug",
+        ] {
+            assert!(help.contains(verb), "help text has no `{verb}` verb");
+            assert!(doc.contains(verb), "AGENTVIEW.md does not name `{verb}`");
+            assert!(
+                levels.contains(verb),
+                "AGENTVIEW.md permission levels do not name `{verb}`"
+            );
+        }
     }
 }

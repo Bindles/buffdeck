@@ -40,7 +40,7 @@ Hours: 0 of 10 done
   files: docs/spikes/opencode.md, docs/spikes/kilo.md, docs/WORKBENCH-ROADMAP.md
   done when: both notes exist with checked date and URLs, and WORKBENCH-ROADMAP.md links them.
 
-- [ ] C2 Docs truth pass after the agentview work
+- [x] C2 Docs truth pass after the agentview work
   Update TASKS.md, AGENTVIEW.md and CHANGELOG.md so counts and verbs match the tree.
   files: TASKS.md, docs/AGENTVIEW.md, CHANGELOG.md
   done when: `git diff --check` is clean and every agentview verb in the help text is in docs/AGENTVIEW.md.
