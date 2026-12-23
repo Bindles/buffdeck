@@ -29,6 +29,7 @@ mod desktop_pane;
 mod digest;
 mod drafts;
 mod effort;
+mod engine;
 mod factory;
 mod fallback;
 mod fleet;

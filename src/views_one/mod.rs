@@ -1611,10 +1611,9 @@ impl AppView {
     fn render_one_team(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let statuses = self.wb_ui.up_statuses.clone();
-        let ready = statuses
-            .iter()
-            .filter(|s| s.state == EngineState::Ready && s.action != EngineAction::None)
-            .count();
+        let pool = crate::engine::pool_from_statuses(&statuses, &self.settings);
+        let ready = crate::engine::free_pool(&pool).len();
+        let pool_line = crate::engine::pool_line(&pool);
         let picked = crate::uptime::pick_next_engine(&statuses).cloned();
 
         // One live line: what Buffy sees right now.
@@ -1889,6 +1888,7 @@ impl AppView {
                     })),
                 ),
         );
+        crew = crew.child(help_line(&pool_line));
         if statuses.is_empty() {
             crew = crew.child(help_line("Checking engines…"));
         }

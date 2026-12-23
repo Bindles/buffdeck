@@ -8,6 +8,16 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE free supply pool (C4 SUPPLY-1, 2026-12-23):** `src/engine.rs` adds the
+  pure free pool: `free_pool` counts ready free sources only (paid rows are
+  never picked), `pool_from_statuses` builds it from uptime statuses and
+  enabled provider slots (Freebuff only with both acks + auto-fallback switch,
+  read-only Desktop skipped), `advance_after_limit` cools the failed source
+  and moves to the next in the same tick with `Buffy moved to another free
+  source.`, `auto_resume` resumes cooling sources when their reset time
+  passes, `pool_line` reports ready sources/engines and the Built-in rules
+  fallback, and a paired-PC leased source can take over. TEAM shows the pool
+  line; 13 `engine::` tests.
 - **ONE signed factory peer actions (C3 REMOTE-1b, 2026-12-23):**
   `POST /factory-action` on the fleet server and `Control::send_factory_action`
   accept only `run`, `stop`, `lease`, `open` on a directory root with

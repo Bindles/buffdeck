@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 20 of 20 done (Groups A and B: 7 of 10; Group C: 10h planned, 7h done)
+Hours: 17 of 20 done (Groups A and B: 7 of 10; Group C: 10h planned, 10h done)
 
 ## Cards
 
@@ -71,7 +71,7 @@ Group B hours: 7 of 10 done (B3-B6 safe done 7h; B2 and C1 need Nick 3h; no safe
 
 ## Group C
 
-Group C hours: 7 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h done; C4 SUPPLY-1 3h open); all safe cards, no Nick needed.
+Group C hours: 10 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h, C4 SUPPLY-1 3h); all safe cards done, no Nick needed.
 
 - [x] C1 FACT-1: hot list and factory slots (3h)
   Add `src/factory.rs` with `hot_projects`, 4 factory slots, next up, slot state, home PC default, and round-robin motion, fed by the B5 usage rows.
@@ -91,8 +91,8 @@ Group C hours: 7 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h, C3 REMOTE-1b 2h done
   closes: ONE-KANBAN REMOTE-1 signed-call/lease/offline checks and ONE-SPEC §5.11 signed-and-small rules; HOME chip stays in the parked FACT-UI row.
   done when: `cargo test --bin buffdeck control::remote::factories` passes with tests for one signed call per move, lease required before run, offline wait with no silent move, trust gate, rate limit and refusal of non-factory actions; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: 11 tests in remote::factories, 5 new C3; full 976 passed / 0 failed / 7 ignored; release and fmt pass.)
 
-- [ ] C4 SUPPLY-1: free supply pool (3h)
+- [x] C4 SUPPLY-1: free supply pool (3h)
   Add `src/engine.rs` with the free pool across ready free engines and paired-PC leased engines, same-tick rotation, cooling with reset time, auto-resume, activity line and never Paid, and show it on TEAM.
   files: src/engine.rs, src/main.rs, src/views_one/mod.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
-  closes: ONE-KANBAN SUPPLY-1 free-pool checks and ONE-SPEC §8 / D19 free supply guarantee.
-  done when: `cargo test --bin buffdeck engine::` passes with tests for at least 3 ready free sources on different engines with zero Freebuff, limit to next source in one tick, cooling with reset time, all-out auto-resume, never Paid, and a paired-PC leased source; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass.
+  closes: ONE-KANBAN SUPPLY-1 free-pool checks and ONE-SPEC §8 / D19 free supply guarantee (app tick factory scheduling remains FACT-WIRE).
+  done when: `cargo test --bin buffdeck engine::` passes with tests for at least 3 ready free sources on different engines with zero Freebuff, limit to next source in one tick, cooling with reset time, all-out auto-resume, never Paid, and a paired-PC leased source; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: 13 engine tests; full 989 passed / 0 failed / 7 ignored; release and fmt pass.)

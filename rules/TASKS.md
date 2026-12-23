@@ -1,6 +1,6 @@
 ## Active: Group C
 
-Group C: C1 FACT-1, C2 REMOTE-1a and C3 REMOTE-1b are done. Next is C4 SUPPLY-1 (3h). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
+Group C is done (C1–C4, 10h): no safe Group C card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
 
 ## Done: C1 FACT-1: hot list and factory slots
 
@@ -18,13 +18,13 @@ Group C: C1 FACT-1, C2 REMOTE-1a and C3 REMOTE-1b are done. Next is C4 SUPPLY-1 
 - [x] Ran full `cargo test --bin buffdeck` (971 passed, 0 failed, 7 ignored; one unrelated flaky `buffy_agent` test passed alone and the rerun without the release build passed), release build (exit 0) and fmt check (clean).
 - [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; ticked C2, moved C3 steps in, staged only card files and rules files.
 
-## Active: C4 SUPPLY-1: free supply pool (3h)
+## Done: C4 SUPPLY-1: free supply pool
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §8 (free supply guarantee) and §6, docs/ONE-KANBAN.md SUPPLY-1, `src/uptime.rs`, `src/views_one/mod.rs` team plan/free supply, `src/control/remote/factories.rs` lease, `src/config/settings.rs` provider slots, and `src/providers.rs`.
-- [ ] Write failing tests in `src/engine.rs` for at least 3 ready free sources on different engines with zero Freebuff, limit to next source in one tick, cooling with reset time, all-out auto-resume on return, never Paid, paired-PC leased source, and the one activity line `Buffy moved to another free source.`
-- [ ] Implement `src/engine.rs` (free pool, refill/rotate/cooling/auto-resume, paid never picked, paired-PC leased source, activity line), add `mod engine;` in `src/main.rs`, and show the free-pool count/line on TEAM.
-- [ ] Run `cargo test --bin buffdeck engine::`, then full `cargo test --bin buffdeck`, release build and fmt check.
-- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C4, stage only card files and rules files, commit naming C4; report Group C status.
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §8 (free supply guarantee) and §6, docs/ONE-KANBAN.md SUPPLY-1, `src/uptime.rs`, `src/views_one/mod.rs` team plan/free supply, `src/control/remote/factories.rs` lease, `src/config/settings.rs` provider slots and `src/providers/`.
+- [x] Wrote 13 failing tests in `src/engine.rs` for at least 3 ready free sources on different engines with zero Freebuff, limit to next source in one tick, cooling with reset time, all-out auto-resume on return, never Paid, paired-PC leased source, pool line and one activity line `Buffy moved to another free source.`; first run failed 12 + 2 passed (the 2 were pre-existing/trivial).
+- [x] Implemented `src/engine.rs` (`free_pool`, `distinct_engines`, `select_source`, `advance_after_limit`, `resume_due`, `auto_resume`, `pool_line`, `pool_from_statuses`), added `mod engine;` in `src/main.rs`, and showed the pool line on TEAM.
+- [x] Ran `cargo test --bin buffdeck engine::` (13 engine tests pass, 14 with the pre-existing views_settings::engine), `views_one::` 16 pass, full `cargo test --bin buffdeck` (989 passed, 0 failed, 7 ignored), release build (exit 0) and fmt check (clean).
+- [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; ticked C4 in rules/ROADMAP.md and staged only card files and rules files for the C4 commit.
 
 ## Waiting: B2 SLICE-REL-1: release build and user walk
 

@@ -807,6 +807,16 @@ non-event handled by the app, not a message for the user:
   user doing anything; if everything is truly out, the app shows one plain
   line with the reset time and resumes by itself.
 
+Built 2026-12-23 (SUPPLY-1): `src/engine.rs` has the pure free pool
+(`free_pool`, `distinct_engines`, `select_source`, `advance_after_limit`,
+`resume_due`, `auto_resume`, `pool_line`, `pool_from_statuses`) with 13 tests:
+ready free sources only, zero-Freebuff pool of 3 engines, Freebuff only with
+both acks + switch, limit moves to the next source in one tick, cooling with
+reset time, all-out NEEDS YOU with earliest reset and auto-resume, paid rows
+never picked, and a paired-PC leased source that can take over. TEAM shows the
+pool line. App tick factory scheduling stays in FACT-WIRE; the signed factory
+lease is in `/factory-action` (REMOTE-1b).
+
 ### Layer 1 — model picker auto-pick (new `src/fallback.rs` + UI-FALLBACK tick)
 
 - **Detect** (`detect_model_picker(text: &str) -> Option<ModelPicker>`),
