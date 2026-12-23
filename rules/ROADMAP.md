@@ -25,7 +25,7 @@ Hours: 0 of 10 done
   files: src/buffy_agent.rs, docs/AGENTVIEW.md
   done when: a full send to a fake Freebuff inbox uses the outbox and a lease, with no wake.py call; agentview tests pass.
 
-- [ ] B1 FALL-WIRE-1: live picker and busy blocker in the tick
+- [x] B1 FALL-WIRE-1: live picker and busy blocker in the tick
   Scan live CLI snapshots, apply the fallback policy, and write keys only when both Freebuff acks and auto_model_fallback are on.
   files: src/app/tick/one.rs, src/app/tick/mod.rs, src/views_one/fallback.rs
   done when: planner tests cover throttle, hourly cap, blocklist, gates off, busy blocker and paid never chosen; clippy and fmt are clean.

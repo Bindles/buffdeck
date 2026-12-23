@@ -8,6 +8,28 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE fallback tick: live model picker and busy-session blocker (2026-12-23):**
+  the app tick (`tick_one_fallback` in `src/app/tick/one.rs`, planned by the
+  pure state in `src/views_one/fallback.rs`) scans each live Freebuff CLI tab
+  snapshot (`self.live[slot].snapshot.text`). On a detected model picker it
+  builds `FallbackPolicy` from the current model, the tab's blocklist, the
+  picks in the last hour and the training consent setting, picks the next
+  free row (`pick_fallback`), and types `keys_bytes(picker_keys(..))` through
+  the tab's PTY only when `freebuff_ack && freebuff_automation_ack &&
+  settings.auto_model_fallback` are all on; paid and training rows (without
+  consent) are never picked. One action per picker signature within 5 s, max
+  6 picks per hour; a picker that re-opens with the model just picked
+  blocklists that model for 60 s and picks the next free row. Each pick logs
+  one `[fallback] model picker: <from> -> <to> (reason: limit)` line to
+  `<buffdeck home>/fallback_log.jsonl` and the BuffDeck log, never prompt text
+  or secrets. On a `SessionBusy` blocker the tick writes zero bytes (never
+  presses Enter to take over) and records `moved to <next crew> (session
+  busy)` in the log, where the next crew is the TEAM plan's companion or
+  first ready non-Freebuff engine. Tests: 9 planner tests in
+  `views_one::fallback` and 10 tick tests in `app::tick::one` cover dedupe,
+  throttle, hourly cap, blocklist on re-open, gates off (zero bytes), busy
+  blocker (zero bytes + note), paid never chosen and training consent. A real
+  Freebuff picker live was not verified in this session.
 - **agentview slice 12: outbox delivery through the Freebuff CLI injection
   path (2026-12-23):** the app tick (`tick_buffy` → `deliver_outbox` in
   `src/buffy_agent.rs`) takes the oldest pending `agent/chat-outbox.jsonl` line

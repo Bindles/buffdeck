@@ -26,6 +26,8 @@ pub struct AppView {
     pub nav: Nav,
     /// ONE thin-slice layout state (4 rail buttons, BOARD selection, walk report).
     pub one: crate::views_one::OneUi,
+    /// FALL-WIRE-1: per-tab memory for the live model picker / busy blocker.
+    pub one_fallback: crate::views_one::fallback::FallbackTickState,
     /// Last time the Buffy loop tick polled commands (ms).
     pub buffy_last_ms: i64,
     /// Last time the Buffy loop tick wrote state.md + info.json (ms).

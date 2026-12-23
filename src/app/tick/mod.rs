@@ -6,6 +6,7 @@ mod bounds;
 mod buffy;
 mod commands;
 mod finish;
+mod one;
 mod peers;
 mod scan;
 mod terms;
@@ -54,6 +55,7 @@ impl AppView {
         dirty = self.tick_scan_results(now, dirty);
         let live_reqs = self.tick_live_requests(now);
         dirty = self.tick_terms(now, cx, dirty);
+        dirty = self.tick_one_fallback(now, dirty);
         dirty = self.tick_scan_request(now, live_reqs, cx, dirty);
         dirty = self.tick_peers(now, cx, dirty);
         dirty = self.tick_finish(now, cx, dirty);

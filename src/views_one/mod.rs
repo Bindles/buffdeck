@@ -6,6 +6,8 @@
 //! Project truth lives in the folder's files; the UI keeps only selection state
 //! (`OneUi`).
 
+pub mod fallback;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

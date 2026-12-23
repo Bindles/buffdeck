@@ -313,13 +313,14 @@ suite 807 passed / 0 failed / 7 ignored.
 
 ### Next wave S0c (2 cards, ≤ 6; after the S0 code, before the decision)
 
-**FALL-WIRE-1 — live picker + busy blocker in the tick** (integrator-owned; hot files)
+**FALL-WIRE-1 — live picker + busy blocker in the tick** (done; integrator-owned; hot files)
 - Owns (may write): `src/app/tick/one.rs` (new), `src/app/tick/mod.rs`, `src/views_one/fallback.rs` (new, state + pure planner).
 - Reads: `src/fallback.rs`, `src/app/live.rs`, `src/config/settings.rs`, ONE-SPEC.md §8.
 - Deliverable: tick phase scans live CLI terminal snapshots (`self.live[slot].snapshot.text`): on a detected picker, build `FallbackPolicy` (current, blocked, picks_last_hour, allow_training from settings) and pick; write `keys_bytes(picker_keys(..))` with `sess.write_bytes` ONLY for Freebuff CLI tabs that pass `freebuff_ack && freebuff_automation_ack && settings.auto_model_fallback`; throttle one action per picker signature (5 s), max 6 per hour, blocklist a model that re-opens the picker, log one `[fallback] model picker: <from> -> <to>` line, never log prompt text or secrets. On `detect_blocker` (SessionBusy): write ZERO bytes (never press Enter/take over), record `moved to <next crew> (session busy)` style note in the activity log. Non-Freebuff/other PTY sessions are added by FALL-WIRE-2 after the decision.
 - Acceptance: `cargo test --bin buffdeck views_one::fallback::` + `app::tick::one` planner tests (≥ 8: dedupe by signature, 5 s throttle, 7th pick in hour → stop, blocklist on re-open, gates off → zero bytes, busy blocker → zero bytes + reroute note, paid never chosen, allow_training respected); clippy/fmt clean.
 - Do not touch: `src/folder.rs`, `src/board.rs`, `src/fallback.rs` (read-only), build output.
 - Report: files · commands + exit codes · what was not verified (real Freebuff picker live).
+- Done (2026-12-23): `src/views_one/fallback.rs` (state + pure planner) and `src/app/tick/one.rs` (tick phase), wired into `src/app/tick/mod.rs`, `src/app/view.rs` and `src/app/boot.rs`; `cargo test --bin buffdeck fallback` 35 passed (planner + tick tests cover dedupe by signature, 5 s throttle, 7th pick in hour, blocklist on re-open, gates off, busy blocker, paid never chosen, training consent); fmt and clippy clean. A real Freebuff picker live was not verified in this session.
 
 **SLICE-REL-1 — release build + user walk** (integrator + user)
 - Owns: `TASKS.md` (records only).

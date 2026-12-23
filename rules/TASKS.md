@@ -1,12 +1,20 @@
-Now: B1 FALL-WIRE-1: live picker and busy blocker in the tick
+Now: B2 SLICE-REL-1: release build and user walk
 
-- [ ] Read rules/RULES.md, then docs/ONE-KANBAN.md for FALL-WIRE-1 and the fallback code in src/views_one/fallback.rs, src/app/tick/one.rs and src/app/tick/mod.rs.
-- [ ] Write failing planner tests for the fallback policy: throttle, hourly cap, blocklist, gates off, busy blocker and paid never chosen.
-- [ ] Scan live CLI snapshots, apply the fallback policy and write keys only when both Freebuff acks and auto_model_fallback are on.
-- [ ] Run `cargo test --bin buffdeck fallback`.
-- [ ] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
-- [ ] Update docs/ONE-KANBAN.md and CHANGELOG.md for the live picker and busy blocker.
-- [ ] Tick this card B1 in rules/ROADMAP.md and move card B2 steps into rules/TASKS.md.
+- [ ] Read rules/RULES.md, then docs/ONE-KANBAN.md for SLICE-REL-1 and `scripts/dual-os-hotpush.ps1`.
+- [ ] Close the running app with the user (do not kill it unasked), then run `scripts/dual-os-hotpush.ps1 -Message "..."` so the release builds, pushes and exits 0.
+- [ ] Start the release exe and confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
+- [ ] Ask the user to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in this file.
+- [ ] Tick this card B2 in rules/ROADMAP.md and move card C1 steps into rules/TASKS.md.
+
+## Done: B1 FALL-WIRE-1: live picker and busy blocker in the tick
+
+- [x] Read rules/RULES.md, then docs/ONE-KANBAN.md for FALL-WIRE-1 and the fallback code in src/views_one/fallback.rs, src/app/tick/one.rs and src/app/tick/mod.rs.
+- [x] Write failing planner tests for the fallback policy: throttle, hourly cap, blocklist, gates off, busy blocker and paid never chosen. First run: 8 of 9 and 9 of 10 failed.
+- [x] Scan live CLI snapshots, apply the fallback policy and write keys only when both Freebuff acks and auto_model_fallback are on. `tick_one_fallback` runs in the tick after `tick_terms`; picker log goes to `fallback_log.jsonl` and the `[fallback]` log, busy blocker writes zero bytes and logs `moved to <next crew> (session busy)`.
+- [x] Run `cargo test --bin buffdeck fallback`: 35 passed, 0 failed.
+- [x] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`: exit 0 both.
+- [x] Update docs/ONE-KANBAN.md and CHANGELOG.md for the live picker and busy blocker.
+- [x] Tick this card B1 in rules/ROADMAP.md and move card B2 steps into rules/TASKS.md.
 
 ## Done: A4 agentview step 12: click-free chat path
 
