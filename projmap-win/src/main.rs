@@ -241,6 +241,79 @@ fn frecent_score(p: &projects::Project, now: u64) -> f64 {
     p.visits as f64 * 3.0 + recency
 }
 
+/// Visible project list for one view, sort mode and name search.
+fn visible_projects_for(
+    projects: &[projects::Project],
+    stats: &HashMap<String, ProjectStats>,
+    view: ViewKind,
+    sort: SortMode,
+    query: &str,
+    now: u64,
+) -> Vec<projects::Project> {
+    let q: Vec<char> = query.trim().to_lowercase().chars().collect();
+    let empty = empty_project_stats();
+    let mut list: Vec<(projects::Project, String)> = projects
+        .iter()
+        .filter_map(|p| {
+            let st = stats.get(&p.path).unwrap_or(&empty);
+            if !matches_view(view, st) {
+                return None;
+            }
+            let lower = p.name.to_lowercase();
+            if !q.is_empty() && !fuzzy_match_chars(&q, &lower) {
+                return None;
+            }
+            Some((p.clone(), lower))
+        })
+        .collect();
+    match sort {
+        SortMode::Name => list.sort_by(|a, b| a.1.cmp(&b.1)),
+        SortMode::Health => list.sort_by(|a, b| {
+            let ha = stats.get(&a.0.path).map(|s| s.health).unwrap_or(0);
+            let hb = stats.get(&b.0.path).map(|s| s.health).unwrap_or(0);
+            hb.cmp(&ha).then(a.1.cmp(&b.1))
+        }),
+        SortMode::Recent => list.sort_by(|a, b| {
+            let sa = frecent_score(&a.0, now);
+            let sb = frecent_score(&b.0, now);
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        }),
+    }
+    list.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Quick jump results: fuzzy filter on name or path, then frecency order.
+fn palette_results_for(
+    projects: &[projects::Project],
+    palette_query: &str,
+    now: u64,
+) -> Vec<projects::Project> {
+    let q: Vec<char> = palette_query.trim().to_lowercase().chars().collect();
+    let mut list: Vec<(projects::Project, String)> = projects
+        .iter()
+        .filter_map(|p| {
+            let name_lower = p.name.to_lowercase();
+            if !q.is_empty() {
+                let path_lower = p.path.to_lowercase();
+                if !fuzzy_match_chars(&q, &name_lower) && !fuzzy_match_chars(&q, &path_lower) {
+                    return None;
+                }
+            }
+            Some((p.clone(), name_lower))
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let sa = frecent_score(&a.0, now);
+        let sb = frecent_score(&b.0, now);
+        sb.partial_cmp(&sa)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
+    list.into_iter().map(|(p, _)| p).collect()
+}
+
 fn fuzzy_match_chars(q: &[char], text_lower: &str) -> bool {
     if q.is_empty() {
         return true;
@@ -898,70 +971,19 @@ impl ProjMapApp {
     }
 
     fn visible_projects(&self) -> Vec<projects::Project> {
-        let q: Vec<char> = self.query.trim().to_lowercase().chars().collect();
-        let empty = Self::empty_stats();
-        let mut list: Vec<(projects::Project, String)> = self
-            .registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                let st = self.stats.get(&p.path).unwrap_or(&empty);
-                if !matches_view(self.view, st) {
-                    return None;
-                }
-                let lower = p.name.to_lowercase();
-                if !q.is_empty() && !fuzzy_match_chars(&q, &lower) {
-                    return None;
-                }
-                Some((p.clone(), lower))
-            })
-            .collect();
-        let now = now_secs();
-        match self.sort {
-            SortMode::Name => list.sort_by(|a, b| a.1.cmp(&b.1)),
-            SortMode::Health => list.sort_by(|a, b| {
-                let ha = self.stats.get(&a.0.path).map(|s| s.health).unwrap_or(0);
-                let hb = self.stats.get(&b.0.path).map(|s| s.health).unwrap_or(0);
-                hb.cmp(&ha).then(a.1.cmp(&b.1))
-            }),
-            SortMode::Recent => list.sort_by(|a, b| {
-                let sa = frecent_score(&a.0, now);
-                let sb = frecent_score(&b.0, now);
-                sb.partial_cmp(&sa)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then(a.1.cmp(&b.1))
-            }),
-        }
-        list.into_iter().map(|(p, _)| p).collect()
+        visible_projects_for(
+            &self.registry.projects,
+            &self.stats,
+            self.view,
+            self.sort,
+            &self.query,
+            now_secs(),
+        )
     }
 
     /// Quick jump results: fuzzy filter, then zoxide-like frecency order.
     fn palette_results(&self) -> Vec<projects::Project> {
-        let now = now_secs();
-        let q: Vec<char> = self.palette_query.trim().to_lowercase().chars().collect();
-        let mut list: Vec<(projects::Project, String)> = self
-            .registry
-            .projects
-            .iter()
-            .filter_map(|p| {
-                let name_lower = p.name.to_lowercase();
-                if !q.is_empty() {
-                    let path_lower = p.path.to_lowercase();
-                    if !fuzzy_match_chars(&q, &name_lower) && !fuzzy_match_chars(&q, &path_lower) {
-                        return None;
-                    }
-                }
-                Some((p.clone(), name_lower))
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            let sa = frecent_score(&a.0, now);
-            let sb = frecent_score(&b.0, now);
-            sb.partial_cmp(&sa)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.cmp(&b.1))
-        });
-        list.into_iter().map(|(p, _)| p).collect()
+        palette_results_for(&self.registry.projects, &self.palette_query, now_secs())
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3639,7 +3661,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cmd_start_args, cmd_terminal_args, explorer_arg, wt_chat_args, wt_terminal_args};
+    use super::{
+        ACCENT, DAY, DIM, GREEN, RED, SortMode, ViewKind, YELLOW, cmd_start_args,
+        cmd_terminal_args, explorer_arg, frecent_score, fuzzy_match_chars, matches_view,
+        needs_hand, palette_results_for, status_info, visible_projects_for, wt_chat_args,
+        wt_terminal_args,
+    };
 
     /// Show args as the Windows command line: empty args become `""` and
     /// args with spaces are wrapped in quotes (no test path has quotes or a
@@ -3710,6 +3737,174 @@ mod tests {
         assert_eq!(
             explorer_arg("  https://github.com/me/demo?a=1&b=2  "),
             r#""https://github.com/me/demo?a=1&b=2""#
+        );
+    }
+
+    fn project(name: &str, path: &str, visits: u64, last: u64) -> crate::projects::Project {
+        crate::projects::Project {
+            name: name.into(),
+            path: path.into(),
+            created_unix: 0,
+            visits,
+            last_opened_unix: last,
+            missing: false,
+        }
+    }
+
+    fn healthy(health: u32, recent: u64) -> crate::stats::ProjectStats {
+        let mut s = crate::stats::empty_project_stats();
+        s.is_repo = true;
+        s.all_ok = true;
+        s.commits = 3;
+        s.recent_commits = recent;
+        s.health = health;
+        s
+    }
+
+    #[test]
+    fn views_filter_by_needs_help_roll_and_rest() {
+        use crate::stats::ProjectStats;
+        use std::collections::HashMap;
+        let projects = vec![
+            project("alpha", "C:/work/alpha", 0, 0),
+            project("beta", "C:/work/beta", 0, 0),
+            project("gamma", "C:/work/gamma", 0, 0),
+            project("delta", "C:/work/delta", 0, 0),
+        ];
+        let mut stats: HashMap<String, ProjectStats> = HashMap::new();
+        stats.insert("C:/work/alpha".into(), healthy(80, 2));
+        let mut beta = healthy(70, 0);
+        beta.dirty = true;
+        stats.insert("C:/work/beta".into(), beta);
+        let mut gamma = healthy(20, 0);
+        gamma.all_ok = false;
+        stats.insert("C:/work/gamma".into(), gamma);
+        stats.insert("C:/work/delta".into(), healthy(60, 0));
+
+        assert!(needs_hand(&stats["C:/work/beta"]));
+        assert!(needs_hand(&stats["C:/work/gamma"]));
+        assert!(!needs_hand(&stats["C:/work/alpha"]));
+        assert!(!needs_hand(&stats["C:/work/delta"]));
+        assert!(matches_view(ViewKind::All, &stats["C:/work/beta"]));
+        assert!(matches_view(ViewKind::NeedsHelp, &stats["C:/work/gamma"]));
+        assert!(!matches_view(ViewKind::OnRoll, &stats["C:/work/beta"]));
+        assert!(matches_view(ViewKind::OnRoll, &stats["C:/work/alpha"]));
+        assert!(matches_view(ViewKind::Resting, &stats["C:/work/delta"]));
+        assert!(!matches_view(ViewKind::Resting, &stats["C:/work/beta"]));
+
+        let names = |view: ViewKind| -> Vec<String> {
+            visible_projects_for(&projects, &stats, view, SortMode::Name, "", 10_000)
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(names(ViewKind::All), ["alpha", "beta", "delta", "gamma"]);
+        assert_eq!(names(ViewKind::NeedsHelp), ["beta", "gamma"]);
+        assert_eq!(names(ViewKind::OnRoll), ["alpha"]);
+        assert_eq!(names(ViewKind::Resting), ["delta"]);
+    }
+
+    #[test]
+    fn visible_projects_search_sort_and_palette_use_frecency() {
+        use crate::stats::ProjectStats;
+        use std::collections::HashMap;
+        let projects = vec![
+            project("beta app", "C:/work/beta", 1, 0),
+            project("alpha", "C:/work/alpha", 0, 9_500),
+            project("zeta", "C:/work/zeta", 2, 1_000),
+        ];
+        let mut stats: HashMap<String, ProjectStats> = HashMap::new();
+        stats.insert("C:/work/alpha".into(), healthy(50, 1));
+        stats.insert("C:/work/beta".into(), healthy(70, 1));
+        stats.insert("C:/work/zeta".into(), healthy(90, 1));
+        let names = |sort: SortMode| -> Vec<String> {
+            visible_projects_for(&projects, &stats, ViewKind::All, sort, "", 10_000)
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(names(SortMode::Name), ["alpha", "beta app", "zeta"]);
+        assert_eq!(names(SortMode::Health), ["zeta", "beta app", "alpha"]);
+        assert_eq!(names(SortMode::Recent), ["zeta", "alpha", "beta app"]);
+
+        let searched = visible_projects_for(
+            &projects,
+            &stats,
+            ViewKind::All,
+            SortMode::Name,
+            "alp",
+            10_000,
+        );
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0].name, "alpha");
+        assert!(fuzzy_match_chars(&[], "anything"));
+        assert!(fuzzy_match_chars(&['a', 'p'], "alpha"));
+        assert!(!fuzzy_match_chars(&['x', 'p'], "alpha"));
+
+        let palette: Vec<String> = palette_results_for(&projects, "", 10_000)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(palette, ["zeta", "alpha", "beta app"]);
+        let by_path = palette_results_for(&projects, "work/beta", 10_000);
+        assert_eq!(by_path.len(), 1);
+        assert_eq!(by_path[0].name, "beta app");
+    }
+
+    #[test]
+    fn frecency_bands_and_status_lines_are_plain() {
+        let now = 10_000_000;
+        let p = |visits, last| project("p", "p", visits, last);
+        assert_eq!(frecent_score(&p(0, 0), now), 0.0);
+        assert_eq!(frecent_score(&p(1, 0), now), 3.0);
+        assert_eq!(frecent_score(&p(0, now - 100), now), 6.0);
+        assert_eq!(frecent_score(&p(0, now - 7200), now), 4.0);
+        assert_eq!(frecent_score(&p(0, now - 2 * DAY), now), 2.0);
+        assert_eq!(frecent_score(&p(0, now - 10 * DAY), now), 0.5);
+        assert_eq!(frecent_score(&p(0, now - 40 * DAY), now), 0.0);
+
+        let mut s = crate::stats::empty_project_stats();
+        assert_eq!(
+            status_info(&s),
+            (
+                "No git repo".into(),
+                RED,
+                "Fix structure to start one.".into()
+            )
+        );
+        s.is_repo = true;
+        assert_eq!(status_info(&s).0, "Needs setup");
+        assert_eq!(status_info(&s).1, RED);
+        s.all_ok = true;
+        s.dirty = true;
+        assert_eq!(status_info(&s).0, "Uncommitted changes");
+        assert_eq!(status_info(&s).1, YELLOW);
+        s.dirty = false;
+        assert_eq!(
+            status_info(&s),
+            ("Just born".into(), ACCENT, "Make your first commit.".into())
+        );
+        s.commits = 1;
+        s.recent_commits = 1;
+        s.has_github = true;
+        assert_eq!(
+            status_info(&s),
+            (
+                "Active this week".into(),
+                GREEN,
+                "Nothing needs you. Keep shipping!".into()
+            )
+        );
+        s.has_github = false;
+        assert_eq!(status_info(&s).2, "Connect GitHub when you are ready.");
+        s.recent_commits = 0;
+        assert_eq!(
+            status_info(&s),
+            (
+                "Resting".into(),
+                DIM,
+                "No commits for 14 days. Say hello!".into()
+            )
         );
     }
 }

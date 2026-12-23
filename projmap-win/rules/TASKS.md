@@ -1,4 +1,26 @@
-Now: projmap roadmap complete (all cards done)
+Now: B2 Git info and branch count tests
+
+- [ ] Read rules/RULES.md, README launch notes and `git_info` / `count_branches` in `projmap-win/src/projects.rs`.
+- [ ] Write failing tests with temp git repos for origin, upstream fallback, no remote, reflog subject, worktree `.git` + `commondir`, and loose/packed branches.
+- [ ] Run tests + fmt, tick B2 and move B3 steps in.
+
+Next safe: B3 Registry path and discovery edge tests
+
+- [ ] Read rules/RULES.md, `Registry::load_from`, `add_existing_named`, `create_project` and discovery in `projmap-win/src/projects.rs`.
+- [ ] Write failing tests for relative paths, preferred names, bad create names leaving nothing behind, skipped folders and broken map with no backup.
+- [ ] Run tests + fmt, tick B3 and move B4 steps in.
+
+Next safe: B4 Stats formatting and health edge tests
+
+- [ ] Read rules/RULES.md and helpers in `projmap-win/src/stats.rs`.
+- [ ] Write failing tests for human_bytes/human_count, fun_line branches, rank boundaries, health score partial TODO/cap, streak/total, binary skip, nested skip dirs and project_stats_many.
+- [ ] Run tests + fmt, tick B4 and move B5 steps in.
+
+Next safe: B5 README truth pass after Group B
+
+- [ ] Read rules/RULES.md, projmap-win/README.md and the new Group B tests.
+- [ ] Update README test notes and claims so each claim matches a test or is marked BuffDeck-side.
+- [ ] Run the README commands + fmt, tick B5.
 
 ## Done: A8 README truth pass
 
