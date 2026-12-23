@@ -168,7 +168,7 @@ integrator).
 | UI-TEAM | `src/views_one/team.rs` | Buffy, Assistant, Crew & factories (motion switch, fallbacks folded, consent only when needed, digest only when it exists), lead/companion/fallback rows | row tests + ≤ 12 controls + collapsed defaults |
 | UI-SETTINGS | `src/views_one/settings.rs` | 4 rows + Advanced (old CONFIG renderers), search, link to TEAM | ≤ 8 controls test; no model control outside TEAM |
 | UI-FALLBACK | `src/views_one/fallback.rs` | consent prompt + picker status on the TEAM block | planner tests ≥ 10 |
-| ORCH-1 | `src/one/plan.rs` | step machine + gates + `plan_ready` | ≥ 12 tests with temp folder |
+| ORCH-1 | `src/one/plan.rs` | **DONE 2026-12-23**: `Step` machine (`Guide → Grill → Spec → Tickets → Implement → Checks → Review → Done`; QuickFix goes straight to Implement), `PlanGates` (grill answers, spec approval, review taste, push), `plan_ready`, `advance`, `ready_tickets` (depends_on all Done, skips NEEDS YOU/Done) and `reviewer_for` (another engine); every gate refuses then allows; full temp-folder walk keeps walktest 5/5 | 14 `one::plan` tests pass |
 | BRAIN-2 | `src/one/prompts.rs` | step prompts read from `.agents/sequence/*.md`; writes grill answers, spec, tickets as files | prompt path tests; no hard-coded prompt text in UI |
 | REVIEW-1 | `src/one/review.rs` | two-axis review (SPEC + STANDARDS) by a different crew member; `docs/reviews/NNN-*.md` | pass needs both axes; reviewer engine differs when ready |
 | TAKE-1 | `src/takeover.rs` | presence + away driving + digest | ≥ 12 tests: transitions, 4-run cap, gates, digest |

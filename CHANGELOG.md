@@ -8,6 +8,12 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE folder plan step machine (D6 ORCH-1, 2026-12-23):** `src/one/plan.rs`
+  adds the step machine (`Guide → Grill → Spec → Tickets → Implement → Checks
+  → Review → Done`; QuickFix skips planning to Implement), `PlanGates` for
+  grill answers, spec approval, review taste and push, `plan_ready`,
+  `advance`, dependency-aware `ready_tickets` and `reviewer_for` on another
+  engine. 14 tests, including a temp-folder full path with walktest 5/5.
 - **ONE companion job and crew auto-select (D5 CREW-1, 2026-12-23):**
   `src/one/crew.rs` adds `companion_job` (take over the same building ticket
   when the lead stalls, review a ticket in REVIEW, prepare the next planning

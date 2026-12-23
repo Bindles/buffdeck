@@ -1,6 +1,6 @@
 ## Active: Group D
 
-Group D safe cards: D1-D2 done, D3-D6 open (ENG-1, TEAM-1, CREW-1, ORCH-1). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
+Group D is done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1, ORCH-1): no safe Group D card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
 
 ## Done: D3 ENG-1: crew plan and auto-select
 
@@ -23,12 +23,12 @@ Group D safe cards: D1-D2 done, D3-D6 open (ENG-1, TEAM-1, CREW-1, ORCH-1). B2 S
 - [x] Implemented `CompanionJob`, `companion_job`, `event_reason`, `auto_select` and `reassign_on_event` in `src/one/crew.rs`; fixed the collapsible-if warning and all 18 crew tests pass.
 - [x] Ran `cargo test --bin buffdeck one::crew` (18 passed), full `cargo test --bin buffdeck` (1055 passed, 0 failed, 7 ignored after one unrelated flaky first run), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (9 test + 2 bin pre-existing warnings, no new warnings); updated docs/ONE-KANBAN.md and CHANGELOG.md, ticked D5 and moved D6 steps here.
 
-## D6 ORCH-1: folder plan step machine and gates
+## Done: D6 ORCH-1: folder plan step machine and gates
 
-- [ ] Read rules/RULES.md, docs/ONE-KANBAN.md ORCH-1, docs/ONE-SPEC.md lines 645-650 and 898-915, `src/one/mod.rs`, `src/folder.rs`, `src/board.rs` and `src/engine.rs`.
-- [ ] Add `src/one/plan.rs` and `pub mod plan;` in `src/one/mod.rs`; write 12+ failing tests in temp folders for the step path (`Guide → Grill → Spec → Tickets → Implement → Checks → Review → Done`), QuickFix skip, each gate, dependency blocking and release, reviewer on another engine, `plan_ready` and walk test 5/5.
-- [ ] Implement the step machine, gates, ready tickets and reviewer helpers; confirm all plan tests pass and `folder::walktest` still reports 5/5.
-- [ ] Run `cargo test --bin buffdeck one::plan`, full `cargo test --bin buffdeck`, `cargo fmt --check` and `cargo clippy --all-targets` (no new warnings); update docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; tick D6.
+- [x] Read rules/RULES.md, docs/ONE-KANBAN.md ORCH-1, docs/ONE-SPEC.md lines 645-650 and 898-915, `src/one/mod.rs`, `src/folder.rs`, `src/board.rs` and `src/engine.rs`.
+- [x] Added `src/one/plan.rs` and `pub mod plan;` in `src/one/mod.rs`; wrote 14 failing tests in temp folders for the step path (`Guide → Grill → Spec → Tickets → Implement → Checks → Review → Done`), QuickFix skip, each gate, dependency blocking and release, reviewer on another engine, `plan_ready` and walk test 5/5; first run failed to compile with 83 errors on the missing items.
+- [x] Implemented `Step`, `steps`, `PlanGates`, `plan_ready`, `advance`, `ready_tickets` and `reviewer_for`; 14 plan tests pass and `folder::walktest` reports 5 of 5 after the temp-folder full path.
+- [x] Ran `cargo test --bin buffdeck one::plan` (14 passed), full `cargo test --bin buffdeck` (1069 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (9 test + 2 bin pre-existing warnings, no new warnings); updated docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md, ticked D6; no safe Group D card remains.
 
 ## Done: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
 
