@@ -1,12 +1,17 @@
-Now: A3 agentview step 11: agent stats from the ledger
+Now: A4 agentview step 12: click-free chat path
 
-- [ ] Read rules/RULES.md, then docs/AGENTVIEW.md "Counts and guide: DESIGN step 11" and the existing stats and ledger code in src/buffy_agent.rs, docs/BUFFY-GUIDE.md and README.md.
-- [ ] Write a failing test that `agent stats` prints counts from a temp ledger.
-- [ ] Check `agent stats [--days N]`: calls, succeeded, failed, dry-runs, by-verb, refusals, confirmed destructive verbs, outbox and bug totals, last call, and a missing or corrupt ledger.
+- [ ] Read rules/RULES.md, then docs/AGENTVIEW.md "Chats and chat-send: DESIGN step 8" and "Outbox delivery: DESIGN step 12", and the chat-send, lease and outbox delivery code in src/buffy_agent.rs.
+- [ ] Write a failing test for a full send to a fake Freebuff inbox that uses the outbox and a lease, with no `wake.py` call.
+- [ ] Make `chat-send` use a chat lease: reuse a live lease owned by the sender, take one when none is held, refuse while another owner holds it, and put the lease id in the result and the outbox line.
+- [ ] Make `deliver_outbox` inject only while the sender's chat lease is live; otherwise keep the line pending with the reason.
 - [ ] Run `cargo test --bin buffdeck buffy_agent`.
 - [ ] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
-- [ ] Update docs/AGENTVIEW.md, docs/BUFFY-GUIDE.md and README.md for the agent door and `agent stats`; check the help text and docs agree.
-- [ ] Tick this card A3 in rules/ROADMAP.md and move card A4 steps into rules/TASKS.md.
+- [ ] Update docs/AGENTVIEW.md for the lease on `chat-send` and the delivery lease gate.
+- [ ] Tick this card A4 in rules/ROADMAP.md and move card B1 steps into rules/TASKS.md.
+
+## Done: A3 agentview step 11: agent stats from the ledger
+
+Met by commit 639fe05 before this card; no code change needed. `agent stats` has tests against a temp ledger; fmt, clippy and `cargo test --bin buffdeck buffy_agent` (53 passed) all pass.
 
 ## Done: A2 agentview step 10: HTTP control routes
 

@@ -15,7 +15,7 @@ Hours: 0 of 10 done
   files: src/buffy_agent.rs, src/control.rs, docs/AGENTVIEW.md
   done when: tests cover `GET /ctl/agent/view` and `POST /ctl/agent/do` with good and bad tokens; `cargo test --bin buffdeck` passes.
 
-- [ ] A3 agentview step 11: agent stats from the ledger
+- [x] A3 agentview step 11: agent stats from the ledger (met by commit 639fe05; no change needed)
   Add `agent stats` and the Buffy guide section for the agent door.
   files: src/buffy_agent.rs, docs/AGENTVIEW.md, README.md
   done when: `agent stats` prints counts from a temp ledger; `cargo test --bin buffdeck buffy_agent` passes.
