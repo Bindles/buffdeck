@@ -867,6 +867,20 @@ mod tests {
     }
 
     #[test]
+    fn stats_scan_non_git_folder_is_not_a_repo() {
+        let root = temp_root("non-git");
+        let dir = root.join("plain");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let s = project_stats(&dir);
+        assert!(!s.is_repo);
+        assert!(!s.all_ok);
+        assert!(!s.dirty);
+        assert_eq!(s.commits, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn stats_scan_a_real_project() {
         let root = temp_root("scan");
         let mut reg = Registry::load_from(root.clone());

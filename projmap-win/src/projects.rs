@@ -1079,6 +1079,26 @@ mod tests {
     }
 
     #[test]
+    fn checks_report_all_markers_and_none() {
+        let root = temp_root("checks");
+        let all = root.join("all");
+        fs::create_dir_all(all.join(".git")).unwrap();
+        fs::write(all.join("README.md"), "# all\n").unwrap();
+        fs::write(all.join("AGENTS.md"), "# agents\n").unwrap();
+        fs::write(all.join("TODO.md"), "# todo\n").unwrap();
+        let complete = checks(&all);
+        assert!(complete.readme && complete.agents && complete.todo && complete.git);
+        assert!(complete.all_ok());
+
+        let none = root.join("none");
+        fs::create_dir_all(&none).unwrap();
+        let empty = checks(&none);
+        assert!(!empty.readme && !empty.agents && !empty.todo && !empty.git);
+        assert!(!empty.all_ok());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn structure_repair_only_adds_missing_files() {
         let root = temp_root("repair");
         let mut reg = Registry::load_from(root.clone());

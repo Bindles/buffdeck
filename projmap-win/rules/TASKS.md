@@ -1,10 +1,18 @@
-Now: A7 Stats and project checks
+Now: A8 README truth pass
 
-- [ ] Read rules/RULES.md and projmap-win/README.md sections about project checks (`README.md`, `AGENTS.md`, `TODO.md`) and git status.
-- [ ] Find `checks()` in projmap-win/src/projects.rs and `project_stats()` in projmap-win/src/stats.rs; confirm tests cover a folder with all markers, a folder with none, and a non-git folder.
-- [ ] Add tests in projects.rs/stats.rs for any missing case (a failing test first where behaviour is added).
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
-- [ ] Update README/docs if needed, tick A7 in rules/ROADMAP.md and move card A8 steps into rules/TASKS.md.
+- [ ] Read rules/RULES.md and all of projmap-win/README.md.
+- [ ] Check README build/test/lookup/state notes against the code and tests; fix any text that does not match (README is the only card file).
+- [ ] Run the README commands: `cargo build --release --manifest-path projmap-win/Cargo.toml` and `cargo test --manifest-path projmap-win/Cargo.toml`; run `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
+- [ ] If BuffDeck lookup tests are changed, also run `cargo test --bin buffdeck project`, `cargo test --bin buffdeck` and `cargo fmt -- src/project/projmap.rs src/project/tests.rs --check`.
+- [ ] Tick A8 in rules/ROADMAP.md; update ROADMAP hours if needed.
+
+## Done: A7 Stats and project checks
+
+- [x] Read rules/RULES.md and projmap-win/README.md project check notes.
+- [x] Found `checks()` in projmap-win/src/projects.rs and `project_stats()` in projmap-win/src/stats.rs. Existing tests covered all markers in create/repair and a git repo scan, but not a folder with no markers or a non-git folder.
+- [x] Added `checks_report_all_markers_and_none` in projects.rs and `stats_scan_non_git_folder_is_not_a_repo` in stats.rs. No production change was needed.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (32 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] README project check notes matched the code; no README change was needed. Ticked A7 in rules/ROADMAP.md and moved card A8 steps into rules/TASKS.md.
 
 ## Done: A6 Freebuff state local-projects scan
 

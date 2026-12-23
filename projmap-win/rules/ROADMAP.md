@@ -35,7 +35,7 @@ Hours: 0 of 10 done
   files: projmap-win/src/main.rs, projmap-win/src/projects.rs
   done when: tests load a temp state file with local projects and one with corrupt JSON.
 
-- [ ] A7 Stats and project checks
+- [x] A7 Stats and project checks
   Cover the README.md, AGENTS.md and TODO.md checks and git status read used by the project list.
   files: projmap-win/src/projects.rs, projmap-win/src/stats.rs
   done when: tests cover a folder with all markers, a folder with none, and a non-git folder.
