@@ -20,7 +20,7 @@ Hours: 0 of 10 done
   files: src/buffy_agent.rs, docs/AGENTVIEW.md, README.md
   done when: `agent stats` prints counts from a temp ledger; `cargo test --bin buffdeck buffy_agent` passes.
 
-- [ ] A4 agentview step 12: click-free chat path
+- [x] A4 agentview step 12: click-free chat path
   Use `chat-send` with leases instead of `wake.py` for a confirmed send to a live chat.
   files: src/buffy_agent.rs, docs/AGENTVIEW.md
   done when: a full send to a fake Freebuff inbox uses the outbox and a lease, with no wake.py call; agentview tests pass.

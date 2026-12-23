@@ -416,23 +416,34 @@ not consume a confirm token:
    `target.json` / `active_persona.json` in `BUFFY_VOICE_DIR` is under 8 s
    (`TYPING_WINDOW_SECS`), the call is refused with `Nick was active in chat N
    s ago; wait M s` and `retry_in_s`.
-6. **Confirm token**: without `--confirm` the call returns `needs_confirm:
+6. **Chat lease**: a live lease on the chat (`chat:<slug>`, e.g.
+   `chat:buffy`; `chat:<chat-id>` is accepted too) held by another owner
+   refuses the call with `chat ch-buffy is leased by <owner> until HH:MM`
+   (plus `held_by`, `until`, `held_id`) and a hint to wait or release it.
+   No token is issued and nothing is sent.
+7. **Confirm token**: without `--confirm` the call returns `needs_confirm:
    true` with a `k-<4 hex>` token (60 s, single use, bound to verb + chat +
    text). The retry with `--confirm T` consumes the token.
 
-After the token is consumed, the message is written as one JSON line to
-`<loop>/agent/chat-outbox.jsonl` (`id`, `time`, `who`, `chat`, `title`, `text`)
-and read back. The result is `{"ok":true,"id":"act-...","did":"send to
-chat ch-buffy: ping","sent":true,"chat":"ch-buffy","title":"Buffy",
-"outbox":"chat-outbox.jsonl","proof":{"chat":"ch-buffy","outbox":
-"chat-outbox.jsonl","line":"act-..."},"cursor":"c-<seq>"}`. `sent:true`
-means the line is in the outbox; it does not mean Freebuff has replied.
-Agentview types into no window and uses no ctl command line. The app tick
-hands outbox lines to the live Freebuff CLI tab later (DESIGN step 12, below).
-`--dry-run` returns `would: "send to chat CHAT: TEXT"`, works offline and
-writes no outbox line. `--key` replays the
-first confirmed result. The ledger records `level: "destructive"`,
-`confirm:true|false`, args `chat` and `text`, and redacts secrets.
+After the token is consumed, the sender must hold a live lease on the chat:
+a live lease owned by `buffy-0` is reused, otherwise one is taken for 120 s
+(`agent/leases/l-<n>.json`, one ledger line `lease take`, refused while Nick
+was active in chat). Then the message is written as one JSON line to
+`<loop>/agent/chat-outbox.jsonl` (`id`, `time`, `who`, `chat`, `title`,
+`text`, `lease`) and read back. The `lease` field is the lease id (`l-<n>`).
+The result is `{"ok":true,"id":"act-...","did":"send to chat ch-buffy:
+ping","sent":true,"chat":"ch-buffy","title":"Buffy","outbox":
+"chat-outbox.jsonl","lease":{"id":"l-1","what":"chat:buffy","owner":
+"buffy-0","expires":"01:12","expires_at":1766...},"proof":{"chat":
+"ch-buffy","outbox":"chat-outbox.jsonl","line":"act-...","lease":
+"l-1"},"cursor":"c-<seq>"}`. `sent:true` means the line is in the outbox;
+it does not mean Freebuff has replied. Agentview types into no window, calls
+no `wake.py` and uses no ctl command line. The app tick hands outbox lines
+to the live Freebuff CLI tab later (DESIGN step 12, below). `--dry-run`
+returns `would: "send to chat CHAT: TEXT"`, works offline, writes no outbox
+line and takes no lease. `--key` replays the first confirmed result. The
+ledger records `level: "destructive"`, `confirm:true|false`, args `chat`
+and `text`, and redacts secrets.
 
 ## Batch, report-bug and raw: DESIGN step 9 (built)
 
@@ -600,12 +611,15 @@ network.
 - **Deliverer** (`deliver_outbox` in `src/buffy_agent.rs`, called from
   `tick_buffy` each poll when the loop lock is held): pending lines oldest
   first. Gates, in order: both Freebuff acks on (`freebuff_auto_allowed`),
-  no live turn in that chat (chat state `running` or the CLI tab working),
-  Nick not active in chat in the last 8 s (voice state file mtime), the
-  live normal Freebuff CLI tab (slot 0, not incognito) shows that chat, and
-  that tab is ready for input by the same `delivery_action` check the
-  injection queue uses. The oldest line that passes all gates is handed to
-  the injection queue once; the pass then stops (one delivery per tick).
+  a live lease on the chat held by the line's `who` (`chat:<slug>` or
+  `chat:<chat-id>`; otherwise the line stays pending with reason `no live
+  lease for chat <title>`), no live turn in that chat (chat state `running`
+  or the CLI tab working), Nick not active in chat in the last 8 s (voice
+  state file mtime), the live normal Freebuff CLI tab (slot 0, not
+  incognito) shows that chat, and that tab is ready for input by the same
+  `delivery_action` check the injection queue uses. The oldest line that
+  passes all gates is handed to the injection queue once; the pass then
+  stops (one delivery per tick).
 - **Desktop or unknown chats** are terminal failures: a line whose only
   Freebuff chat is a Desktop chat is marked failed with reason `no send
   interface for Freebuff Desktop`; a line with no Freebuff chat of that
@@ -641,6 +655,11 @@ network.
 - All DESIGN steps 1–12 are built. Outbox delivery to Freebuff exists only
   through the Freebuff CLI tab; Freebuff Desktop has no send interface.
   Outbox delivery has not yet been exercised against a live CLI tab.
+- The click-free chat path is in place: a confirmed `chat-send` takes (or
+  reuses) a chat lease and writes the outbox line with the lease id, and the
+  tick delivers the line only while that lease is live. No `wake.py` call is
+  made. Tests cover a full send to a fake Freebuff inbox (a fake injector)
+  with the outbox and the lease, and prove the lease gate blocks delivery.
 
 ## Hard rules kept
 

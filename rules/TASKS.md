@@ -1,13 +1,23 @@
-Now: A4 agentview step 12: click-free chat path
+Now: B1 FALL-WIRE-1: live picker and busy blocker in the tick
 
-- [ ] Read rules/RULES.md, then docs/AGENTVIEW.md "Chats and chat-send: DESIGN step 8" and "Outbox delivery: DESIGN step 12", and the chat-send, lease and outbox delivery code in src/buffy_agent.rs.
-- [ ] Write a failing test for a full send to a fake Freebuff inbox that uses the outbox and a lease, with no `wake.py` call.
-- [ ] Make `chat-send` use a chat lease: reuse a live lease owned by the sender, take one when none is held, refuse while another owner holds it, and put the lease id in the result and the outbox line.
-- [ ] Make `deliver_outbox` inject only while the sender's chat lease is live; otherwise keep the line pending with the reason.
-- [ ] Run `cargo test --bin buffdeck buffy_agent`.
+- [ ] Read rules/RULES.md, then docs/ONE-KANBAN.md for FALL-WIRE-1 and the fallback code in src/views_one/fallback.rs, src/app/tick/one.rs and src/app/tick/mod.rs.
+- [ ] Write failing planner tests for the fallback policy: throttle, hourly cap, blocklist, gates off, busy blocker and paid never chosen.
+- [ ] Scan live CLI snapshots, apply the fallback policy and write keys only when both Freebuff acks and auto_model_fallback are on.
+- [ ] Run `cargo test --bin buffdeck fallback`.
 - [ ] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
-- [ ] Update docs/AGENTVIEW.md for the lease on `chat-send` and the delivery lease gate.
-- [ ] Tick this card A4 in rules/ROADMAP.md and move card B1 steps into rules/TASKS.md.
+- [ ] Update docs/ONE-KANBAN.md and CHANGELOG.md for the live picker and busy blocker.
+- [ ] Tick this card B1 in rules/ROADMAP.md and move card B2 steps into rules/TASKS.md.
+
+## Done: A4 agentview step 12: click-free chat path
+
+- [x] Read rules/RULES.md, then docs/AGENTVIEW.md "Chats and chat-send: DESIGN step 8" and "Outbox delivery: DESIGN step 12", and the chat-send, lease and outbox delivery code in src/buffy_agent.rs.
+- [x] Write a failing test for a full send to a fake Freebuff inbox that uses the outbox and a lease, with no `wake.py` call.
+- [x] Make `chat-send` use a chat lease: reuse a live lease owned by the sender, take one when none is held, refuse while another owner holds it, and put the lease id in the result and the outbox line.
+- [x] Make `deliver_outbox` inject only while the sender's chat lease is live; otherwise keep the line pending with the reason.
+- [x] Run `cargo test --bin buffdeck buffy_agent`.
+- [x] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+- [x] Update docs/AGENTVIEW.md for the lease on `chat-send` and the delivery lease gate.
+- [x] Tick this card A4 in rules/ROADMAP.md and move card B1 steps into rules/TASKS.md.
 
 ## Done: A3 agentview step 11: agent stats from the ledger
 

@@ -2797,6 +2797,31 @@ pub fn run_do_with_voice(
             record_action(dir, req, level, started, &out);
             return out;
         }
+        // A chat lease held by another owner blocks the send; a lease owned
+        // by us is reused, and none is taken when the send writes the line.
+        let chat_id = row["id"].as_str().unwrap_or("");
+        let chat_title = row["title"].as_str().unwrap_or("");
+        if let Some(held) = live_chat_lease(dir, chat_id, chat_title, None)
+            && held["owner"].as_str() != Some(LEDGER_WHO)
+        {
+            let by = held["owner"].as_str().unwrap_or("?");
+            let until = held["expires"].as_str().unwrap_or("?");
+            let held_id = held["id"].as_str().unwrap_or("?");
+            let out = json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!("chat {} is leased by {} until {}", chat_id, by, until),
+                "hint": format!(
+                    "wait until {} or release it: buffdeck agent lease release --id {}",
+                    until, held_id
+                ),
+                "held_by": by,
+                "until": until,
+                "held_id": held_id,
+            });
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
         chat_target = Some((*row).clone());
     }
     // Destructive verbs need a single-use confirm token (60 s). The gate ran
@@ -2835,7 +2860,7 @@ pub fn run_do_with_voice(
     }
     let before_seq = view_before["seq"].as_u64().unwrap_or(0);
     if let Some(chat) = chat_target {
-        return chat_send_write(dir, req, &chat, level, started, view_before);
+        return chat_send_write(dir, req, &chat, level, started, view_before, voice_dir);
     }
     if req.verb == "report-bug" {
         return report_bug_write(dir, req, level, started, view_before);
@@ -3245,9 +3270,10 @@ fn note_outbox_pending(
 ///   `no send interface for Freebuff Desktop`; a line with no Freebuff chat at
 ///   all is marked `failed` with `no Freebuff chat named <title>`.
 /// - A line for a CLI chat stays `pending` (with the reason) while the
-///   automation gate is off, the chat has a live turn (chat state `running`
-///   or the tab working), Nick was active in chat under 8 s ago, no live
-///   Freebuff CLI tab shows that chat, or the tab is not ready for input.
+///   automation gate is off, no live lease on the chat is held by the line's
+///   `who`, the chat has a live turn (chat state `running` or the tab
+///   working), Nick was active in chat under 8 s ago, no live Freebuff CLI
+///   tab shows that chat, or the tab is not ready for input.
 /// - The oldest line that passes every gate gets one injector attempt: `Ok`
 ///   appends `delivered`, `Err(reason)` appends `failed` with that reason.
 ///   Delivered and failed lines are never touched again (no second send, no
@@ -3334,6 +3360,15 @@ pub fn deliver_outbox(
             );
             continue;
         }
+        // No lease, no chat drive: the sender must hold a live lease on the
+        // chat before a line is handed to the Freebuff CLI tab.
+        let who = line["who"].as_str().unwrap_or(LEDGER_WHO);
+        let line_chat = line["chat"].as_str().unwrap_or("");
+        if live_chat_lease(dir, line_chat, title, Some(who)).is_none() {
+            let reason = format!("no live lease for chat {}", title);
+            note_outbox_pending(dir, &mut latest, &mut done, id, &reason, now);
+            continue;
+        }
         let chat_running = matches
             .iter()
             .any(|c| c.source() == FreebuffSource::Cli && c.state == ChatState::Running);
@@ -3404,10 +3439,47 @@ pub fn deliver_outbox(
     done
 }
 
+/// Lease names for a chat: `chat:<slug>` (the chat id without its `ch-`
+/// prefix, e.g. `chat:buffy`) and, when different, `chat:<chat-id>`.
+fn chat_lease_whats(chat: &str, title: &str) -> Vec<String> {
+    let id = chat.trim();
+    let slug_part = match id.strip_prefix("ch-") {
+        Some(rest) if !rest.is_empty() => rest.to_string(),
+        _ if !id.is_empty() => id.to_string(),
+        _ => slug(title),
+    };
+    let mut whats = vec![format!("chat:{}", slug_part)];
+    if !id.is_empty() {
+        let by_id = format!("chat:{}", id);
+        if !whats.contains(&by_id) {
+            whats.push(by_id);
+        }
+    }
+    whats
+}
+
+/// The live lease on a chat (`chat:<slug>` or `chat:<chat-id>`), optionally
+/// only when `owner` holds it. Expired leases do not count.
+fn live_chat_lease(dir: &Path, chat: &str, title: &str, owner: Option<&str>) -> Option<Value> {
+    let whats = chat_lease_whats(chat, title);
+    let (leases, _) = read_leases(dir);
+    leases.into_iter().find(|l| {
+        l["what"]
+            .as_str()
+            .is_some_and(|w| whats.iter().any(|x| x == w))
+            && owner.is_none_or(|o| l["owner"].as_str() == Some(o))
+    })
+}
+
 /// Write one confirmed `chat-send` line to `agent/chat-outbox.jsonl`, read it
-/// back, and return the result with proof. The app tick's outbox deliverer
-/// (`deliver_outbox`) hands pending lines to the live Freebuff CLI tab later;
-/// agentview types into no window.
+/// back, and return the result with proof. Before the write the sender must
+/// hold a live lease on the chat (`chat:<slug>`): a live lease owned by
+/// `LEDGER_WHO` is reused, otherwise one is taken for
+/// `LEASE_TTL_DEFAULT_SECS`. A lease held by another owner is refused earlier
+/// in `run_do_with_voice`. The outbox line carries the lease id, and the app
+/// tick's outbox deliverer (`deliver_outbox`) hands pending lines to the live
+/// Freebuff CLI tab only while that lease is live. agentview types into no
+/// window and calls no `wake.py`.
 fn chat_send_write(
     dir: &Path,
     req: &DoRequest,
@@ -3415,7 +3487,41 @@ fn chat_send_write(
     level: &str,
     started: Instant,
     view_before: &Value,
+    voice_dir: &Path,
 ) -> Value {
+    let chat_id = chat["id"].as_str().unwrap_or("").to_string();
+    let title = chat["title"].as_str().unwrap_or("").to_string();
+    let what = chat_lease_whats(&chat_id, &title)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("chat:{}", slug(&title)));
+    let lease = match live_chat_lease(dir, &chat_id, &title, Some(LEDGER_WHO)) {
+        Some(held) => held,
+        None => {
+            let taken = lease_take(dir, &what, LEASE_TTL_DEFAULT_SECS, None, voice_dir);
+            if taken["ok"].as_bool() != Some(true) {
+                let out = json!({
+                    "ok": false,
+                    "id": Value::Null,
+                    "error": taken["error"]
+                        .as_str()
+                        .unwrap_or("cannot take a chat lease"),
+                    "hint": taken["hint"].as_str().unwrap_or(DO_HINT_VIEW),
+                });
+                record_action(dir, req, level, started, &out);
+                return out;
+            }
+            taken
+        }
+    };
+    let lease_id = lease["id"].as_str().unwrap_or("").to_string();
+    let lease_view = json!({
+        "id": lease_id,
+        "what": lease["what"],
+        "owner": lease["owner"],
+        "expires": lease["expires"],
+        "expires_at": lease["expires_at"],
+    });
     let id = match next_action_id(dir) {
         Ok(i) => i,
         Err(e) => {
@@ -3424,8 +3530,6 @@ fn chat_send_write(
             return out;
         }
     };
-    let chat_id = chat["id"].as_str().unwrap_or("").to_string();
-    let title = chat["title"].as_str().unwrap_or("").to_string();
     let line = json!({
         "id": id,
         "time": crate::buffy_ctl::now_stamp(),
@@ -3433,6 +3537,7 @@ fn chat_send_write(
         "chat": chat_id,
         "title": title,
         "text": req.text,
+        "lease": lease_id,
     });
     if let Err(e) = append_chat_outbox(dir, &line) {
         let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
@@ -3461,7 +3566,13 @@ fn chat_send_write(
         "chat": chat_id,
         "title": title,
         "outbox": CHAT_OUTBOX,
-        "proof": {"chat": chat_id, "outbox": CHAT_OUTBOX, "line": id},
+        "lease": lease_view,
+        "proof": {
+            "chat": chat_id,
+            "outbox": CHAT_OUTBOX,
+            "line": id,
+            "lease": lease_id,
+        },
         "cursor": make_cursor(seq),
     });
     record_action(dir, req, level, started, &out);
@@ -7537,6 +7648,11 @@ mod tests {
         assert_eq!(res["cursor"], "c-5");
         assert_eq!(res["proof"]["chat"], "ch-buffy");
         assert_eq!(res["proof"]["outbox"], CHAT_OUTBOX);
+        let lease_id = res["lease"]["id"].as_str().unwrap().to_string();
+        assert!(lease_id.starts_with("l-"), "{}", lease_id);
+        assert_eq!(res["lease"]["what"], "chat:buffy");
+        assert_eq!(res["lease"]["owner"], LEDGER_WHO);
+        assert_eq!(res["proof"]["lease"], lease_id.as_str());
         let id = res["id"].as_str().unwrap().to_string();
         assert!(id.starts_with("act-"), "{}", id);
         assert_eq!(res["proof"]["line"], id.as_str());
@@ -7547,26 +7663,31 @@ mod tests {
         assert_eq!(outbox[0]["title"], "Buffy");
         assert_eq!(outbox[0]["text"], "ping");
         assert_eq!(outbox[0]["who"], LEDGER_WHO);
+        assert_eq!(outbox[0]["lease"], lease_id.as_str());
         assert!(outbox[0]["time"].as_str().unwrap().len() >= 19);
         // No ctl command line was written: the ctl path is untouched.
         assert_eq!(
             commands_before,
             fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
         );
-        // Ledger: needs_confirm line, then the ok destructive line.
+        // Ledger: needs_confirm line, the lease take line, then the ok
+        // destructive chat-send line.
         let lines = read_ledger(&dir);
-        assert_eq!(lines.len(), 2, "{:?}", lines);
+        assert_eq!(lines.len(), 3, "{:?}", lines);
+        assert_eq!(lines[1]["verb"], "lease take");
         assert_eq!(lines[1]["ok"], true);
-        assert_eq!(lines[1]["level"], "destructive");
-        assert_eq!(lines[1]["confirm"], true);
-        assert_eq!(lines[1]["verb"], "chat-send");
-        assert_eq!(lines[1]["key"], "cs-1");
-        assert_eq!(lines[1]["id"], id.as_str());
+        assert_eq!(lines[1]["id"], lease_id.as_str());
+        assert_eq!(lines[2]["ok"], true);
+        assert_eq!(lines[2]["level"], "destructive");
+        assert_eq!(lines[2]["confirm"], true);
+        assert_eq!(lines[2]["verb"], "chat-send");
+        assert_eq!(lines[2]["key"], "cs-1");
+        assert_eq!(lines[2]["id"], id.as_str());
         assert!(
-            ledger_line_text(&lines[1])
+            ledger_line_text(&lines[2])
                 .contains("ok destructive chat-send chat=ch-buffy text=ping"),
             "{}",
-            ledger_line_text(&lines[1])
+            ledger_line_text(&lines[2])
         );
         // Token is used; the same key replays and writes no second line.
         let stored: Value =
@@ -7578,7 +7699,7 @@ mod tests {
         assert_eq!(replay["id"], id.as_str());
         assert_eq!(replay["sent"], true);
         assert_eq!(read_chat_outbox(&dir).len(), 1);
-        assert_eq!(read_ledger(&dir).len(), 2);
+        assert_eq!(read_ledger(&dir).len(), 3);
         // Token reuse is refused.
         let reuse = parse_do_request(&args(&[
             "chat-send",
@@ -7598,6 +7719,162 @@ mod tests {
             res
         );
         assert_eq!(read_chat_outbox(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn chat_send_lease_to_fake_inbox_without_wake_py() {
+        use crate::freebuff_queue::ChatState;
+        let (dir, voice, info) = sample_dir("chat_send_inbox");
+        let empty_voice = dir.join("no-activity");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: true,
+        };
+        let view = build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice, &[]);
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // A fake wake.py: if anything ran it, it would leave wake.log beside it.
+        fs::write(
+            dir.join("wake.py"),
+            "open('wake.log', 'w').write('called')\n",
+        )
+        .unwrap();
+        let ask = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+        ]))
+        .unwrap();
+        // 1. Another owner holds the chat lease: refused before any token.
+        let held = lease_take(&dir, "chat:buffy", 120, Some("buffy-1"), &empty_voice);
+        assert_eq!(held["ok"], true, "{}", held);
+        let res = run_do_with_voice(&dir, &ask, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert!(res.get("needs_confirm").is_none(), "{}", res);
+        assert_eq!(
+            res["error"].as_str().unwrap(),
+            format!(
+                "chat ch-buffy is leased by buffy-1 until {}",
+                held["expires"].as_str().unwrap()
+            )
+        );
+        assert_eq!(res["held_by"], "buffy-1");
+        assert_eq!(res["held_id"], held["id"]);
+        assert!(read_chat_outbox(&dir).is_empty());
+        let rel = lease_release(&dir, held["id"].as_str().unwrap(), Some("buffy-1"));
+        assert_eq!(rel["ok"], true, "{}", rel);
+        // 2. Full confirmed send: needs_confirm, then the line goes to the
+        // outbox together with a live lease owned by buffy-0.
+        let res = run_do_with_voice(&dir, &ask, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["needs_confirm"], true, "{}", res);
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        let req = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--confirm",
+            &token,
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["sent"], true);
+        let lease_id = res["lease"]["id"].as_str().unwrap().to_string();
+        assert!(lease_id.starts_with("l-"), "{}", lease_id);
+        assert_eq!(res["lease"]["what"], "chat:buffy");
+        assert_eq!(res["lease"]["owner"], LEDGER_WHO);
+        assert_eq!(res["proof"]["lease"], lease_id.as_str());
+        let (leases, lease_errs) = read_leases(&dir);
+        assert!(lease_errs.is_empty(), "{:?}", lease_errs);
+        let mine: Vec<&Value> = leases
+            .iter()
+            .filter(|l| l["id"] == lease_id.as_str())
+            .collect();
+        assert_eq!(mine.len(), 1, "{:?}", leases);
+        assert_eq!(mine[0]["what"], "chat:buffy");
+        assert_eq!(mine[0]["owner"], LEDGER_WHO);
+        let outbox = read_chat_outbox(&dir);
+        assert_eq!(outbox.len(), 1, "{:?}", outbox);
+        assert_eq!(outbox[0]["lease"], lease_id.as_str());
+        assert_eq!(outbox[0]["text"], "ping");
+        // 3. The app tick delivers the outbox line to the fake Freebuff inbox
+        // (the fake CLI injector) while the lease is live.
+        let fb = vec![chat_fb("Buffy", ChatState::Idle)];
+        let fake_inbox = std::cell::RefCell::new(Vec::<String>::new());
+        let mut inject = |text: &str| {
+            fake_inbox.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 01:10:05",
+            &fb,
+            &cli_target("Buffy"),
+            &empty_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["id"], outbox[0]["id"]);
+        assert_eq!(recs[0]["status"], "delivered");
+        assert_eq!(fake_inbox.borrow().as_slice(), ["ping".to_string()]);
+        // 4. After the lease ends, the next outbox line waits: no lease, no send.
+        let rel = lease_release(&dir, &lease_id, None);
+        assert_eq!(rel["ok"], true, "{}", rel);
+        outbox_line(
+            &dir,
+            "act-2",
+            "ch-buffy",
+            "Buffy",
+            "second",
+            "2026-12-23 01:10:06",
+        );
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 01:10:07",
+            &fb,
+            &cli_target("Buffy"),
+            &empty_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "no live lease for chat Buffy");
+        assert_eq!(fake_inbox.borrow().len(), 1);
+        take_chat_lease(&dir, "chat:buffy");
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 01:10:08",
+            &fb,
+            &cli_target("Buffy"),
+            &empty_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "delivered");
+        assert_eq!(
+            fake_inbox.borrow().as_slice(),
+            ["ping".to_string(), "second".to_string()]
+        );
+        // No wake.py call and no ctl command: the sentinel log does not exist,
+        // the ctl commands file is unchanged and no ledger verb mentions wake.
+        assert!(!dir.join("wake.log").exists());
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let lines = read_ledger(&dir);
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l["verb"].as_str().unwrap_or("").contains("wake")),
+            "{:?}",
+            lines
+        );
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 
@@ -9118,6 +9395,12 @@ mod tests {
         }
     }
 
+    fn take_chat_lease(dir: &Path, what: &str) {
+        let voice = dir.join("no-voice");
+        let res = lease_take(dir, what, LEASE_TTL_DEFAULT_SECS, None, &voice);
+        assert_eq!(res["ok"], true, "{}", res);
+    }
+
     fn outbox_line(dir: &Path, id: &str, chat: &str, title: &str, text: &str, time: &str) {
         fs::create_dir_all(agent_dir(dir)).unwrap();
         let line = json!({
@@ -9150,6 +9433,7 @@ mod tests {
         use crate::freebuff_queue::ChatState;
         let dir = temp_loop("outbox_once");
         let voice = dir.join("no-voice");
+        take_chat_lease(&dir, "chat:buffy");
         outbox_line(
             &dir,
             "act-0001",
@@ -9205,6 +9489,7 @@ mod tests {
 
         // 1) Live turn in that chat (chat state running).
         let dir = temp_loop("outbox_live_turn");
+        take_chat_lease(&dir, "chat:buffy");
         outbox_line(
             &dir,
             "act-1",
@@ -9243,6 +9528,7 @@ mod tests {
         assert_eq!(sum["pending"][0]["reason"], "live turn in chat Buffy");
         // 2) Live CLI tab working on a turn.
         let dir2 = temp_loop("outbox_tab_working");
+        take_chat_lease(&dir2, "chat:buffy");
         outbox_line(
             &dir2,
             "act-2",
@@ -9266,6 +9552,7 @@ mod tests {
         assert_eq!(recs[0]["reason"], "live turn in chat Buffy");
         // 3) Nick active in chat within 8 s (fresh voice state file).
         let dir3 = temp_loop("outbox_nick");
+        take_chat_lease(&dir3, "chat:buffy");
         outbox_line(
             &dir3,
             "act-3",
@@ -9302,6 +9589,7 @@ mod tests {
         assert_eq!(outbox_summary(&dir3)["delivered"], 0);
         // 4) No live CLI tab for that chat: stays pending with the reason.
         let dir4 = temp_loop("outbox_no_tab");
+        take_chat_lease(&dir4, "chat:buffy");
         outbox_line(
             &dir4,
             "act-4",
@@ -9406,7 +9694,46 @@ mod tests {
             .is_empty()
         );
         assert_eq!(sent.borrow().len(), 1);
-        for d in [&dir, &dir2, &dir3, &dir4, &voice] {
+        // 5) No live lease on the chat: stays pending until the sender takes one.
+        let dir5 = temp_loop("outbox_no_lease");
+        outbox_line(
+            &dir5,
+            "act-5",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let recs = deliver_outbox(
+            &dir5,
+            "2026-12-23 10:00:05",
+            &idle,
+            &cli_target("Buffy"),
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "no live lease for chat Buffy");
+        assert_eq!(outbox_summary(&dir5)["delivered"], 0);
+        take_chat_lease(&dir5, "chat:buffy");
+        let sent2 = std::cell::RefCell::new(Vec::<String>::new());
+        let mut ok_inject2 = |text: &str| {
+            sent2.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let recs = deliver_outbox(
+            &dir5,
+            "2026-12-23 10:00:06",
+            &idle,
+            &cli_target("Buffy"),
+            &voice,
+            &mut ok_inject2,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "delivered");
+        assert_eq!(sent2.borrow().as_slice(), ["ping".to_string()]);
+        for d in [&dir, &dir2, &dir3, &dir4, &dir5, &voice] {
             let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(d));
         }
     }
@@ -9492,6 +9819,7 @@ mod tests {
         use crate::freebuff_queue::ChatState;
         let voice = temp_loop("outbox_fail_voice");
         let dir = temp_loop("outbox_fail");
+        take_chat_lease(&dir, "chat:buffy");
         outbox_line(
             &dir,
             "act-f1",
@@ -9547,6 +9875,8 @@ mod tests {
         use crate::freebuff_queue::ChatState;
         let (dir, voice, info) = sample_dir("outbox_view");
         let empty_voice = dir.join("no-voice");
+        take_chat_lease(&dir, "chat:buffy");
+        take_chat_lease(&dir, "chat:other");
         // Line 1: CLI chat Buffy, live tab -> delivered.
         outbox_line(
             &dir,
