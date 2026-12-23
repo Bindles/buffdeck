@@ -427,9 +427,10 @@ chat ch-buffy: ping","sent":true,"chat":"ch-buffy","title":"Buffy",
 "outbox":"chat-outbox.jsonl","proof":{"chat":"ch-buffy","outbox":
 "chat-outbox.jsonl","line":"act-..."},"cursor":"c-<seq>"}`. `sent:true`
 means the line is in the outbox; it does not mean Freebuff has replied.
-Agentview types into no window and uses no ctl command line. Delivering outbox
-lines to Freebuff is DESIGN step 12. `--dry-run` returns `would: "send to chat
-CHAT: TEXT"`, works offline and writes no outbox line. `--key` replays the
+Agentview types into no window and uses no ctl command line. The app tick
+hands outbox lines to the live Freebuff CLI tab later (DESIGN step 12, below).
+`--dry-run` returns `would: "send to chat CHAT: TEXT"`, works offline and
+writes no outbox line. `--key` replays the
 first confirmed result. The ledger records `level: "destructive"`,
 `confirm:true|false`, args `chat` and `text`, and redacts secrets.
 
@@ -549,7 +550,8 @@ counts from the ctl ledger (`<loop>/agent/ledger.jsonl`):
  "by_verb":{"open":3,"select":1,"stop":3,"chat-send":2,"home":1,"refresh":1},
  "refusals":{"needs_confirm":1,"gate":2,"confirm":1,"timeout":1,"guard":1},
  "destructive_confirmed":{"stop":1,"chat-send":1},
- "last_call":"2026-12-22 09:07:00","outbox":2,"bugs":3,"ledger_lines":11}
+ "last_call":"2026-12-22 09:07:00","outbox":2,"outbox_pending":1,
+ "outbox_delivered":1,"outbox_failed":0,"bugs":3,"ledger_lines":11}
 ```
 
 - `calls` = ledger lines in the window; `succeeded` = `ok:true` lines
@@ -578,6 +580,46 @@ agent: read-only vs write vs destructive verbs, confirm tokens, the JSON
 shapes, exit codes, HTTP, and copy-paste examples. Linked from this file and
 from `AGENTS.md`.
 
+## Outbox delivery: DESIGN step 12 (built)
+
+The app tick delivers `agent/chat-outbox.jsonl` lines to Freebuff through the
+existing Freebuff CLI prompt injection path (`Control::inject_agent_text` →
+`deliver_injections` in `src/app/queues/inject.rs` → `sess.send_text` +
+`\r`). Nothing new types into a window; no UI Automation, no clicks, no
+network.
+
+- **Deliverer** (`deliver_outbox` in `src/buffy_agent.rs`, called from
+  `tick_buffy` each poll when the loop lock is held): pending lines oldest
+  first. Gates, in order: both Freebuff acks on (`freebuff_auto_allowed`),
+  no live turn in that chat (chat state `running` or the CLI tab working),
+  Nick not active in chat in the last 8 s (voice state file mtime), the
+  live normal Freebuff CLI tab (slot 0, not incognito) shows that chat, and
+  that tab is ready for input by the same `delivery_action` check the
+  injection queue uses. The oldest line that passes all gates is handed to
+  the injection queue once; the pass then stops (one delivery per tick).
+- **Desktop or unknown chats** are terminal failures: a line whose only
+  Freebuff chat is a Desktop chat is marked failed with reason `no send
+  interface for Freebuff Desktop`; a line with no Freebuff chat of that
+  title is marked failed with `no Freebuff chat named <title>`.
+- **Status is append-only** in `<loop>/agent/chat-outbox-status.jsonl`: one
+  record per change, `{id, status, time, reason?}` with status `delivered`,
+  `failed` or `pending`. `chat-outbox.jsonl` is never rewritten. A pending
+  record is appended only when a line stays pending for a new reason, so the
+  log does not grow each tick. `delivered` and `failed` are terminal: a
+  delivered line is never sent twice and a failed line is never retried (one
+  attempt, no retry loop). An injector error marks the line failed with that
+  reason (secrets redacted).
+- **View**: `view.outbox` (also `agent view --section outbox`) is
+  `{pending, failed, delivered, pending_count, failed_count}`. Each pending
+  row is `{id, time, chat, title, text, reason}`; each failed row adds
+  `failed_at`. Both lists keep the newest `OUTBOX_VIEW_MAX` (50) rows; the
+  counts are totals.
+- **Stats**: `agent stats` adds `outbox_pending`, `outbox_delivered` and
+  `outbox_failed` (by latest status per line); `outbox` stays the total line
+  count.
+- **Not proven:** unit tests use a fake injector and a fake `OutboxCli`;
+  a real send through a live Freebuff CLI tab was not run in this session.
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
@@ -585,10 +627,11 @@ from `AGENTS.md`.
 - `card-delete`, `project-archive` and `chat-stop` have the `destructive`
   level ready for when they are built.
 
-## What DESIGN still has after step 11
+## What DESIGN still has after step 12
 
-- Step 12: click-free chat path (`chat-send` + leases instead of `wake.py`;
-  outbox delivery to Freebuff is not built; agentview types into no window).
+- All DESIGN steps 1–12 are built. Outbox delivery to Freebuff exists only
+  through the Freebuff CLI tab; Freebuff Desktop has no send interface.
+  Outbox delivery has not yet been exercised against a live CLI tab.
 
 ## Hard rules kept
 

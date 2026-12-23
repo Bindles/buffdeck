@@ -341,6 +341,84 @@ impl AppView {
         }
     }
 
+    /// Live Freebuff CLI target (slot 0) for chat-outbox delivery.
+    fn outbox_cli(&self, now_ms: i64) -> crate::buffy_agent::OutboxCli {
+        let mut cli = crate::buffy_agent::OutboxCli {
+            auto_allowed: self.freebuff_auto_allowed(),
+            ..Default::default()
+        };
+        let primary_alive = self.sessions[0].is_some()
+            && !self.incognito_tabs.is_set(0)
+            && self.live[0].as_ref().is_some_and(|l| l.session.alive());
+        let tab = if primary_alive {
+            Some(0)
+        } else {
+            self.account_tab_live_exposed(0)
+        };
+        let Some(tab) = tab else {
+            return cli;
+        };
+        let Some(sess) = self.sessions[tab].clone() else {
+            return cli;
+        };
+        if !sess.alive() {
+            return cli;
+        }
+        let Some(l) = self.live[tab].as_ref() else {
+            return cli;
+        };
+        cli.live_title = l.chat_title.clone();
+        cli.working = l.working;
+        if l.login_screen || l.plain_login {
+            return cli;
+        }
+        let has_ui = l.model.is_some()
+            || l.chat_title.is_some()
+            || l.chat.as_ref().map(|c| c.messages > 0).unwrap_or(false);
+        let phase = crate::control::TabPhase::Live {
+            age_ms: now_ms - sess.started_at,
+            login_screen: l.login_screen,
+            has_ui,
+            silent_for_ms: now_ms - l.last_bytes_time,
+            since_last_inject_ms: now_ms - l.last_inject_at,
+        };
+        cli.ready = crate::control::delivery_action(phase) == crate::control::InjectAction::Send;
+        cli
+    }
+
+    /// One pass of the agent outbox deliverer: pending lines from
+    /// `agent/chat-outbox.jsonl` go to the live Freebuff CLI tab through the
+    /// normal injection queue; status records go to
+    /// `agent/chat-outbox-status.jsonl` (append-only).
+    fn deliver_agent_outbox(&mut self, dir: &Path, now: &str, now_ms: i64) -> bool {
+        let fb = crate::freebuff_queue::scan();
+        let cli = self.outbox_cli(now_ms);
+        let ctl = self.control.clone();
+        let mut inject = |text: &str| ctl.inject_agent_text(text);
+        let changed = crate::buffy_agent::deliver_outbox(
+            dir,
+            now,
+            &fb.chats,
+            &cli,
+            &crate::chat_activity::voice_dir(),
+            &mut inject,
+        );
+        if changed.is_empty() {
+            return false;
+        }
+        if let Some(last) = changed.last() {
+            bd_log!(
+                info,
+                "buffy",
+                "outbox: {} line(s) updated (last: {} {})",
+                changed.len(),
+                last["id"],
+                last["status"]
+            );
+        }
+        true
+    }
+
     /// Poll the Buffy loop inbox and keep `state.md` + `info.json` fresh.
     pub(super) fn tick_buffy(
         &mut self,
@@ -399,6 +477,10 @@ impl AppView {
                     bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
                 }
             }
+        }
+        if poll_due && self.deliver_agent_outbox(&dir, &now, now_ms) {
+            acted = true;
+            dirty = true;
         }
         if acted || write_due {
             self.buffy_write_ms = now_ms;

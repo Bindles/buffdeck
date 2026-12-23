@@ -8,6 +8,27 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 12: outbox delivery through the Freebuff CLI injection
+  path (2026-12-23):** the app tick (`tick_buffy` → `deliver_outbox` in
+  `src/buffy_agent.rs`) takes the oldest pending `agent/chat-outbox.jsonl` line
+  for a chat shown in the live Freebuff CLI tab and hands it to that tab
+  through the normal injection queue (`Control::inject_agent_text` →
+  `deliver_injections`), under the same gates (`freebuff_auto_allowed`, no
+  live turn in that chat, 8 s Nick guard, tab ready). Delivery status is
+  appended per line to `agent/chat-outbox-status.jsonl` (`delivered`, `failed`
+  with reason, or `pending` with the reason it waits) and never rewritten;
+  `chat-outbox.jsonl` is never rewritten. A delivered line is never sent
+  twice; a failed line is never retried. A line for a Freebuff Desktop chat
+  fails with `no send interface for Freebuff Desktop`; a line with no live
+  CLI tab stays pending with that reason until it can go. `view.outbox` /
+  `agent view --section outbox` lists pending and failed lines
+  (`OUTBOX_VIEW_MAX` 50 newest each, totals in `pending_count` and
+  `failed_count`). `agent stats` adds `outbox_pending`, `outbox_delivered`
+  and `outbox_failed`. Tests use a fake injector: one line delivered once and
+  a second pass sends nothing, live-turn / active-Nick / no-tab / not-ready /
+  automation-off leave it pending, Desktop chat failed with the exact reason,
+  failing injector failed once with the reason. A real send through a live
+  Freebuff CLI tab was not proven in this session.
 - **agentview slice 11: agent stats and Buffy guide (2026-12-23):**
   `buffdeck agent stats [--days N]` prints compact JSON counts from the ctl
   ledger (calls per verb, succeeded/failed, refusals by reason, destructive

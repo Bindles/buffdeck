@@ -856,6 +856,25 @@ counts, `ledger_lines`. `--days N` (1..3650) keeps lines at most N days old
 zeros and exit 0; bad flag exits 2. No planned verbs remain. Short outside
 agent guide: [docs/BUFFY-GUIDE.md](docs/BUFFY-GUIDE.md) (verbs, token rules,
 JSON shapes, exit codes, HTTP, examples). Tests: `buffy_agent::tests` 45.
+**Step 12 (built, 2026-12-23):** outbox delivery through the existing
+Freebuff CLI injection path. `tick_buffy` calls `deliver_outbox`: the oldest
+pending `agent/chat-outbox.jsonl` line for a chat shown in the live normal
+Freebuff CLI tab (slot 0, not incognito) goes through
+`Control::inject_agent_text` -> the normal `g.inject` queue ->
+`deliver_injections` (`sess.send_text` + `\r`). Gates: `freebuff_auto_allowed`,
+no live turn in that chat (chat state `running` or tab working), Nick not
+active in chat in the last 8 s, tab ready by `delivery_action`. Desktop chat
+-> `failed` with `no send interface for Freebuff Desktop`; unknown chat ->
+`failed` with `no Freebuff chat named <title>`; no live tab/not ready/off
+keeps the line `pending` with the reason until it can go. Status is
+append-only in `agent/chat-outbox-status.jsonl` (`delivered` / `failed` +
+reason / `pending` + reason); `chat-outbox.jsonl` is never rewritten;
+delivered lines never go twice, failed lines are never retried (one attempt,
+no retry loop). `view.outbox` / `agent view --section outbox` lists pending
+and failed lines (`pending_count`, `failed_count`, `delivered`); `agent
+stats` adds `outbox_pending`, `outbox_delivered`, `outbox_failed`. Tests:
+`buffy_agent::tests` 51 with a fake injector; a real send through a live
+Freebuff CLI tab is NOT proven yet.
 
 ## Chat activity feed (2026-12-22)
 

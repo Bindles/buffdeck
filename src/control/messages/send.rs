@@ -571,6 +571,36 @@ impl Control {
         json!({"ok": true, "id": id, "cancelled": true})
     }
 
+    /// Hand one agentview chat-outbox line to the Freebuff CLI tab (slot 0)
+    /// through the normal injection queue. The app tick's `deliver_injections`
+    /// types it when the tab is ready and `freebuff_auto_allowed()` holds; no
+    /// window or click is used. Returns `Err` when the text is empty or the
+    /// queue is locked.
+    pub fn inject_agent_text(&self, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("empty message text".to_string());
+        }
+        let Ok(mut g) = self.inner.lock() else {
+            return Err("control state is locked".to_string());
+        };
+        let now = now_ms();
+        let preview: String = text.chars().take(80).collect();
+        g.inject.push_back(Injection {
+            slot: 0,
+            tab: None,
+            text: text.to_string(),
+            created_at: now,
+            pending_id: None,
+            id: format!("agent-{}", now),
+            from: "agent".to_string(),
+            target: "a1".to_string(),
+            preview,
+        });
+        g.touch();
+        Ok(())
+    }
+
     /// `POST /ctl/send-now`: try a queued message again at once instead of waiting
     /// for its backoff delay.
     pub fn handle_send_now(&self, id: &str) -> Value {

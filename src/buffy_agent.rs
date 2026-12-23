@@ -100,6 +100,20 @@ pub fn chat_outbox_path(dir: &Path) -> PathBuf {
     agent_dir(dir).join(CHAT_OUTBOX)
 }
 
+/// Name of the append-only outbox delivery status log inside `agent/`.
+pub const CHAT_OUTBOX_STATUS: &str = "chat-outbox-status.jsonl";
+
+/// `chat-outbox` delivery status records: `<loop>/agent/chat-outbox-status.jsonl`.
+pub fn chat_outbox_status_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join(CHAT_OUTBOX_STATUS)
+}
+
+/// Failed reason for an outbox line that targets a Freebuff Desktop chat.
+pub const OUTBOX_DESKTOP_REASON: &str = "no send interface for Freebuff Desktop";
+
+/// Most pending / failed lines `view --section outbox` lists (newest kept).
+pub const OUTBOX_VIEW_MAX: usize = 50;
+
 /// Name of the bug report file inside `agent/`.
 pub const BUGS_FILE: &str = "bugs.jsonl";
 
@@ -1111,6 +1125,7 @@ pub fn build_view_with_chats(
         "queue": queue,
         "queue_ready": queue_ready,
         "chats": build_chats(info, fb_chats),
+        "outbox": outbox_summary(dir),
         "pcs": pcs,
         "leader": leader,
         "team": team,
@@ -3073,9 +3088,326 @@ pub fn read_chat_outbox(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Outbox delivery: the app tick hands pending lines to the Freebuff CLI tab
+// through the normal injection queue (DESIGN step 12). Status records are
+// append-only: delivered, failed (with a reason), or a pending reason note.
+// ---------------------------------------------------------------------------
+
+/// Append-only delivery status records for chat-outbox lines, oldest first.
+pub fn read_outbox_statuses(dir: &Path) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(chat_outbox_status_path(dir)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(|v| v.is_object() && v["id"].is_string() && v["status"].is_string())
+        .collect()
+}
+
+fn append_outbox_status(dir: &Path, record: &Value) -> Result<(), String> {
+    fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(chat_outbox_status_path(dir))
+        .map_err(|e| format!("cannot open {}: {}", CHAT_OUTBOX_STATUS, e))?;
+    writeln!(f, "{}", serde_json::to_string(record).unwrap_or_default())
+        .map_err(|e| format!("cannot write {}: {}", CHAT_OUTBOX_STATUS, e))
+}
+
+/// Latest status record per outbox line id (later records win).
+fn outbox_latest(dir: &Path) -> HashMap<String, Value> {
+    let mut latest: HashMap<String, Value> = HashMap::new();
+    for rec in read_outbox_statuses(dir) {
+        if let Some(id) = rec["id"].as_str() {
+            latest.insert(id.to_string(), rec);
+        }
+    }
+    latest
+}
+
+/// Outbox lines split by status: pending (with the latest pending reason, or
+/// `null`), failed (with the reason), and a delivered count. Both lists are
+/// capped at `OUTBOX_VIEW_MAX` newest lines; `pending_count` and
+/// `failed_count` are the full totals.
+pub fn outbox_summary(dir: &Path) -> Value {
+    let lines = read_chat_outbox(dir);
+    let latest = outbox_latest(dir);
+    let mut pending: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    let mut delivered: u64 = 0;
+    let mut pending_count: u64 = 0;
+    let mut failed_count: u64 = 0;
+    for line in &lines {
+        let id = line["id"].as_str().unwrap_or("");
+        let rec = latest.get(id);
+        match rec.and_then(|r| r["status"].as_str()) {
+            Some("delivered") => delivered += 1,
+            Some("failed") => {
+                failed_count += 1;
+                failed.push(json!({
+                    "id": id,
+                    "time": line["time"].clone(),
+                    "chat": line["chat"].clone(),
+                    "title": line["title"].clone(),
+                    "text": line["text"].clone(),
+                    "reason": rec.map(|r| r["reason"].clone()).unwrap_or(Value::Null),
+                    "failed_at": rec.map(|r| r["time"].clone()).unwrap_or(Value::Null),
+                }));
+            }
+            _ => {
+                pending_count += 1;
+                pending.push(json!({
+                    "id": id,
+                    "time": line["time"].clone(),
+                    "chat": line["chat"].clone(),
+                    "title": line["title"].clone(),
+                    "text": line["text"].clone(),
+                    "reason": rec.map(|r| r["reason"].clone()).unwrap_or(Value::Null),
+                }));
+            }
+        }
+    }
+    if pending.len() > OUTBOX_VIEW_MAX {
+        pending = pending.split_off(pending.len() - OUTBOX_VIEW_MAX);
+    }
+    if failed.len() > OUTBOX_VIEW_MAX {
+        failed = failed.split_off(failed.len() - OUTBOX_VIEW_MAX);
+    }
+    json!({
+        "pending": pending,
+        "failed": failed,
+        "delivered": delivered,
+        "pending_count": pending_count,
+        "failed_count": failed_count,
+    })
+}
+
+/// What the app tick knows about the live Freebuff CLI target (slot 0) for
+/// outbox delivery.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutboxCli {
+    /// `freebuff_auto_allowed()`: both Freebuff acks on, at most 1 Desktop.
+    pub auto_allowed: bool,
+    /// Title of the chat shown in the live normal Freebuff CLI tab (`None`
+    /// when there is no live CLI tab or its chat has no title yet).
+    pub live_title: Option<String>,
+    /// True when that tab can take typed input now (UI shown, settle passed).
+    pub ready: bool,
+    /// True while the live CLI tab is working on a turn.
+    pub working: bool,
+}
+
+fn append_status_record(
+    dir: &Path,
+    latest: &mut HashMap<String, Value>,
+    out: &mut Vec<Value>,
+    rec: Value,
+) {
+    let Some(id) = rec["id"].as_str().map(str::to_string) else {
+        return;
+    };
+    if append_outbox_status(dir, &rec).is_ok() {
+        latest.insert(id, rec.clone());
+        out.push(rec);
+    }
+}
+
+/// Keep a line pending and record its reason, appending a note only when the
+/// reason is new or changed (so the status log never grows on each tick).
+fn note_outbox_pending(
+    dir: &Path,
+    latest: &mut HashMap<String, Value>,
+    out: &mut Vec<Value>,
+    id: &str,
+    reason: &str,
+    now: &str,
+) {
+    let same = latest.get(id).is_some_and(|s| {
+        s["status"].as_str() == Some("pending") && s["reason"].as_str() == Some(reason)
+    });
+    if same {
+        return;
+    }
+    append_status_record(
+        dir,
+        latest,
+        out,
+        json!({"id": id, "status": "pending", "reason": reason, "time": now}),
+    );
+}
+
+/// One deliverer pass over `<loop>/agent/chat-outbox.jsonl`. Oldest pending
+/// lines first:
+///
+/// - A line whose only Freebuff chat is a Desktop chat is marked `failed` with
+///   `no send interface for Freebuff Desktop`; a line with no Freebuff chat at
+///   all is marked `failed` with `no Freebuff chat named <title>`.
+/// - A line for a CLI chat stays `pending` (with the reason) while the
+///   automation gate is off, the chat has a live turn (chat state `running`
+///   or the tab working), Nick was active in chat under 8 s ago, no live
+///   Freebuff CLI tab shows that chat, or the tab is not ready for input.
+/// - The oldest line that passes every gate gets one injector attempt: `Ok`
+///   appends `delivered`, `Err(reason)` appends `failed` with that reason.
+///   Delivered and failed lines are never touched again (no second send, no
+///   retry loop).
+///
+/// Returns the status records appended this pass. `inject` is the app's real
+/// injection path (`Control::inject_agent_text`); tests pass a fake.
+pub fn deliver_outbox(
+    dir: &Path,
+    now: &str,
+    fb_chats: &[crate::freebuff_queue::FreebuffChat],
+    cli: &OutboxCli,
+    voice_dir: &Path,
+    inject: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Vec<Value> {
+    use crate::freebuff_queue::{ChatState, FreebuffSource};
+    let lines = read_chat_outbox(dir);
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut latest = outbox_latest(dir);
+    let mut done: Vec<Value> = Vec::new();
+    let nick_age = voice_activity_age_s(voice_dir);
+    for line in &lines {
+        let Some(id) = line["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        // Terminal status: a delivered line never goes twice, a failed line is
+        // never retried.
+        match latest.get(id).and_then(|s| s["status"].as_str()) {
+            Some("delivered") | Some("failed") => continue,
+            _ => {}
+        }
+        let title = line["title"].as_str().unwrap_or("").trim();
+        let text = line["text"].as_str().unwrap_or("");
+        if text.trim().is_empty() {
+            append_status_record(
+                dir,
+                &mut latest,
+                &mut done,
+                json!({"id": id, "status": "failed", "reason": "empty message text", "time": now}),
+            );
+            continue;
+        }
+        let matches: Vec<&crate::freebuff_queue::FreebuffChat> = fb_chats
+            .iter()
+            .filter(|c| c.title.trim().eq_ignore_ascii_case(title))
+            .collect();
+        let has_cli = matches.iter().any(|c| c.source() == FreebuffSource::Cli);
+        let has_desktop = matches
+            .iter()
+            .any(|c| c.source() == FreebuffSource::Desktop);
+        if !has_cli {
+            let reason = if has_desktop {
+                OUTBOX_DESKTOP_REASON.to_string()
+            } else {
+                format!(
+                    "no Freebuff chat named {}",
+                    if title.is_empty() {
+                        "(no title)"
+                    } else {
+                        title
+                    }
+                )
+            };
+            append_status_record(
+                dir,
+                &mut latest,
+                &mut done,
+                json!({"id": id, "status": "failed", "reason": reason, "time": now}),
+            );
+            continue;
+        }
+        // Gates, in order. A blocked line stays pending and the pass looks for
+        // the next line that can go.
+        if !cli.auto_allowed {
+            note_outbox_pending(
+                dir,
+                &mut latest,
+                &mut done,
+                id,
+                "Freebuff automation is off",
+                now,
+            );
+            continue;
+        }
+        let chat_running = matches
+            .iter()
+            .any(|c| c.source() == FreebuffSource::Cli && c.state == ChatState::Running);
+        if chat_running || cli.working {
+            note_outbox_pending(
+                dir,
+                &mut latest,
+                &mut done,
+                id,
+                &format!("live turn in chat {}", title),
+                now,
+            );
+            continue;
+        }
+        if let Some(age) = nick_age
+            && age < TYPING_WINDOW_SECS
+        {
+            let reason = format!(
+                "Nick was active in chat {} s ago; wait {} s",
+                age,
+                TYPING_WINDOW_SECS - age
+            );
+            note_outbox_pending(dir, &mut latest, &mut done, id, &reason, now);
+            continue;
+        }
+        let live_title = cli.live_title.as_deref().map(str::trim).unwrap_or("");
+        if live_title.is_empty() || !live_title.eq_ignore_ascii_case(title) {
+            let reason = format!("no live Freebuff CLI tab for chat {}", title);
+            note_outbox_pending(dir, &mut latest, &mut done, id, &reason, now);
+            continue;
+        }
+        if !cli.ready {
+            note_outbox_pending(
+                dir,
+                &mut latest,
+                &mut done,
+                id,
+                "Freebuff CLI tab is not ready for input",
+                now,
+            );
+            continue;
+        }
+        // One attempt for the oldest line that can go; then stop this pass.
+        match inject(text) {
+            Ok(()) => append_status_record(
+                dir,
+                &mut latest,
+                &mut done,
+                json!({"id": id, "status": "delivered", "time": now}),
+            ),
+            Err(e) => {
+                let reason = crate::control::redact_secrets(e.trim());
+                let reason = if reason.is_empty() {
+                    "injector failed".to_string()
+                } else {
+                    reason
+                };
+                append_status_record(
+                    dir,
+                    &mut latest,
+                    &mut done,
+                    json!({"id": id, "status": "failed", "reason": reason, "time": now}),
+                );
+            }
+        }
+        break;
+    }
+    done
+}
+
 /// Write one confirmed `chat-send` line to `agent/chat-outbox.jsonl`, read it
-/// back, and return the result with proof. Delivery from the outbox to
-/// Freebuff is DESIGN step 12; agentview types into no window.
+/// back, and return the result with proof. The app tick's outbox deliverer
+/// (`deliver_outbox`) hands pending lines to the live Freebuff CLI tab later;
+/// agentview types into no window.
 fn chat_send_write(
     dir: &Path,
     req: &DoRequest,
@@ -4634,6 +4966,7 @@ pub fn compute_stats(dir: &Path, days: Option<u64>, now: chrono::NaiveDateTime) 
             last_call = Some(t.to_string());
         }
     }
+    let outbox = outbox_summary(dir);
     json!({
         "ok": true,
         "days": days,
@@ -4646,6 +4979,9 @@ pub fn compute_stats(dir: &Path, days: Option<u64>, now: chrono::NaiveDateTime) 
         "destructive_confirmed": confirmed,
         "last_call": last_call,
         "outbox": read_chat_outbox(dir).len(),
+        "outbox_pending": outbox["pending_count"].as_u64().unwrap_or(0),
+        "outbox_delivered": outbox["delivered"].as_u64().unwrap_or(0),
+        "outbox_failed": outbox["failed_count"].as_u64().unwrap_or(0),
         "bugs": read_bugs(dir).len(),
         "ledger_lines": all.len(),
     })
@@ -4865,6 +5201,7 @@ mod tests {
             "board",
             "queue",
             "chats",
+            "outbox",
             "pcs",
             "team",
             "voice",
@@ -8548,6 +8885,9 @@ mod tests {
         );
         assert_eq!(out["last_call"], "2026-12-22 09:07:00");
         assert_eq!(out["outbox"], 2);
+        assert_eq!(out["outbox_pending"], 2);
+        assert_eq!(out["outbox_delivered"], 0);
+        assert_eq!(out["outbox_failed"], 0);
         assert_eq!(out["bugs"], 3);
         // Compact: one line, one JSON object.
         let text = serde_json::to_string(&out).unwrap();
@@ -8686,5 +9026,566 @@ mod tests {
         assert_eq!(cli(&args(&["stats", "--days=2"])), 0);
         restore_loop_env(old);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    // ----- outbox delivery (DESIGN step 12) -----
+
+    fn desktop_fb(title: &str) -> crate::freebuff_queue::FreebuffChat {
+        crate::freebuff_queue::FreebuffChat {
+            source_id: 0,
+            id: format!("desktop:{}:{}", title, 1),
+            title: title.to_string(),
+            state: crate::freebuff_queue::ChatState::Idle,
+            updated_at: 10,
+            ..Default::default()
+        }
+    }
+
+    fn outbox_line(dir: &Path, id: &str, chat: &str, title: &str, text: &str, time: &str) {
+        fs::create_dir_all(agent_dir(dir)).unwrap();
+        let line = json!({
+            "id": id,
+            "time": time,
+            "who": LEDGER_WHO,
+            "chat": chat,
+            "title": title,
+            "text": text,
+        });
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(chat_outbox_path(dir))
+            .unwrap();
+        writeln!(f, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+    }
+
+    fn cli_target(title: &str) -> OutboxCli {
+        OutboxCli {
+            auto_allowed: true,
+            live_title: Some(title.to_string()),
+            ready: true,
+            working: false,
+        }
+    }
+
+    #[test]
+    fn outbox_delivers_one_line_once_and_never_twice() {
+        use crate::freebuff_queue::ChatState;
+        let dir = temp_loop("outbox_once");
+        let voice = dir.join("no-voice");
+        outbox_line(
+            &dir,
+            "act-0001",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let fb = vec![chat_fb("Buffy", ChatState::Idle)];
+        let cli = cli_target("Buffy");
+        let sent = std::cell::RefCell::new(Vec::<String>::new());
+        let mut inject = |text: &str| {
+            sent.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let first = deliver_outbox(&dir, "2026-12-23 10:00:05", &fb, &cli, &voice, &mut inject);
+        assert_eq!(first.len(), 1, "{:?}", first);
+        assert_eq!(first[0]["id"], "act-0001");
+        assert_eq!(first[0]["status"], "delivered");
+        assert_eq!(sent.borrow().len(), 1);
+        assert_eq!(sent.borrow()[0], "ping");
+        // Second read sends nothing and appends nothing.
+        let second = deliver_outbox(&dir, "2026-12-23 10:00:06", &fb, &cli, &voice, &mut inject);
+        assert!(second.is_empty(), "{:?}", second);
+        assert_eq!(sent.borrow().len(), 1);
+        // Append-only status log: one delivered record; the send line stays.
+        let statuses = read_outbox_statuses(&dir);
+        assert_eq!(statuses.len(), 1, "{:?}", statuses);
+        assert_eq!(statuses[0]["status"], "delivered");
+        assert_eq!(statuses[0]["time"], "2026-12-23 10:00:05");
+        assert_eq!(read_chat_outbox(&dir).len(), 1);
+        let sum = outbox_summary(&dir);
+        assert_eq!(sum["pending"], json!([]));
+        assert_eq!(sum["failed"], json!([]));
+        assert_eq!(sum["delivered"], 1);
+        assert_eq!(sum["pending_count"], 0);
+        assert_eq!(sum["failed_count"], 0);
+        // Stats count it as delivered, not pending or failed.
+        let stats = compute_stats(&dir, None, stats_now());
+        assert_eq!(stats["outbox"], 1);
+        assert_eq!(stats["outbox_delivered"], 1);
+        assert_eq!(stats["outbox_pending"], 0);
+        assert_eq!(stats["outbox_failed"], 0);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn outbox_gates_leave_line_pending_until_it_can_go() {
+        use crate::freebuff_queue::ChatState;
+        let voice = temp_loop("outbox_voice_none");
+        let mut inject =
+            |_: &str| -> Result<(), String> { panic!("must not inject when a gate blocks") };
+
+        // 1) Live turn in that chat (chat state running).
+        let dir = temp_loop("outbox_live_turn");
+        outbox_line(
+            &dir,
+            "act-1",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let running = vec![chat_fb("Buffy", ChatState::Running)];
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:05",
+            &running,
+            &cli_target("Buffy"),
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "live turn in chat Buffy");
+        // Same reason again: no new record.
+        assert!(
+            deliver_outbox(
+                &dir,
+                "2026-12-23 10:00:06",
+                &running,
+                &cli_target("Buffy"),
+                &voice,
+                &mut inject
+            )
+            .is_empty()
+        );
+        let sum = outbox_summary(&dir);
+        assert_eq!(sum["pending_count"], 1);
+        assert_eq!(sum["delivered"], 0);
+        assert_eq!(sum["pending"][0]["reason"], "live turn in chat Buffy");
+        // 2) Live CLI tab working on a turn.
+        let dir2 = temp_loop("outbox_tab_working");
+        outbox_line(
+            &dir2,
+            "act-2",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let idle = vec![chat_fb("Buffy", ChatState::Idle)];
+        let mut working = cli_target("Buffy");
+        working.working = true;
+        let recs = deliver_outbox(
+            &dir2,
+            "2026-12-23 10:00:05",
+            &idle,
+            &working,
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "live turn in chat Buffy");
+        // 3) Nick active in chat within 8 s (fresh voice state file).
+        let dir3 = temp_loop("outbox_nick");
+        outbox_line(
+            &dir3,
+            "act-3",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let fresh_voice = dir3.join("voice");
+        fs::create_dir_all(&fresh_voice).unwrap();
+        fs::write(
+            fresh_voice.join("speaker.log"),
+            "2026-12-23 10:00:04 read: speak\n",
+        )
+        .unwrap();
+        let recs = deliver_outbox(
+            &dir3,
+            "2026-12-23 10:00:05",
+            &idle,
+            &cli_target("Buffy"),
+            &fresh_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "pending");
+        assert!(
+            recs[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Nick was active in chat"),
+            "{:?}",
+            recs
+        );
+        assert_eq!(outbox_summary(&dir3)["delivered"], 0);
+        // 4) No live CLI tab for that chat: stays pending with the reason.
+        let dir4 = temp_loop("outbox_no_tab");
+        outbox_line(
+            &dir4,
+            "act-4",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let no_tab = OutboxCli {
+            auto_allowed: true,
+            ..Default::default()
+        };
+        let recs = deliver_outbox(
+            &dir4,
+            "2026-12-23 10:00:05",
+            &idle,
+            &no_tab,
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "no live Freebuff CLI tab for chat Buffy");
+        // A live CLI tab showing another chat is not this chat's tab.
+        let recs = deliver_outbox(
+            &dir4,
+            "2026-12-23 10:00:06",
+            &idle,
+            &cli_target("Other chat"),
+            &voice,
+            &mut inject,
+        );
+        assert!(recs.is_empty(), "same reason, no new record: {:?}", recs);
+        assert_eq!(
+            outbox_summary(&dir4)["pending"][0]["reason"],
+            "no live Freebuff CLI tab for chat Buffy"
+        );
+        // Tab present but not ready for input yet.
+        let mut not_ready = cli_target("Buffy");
+        not_ready.ready = false;
+        let recs = deliver_outbox(
+            &dir4,
+            "2026-12-23 10:00:07",
+            &idle,
+            &not_ready,
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs[0]["status"], "pending");
+        assert_eq!(recs[0]["reason"], "Freebuff CLI tab is not ready for input");
+        // Automation gate off.
+        let mut off = cli_target("Buffy");
+        off.auto_allowed = false;
+        let recs = deliver_outbox(
+            &dir4,
+            "2026-12-23 10:00:08",
+            &idle,
+            &off,
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs[0]["reason"], "Freebuff automation is off");
+        assert_eq!(outbox_summary(&dir4)["delivered"], 0);
+        // Now the tab is live and every gate is open: the same pending line goes
+        // once, and the status log keeps the earlier pending notes (append-only).
+        let sent = std::cell::RefCell::new(Vec::<String>::new());
+        let mut ok_inject = |text: &str| {
+            sent.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        let recs = deliver_outbox(
+            &dir4,
+            "2026-12-23 10:00:09",
+            &idle,
+            &cli_target("Buffy"),
+            &voice,
+            &mut ok_inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "delivered");
+        assert_eq!(sent.borrow().as_slice(), ["ping".to_string()]);
+        let statuses = read_outbox_statuses(&dir4);
+        assert_eq!(statuses.len(), 4, "{:?}", statuses);
+        assert_eq!(statuses[0]["status"], "pending");
+        assert_eq!(
+            statuses[1]["reason"],
+            "Freebuff CLI tab is not ready for input"
+        );
+        assert_eq!(statuses[2]["reason"], "Freebuff automation is off");
+        assert_eq!(statuses[3]["status"], "delivered");
+        let sum = outbox_summary(&dir4);
+        assert_eq!(sum["delivered"], 1);
+        assert_eq!(sum["pending_count"], 0);
+        assert!(
+            deliver_outbox(
+                &dir4,
+                "2026-12-23 10:00:10",
+                &idle,
+                &cli_target("Buffy"),
+                &voice,
+                &mut ok_inject
+            )
+            .is_empty()
+        );
+        assert_eq!(sent.borrow().len(), 1);
+        for d in [&dir, &dir2, &dir3, &dir4, &voice] {
+            let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(d));
+        }
+    }
+
+    #[test]
+    fn outbox_desktop_chat_marked_failed_with_reason() {
+        use crate::freebuff_queue::ChatState;
+        let voice = temp_loop("outbox_desktop_voice");
+        let dir = temp_loop("outbox_desktop");
+        outbox_line(
+            &dir,
+            "act-d1",
+            "ch-design",
+            "Design chat",
+            "hello desktop",
+            "2026-12-23 10:00:00",
+        );
+        let fb = vec![desktop_fb("Design chat")];
+        let mut inject =
+            |_: &str| -> Result<(), String> { panic!("Desktop chat must never be injected") };
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:05",
+            &fb,
+            &cli_target("Design chat"),
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["id"], "act-d1");
+        assert_eq!(recs[0]["status"], "failed");
+        assert_eq!(recs[0]["reason"], OUTBOX_DESKTOP_REASON);
+        assert_eq!(
+            OUTBOX_DESKTOP_REASON,
+            "no send interface for Freebuff Desktop"
+        );
+        // Terminal: a second pass does nothing and appends nothing.
+        assert!(
+            deliver_outbox(
+                &dir,
+                "2026-12-23 10:00:06",
+                &fb,
+                &cli_target("Design chat"),
+                &voice,
+                &mut inject
+            )
+            .is_empty()
+        );
+        assert_eq!(read_outbox_statuses(&dir).len(), 1);
+        let sum = outbox_summary(&dir);
+        assert_eq!(sum["failed_count"], 1);
+        assert_eq!(sum["pending"], json!([]));
+        assert_eq!(sum["failed"][0]["reason"], OUTBOX_DESKTOP_REASON);
+        assert_eq!(sum["failed"][0]["id"], "act-d1");
+        assert_eq!(sum["delivered"], 0);
+        // A chat the Freebuff files do not know at all fails with its own reason.
+        let dir2 = temp_loop("outbox_unknown");
+        outbox_line(
+            &dir2,
+            "act-u1",
+            "ch-ghost",
+            "Ghost",
+            "hi",
+            "2026-12-23 10:00:00",
+        );
+        let recs = deliver_outbox(
+            &dir2,
+            "2026-12-23 10:00:05",
+            &[chat_fb("Buffy", ChatState::Idle)],
+            &cli_target("Ghost"),
+            &voice,
+            &mut inject,
+        );
+        assert_eq!(recs[0]["status"], "failed");
+        assert_eq!(recs[0]["reason"], "no Freebuff chat named Ghost");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir2));
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&voice));
+    }
+
+    #[test]
+    fn outbox_failing_injector_marks_failed_once() {
+        use crate::freebuff_queue::ChatState;
+        let voice = temp_loop("outbox_fail_voice");
+        let dir = temp_loop("outbox_fail");
+        outbox_line(
+            &dir,
+            "act-f1",
+            "ch-buffy",
+            "Buffy",
+            "ping",
+            "2026-12-23 10:00:00",
+        );
+        let fb = vec![chat_fb("Buffy", ChatState::Idle)];
+        let calls = std::cell::Cell::new(0u32);
+        let mut failing = |_: &str| -> Result<(), String> {
+            calls.set(calls.get() + 1);
+            Err("the tab is not running".to_string())
+        };
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:05",
+            &fb,
+            &cli_target("Buffy"),
+            &voice,
+            &mut failing,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["id"], "act-f1");
+        assert_eq!(recs[0]["status"], "failed");
+        assert_eq!(recs[0]["reason"], "the tab is not running");
+        assert_eq!(calls.get(), 1);
+        // One attempt only: no retry on the next pass.
+        let mut should_not_run =
+            |_: &str| -> Result<(), String> { panic!("failed line must not be retried") };
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:06",
+            &fb,
+            &cli_target("Buffy"),
+            &voice,
+            &mut should_not_run,
+        );
+        assert!(recs.is_empty(), "{:?}", recs);
+        assert_eq!(calls.get(), 1);
+        let sum = outbox_summary(&dir);
+        assert_eq!(sum["failed_count"], 1);
+        assert_eq!(sum["failed"][0]["reason"], "the tab is not running");
+        assert_eq!(sum["failed"][0]["failed_at"], "2026-12-23 10:00:05");
+        assert_eq!(sum["delivered"], 0);
+        assert_eq!(read_outbox_statuses(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&voice));
+    }
+
+    #[test]
+    fn view_section_outbox_and_stats_list_pending_and_failed() {
+        use crate::freebuff_queue::ChatState;
+        let (dir, voice, info) = sample_dir("outbox_view");
+        let empty_voice = dir.join("no-voice");
+        // Line 1: CLI chat Buffy, live tab -> delivered.
+        outbox_line(
+            &dir,
+            "act-a",
+            "ch-buffy",
+            "Buffy",
+            "first",
+            "2026-12-23 10:00:00",
+        );
+        // Line 2: Desktop chat -> failed.
+        outbox_line(
+            &dir,
+            "act-b",
+            "ch-design",
+            "Design",
+            "to desktop",
+            "2026-12-23 10:00:01",
+        );
+        // Line 3: CLI chat Other, live tab shows Buffy -> pending.
+        outbox_line(
+            &dir,
+            "act-c",
+            "ch-other",
+            "Other",
+            "later",
+            "2026-12-23 10:00:02",
+        );
+        let fb = vec![
+            chat_fb("Buffy", ChatState::Idle),
+            desktop_fb("Design"),
+            chat_fb("Other", ChatState::Idle),
+        ];
+        let sent = std::cell::RefCell::new(Vec::<String>::new());
+        let mut inject = |text: &str| {
+            sent.borrow_mut().push(text.to_string());
+            Ok(())
+        };
+        // Pass 1: delivers the oldest line that can go (Buffy).
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:05",
+            &fb,
+            &cli_target("Buffy"),
+            &empty_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 1, "{:?}", recs);
+        assert_eq!(recs[0]["status"], "delivered");
+        // Pass 2: fails the Desktop line, notes the Other line as pending.
+        let recs = deliver_outbox(
+            &dir,
+            "2026-12-23 10:00:06",
+            &fb,
+            &cli_target("Buffy"),
+            &empty_voice,
+            &mut inject,
+        );
+        assert_eq!(recs.len(), 2, "{:?}", recs);
+        assert_eq!(recs[0]["id"], "act-b");
+        assert_eq!(recs[0]["status"], "failed");
+        assert_eq!(recs[1]["id"], "act-c");
+        assert_eq!(recs[1]["status"], "pending");
+        assert_eq!(sent.borrow().as_slice(), ["first".to_string()]);
+        // `view --section outbox` lists pending and failed lines.
+        let gate = Gate::default();
+        let view = build_view_with_chats(&dir, &info, "2026-12-23 10:00:07", 3, &gate, &voice, &fb);
+        let sec = render(
+            &view,
+            &ViewOptions {
+                section: Some("outbox".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out: Value = serde_json::from_str(&sec).unwrap();
+        assert_eq!(out["delivered"], 1, "{}", out);
+        assert_eq!(out["pending_count"], 1);
+        assert_eq!(out["failed_count"], 1);
+        assert_eq!(out["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(out["pending"][0]["id"], "act-c");
+        assert_eq!(out["pending"][0]["text"], "later");
+        assert_eq!(
+            out["pending"][0]["reason"],
+            "no live Freebuff CLI tab for chat Other"
+        );
+        assert_eq!(out["failed"].as_array().unwrap().len(), 1);
+        assert_eq!(out["failed"][0]["id"], "act-b");
+        assert_eq!(out["failed"][0]["reason"], OUTBOX_DESKTOP_REASON);
+        assert_eq!(out["failed"][0]["failed_at"], "2026-12-23 10:00:06");
+        // The view block itself is the same object.
+        assert_eq!(view["outbox"], out);
+        // Stats count delivered and failed (and pending).
+        let stats = compute_stats(&dir, None, stats_now());
+        assert_eq!(stats["outbox"], 3, "{}", stats);
+        assert_eq!(stats["outbox_delivered"], 1);
+        assert_eq!(stats["outbox_failed"], 1);
+        assert_eq!(stats["outbox_pending"], 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn control_inject_agent_text_queues_one_freebuff_injection() {
+        let ctl = test_ctl();
+        assert!(ctl.inject_agent_text("   ").is_err());
+        ctl.inject_agent_text("  ping buffy  ").unwrap();
+        let injs = ctl.take_injections();
+        assert_eq!(injs.len(), 1, "{:?}", injs.len());
+        let inj = &injs[0];
+        assert_eq!(inj.slot, 0);
+        assert_eq!(inj.tab, None);
+        assert_eq!(inj.text, "ping buffy");
+        assert_eq!(inj.from, "agent");
+        assert_eq!(inj.target, "a1");
+        assert!(inj.pending_id.is_none());
+        assert_eq!(inj.preview, "ping buffy");
+        // The queue is drained: no second injection waits.
+        assert!(ctl.take_injections().is_empty());
     }
 }

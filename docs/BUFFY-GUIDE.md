@@ -59,8 +59,16 @@ return `ok:false` with `error` and `hint` and send nothing.
   sends a ctl verb and returns at once with `raw:true, sent:true` and no
   `proof`. `--timeout S` (1..120, default 5) is the wait for the app tick.
 - `report-bug` writes only `agent/bugs.jsonl` (no token, app gate still
-  applies). `chat-send` writes only `agent/chat-outbox.jsonl`; it types into
-  no window.
+  applies). `chat-send` writes `agent/chat-outbox.jsonl`; it types into no
+  window. The app tick then delivers pending outbox lines to the live
+  Freebuff CLI tab through the normal prompt injection path (same gates:
+  both Freebuff acks, no live turn in that chat, Nick not active in chat in
+  the last 8 s, tab ready, tab shows that chat). Delivery status is appended
+  per line to `agent/chat-outbox-status.jsonl` (`delivered`, `failed` with
+  `reason`, or `pending` with the reason it waits); it is never rewritten.
+  A delivered line is never sent twice and a failed line is never retried.
+  A line for a Freebuff Desktop chat is marked failed with reason `no send
+  interface for Freebuff Desktop`.
 - Leases (`agent lease take --what chat:buffy --ttl 120`,
   `agent lease release --id l-42`) work closed. A second take on a held
   `what` fails with `held by <owner> until HH:MM`; a `chat:` take is refused
@@ -69,8 +77,10 @@ return `ok:false` with `error` and `hint` and send nothing.
 ## JSON shapes
 
 - `view`: `{v, seq, cursor, time, state_age_s, app, project, projects,
-  running, board, queue, chats, pcs, team, leader, voice, asks, answers,
-  leases, gate, last_results, errors, park}`. `gate`: `{can_write,
+  running, board, queue, chats, outbox, pcs, team, leader, voice, asks,
+  answers, leases, gate, last_results, errors, park}`. `outbox`: `{pending,
+  failed, delivered, pending_count, failed_count}` (lists capped at 50
+  newest; counts are totals). `gate`: `{can_write,
   freebuff_ack, freebuff_auto_ack, plan_mode}`. `app`: `{state, pid}`;
   `state` is `running` or `closed`.
 - Event line: `{seq, time, kind, what, id, ...facts}` (kinds `state`, `card`,
@@ -84,13 +94,16 @@ return `ok:false` with `error` and `hint` and send nothing.
 - Batch line: `{ok:true, index, verb, result}` or `{ok:false, index, verb,
   error, hint}`.
 - `stats`: `{ok:true, days, calls, succeeded, failed, dry_runs, by_verb,
-  refusals, destructive_confirmed, last_call, outbox, bugs, ledger_lines}`.
+  refusals, destructive_confirmed, last_call, outbox, outbox_pending,
+  outbox_delivered, outbox_failed, bugs, ledger_lines}`.
   `days` is `null` without `--days` (1..3650). `refusals` counts failed
   lines by reason: `needs_confirm`, `gate`, `confirm`, `timeout`, `guard`,
   `other`. `destructive_confirmed` counts destructive verbs that succeeded
   with a token, by verb. `outbox` and `bugs` are the line counts of
-  `agent/chat-outbox.jsonl` and `agent/bugs.jsonl`. A missing or corrupt
-  ledger gives zeros, not an error.
+  `agent/chat-outbox.jsonl` and `agent/bugs.jsonl`; `outbox_pending`,
+  `outbox_delivered` and `outbox_failed` count outbox lines by their latest
+  delivery status. `view --section outbox` prints the `outbox` block alone. A
+  missing or corrupt ledger gives zeros, not an error.
 
 ## Exit codes
 
