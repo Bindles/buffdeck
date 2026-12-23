@@ -83,6 +83,7 @@ mod toolcall;
 mod tray;
 mod ui_state;
 mod uptime;
+mod usage;
 mod use_pc;
 mod util;
 mod views_a2a;

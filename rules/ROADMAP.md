@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 4 of 10 done
+Hours: 6 of 10 done
 
 ## Cards
 
@@ -37,7 +37,7 @@ Hours: 4 of 10 done
 
 ## Group B
 
-Group B hours: 4 of 10 done (B3-B4 done 4h; B5-B6 safe 3h; B2 and C1 need Nick 3h)
+Group B hours: 6 of 10 done (B3-B5 done 6h; B6 safe 1h; B2 and C1 need Nick 3h)
 
 - [x] B3 DIR-POWER: one CLI directory actions (2h)
   Add `buffdeck-msg one start|open|list|archive|unarchive` on the same folder registry the ONE UI uses; `one run` stays parked with REMOTE-1.
@@ -49,9 +49,9 @@ Group B hours: 4 of 10 done (B3-B4 done 4h; B5-B6 safe 3h; B2 and C1 need Nick 3
   files: src/folder.rs, src/one/mod.rs, src/one/dir.rs, src/main.rs, docs/ONE-KANBAN.md, CHANGELOG.md, TASKS.md
   done when: `cargo test --bin buffdeck one::dir` passes with tests for chats grouped by directory, loose chats off boards, and a moved folder re-resolving; `cargo test --bin buffdeck` and `cargo build --release` pass.
 
-- [ ] B5 USAGE-1: per-directory usage rows (2h)
+- [x] B5 USAGE-1: per-directory usage rows (2h)
   Add `src/usage.rs` to append and read per-directory usage rows under `<root>/.buffdeck/usage.jsonl`, merge totals per directory, and keep an estimate label with no secrets.
-  files: src/usage.rs, src/main.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md
+  files: src/usage.rs, src/main.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, TASKS.md
   done when: `cargo test --bin buffdeck usage::` passes with fixture totals, estimate label, missing/corrupt row handling, and no secret fields; `cargo test --bin buffdeck` and `cargo build --release` pass.
 
 - [ ] B6 GUIDE-1: one-page ONE guide (1h)

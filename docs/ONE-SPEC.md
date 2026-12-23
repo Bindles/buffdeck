@@ -561,7 +561,11 @@ not just an identity:
 - **Token usage is per directory**: `ChatSummary.prompt_tokens` grouped by
   `directory_of_chat` root (the grouping behind `projects_rank` and the hot
   list, §5.7); later usage rows go under `<root>/.buffdeck/` so every PC sees
-  the same numbers per directory.
+  the same numbers per directory. Built 2026-12-23: `src/usage.rs` appends
+  and reads `<root>/.buffdeck/usage.jsonl` (`ts, dir_root, chat, model,
+  engine, prompt_tokens, tool_calls`), skips corrupt lines, drops unknown
+  fields, merges local and peer rows by canonical root, counts unique chats,
+  and keeps the `estimated` label; hot-list wiring waits on FACT-1.
 
 ### 5.9 Always a team alongside: lead + companion + 2 fallbacks (v4)
 

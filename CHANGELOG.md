@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE per-directory usage rows (B5 USAGE-1, 2026-12-23):** `src/usage.rs`
+  appends and reads estimate rows under `<root>/.buffdeck/usage.jsonl`
+  (`ts, dir_root, chat, model, engine, prompt_tokens, tool_calls`). It skips
+  missing files and corrupt lines, drops unknown fields so secrets are never
+  kept, merges local and peer rows by canonical root, and sums per-directory
+  totals with unique chats (desktop chats count as chats with 0 local
+  tokens). Every total keeps the `estimated` label and `usage_line`; hot-list
+  wiring stays with FACT-1.
 - **ONE directory index (B4 DIR-INDEX, 2026-12-23):** `src/one/dir.rs` adds
   `DirectoryIndex::build` to group chats under their canonical directory root
   with `folder::directory_of_chat` and `folder::root_key`. Loose chats (no

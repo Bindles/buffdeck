@@ -1,10 +1,4 @@
-## Now: B5 USAGE-1: per-directory usage rows
-
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 and §5.8, docs/ONE-KANBAN.md USAGE-1 and `ChatSummary.prompt_tokens` usage.
-- [ ] Write failing `usage::` tests for fixture totals, estimate label, missing/corrupt rows and no secret fields.
-- [ ] Add `src/usage.rs` (and module wiring), update docs and run `cargo test --bin buffdeck usage::` plus full tests and release build.
-
-Next safe: B6 GUIDE-1: one-page ONE guide
+## Now: B6 GUIDE-1: one-page ONE guide
 
 - [ ] Read rules/RULES.md, docs/ONE-SPEC.md, docs/ONE-KANBAN.md and current ONE controls in src/views_one.
 - [ ] Write `docs/ONE-GUIDE.md` (<= 100 lines) with the 6 glossary terms and current controls; align stale built/parked rows in docs/ONE-KANBAN.md.
