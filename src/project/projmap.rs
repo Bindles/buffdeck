@@ -118,11 +118,22 @@ pub fn projmap_bin_in(env: Option<&str>, home: &Path, path_var: Option<&str>) ->
     projmap_bin_in_dirs(env, home, path_var, None)
 }
 
+/// Choose the env override: `BUFFDECK_PROJMAP_BIN` then `PROJMAP_BIN`;
+/// blank values are ignored so the next lookup step can run.
+pub(super) fn projmap_env_override<'a>(
+    primary: Option<&'a str>,
+    secondary: Option<&'a str>,
+) -> Option<&'a str> {
+    primary
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| secondary.map(str::trim).filter(|v| !v.is_empty()))
+}
+
 pub fn projmap_bin() -> Option<PathBuf> {
-    let env = std::env::var("BUFFDECK_PROJMAP_BIN")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("PROJMAP_BIN").ok());
+    let primary = std::env::var("BUFFDECK_PROJMAP_BIN").ok();
+    let secondary = std::env::var("PROJMAP_BIN").ok();
+    let env = projmap_env_override(primary.as_deref(), secondary.as_deref());
     let home = crate::config::home_dir();
     let exe_dir = std::env::current_exe()
         .ok()

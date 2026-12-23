@@ -459,6 +459,66 @@ fn ps_focus_script_activates_by_pid() {
     );
 }
 
+#[test]
+fn projmap_env_override_prefers_primary_then_secondary() {
+    assert_eq!(
+        projmap_env_override(Some(r"C:\a\projmap.exe"), Some(r"C:\b\projmap.exe")),
+        Some(r"C:\a\projmap.exe")
+    );
+    assert_eq!(
+        projmap_env_override(Some("   "), Some(r"C:\b\projmap.exe")),
+        Some(r"C:\b\projmap.exe")
+    );
+    assert_eq!(
+        projmap_env_override(None, Some(r"C:\b\projmap.exe")),
+        Some(r"C:\b\projmap.exe")
+    );
+    assert_eq!(projmap_env_override(Some(""), None), None);
+    assert_eq!(projmap_env_override(None, None), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn projmap_bin_missing_env_file_falls_through_to_next_candidate() {
+    let root = temp_root("projmap-env-fall");
+    let home = root.join("home");
+    let path_dir = root.join("onpath");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&path_dir).unwrap();
+    let missing = root.join("missing").join("projmap.exe");
+    let on_path = path_dir.join("projmap.exe");
+    fs::write(&on_path, b"MZ").unwrap();
+    let path_var = path_dir.to_string_lossy().to_string();
+    assert_eq!(
+        projmap_bin_in_dirs(
+            Some(missing.to_string_lossy().as_ref()),
+            &home,
+            Some(&path_var),
+            None
+        ),
+        Some(on_path.clone())
+    );
+    // A missing env file with no PATH match falls through to the last fallback,
+    // and returns None when no candidate exists there either.
+    assert_eq!(
+        projmap_bin_in_dirs(Some(missing.to_string_lossy().as_ref()), &home, None, None),
+        None
+    );
+    let home_bin = home
+        .join("Projects")
+        .join("projmap")
+        .join("target")
+        .join("release")
+        .join("projmap.exe");
+    fs::create_dir_all(home_bin.parent().unwrap()).unwrap();
+    fs::write(&home_bin, b"MZ").unwrap();
+    assert_eq!(
+        projmap_bin_in_dirs(Some(missing.to_string_lossy().as_ref()), &home, None, None),
+        Some(home_bin)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[cfg(windows)]
 #[test]
 fn projmap_bin_finds_windows_candidates() {

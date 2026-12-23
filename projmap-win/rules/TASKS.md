@@ -1,10 +1,18 @@
-Now: A6 Freebuff state local-projects scan
+Now: A2 Launch and focus parsing tests
 
-- [ ] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
-- [ ] Find `freebuff_projects` in projmap-win/src/projects.rs; confirm tests load a temp state file with local projects and one with corrupt JSON.
-- [ ] Add a failing test first if corrupt JSON plus `local-projects/` scanning is not covered, then fix the code.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
-- [ ] Update README/docs if needed, tick A6 in rules/ROADMAP.md and move card A7 steps into rules/TASKS.md.
+- [ ] Read rules/RULES.md and projmap-win/README.md section "Launch and focus".
+- [ ] Find `parse_tasklist_csv` and `projmap_window_rank` in src/project/projmap.rs; check tests in src/project/tests.rs cover a running ProjMap window, a process without a matching window, and malformed CSV.
+- [ ] Add a failing test first for any missing case, then fix the code.
+- [ ] Run `cargo test --bin buffdeck project`, `cargo test --bin buffdeck`, `cargo test --manifest-path projmap-win/Cargo.toml`, and fmt checks.
+- [ ] Update README/docs if needed, tick A2 in rules/ROADMAP.md and move card A6 steps into rules/TASKS.md.
+
+## Done: A1 Binary discovery tests
+
+- [x] Read rules/RULES.md and projmap-win/README.md section "Where BuffDeck looks for ProjMap (Windows)".
+- [x] Found the lookup in BuffDeck `src/project/projmap.rs`: `projmap_bin_in_dirs`, `projmap_fallback_paths`, `projmap_bin`, with existing Windows tests in `src/project/tests.rs`.
+- [x] Extracted `projmap_env_override(primary, secondary)` for `BUFFDECK_PROJMAP_BIN` then `PROJMAP_BIN`, ignoring blank values, and used it from `projmap_bin()`. Added `projmap_env_override_prefers_primary_then_secondary` and `projmap_bin_missing_env_file_falls_through_to_next_candidate` in `src/project/tests.rs`. First run failed on missing function; now project tests pass.
+- [x] Ran `cargo test --bin buffdeck project` (64 passed, 0 failed), `cargo test --bin buffdeck` (927 passed, 0 failed, 7 ignored), `cargo test --manifest-path projmap-win/Cargo.toml` (29 passed, 0 failed), `cargo fmt -- src/project/projmap.rs src/project/tests.rs --check` (exit 0), and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] README lookup order already matched the code; no README change was needed. Ticked A1 in rules/ROADMAP.md and moved card A2 steps into rules/TASKS.md.
 
 ## Done: A5 Freebuff state path candidates
 

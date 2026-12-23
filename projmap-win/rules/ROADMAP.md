@@ -5,7 +5,7 @@ Hours: 0 of 10 done
 
 ## Cards
 
-- [ ] A1 Binary discovery tests
+- [x] A1 Binary discovery tests
   Cover the Windows lookup order: env vars, PATH, next to buffdeck.exe, then the user Projects folder.
   files: projmap-win/src/main.rs, projmap-win/README.md
   done when: tests cover each lookup step with temp folders and fake paths; `cargo test --manifest-path projmap-win/Cargo.toml` passes.
