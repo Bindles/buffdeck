@@ -23,6 +23,8 @@ buffdeck agent do open --project misc2      # one action, one JSON result (ok/er
 buffdeck agent do select --card 001
 buffdeck agent do open --project misc2 --dry-run    # would + dry_run:true, changes nothing
 buffdeck agent do open --project misc2 --key open-misc2  # retry returns the first result
+buffdeck agent do stop                       # destructive while a run is live: needs_confirm
+buffdeck agent do stop --confirm k-93ab      # single-use token, 60 s, online only
 buffdeck agent log --last 20               # recent action ledger lines as short text
 buffdeck agent help
 ```
@@ -222,24 +224,65 @@ Every call writes one line to `agent/ledger.jsonl` (append-only):
   project=misc2 key=open-misc2 proof={"seq":432,"project":"misc2"} 14ms`.
   An empty ledger prints `no actions yet` and exits 0.
 
+## Permission levels and confirm tokens: DESIGN step 5 (built)
+
+Every verb has a level:
+
+- `read`: `view`, `changes`, `wait`, `log`. Always allowed.
+- `write`: the 15 `do` verbs. Allowed when the app runs and `gate.can_write`
+  is true and PLAN mode is off (`check_gate`).
+- `destructive`: `card-delete`, `project-archive`, `chat-send`, `chat-stop`
+  (built in later steps), and `stop` while a run is live (`running: true`).
+  `stop` is `write` when no run is live. `verb_level(verb)` is the static
+  level; `action_level(verb, view)` adds the live-run rule for `stop`.
+
+A destructive call follows these rules:
+
+1. Gate first. If the app is not running (or `can_write` is false), the call
+   returns `<verb> needs BuffDeck running` and sends nothing. A confirm token
+   never works offline and is not consumed.
+2. Without `--confirm` it returns `ok:false`, `id:null`,
+   `needs_confirm:true`, `confirm_token:"k-<4 hex>"`, `expires_s:60`, a short
+   `error` and a `hint`. Nothing is sent. The token is stored in
+   `<loop>/agent/confirm.json` with the verb, the ctl text, `created`,
+   `expires` (created + 60 s) and `used:false`.
+3. Repeat the same call with `--confirm <token>`. The token must exist, be
+   unused, not expired, and match the same verb and ctl text (so a token for
+   `stop` cannot confirm another action). On success it is marked `used`
+   before the command is sent, so the action applies once.
+4. A second use of the same token returns `ok:false`, `id:null`, `error:
+   "confirm token already used: k-..."`. An expired token returns `confirm
+   token expired: k-... (60 s limit)`. An unknown token returns `confirm
+   token not found: k-...`. Each has a hint to call again without
+   `--confirm`.
+5. `--key` cannot be used to skip the confirm step: a `needs_confirm` result
+   is stored in the ledger but is not a stored key result, so the confirmed
+   retry with the same key still runs. After it succeeds, a retry with that
+   key returns the applied result with `replayed:true`.
+6. `--dry-run` on a destructive verb only returns `would`; it never issues or
+   consumes a token and changes nothing.
+
+The ledger records the level of every call (`write` or `destructive`) and
+`confirm:true|false` (true when the call carried `--confirm`). The token
+itself is never written to the ledger or to `commands.md`.
+
 ## Hooks for the next steps (not built yet)
 
 - `buffy_agent::leases_dir` = `agent/leases/` is already read into the
   `leases` block when files exist.
-- `verb_level` returns `write` for all 15 verbs today; step 5 adds the
-  destructive set and confirm tokens.
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
 - Unknown or planned verbs (`lease`, `report-bug`, `stats`) exit 2 with a
-  clear message today.
+  clear message today. `card-delete`, `project-archive`, `chat-send` and
+  `chat-stop` have the `destructive` level ready for when they are built.
 
-## Next step (DESIGN step 5)
+## Next step (DESIGN step 6)
 
-Permission levels (`read`/`write`/`destructive`) and confirm tokens for
-`destructive` verbs: a destructive verb without `--confirm` returns
-`ok:false`, `needs_confirm:true`, `confirm_token`, `expires_s:60`; the call
-repeats with `--confirm <token>`; tokens are single use and expire in 60 s,
-and never run from the offline fallback.
+Leases: `buffdeck agent lease take --what chat:buffy --ttl 120` and
+`lease release --id l-42`. Small files in `agent/leases/` with an owner and
+an expiry; a second take fails while one is held; an expired lease can be
+taken again; take refuses while Nick typed in the last few seconds; `view`
+shows the live leases.
 
 ## Hard rules kept
 

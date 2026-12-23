@@ -35,7 +35,8 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -1146,6 +1147,8 @@ pub struct DoRequest {
     pub dry_run: bool,
     /// `--key K`: idempotency key; a retry returns the first stored result.
     pub key: Option<String>,
+    /// `--confirm TOKEN`: single-use confirm token for a destructive verb.
+    pub confirm: Option<String>,
 }
 
 /// A `do` parse or unknown-verb failure (before any action is sent).
@@ -1236,6 +1239,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
     let mut timeout_secs = DO_TIMEOUT_SECS;
     let mut dry_run = false;
     let mut key: Option<String> = None;
+    let mut confirm: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -1254,6 +1258,10 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
                 let v = flag_value(args, &mut i, "--key")?;
                 key = Some(clean_key(&v)?);
             }
+            "--confirm" => {
+                let v = flag_value(args, &mut i, "--confirm")?;
+                confirm = Some(clean_key(&v)?);
+            }
             other if other.starts_with("--project=") => {
                 project = Some(inline_value("--project", &other["--project=".len()..])?)
             }
@@ -1271,6 +1279,9 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             }
             other if other.starts_with("--key=") => {
                 key = Some(clean_key(&other["--key=".len()..])?);
+            }
+            other if other.starts_with("--confirm=") => {
+                confirm = Some(clean_key(&other["--confirm=".len()..])?);
             }
             other if other.starts_with("--") => {
                 return Err(do_fail(
@@ -1310,6 +1321,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
         timeout_secs,
         dry_run,
         key,
+        confirm,
         ..Default::default()
     };
     match verb.as_str() {
@@ -1555,10 +1567,157 @@ pub fn build_proof(view: &Value, req: &DoRequest, answer: Option<String>) -> Val
 // Ledger, dry-run, idempotency (DESIGN step 4)
 // ---------------------------------------------------------------------------
 
-/// Permission level for a verb (`read` / `write` / `destructive`).
-/// All 15 `do` verbs are `write` today; step 5 adds the destructive set.
-pub fn verb_level(_verb: &str) -> &'static str {
-    "write"
+/// Seconds a confirm token stays valid.
+pub const CONFIRM_TTL_SECS: u64 = 60;
+
+/// Destructive verbs from DESIGN.md (always need a confirm token).
+pub const DESTRUCTIVE_VERBS: [&str; 4] =
+    ["card-delete", "project-archive", "chat-send", "chat-stop"];
+
+/// Pending confirm tokens: `<loop>/agent/confirm.json`. Never read by Buffy.
+pub fn confirm_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("confirm.json")
+}
+
+/// Static permission level for a verb (`read` / `write` / `destructive`).
+/// `read` verbs are the CLI reads (`view`/`changes`/`wait`/`log`), not `do`
+/// verbs. `card-delete`, `project-archive`, `chat-send`, `chat-stop` are
+/// destructive. `stop` is `write` here; it is destructive only while a run is
+/// live (see `action_level`).
+pub fn verb_level(verb: &str) -> &'static str {
+    if DESTRUCTIVE_VERBS.contains(&verb) {
+        "destructive"
+    } else {
+        "write"
+    }
+}
+
+/// Level for one call given the snapshot: `stop` is destructive while a run
+/// is live (`running: true`); every other verb uses its static level.
+pub fn action_level(verb: &str, view: &Value) -> &'static str {
+    if verb == "stop" && view["running"].as_bool().unwrap_or(false) {
+        return "destructive";
+    }
+    verb_level(verb)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_confirm_tokens(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(confirm_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("tokens").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+fn write_confirm_tokens(dir: &Path, tokens: &[Value]) -> Result<(), String> {
+    let text = serde_json::to_string(&json!({"tokens": tokens})).unwrap_or_default();
+    write_atomic(&confirm_path(dir), &text, "confirm.json.tmp")
+}
+
+/// New single-use token `k-<4 hex>`, unique among stored tokens.
+fn new_confirm_token(existing: &[Value]) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut fallback = String::new();
+    for _ in 0..100 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(now_unix());
+        h.write_u64(COUNTER.fetch_add(1, Ordering::SeqCst));
+        h.write_u32(std::process::id());
+        let tok = format!("k-{:04x}", h.finish() & 0xffff);
+        if !existing
+            .iter()
+            .any(|t| t["token"].as_str() == Some(tok.as_str()))
+        {
+            return tok;
+        }
+        fallback = tok;
+    }
+    fallback
+}
+
+/// Issue a confirm token for `req` (verb + ctl text), valid 60 s, single use.
+fn issue_confirm(dir: &Path, req: &DoRequest) -> Result<String, String> {
+    let now = now_unix();
+    let mut tokens: Vec<Value> = read_confirm_tokens(dir)
+        .into_iter()
+        .filter(|t| {
+            let expires = t["expires"].as_u64().unwrap_or(0);
+            let used = t["used"].as_bool().unwrap_or(false);
+            !used && expires > now
+        })
+        .collect();
+    if tokens.len() >= 64 {
+        tokens.drain(0..tokens.len() - 63);
+    }
+    let token = new_confirm_token(&tokens);
+    tokens.push(json!({
+        "token": token,
+        "verb": req.verb,
+        "ctl": req.ctl_text,
+        "created": now,
+        "expires": now + CONFIRM_TTL_SECS,
+        "used": false,
+    }));
+    write_confirm_tokens(dir, &tokens)?;
+    Ok(token)
+}
+
+/// Check and consume a confirm token for `req`. Single use, 60 s expiry, bound
+/// to one verb + ctl text. Returns `(error, hint)` on refusal.
+fn consume_confirm(dir: &Path, token: &str, req: &DoRequest) -> Result<(), (String, String)> {
+    let now = now_unix();
+    let retry = "call again without --confirm to get a new token";
+    let mut tokens = read_confirm_tokens(dir);
+    let Some(pos) = tokens
+        .iter()
+        .position(|t| t["token"].as_str() == Some(token))
+    else {
+        return Err((
+            format!("confirm token not found: {}", token),
+            retry.to_string(),
+        ));
+    };
+    if tokens[pos]["used"].as_bool().unwrap_or(false) {
+        return Err((
+            format!("confirm token already used: {}", token),
+            retry.to_string(),
+        ));
+    }
+    if tokens[pos]["expires"].as_u64().unwrap_or(0) <= now {
+        tokens[pos]["used"] = json!(true);
+        let _ = write_confirm_tokens(dir, &tokens);
+        return Err((
+            format!(
+                "confirm token expired: {} ({} s limit)",
+                token, CONFIRM_TTL_SECS
+            ),
+            retry.to_string(),
+        ));
+    }
+    if tokens[pos]["verb"].as_str() != Some(req.verb.as_str())
+        || tokens[pos]["ctl"].as_str() != Some(req.ctl_text.as_str())
+    {
+        return Err((
+            format!("confirm token is for another action: {}", token),
+            retry.to_string(),
+        ));
+    }
+    tokens[pos]["used"] = json!(true);
+    tokens[pos]["used_at"] = json!(now);
+    write_confirm_tokens(dir, &tokens).map_err(|e| {
+        (
+            e,
+            "call again without --confirm to get a new token".to_string(),
+        )
+    })
 }
 
 /// The action arguments as a small JSON object for `args` in the ledger.
@@ -1632,19 +1791,26 @@ pub fn read_ledger(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// First stored result for an idempotency key (dry-run lines do not count).
+/// First stored result for an idempotency key. Dry-run lines and
+/// `needs_confirm` asks do not count: the confirmed retry with the same key
+/// must still run, and later retries return the applied result.
 pub fn find_key_result(dir: &Path, key: &str) -> Option<Value> {
     read_ledger(dir).into_iter().find_map(|line| {
         if line["key"].as_str() != Some(key) || line["dry_run"].as_bool() == Some(true) {
             return None;
         }
-        line.get("result").filter(|r| r.is_object()).cloned()
+        let result = line.get("result").filter(|r| r.is_object())?;
+        if result["needs_confirm"].as_bool() == Some(true) {
+            return None;
+        }
+        Some(result.clone())
     })
 }
 
 /// Append one ledger line for a `do` result (ok, fail, timeout, refusal,
-/// dry-run) and keep the result so a `--key` retry can return it.
-fn record_action(dir: &Path, req: &DoRequest, started: Instant, out: &Value) -> Value {
+/// dry-run, needs_confirm) with its permission level, and keep the result so
+/// a `--key` retry can return it.
+fn record_action(dir: &Path, req: &DoRequest, level: &str, started: Instant, out: &Value) -> Value {
     let proof = out.get("proof").cloned().unwrap_or(Value::Null);
     let error = out.get("error").cloned().unwrap_or(Value::Null);
     let would = out.get("would").cloned().unwrap_or(Value::Null);
@@ -1653,10 +1819,11 @@ fn record_action(dir: &Path, req: &DoRequest, started: Instant, out: &Value) -> 
         "key": req.key,
         "time": crate::buffy_ctl::now_stamp(),
         "who": LEDGER_WHO,
-        "level": verb_level(&req.verb),
+        "level": level,
         "verb": req.verb,
         "args": redact_value(&do_args(req)),
         "dry_run": req.dry_run,
+        "confirm": req.confirm.is_some(),
         "ok": out["ok"].as_bool().unwrap_or(false),
         "proof": redact_value(&proof),
         "error": redact_value(&error),
@@ -1741,6 +1908,7 @@ pub fn run_do_from_view(
 ) -> Value {
     let _ = crate::buffy_ctl::ensure_files(dir);
     let started = Instant::now();
+    let level = action_level(&req.verb, view_before);
     // `note --project P` only writes in the open project; refuse another one.
     if req.verb == "note"
         && let Some(want) = &req.project
@@ -1762,7 +1930,7 @@ pub fn run_do_from_view(
                 ),
                 "hint": format!("call: buffdeck agent do open --project {}", want),
             });
-            record_action(dir, req, started, &out);
+            record_action(dir, req, level, started, &out);
             return out;
         }
     }
@@ -1778,7 +1946,7 @@ pub fn run_do_from_view(
             "needs_confirm": false,
             "cursor": make_cursor(seq),
         });
-        record_action(dir, req, started, &out);
+        record_action(dir, req, level, started, &out);
         return out;
     }
     // Idempotency: same key returns the first stored result, no second send.
@@ -1793,15 +1961,49 @@ pub fn run_do_from_view(
     }
     if let Err((error, hint)) = check_gate(view_before, &req.verb) {
         let out = json!({"ok": false, "id": Value::Null, "error": error, "hint": hint});
-        record_action(dir, req, started, &out);
+        record_action(dir, req, level, started, &out);
         return out;
+    }
+    // Destructive verbs need a single-use confirm token (60 s). The gate ran
+    // first, so a token never works while the app is not running.
+    if level == "destructive" {
+        match &req.confirm {
+            None => {
+                let token = match issue_confirm(dir, req) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let out = json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+                        record_action(dir, req, level, started, &out);
+                        return out;
+                    }
+                };
+                let out = json!({
+                    "ok": false,
+                    "id": Value::Null,
+                    "needs_confirm": true,
+                    "confirm_token": token,
+                    "expires_s": CONFIRM_TTL_SECS,
+                    "error": format!("{} is destructive: repeat with --confirm {}", req.verb, token),
+                    "hint": format!("call again with the same arguments and --confirm {}", token),
+                });
+                record_action(dir, req, level, started, &out);
+                return out;
+            }
+            Some(token) => {
+                if let Err((error, hint)) = consume_confirm(dir, token, req) {
+                    let out = json!({"ok": false, "id": Value::Null, "error": error, "hint": hint});
+                    record_action(dir, req, level, started, &out);
+                    return out;
+                }
+            }
+        }
     }
     let before_seq = view_before["seq"].as_u64().unwrap_or(0);
     let id = match next_action_id(dir) {
         Ok(i) => i,
         Err(e) => {
             let out = json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
-            record_action(dir, req, started, &out);
+            record_action(dir, req, level, started, &out);
             return out;
         }
     };
@@ -1813,7 +2015,7 @@ pub fn run_do_from_view(
     );
     if let Err(e) = append_command(dir, &line) {
         let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
-        record_action(dir, req, started, &out);
+        record_action(dir, req, level, started, &out);
         return out;
     }
     let Some(result) = wait_result(dir, &id, timeout) else {
@@ -1823,7 +2025,7 @@ pub fn run_do_from_view(
             "error": format!("no result from BuffDeck within {} s", timeout.as_secs()),
             "hint": DO_HINT_VIEW,
         });
-        record_action(dir, req, started, &out);
+        record_action(dir, req, level, started, &out);
         return out;
     };
     let status = result
@@ -1844,7 +2046,7 @@ pub fn run_do_from_view(
             error
         };
         let out = json!({"ok": false, "id": id, "error": error, "hint": DO_HINT_VIEW});
-        record_action(dir, req, started, &out);
+        record_action(dir, req, level, started, &out);
         return out;
     }
     let view_after = wait_view_change(dir, before_seq, Duration::from_millis(1000));
@@ -1862,7 +2064,7 @@ pub fn run_do_from_view(
         "proof": proof,
         "cursor": make_cursor(seq),
     });
-    record_action(dir, req, started, &out);
+    record_action(dir, req, level, started, &out);
     out
 }
 
@@ -2158,6 +2360,9 @@ fn print_usage() {
     println!("      flags: --dry-run  return would + dry_run:true, change nothing (works offline)");
     println!(
         "             --key K    idempotency: a retry with the same key returns the first stored result"
+    );
+    println!(
+        "             --confirm T  single-use confirm token for a destructive verb (60 s; offline never)"
     );
     println!("  buffdeck agent log [--last N]");
     println!(
@@ -3283,6 +3488,28 @@ mod tests {
         );
         // dry-run and key are flags, not verb arguments.
         assert!(parse_do_request(&args(&["home", "--dry-run", "--key", "h-1"])).is_ok());
+        // --confirm is a flag too, with --name value and --name=value forms.
+        let c = parse_do_request(&args(&["stop", "--confirm", "k-93ab"])).unwrap();
+        assert_eq!(c.confirm.as_deref(), Some("k-93ab"));
+        let c2 = parse_do_request(&args(&["stop", "--confirm=k-0001"])).unwrap();
+        assert_eq!(c2.confirm.as_deref(), Some("k-0001"));
+        assert!(
+            parse_do_request(&args(&["stop", "--confirm"]))
+                .unwrap_err()
+                .usage
+        );
+        // Static levels: destructive set, write rest; stop is conditional.
+        for v in ["open", "select", "note", "home", "stop", "refresh"] {
+            assert_eq!(verb_level(v), "write", "verb {}", v);
+        }
+        for v in DESTRUCTIVE_VERBS {
+            assert_eq!(verb_level(v), "destructive", "verb {}", v);
+        }
+        let running = json!({"running": true});
+        let idle = json!({"running": false});
+        assert_eq!(action_level("stop", &running), "destructive");
+        assert_eq!(action_level("stop", &idle), "write");
+        assert_eq!(action_level("open", &running), "write");
     }
 
     #[test]
@@ -3781,6 +4008,289 @@ mod tests {
         assert_eq!(res["error"], "select needs BuffDeck running");
         assert_eq!(res["hint"], DO_HINT_VIEW);
         assert!(res.get("did").is_none());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    fn live_running_dir(tag: &str) -> (PathBuf, PathBuf, Value) {
+        let dir = temp_loop(tag);
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        crate::buffy_ctl::ensure_files(&dir).unwrap();
+        let voice = dir.join("voice");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let mut info = live_info(std::process::id(), "workbench");
+        info["running"] = json!(true);
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let view: Value =
+            serde_json::from_str(&fs::read_to_string(view_path(&dir)).unwrap()).unwrap();
+        (dir, voice, view)
+    }
+
+    #[test]
+    fn destructive_without_confirm_returns_token_and_sends_nothing() {
+        let (dir, _voice, view) = live_running_dir("confirm_ask");
+        assert_eq!(view["running"], true);
+        let before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let req = parse_do_request(&args(&["stop"])).unwrap();
+        let res = run_do(&dir, &req, Duration::from_secs(1));
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["needs_confirm"], true, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["expires_s"], CONFIRM_TTL_SECS);
+        let token = res["confirm_token"].as_str().unwrap();
+        assert!(
+            token.starts_with("k-") && token.len() == 6,
+            "bad token: {}",
+            token
+        );
+        assert!(
+            token[2..].chars().all(|c| c.is_ascii_hexdigit()),
+            "bad token: {}",
+            token
+        );
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .contains("stop is destructive: repeat with --confirm"),
+            "{}",
+            res
+        );
+        assert!(
+            res["hint"].as_str().unwrap().contains("--confirm"),
+            "{}",
+            res
+        );
+        // Nothing was sent.
+        assert_eq!(
+            before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        // Ledger has one destructive line, ok:false, with the needs_confirm result.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 1, "{:?}", lines);
+        assert_eq!(lines[0]["level"], "destructive");
+        assert_eq!(lines[0]["verb"], "stop");
+        assert_eq!(lines[0]["ok"], false);
+        assert_eq!(lines[0]["confirm"], false);
+        assert_eq!(lines[0]["id"], Value::Null);
+        assert_eq!(lines[0]["result"]["needs_confirm"], true);
+        assert_eq!(lines[0]["result"]["confirm_token"], token);
+        // The token lives in agent/confirm.json, unused, for 60 s.
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        let entry = &stored["tokens"][0];
+        assert_eq!(entry["token"], token);
+        assert_eq!(entry["verb"], "stop");
+        assert_eq!(entry["used"], false);
+        assert_eq!(
+            entry["expires"].as_u64().unwrap(),
+            entry["created"].as_u64().unwrap() + CONFIRM_TTL_SECS
+        );
+        // A write verb needs no confirm.
+        let idle = parse_do_request(&args(&["select", "--card", "001"])).unwrap();
+        assert_eq!(action_level(&idle.verb, &view), "write");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn destructive_valid_confirm_applies_once_and_reuse_is_refused() {
+        let (dir, voice, live_view) = live_running_dir("confirm_ok");
+        let before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // 1. Ask for a token.
+        let ask = parse_do_request(&args(&["stop"])).unwrap();
+        let res = run_do(&dir, &ask, Duration::from_secs(1));
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        assert_eq!(res["needs_confirm"], true, "{}", res);
+        // 2. Confirmed retry with the same key: the app tick applies `stop`.
+        let pid = std::process::id();
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: false,
+        };
+        let dir2 = dir.clone();
+        let voice2 = voice.clone();
+        let tick = std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if !crate::buffy_ctl::pending_commands(&dir2)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let out = crate::buffy_ctl::process_pending(&dir2, "2026-12-23 01:11:00").unwrap();
+            let st = crate::buffy_ctl::read_state(&dir2);
+            let view = ViewInfo {
+                app: true,
+                pid,
+                layout: "old".into(),
+                screen: "board".into(),
+                selected: None,
+                manager_model: "auto".into(),
+                assistant_model: "auto".into(),
+                engines: Vec::new(),
+                activity: Vec::new(),
+                known: Vec::new(),
+                pins: Vec::new(),
+            };
+            let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
+            write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            out
+        });
+        let req =
+            parse_do_request(&args(&["stop", "--confirm", &token, "--key", "stop-1"])).unwrap();
+        let res = run_do(&dir, &req, Duration::from_secs(3));
+        assert_eq!(tick.join().unwrap()[0].1, "ok");
+        assert_eq!(res["ok"], true, "{}", res);
+        let id = res["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("act-"), "{}", res);
+        assert_eq!(res["did"], "stop");
+        assert_eq!(res["proof"]["running"], false);
+        assert_eq!(res["proof"]["seq"], 2);
+        assert_eq!(res["cursor"], "c-2");
+        // Exactly one command line was sent, and it carries no token.
+        let commands = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let new_lines: Vec<&str> = commands
+            .lines()
+            .filter(|l| !before.contains(l) && !l.trim().is_empty())
+            .collect();
+        assert_eq!(new_lines.len(), 1, "{:?}", new_lines);
+        assert!(new_lines[0].contains("| stop"), "{}", new_lines[0]);
+        assert!(!new_lines[0].contains(&token), "{}", new_lines[0]);
+        // Ledger: needs_confirm line (level destructive), then the ok line.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 2, "{:?}", lines);
+        assert_eq!(lines[0]["level"], "destructive");
+        assert_eq!(lines[0]["confirm"], false);
+        assert_eq!(lines[1]["level"], "destructive");
+        assert_eq!(lines[1]["confirm"], true);
+        assert_eq!(lines[1]["ok"], true);
+        assert_eq!(lines[1]["key"], "stop-1");
+        assert_eq!(lines[1]["id"], id.as_str());
+        // Token is marked used.
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        assert_eq!(stored["tokens"][0]["used"], true);
+        // Same key again: replay of the applied result, no second send.
+        let replay = run_do(&dir, &req, Duration::from_secs(1));
+        assert_eq!(replay["replayed"], true, "{}", replay);
+        assert_eq!(replay["ok"], true);
+        assert_eq!(replay["id"], id.as_str());
+        assert_eq!(
+            commands,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        assert_eq!(read_ledger(&dir).len(), 2);
+        // 3. Reusing the same token while a run is live is refused.
+        // (After the stop applied, `stop` is a plain write again, so check
+        // against the running snapshot from before.)
+        let reuse = parse_do_request(&args(&["stop", "--confirm", &token])).unwrap();
+        let res = run_do_from_view(&dir, &reuse, Duration::from_secs(1), &live_view);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(
+            res["error"],
+            format!("confirm token already used: {}", token)
+        );
+        assert!(
+            res["hint"].as_str().unwrap().contains("without --confirm"),
+            "{}",
+            res
+        );
+        assert_eq!(
+            commands,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 3, "{:?}", lines);
+        assert_eq!(lines[2]["level"], "destructive");
+        assert_eq!(lines[2]["ok"], false);
+        assert_eq!(lines[2]["confirm"], true);
+        assert_eq!(lines[2]["id"], Value::Null);
+        assert_eq!(lines[2]["error"], res["error"]);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn destructive_expired_token_and_offline_confirm_are_refused() {
+        let (dir, voice, _view) = live_running_dir("confirm_exp");
+        let before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let ask = parse_do_request(&args(&["stop"])).unwrap();
+        let res = run_do(&dir, &ask, Duration::from_secs(1));
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        // Age the token past 60 s.
+        let mut stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        stored["tokens"][0]["expires"] = json!(1);
+        fs::write(confirm_path(&dir), serde_json::to_string(&stored).unwrap()).unwrap();
+        let expired = parse_do_request(&args(&["stop", "--confirm", &token])).unwrap();
+        let res = run_do(&dir, &expired, Duration::from_secs(1));
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(
+            res["error"],
+            format!("confirm token expired: {} (60 s limit)", token)
+        );
+        assert!(
+            res["hint"].as_str().unwrap().contains("without --confirm"),
+            "{}",
+            res
+        );
+        assert_eq!(
+            before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 2, "{:?}", lines);
+        assert_eq!(lines[1]["level"], "destructive");
+        assert_eq!(lines[1]["confirm"], true);
+        assert_eq!(lines[1]["ok"], false);
+        assert_eq!(lines[1]["error"], res["error"]);
+        // Offline: even with a fresh token in hand, the gate refuses first and
+        // no confirm token is issued or consumed.
+        let fresh = parse_do_request(&args(&["stop"])).unwrap();
+        let token2 = match issue_confirm(&dir, &fresh) {
+            Ok(t) => t,
+            Err(e) => panic!("issue: {}", e),
+        };
+        let confirm_before = fs::read_to_string(confirm_path(&dir)).unwrap();
+        let mut closed_info = live_info(0, "workbench");
+        closed_info["app"] = json!("closed");
+        closed_info["running"] = json!(true);
+        let closed = build_view(
+            &dir,
+            &closed_info,
+            "2026-12-23 01:10:03",
+            1,
+            &Gate::default(),
+            &voice,
+        );
+        let offline = parse_do_request(&args(&["stop", "--confirm", &token2])).unwrap();
+        let res = run_do_from_view(&dir, &offline, Duration::from_secs(1), &closed);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(res["error"], "stop needs BuffDeck running");
+        assert!(res.get("needs_confirm").is_none(), "{}", res);
+        assert!(res.get("confirm_token").is_none(), "{}", res);
+        assert_eq!(
+            before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        assert_eq!(
+            confirm_before,
+            fs::read_to_string(confirm_path(&dir)).unwrap()
+        );
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 3, "{:?}", lines);
+        assert_eq!(lines[2]["level"], "destructive");
+        assert_eq!(lines[2]["error"], "stop needs BuffDeck running");
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }

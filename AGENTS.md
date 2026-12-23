@@ -749,8 +749,22 @@ args/proof/error/would/result goes through `control::redact_secrets`. New
 `buffdeck agent log [--last N]` (default 20, max 10000; empty ledger prints
 `no actions yet`, exit 0; bad flag exit 2) prints lines as short text.
 Planned verbs (`lease`, `report-bug`, `stats`) exit 2. Local files only, no
-HTML/screenshots/mouse/UI Automation, zero network. Tests:
-`buffy_agent::tests` 18.
+HTML/screenshots/mouse/UI Automation, zero network. **Step 5 (built,
+2026-12-23):** permission levels: `read` (view/changes/wait/log), `write`
+(the 15 `do` verbs), `destructive` (`card-delete`, `project-archive`,
+`chat-send`, `chat-stop`, and `stop` while `running:true`). `verb_level` is
+the static level; `action_level(verb, view)` adds the live-run rule for
+`stop`. A destructive call passes the gate first (offline never works and
+does not consume a token), then without `--confirm` returns `ok:false`,
+`id:null`, `needs_confirm:true`, `confirm_token` (`k-<4 hex>`), `expires_s:60`
+and stores the token in `agent/confirm.json` (verb, ctl text, created,
+expires, used). The retry with `--confirm T` must match verb + ctl text, be
+unused and unexpired; it is marked used before the command is sent. Reuse
+returns `confirm token already used: ...`, expiry `confirm token expired: ...`,
+missing `confirm token not found: ...` (each with a hint). `needs_confirm`
+ledger lines are not key results, so `--key` never skips the confirm step;
+the ledger records `level` and `confirm:true|false`, never the token.
+Tests: `buffy_agent::tests` 21.
 
 ## Chat activity feed (2026-12-22)
 

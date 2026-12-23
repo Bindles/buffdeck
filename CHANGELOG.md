@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 5: permission levels and confirm tokens (2026-12-23):**
+  every verb has a level (`read`, `write`, `destructive`). Destructive verbs
+  (`card-delete`, `project-archive`, `chat-send`, `chat-stop`, and `stop`
+  while a run is live) need a single-use confirm token: without `--confirm`
+  the call returns `needs_confirm:true`, `confirm_token` (`k-<4 hex>`),
+  `expires_s:60` and sends nothing; the retry with `--confirm T` applies once
+  and is refused when reused or after 60 s; a token never works offline.
+  The ledger records the level and `confirm:true|false` for every call.
 - **agentview slice 4: dry-run, `--key` idempotency, ledger (2026-12-23):**
   every `buffdeck agent do` call accepts `--dry-run` (returns `dry_run:true`,
   `would`, `needs_confirm:false`, changes nothing, works offline) and
