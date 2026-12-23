@@ -33,14 +33,14 @@
 //! Reads: `view`, `changes --since <cursor>`, `wait --since <cursor>
 //! --timeout N`, `log --last N`. The snapshot shape is stable: every list is
 //! always a list, optional fields are `null`, ids are short and stable.
-//! Steps still planned from `research/agent-interface/DESIGN.md`:
-//! `stats`, HTTP routes.
+//! HTTP routes on the loopback control port (`GET /ctl/agent/view`,
+//! `POST /ctl/agent/do`) and `stats` (counts from the ledger).
 
 // The hook helpers (events, ledger, cursor parse) are called by the next
 // agentview steps; this slice keeps the API ready, like `buffy_ctl`.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,9 +55,6 @@ pub const MAX_RESULTS: usize = 5;
 
 /// Rotate `events.jsonl` to `events.1.jsonl` when it grows past this size.
 pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
-
-/// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 1] = ["stats"];
 
 /// Who agentview actions are attributed to in the ledger.
 pub const LEDGER_WHO: &str = "buffy-0";
@@ -4142,6 +4139,10 @@ fn print_usage() {
     println!(
         "      print the last N lines of the action ledger (agent/ledger.jsonl) as short text (default 20)"
     );
+    println!("  buffdeck agent stats [--days N]");
+    println!(
+        "      compact JSON counts from the ledger: calls per verb, ok/failed, refusals by reason, destructive verbs confirmed, last call time, outbox and bugs line counts; --days N (1..3650) limits the window"
+    );
     println!("  buffdeck agent lease take --what chat:buffy [--ttl 120] [--owner NAME]");
     println!(
         "      take a soft lock in agent/leases/; refused while held, or while Nick was active in chat (8 s)"
@@ -4157,11 +4158,6 @@ fn print_usage() {
         AGENT_HTTP_MAX_BODY
     );
     println!("  status: 200 ok, 400 error (same JSON as the CLI), 413 body too large");
-    println!();
-    println!(
-        "planned for later steps (not built yet): {}",
-        PLANNED.join(", ")
-    );
 }
 
 fn batch_usage(msg: &str) -> i32 {
@@ -4557,6 +4553,151 @@ fn cli_lease(args: &[String]) -> i32 {
     }
 }
 
+/// Longest `--days` window `agent stats` accepts.
+pub const STATS_MAX_DAYS: u64 = 3650;
+
+/// Short reason key for one refused ledger line (`ok:false`).
+fn stats_reason(line: &Value) -> &'static str {
+    if line["result"]["needs_confirm"].as_bool() == Some(true) {
+        return "needs_confirm";
+    }
+    let err = line["error"].as_str().unwrap_or("");
+    if err.contains("needs BuffDeck running") || err.contains("PLAN mode is on") {
+        "gate"
+    } else if err.starts_with("confirm token") {
+        "confirm"
+    } else if err.contains("no result from BuffDeck") {
+        "timeout"
+    } else if err.contains("is destructive")
+        || err.contains("Freebuff")
+        || err.contains("live turn")
+        || err.contains("was active in chat")
+        || err.contains("chat not found")
+        || err.contains("acts on the open project")
+    {
+        "guard"
+    } else {
+        "other"
+    }
+}
+
+/// Counts from the ctl ledger for `buffdeck agent stats`. `days` limits the
+/// window to lines whose `time` is at most `days` days before `now` (a line
+/// with no readable time is left out of a window). A missing or corrupt
+/// ledger gives zeros, never an error. `outbox` and `bugs` are the total line
+/// counts of `agent/chat-outbox.jsonl` and `agent/bugs.jsonl`.
+pub fn compute_stats(dir: &Path, days: Option<u64>, now: chrono::NaiveDateTime) -> Value {
+    let all = read_ledger(dir);
+    let cutoff = days.map(|d| now - chrono::Duration::days(d as i64));
+    let mut calls: u64 = 0;
+    let mut ok: u64 = 0;
+    let mut failed: u64 = 0;
+    let mut dry_runs: u64 = 0;
+    let mut by_verb: BTreeMap<String, u64> = BTreeMap::new();
+    let mut refusals: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut confirmed: BTreeMap<String, u64> = BTreeMap::new();
+    let mut last_call: Option<String> = None;
+    for line in &all {
+        let time = line["time"].as_str();
+        if let Some(c) = cutoff {
+            let Some(t) = time
+                .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok())
+            else {
+                continue;
+            };
+            if t < c {
+                continue;
+            }
+        }
+        calls += 1;
+        let verb = line["verb"].as_str().unwrap_or("").to_string();
+        *by_verb.entry(verb.clone()).or_insert(0) += 1;
+        if line["dry_run"].as_bool() == Some(true) {
+            dry_runs += 1;
+        }
+        let is_ok = line["ok"].as_bool() == Some(true);
+        if is_ok {
+            ok += 1;
+        } else {
+            failed += 1;
+            *refusals.entry(stats_reason(line)).or_insert(0) += 1;
+        }
+        if line["level"].as_str() == Some("destructive")
+            && line["confirm"].as_bool() == Some(true)
+            && is_ok
+        {
+            *confirmed.entry(verb).or_insert(0) += 1;
+        }
+        if let Some(t) = time
+            && last_call.as_deref().is_none_or(|cur| t > cur)
+        {
+            last_call = Some(t.to_string());
+        }
+    }
+    json!({
+        "ok": true,
+        "days": days,
+        "calls": calls,
+        "succeeded": ok,
+        "failed": failed,
+        "dry_runs": dry_runs,
+        "by_verb": by_verb,
+        "refusals": refusals,
+        "destructive_confirmed": confirmed,
+        "last_call": last_call,
+        "outbox": read_chat_outbox(dir).len(),
+        "bugs": read_bugs(dir).len(),
+        "ledger_lines": all.len(),
+    })
+}
+
+fn parse_days(v: &str) -> Result<u64, String> {
+    match v.trim().parse::<u64>() {
+        Ok(n) if (1..=STATS_MAX_DAYS).contains(&n) => Ok(n),
+        _ => Err(format!("bad --days '{}' (1..{} days)", v, STATS_MAX_DAYS)),
+    }
+}
+
+fn cli_stats(args: &[String]) -> i32 {
+    let mut days: Option<u64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--days" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("buffdeck agent stats: --days needs a number");
+                    return 2;
+                };
+                match parse_days(v) {
+                    Ok(n) => days = Some(n),
+                    Err(e) => {
+                        eprintln!("buffdeck agent stats: {}", e);
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with("--days=") => match parse_days(&other["--days=".len()..]) {
+                Ok(n) => days = Some(n),
+                Err(e) => {
+                    eprintln!("buffdeck agent stats: {}", e);
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("buffdeck agent stats: unknown option '{}'", other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    let out = compute_stats(&dir, days, chrono::Local::now().naive_local());
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    0
+}
+
 /// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...` (the
 /// `buffdeck-msg agent <args>` alias passes `args` straight here and exits
 /// with the same code).
@@ -4575,13 +4716,10 @@ pub fn cli(args: &[String]) -> i32 {
         "wait" => cli_wait(&args[1..]),
         "do" => cli_do(&args[1..]),
         "log" => cli_log(&args[1..]),
+        "stats" => cli_stats(&args[1..]),
         "lease" => cli_lease(&args[1..]),
         other => {
             eprintln!("buffdeck agent: unknown command '{}'", other);
-            eprintln!(
-                "planned for later steps (not built yet): {}",
-                PLANNED.join(", ")
-            );
             print_usage();
             2
         }
@@ -8207,6 +8345,345 @@ mod tests {
         let after = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
         assert!(after.lines().any(|l| l.contains("| home")), "{}", after);
         assert_ne!(before, after);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    // ----- stats from the ledger (DESIGN step 11) -----
+
+    #[allow(clippy::too_many_arguments)]
+    fn stats_line(
+        verb: &str,
+        level: &str,
+        ok: bool,
+        confirm: bool,
+        dry_run: bool,
+        time: &str,
+        error: Option<&str>,
+        needs_confirm: bool,
+    ) -> Value {
+        let mut result = json!({"ok": ok, "id": Value::Null});
+        if needs_confirm {
+            result["needs_confirm"] = json!(true);
+        }
+        json!({
+            "id": "act-0000-0001",
+            "key": Value::Null,
+            "time": time,
+            "who": LEDGER_WHO,
+            "level": level,
+            "verb": verb,
+            "args": {},
+            "dry_run": dry_run,
+            "confirm": confirm,
+            "ok": ok,
+            "proof": Value::Null,
+            "error": error,
+            "would": Value::Null,
+            "ms": 1,
+            "result": result,
+        })
+    }
+
+    fn write_ledger_lines(dir: &Path, lines: &[Value]) {
+        fs::create_dir_all(agent_dir(dir)).unwrap();
+        let mut text = String::new();
+        for l in lines {
+            text.push_str(&serde_json::to_string(l).unwrap());
+            text.push('\n');
+        }
+        fs::write(ledger_path(dir), text).unwrap();
+    }
+
+    fn stats_now() -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str("2026-12-23 12:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    #[test]
+    fn stats_counts_known_ledger_lines() {
+        let dir = temp_loop("stats_counts");
+        let lines = [
+            stats_line(
+                "open",
+                "write",
+                true,
+                false,
+                false,
+                "2026-12-20 10:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "open",
+                "write",
+                true,
+                false,
+                false,
+                "2026-12-21 10:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "select",
+                "write",
+                true,
+                false,
+                true,
+                "2026-12-21 11:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "stop",
+                "destructive",
+                false,
+                false,
+                false,
+                "2026-12-22 09:00:00",
+                Some("stop is destructive: repeat with --confirm k-1"),
+                true,
+            ),
+            stats_line(
+                "stop",
+                "destructive",
+                true,
+                true,
+                false,
+                "2026-12-22 09:01:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "chat-send",
+                "destructive",
+                true,
+                true,
+                false,
+                "2026-12-22 09:02:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "home",
+                "write",
+                false,
+                false,
+                false,
+                "2026-12-22 09:03:00",
+                Some("home needs BuffDeck running"),
+                false,
+            ),
+            stats_line(
+                "stop",
+                "destructive",
+                false,
+                true,
+                false,
+                "2026-12-22 09:04:00",
+                Some("confirm token expired: k-2"),
+                false,
+            ),
+            stats_line(
+                "open",
+                "write",
+                false,
+                false,
+                false,
+                "2026-12-22 09:05:00",
+                Some("no result from BuffDeck within 5 s"),
+                false,
+            ),
+            stats_line(
+                "refresh",
+                "write",
+                false,
+                false,
+                false,
+                "2026-12-22 09:06:00",
+                Some("PLAN mode is on: switch the chat composer to BUILD"),
+                false,
+            ),
+            stats_line(
+                "chat-send",
+                "destructive",
+                false,
+                false,
+                false,
+                "2026-12-22 09:07:00",
+                Some("Freebuff auto-ack is off"),
+                false,
+            ),
+        ];
+        write_ledger_lines(&dir, &lines);
+        // A corrupt line is skipped, never a crash.
+        let mut text = fs::read_to_string(ledger_path(&dir)).unwrap();
+        text.push_str("not a ledger line\n\n");
+        fs::write(ledger_path(&dir), text).unwrap();
+        // Outbox and bugs line counts.
+        fs::write(chat_outbox_path(&dir), "{\"id\":\"a\"}\n{\"id\":\"b\"}\n").unwrap();
+        fs::write(
+            bugs_path(&dir),
+            "{\"id\":\"b1\"}\n{\"id\":\"b2\"}\n{\"id\":\"b3\"}\n",
+        )
+        .unwrap();
+        let out = compute_stats(&dir, None, stats_now());
+        assert_eq!(out["ok"], true, "{}", out);
+        assert!(out["days"].is_null());
+        assert_eq!(out["ledger_lines"], 11);
+        assert_eq!(out["calls"], 11);
+        assert_eq!(out["succeeded"], 5);
+        assert_eq!(out["failed"], 6);
+        assert_eq!(out["dry_runs"], 1);
+        assert_eq!(
+            out["by_verb"],
+            json!({"open": 3, "select": 1, "stop": 3, "chat-send": 2, "home": 1, "refresh": 1})
+        );
+        assert_eq!(
+            out["refusals"],
+            json!({"needs_confirm": 1, "gate": 2, "confirm": 1, "timeout": 1, "guard": 1})
+        );
+        assert_eq!(
+            out["destructive_confirmed"],
+            json!({"stop": 1, "chat-send": 1})
+        );
+        assert_eq!(out["last_call"], "2026-12-22 09:07:00");
+        assert_eq!(out["outbox"], 2);
+        assert_eq!(out["bugs"], 3);
+        // Compact: one line, one JSON object.
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains('\n'));
+        assert!(serde_json::from_str::<Value>(&text).unwrap().is_object());
+        // CLI: prints the stats JSON and exits 0; bad flags exit 2.
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let old = set_loop_env(&dir);
+        assert_eq!(cli(&args(&["stats"])), 0);
+        assert_eq!(cli(&args(&["stats", "--days", "7"])), 0);
+        assert_eq!(cli(&args(&["stats", "--days=7"])), 0);
+        assert_eq!(cli(&args(&["stats", "--days"])), 2);
+        assert_eq!(cli(&args(&["stats", "--days", "0"])), 2);
+        assert_eq!(cli(&args(&["stats", "--days", "abc"])), 2);
+        assert_eq!(cli(&args(&["stats", "--days", "4000"])), 2);
+        assert_eq!(cli(&args(&["stats", "--nope"])), 2);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn stats_empty_and_missing_ledger_gives_zeros() {
+        let dir = temp_loop("stats_empty");
+        for days in [None, Some(7)] {
+            let out = compute_stats(&dir, days, stats_now());
+            assert_eq!(out["ok"], true, "{}", out);
+            assert_eq!(out["days"], json!(days));
+            assert_eq!(out["calls"], 0);
+            assert_eq!(out["succeeded"], 0);
+            assert_eq!(out["failed"], 0);
+            assert_eq!(out["dry_runs"], 0);
+            assert_eq!(out["by_verb"], json!({}));
+            assert_eq!(out["refusals"], json!({}));
+            assert_eq!(out["destructive_confirmed"], json!({}));
+            assert!(out["last_call"].is_null(), "{}", out);
+            assert_eq!(out["outbox"], 0);
+            assert_eq!(out["bugs"], 0);
+            assert_eq!(out["ledger_lines"], 0);
+        }
+        // A corrupt ledger (garbage, no JSON objects) gives zeros, not an error.
+        fs::create_dir_all(agent_dir(&dir)).unwrap();
+        fs::write(ledger_path(&dir), "garbage\n[1,2,3]\n{oops\n").unwrap();
+        let out = compute_stats(&dir, None, stats_now());
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["calls"], 0);
+        assert_eq!(out["ledger_lines"], 0);
+        // CLI exits 0 on a missing ledger too.
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let empty = temp_loop("stats_empty_cli");
+        let old = set_loop_env(&empty);
+        assert_eq!(cli(&args(&["stats"])), 0);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&empty));
+    }
+
+    #[test]
+    fn stats_days_filters_window() {
+        let dir = temp_loop("stats_days");
+        let lines = [
+            stats_line(
+                "open",
+                "write",
+                true,
+                false,
+                false,
+                "2026-12-13 12:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "open",
+                "write",
+                true,
+                false,
+                false,
+                "2026-12-20 12:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "select",
+                "write",
+                true,
+                false,
+                false,
+                "2026-12-22 00:00:00",
+                None,
+                false,
+            ),
+            stats_line(
+                "stop",
+                "destructive",
+                false,
+                false,
+                false,
+                "2026-12-23 11:00:00",
+                Some("stop is destructive: repeat with --confirm k-1"),
+                true,
+            ),
+            // No readable time: counted without --days, left out of a window.
+            stats_line("open", "write", true, false, false, "", None, false),
+        ];
+        write_ledger_lines(&dir, &lines);
+        let now = stats_now();
+        let all = compute_stats(&dir, None, now);
+        assert_eq!(all["calls"], 5, "{}", all);
+        assert_eq!(all["by_verb"], json!({"open": 3, "select": 1, "stop": 1}));
+        assert_eq!(all["last_call"], "2026-12-23 11:00:00");
+        let two = compute_stats(&dir, Some(2), now);
+        assert_eq!(two["days"], 2);
+        assert_eq!(two["ledger_lines"], 5);
+        assert_eq!(two["calls"], 2, "{}", two);
+        assert_eq!(two["succeeded"], 1);
+        assert_eq!(two["failed"], 1);
+        assert_eq!(two["by_verb"], json!({"select": 1, "stop": 1}));
+        assert_eq!(two["refusals"], json!({"needs_confirm": 1}));
+        assert_eq!(two["last_call"], "2026-12-23 11:00:00");
+        let one = compute_stats(&dir, Some(1), now);
+        assert_eq!(one["calls"], 1, "{}", one);
+        assert_eq!(one["by_verb"], json!({"stop": 1}));
+        assert_eq!(one["last_call"], "2026-12-23 11:00:00");
+        let thirty = compute_stats(&dir, Some(30), now);
+        assert_eq!(thirty["calls"], 4, "{}", thirty);
+        assert_eq!(thirty["last_call"], "2026-12-23 11:00:00");
+        // CLI `--days N` and `--days=N` both work.
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let old = set_loop_env(&dir);
+        assert_eq!(cli(&args(&["stats", "--days", "2"])), 0);
+        assert_eq!(cli(&args(&["stats", "--days=2"])), 0);
         restore_loop_env(old);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }

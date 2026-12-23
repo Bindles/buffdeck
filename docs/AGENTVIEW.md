@@ -9,6 +9,9 @@ BuffDeck has one state and two doors:
   Local only, no HTML, no screenshots, no mouse, no UI Automation, no
   network, no paid calls.
 
+Short guide for an outside agent (1-2 pages):
+[docs/BUFFY-GUIDE.md](BUFFY-GUIDE.md).
+
 ## Command
 
 ```sh
@@ -31,6 +34,7 @@ buffdeck agent do chat-send --chat ch-buffy --text "ping" --confirm k-93ab
 buffdeck agent do report-bug --title T --body B [--where W]   # append agent/bugs.jsonl, no token
 buffdeck agent do --raw open --project misc2  # send and return at once (raw:true, sent:true, no proof)
 buffdeck agent log --last 20               # recent action ledger lines as short text
+buffdeck agent stats [--days N]            # compact JSON counts from the ledger
 buffdeck agent lease take --what chat:buffy --ttl 120   # soft lock, refused while held
 buffdeck agent lease release --id l-42     # release a lease you own
 buffdeck agent help
@@ -535,26 +539,62 @@ straight to `buffy_agent::cli` with the same arguments and exits with the
 same code. The exit codes are the CLI ones: 0 ok, 1 failed or refused, 2
 usage error, 3 `wait` timeout.
 
+## Counts and guide: DESIGN step 11 (built)
+
+**`buffdeck agent stats [--days N]`** prints one compact JSON object with
+counts from the ctl ledger (`<loop>/agent/ledger.jsonl`):
+
+```json
+{"ok":true,"days":7,"calls":11,"succeeded":5,"failed":6,"dry_runs":1,
+ "by_verb":{"open":3,"select":1,"stop":3,"chat-send":2,"home":1,"refresh":1},
+ "refusals":{"needs_confirm":1,"gate":2,"confirm":1,"timeout":1,"guard":1},
+ "destructive_confirmed":{"stop":1,"chat-send":1},
+ "last_call":"2026-12-22 09:07:00","outbox":2,"bugs":3,"ledger_lines":11}
+```
+
+- `calls` = ledger lines in the window; `succeeded` = `ok:true` lines
+  (dry-runs count as succeeded); `failed` = `ok:false` lines; `dry_runs` =
+  lines with `dry_run:true`.
+- `by_verb` = calls per verb. `refusals` = failed lines by reason:
+  `needs_confirm` (`result.needs_confirm:true`), `gate` ("needs BuffDeck
+  running" or "PLAN mode is on"), `confirm` ("confirm token ..."),
+  `timeout` ("no result from BuffDeck ..."), `guard` (destructive guard:
+  "is destructive", Freebuff acks, live turn, Nick active in chat, chat not
+  found, note on another project), `other`.
+- `destructive_confirmed` = destructive verbs that succeeded with a confirm
+  token (`level:"destructive"`, `confirm:true`, `ok:true`), by verb.
+- `last_call` = newest `time` in the window, or `null`.
+- `outbox` and `bugs` = line counts of `agent/chat-outbox.jsonl` and
+  `agent/bugs.jsonl` (whole files, not limited by `--days`).
+- `--days N` (1..3650, or `--days=N`) keeps lines whose `time` is at most N
+  days before now; a line with no readable time is left out of a window.
+  `days` is `null` without the flag. `--days` bad value or unknown option:
+  exit 2.
+- A missing or corrupt ledger (or corrupt lines inside it) gives zeros and
+  empty objects, never an error. Exit code is 0.
+
+**Guide.** `docs/BUFFY-GUIDE.md` is the short 1-2 page guide for an outside
+agent: read-only vs write vs destructive verbs, confirm tokens, the JSON
+shapes, exit codes, HTTP, and copy-paste examples. Linked from this file and
+from `AGENTS.md`.
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
-- Unknown or planned verbs (`stats`) exit 2 with a clear message today.
-  `card-delete`, `project-archive` and `chat-stop` have the `destructive`
+- `card-delete`, `project-archive` and `chat-stop` have the `destructive`
   level ready for when they are built.
 
-## What DESIGN still has after step 10
+## What DESIGN still has after step 11
 
-- Step 11: docs + Buffy guide (`C:\projects\buffy\AGENTVIEW.md`) + outcome
-  check: `agent stats` (jobs done, actions ok/fail, time per job) from the
-  ledger.
-- Step 11: docs + Buffy guide + `agent stats` from the ledger.
-- Step 12: click-free chat path (`chat-send` + leases instead of `wake.py`).
+- Step 12: click-free chat path (`chat-send` + leases instead of `wake.py`;
+  outbox delivery to Freebuff is not built; agentview types into no window).
 
 ## Hard rules kept
 
 - No HTML, screenshots, mouse, clipboard, UI Automation or window focus in
   agentview.
 - humanview is untouched.
-- Freebuff stays human-started; agentview is read-only in this slice.
+- Agentview writes only through the gated verbs above (app gate, PLAN off,
+  Freebuff acks, confirm tokens, 127.0.0.1 + token for HTTP).
 - Local files only; zero network, zero paid calls.

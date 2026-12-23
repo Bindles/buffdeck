@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 11: agent stats and Buffy guide (2026-12-23):**
+  `buffdeck agent stats [--days N]` prints compact JSON counts from the ctl
+  ledger (calls per verb, succeeded/failed, refusals by reason, destructive
+  verbs confirmed, last call time, outbox and bugs line counts); `--days N`
+  limits the window; a missing ledger gives zeros. New
+  `docs/BUFFY-GUIDE.md`, a 1-2 page guide for an outside agent (verbs, token
+  rules, JSON shapes, exit codes, HTTP, examples), linked from
+  `docs/AGENTVIEW.md` and `AGENTS.md`.
 - **agentview slice 10: HTTP routes and alias (2026-12-23):** the loopback
   control port (`127.0.0.1` only, `x-buffdeck-token` auth) gains
   `GET /ctl/agent/view[?section=NAME]` (same JSON as `buffdeck agent view`)

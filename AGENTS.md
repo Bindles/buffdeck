@@ -845,8 +845,17 @@ Body cap `AGENT_HTTP_MAX_BODY` = 48 KB for `/ctl/agent/do`, larger
 (`read_http_request_limited` / `ReadRequestError::TooLarge` in
 `src/control/http/request.rs`); general control routes keep 64 KB and also
 answer 413 now. `buffdeck-msg agent <args>` alias passes args straight to
-`buffy_agent::cli` and exits with the same code. Tests: `buffy_agent::tests`
-42.
+`buffy_agent::cli` and exits with the same code. **Step 11 (built,
+2026-12-23):** `buffdeck agent stats [--days N]` prints compact JSON counts
+from the ctl ledger: `ok`, `days`, `calls`, `succeeded`, `failed`,
+`dry_runs`, `by_verb`, `refusals` (by reason `needs_confirm`, `gate`,
+`confirm`, `timeout`, `guard`, `other`), `destructive_confirmed` (by verb;
+level destructive + confirm + ok), `last_call`, `outbox` and `bugs` line
+counts, `ledger_lines`. `--days N` (1..3650) keeps lines at most N days old
+(no readable time = left out of a window); a missing or corrupt ledger gives
+zeros and exit 0; bad flag exits 2. No planned verbs remain. Short outside
+agent guide: [docs/BUFFY-GUIDE.md](docs/BUFFY-GUIDE.md) (verbs, token rules,
+JSON shapes, exit codes, HTTP, examples). Tests: `buffy_agent::tests` 45.
 
 ## Chat activity feed (2026-12-22)
 
