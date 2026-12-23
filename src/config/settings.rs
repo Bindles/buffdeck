@@ -105,6 +105,10 @@ pub struct Settings {
     /// default 100). Resets at local midnight.
     #[serde(default = "default_autonomy_daily_cap")]
     pub autonomy_daily_cap: u32,
+    /// Start this PC's tool list from `pcs.json` once when BuffDeck launches.
+    /// Off by default. No watcher, timer or background thread.
+    #[serde(default)]
+    pub start_tools_on_launch: bool,
     /// Opt-in prompt queue (v10). Off by default: live tabs keep normal
     /// terminal typing. On: the PROMPT QUEUE panel holds prompts and sends one
     /// after each turn finishes.
@@ -267,6 +271,7 @@ impl Default for Settings {
             autonomy_schedule_end: String::new(),
             autonomy_max_parallel: DEFAULT_AUTONOMY_MAX_PARALLEL,
             autonomy_daily_cap: DEFAULT_AUTONOMY_DAILY_CAP,
+            start_tools_on_launch: false,
             queue_enabled: false,
             more_accounts: false,
             provider_slots: crate::providers::default_slots(),

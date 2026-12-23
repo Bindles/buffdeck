@@ -1,3 +1,41 @@
+## Active: Group E
+
+No Group E card remains. E1, E2, E3 and E4 are done below.
+
+## Done: E4 LOCAL-TOOLS-1: start this PC's tools on launch
+
+- [x] Read rules/RULES.md, `src/app/boot.rs`, `src/config/settings.rs`, `src/views_settings/cards.rs`, `src/views_fleet/pcs.rs`, `src/views_fleet/tick.rs`, `src/tools.rs`/E3 bring-up, README, CHANGELOG and docs. Honest wake status stays: ASUS is the only box with wake armed in Windows, aurora13 has BIOS wake enabled, and the legion still needs its BIOS and Windows wake settings.
+- [x] Wrote 9 offline tests in `src/tools.rs` for missing tools skipped, empty list does nothing, a list starts each command exactly once, a PC with no entry starts nothing, off setting starts nothing, `pcs.json` load, tool line quoting, local PC match and env expansion; first run against stubs failed 6 and passed 3; no real process starts in tests.
+- [x] Implemented `src/tools.rs` (pure config load, local PC match by IP then host name, tool line parse, env expansion, pure launch plan with fake resolve/spawn in tests, runtime resolve/spawn with silent stdio and no window on Windows, one launch call in existing `AppView::new` startup) and added `mod tools;`; removed `src/bringup.rs` and `mod bringup;`; 9 tools tests pass.
+- [x] Added `start_tools_on_launch` setting (off by default) and CONFIG toggle "START MY TOOLS ON LAUNCH"; removed E3 wake polling/ssh thread, kept E1 wake behavior and PCs card with one result line; updated Fleet card help line; deleted `scripts/bringup` scripts; added `docs/LAUNCH-TOOLS.md` starter `pcs.json` for ASUS 10.0.0.184 MAC 60-CF-84-A9-FA-A0, aurora13 10.0.0.157, legion IP/MAC unknown.
+- [x] Updated README, CHANGELOG, docs/LAUNCH-TOOLS.md, rules/ROADMAP.md, rules/TASKS.md and TASKS.md; ran full `cargo test --bin buffdeck` (1092 passed, 0 failed, 7 ignored; first run hit unrelated flaky `buffy_agent::tests::agent_http_do_gate_off_returns_refusal`, focused rerun and full rerun passed), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (exit 0, same 2 bin + 9 test pre-existing warnings); ticked E4; no app start, no push.
+
+## Done: E3 BRINGUP-1: bring up tools after wake
+
+- [x] Read rules/RULES.md, `src/wake.rs`, `src/views_fleet/pcs.rs`, `src/views_fleet/tick.rs`, Fleet UI and existing script patterns. Honest wake status: ASUS is the only box with wake armed in Windows, aurora13 has BIOS wake enabled, and the legion still needs its BIOS and Windows wake settings.
+- [x] Added 8 failing offline tests in `src/bringup.rs` for timeout, ssh refused, no config entry, run after answer, ssh command build and `pcs.json` load; first run failed to compile with 29 errors on the missing items.
+- [x] Implemented pure helpers in `src/bringup.rs` (poll parse, skip/run decision, ssh command build) and runtime wait/ssh/load helpers; added `mod bringup;` in `src/main.rs`; 8 bring-up tests pass.
+- [x] Added `scripts/bringup/windows.ps1`, `scripts/bringup/linux.sh` and `scripts/bringup/README.md` (Windows starts BuffDeck, Freebuff Desktop and freecode; Linux imports running Wayland env and starts buffdeck, lan-mouse, Helium with freecode.sh and Freebuff Desktop; skip missing; honest wake status).
+- [x] Wired Fleet PCs card and `fleet_tick` to wake, show progress, wait for ping or TCP 22, run the PC bring-up command over ssh, show one plain line per step, skip clearly when no `pcs.json` entry, and show `pcs.json` PCs in the card.
+- [x] Added docs to README Fleet section and CHANGELOG; updated TASKS.md; ran full `cargo test --bin buffdeck` (1091 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (exit 0, same 2 bin + 9 test pre-existing warnings); ticked E3; git status has only E1/E2/E3 changes, so E1, E2 and E3 commit together with no push.
+
+## Done: E2 A2A-WIN-1: pick a real a2a binary on Windows
+
+- [x] Read rules/RULES.md, `src/a2a/hub.rs`, `src/a2a/cli.rs` and `src/a2a/tests.rs`.
+- [x] Added 5 failing temp-dir tests in `src/a2a/tests.rs` for `.exe` beating a script in an earlier PATH dir, a `#!` script skipped for a `.cmd` launcher, a script-only PATH giving the clear error, the `MZ` check, and non-Windows extensionless acceptance; first run failed to compile with 5 errors on missing `find_a2a_in_dirs`.
+- [x] Implemented ordered lookup in `src/a2a/hub.rs` (`a2a.exe`, `a2a.cmd`, `a2a.bat` in each PATH dir before any extensionless file; extensionless needs `MZ` on Windows; `#!` scripts skipped with a clear reason) and wired `src/a2a/cli.rs` `find_program` to pass that clear error to the toast; E1 wake code untouched.
+- [x] Added one line to README Agents docs about Windows picking the right binary; updated CHANGELOG.md and TASKS.md.
+- [x] Ran `cargo test --bin buffdeck a2a::` (11 passed), full `cargo test --bin buffdeck` (1083 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (exit 0, same 2 bin + 9 test pre-existing warnings); ticked E2.
+
+## Done: E1 WAKE-1: wake-on-LAN in Fleet
+
+- [x] Read rules/RULES.md, Bufferx `src/network.rs` and the buffdeck Fleet code.
+- [x] Added 9 failing tests in `src/wake.rs` for the magic packet, bad MAC rejection, UDP port 9 then port 7 fallback, offline send errors, typed IP/MAC resolve and the saved-MAC store under BuffDeck config; first run failed to compile with 24 errors on the missing items.
+- [x] Implemented the two pure pieces plus the offline-testable sender in `src/wake.rs`, added `mod wake;` in `src/main.rs`, and `cargo test --bin buffdeck wake::` passed 9/9.
+- [x] Added the Fleet PCs section (`src/views_fleet/pcs.rs`, `render/mod.rs`, `mod.rs`) with saved IP/MAC rows, WAKE per row, typed IP or MAC box, one result line and `fleetwake` input handling; existing Fleet content and style are unchanged.
+- [x] Added the BIOS and Windows wake-on-LAN note to the Fleet help and README; updated CHANGELOG.md and TASKS.md; saved MACs live at `network_macs.json` in the BuffDeck config folder, never Bufferx data.
+- [x] Ran full `cargo test --bin buffdeck` (1078 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (exit 0, same 2 bin + 9 test pre-existing warnings); ticked E1.
+
 ## Active: Group D
 
 Group D is done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1, ORCH-1): no safe Group D card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.

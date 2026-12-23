@@ -398,6 +398,7 @@ impl AppView {
             "braintell" => self.brain_tell_submit(window, cx),
             "chat" => self.chat_submit(window, cx),
             "fleetprompt" => self.fleet_prompt_send(window, cx),
+            "fleetwake" => self.fleet_wake_typed(cx),
             "taskadd" => self.task_add_from_input(cx),
             "a2ato" | "a2asubject" | "a2atext" => self.a2a_send_ui(cx),
             "a2areply" => self.a2a_reply_ui(cx),

@@ -2,6 +2,7 @@
 //! remote actions, agent messages and the FLEET poll tick.
 
 mod messages;
+mod pcs;
 mod prompt;
 mod render;
 mod strips;
@@ -84,4 +85,6 @@ pub struct FleetUi {
     pub remote_msg: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// True while a remote action request is on the wire.
     pub remote_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Result of the last wake sent from FLEET, shown in the PCs card.
+    pub wake_result: Option<String>,
 }

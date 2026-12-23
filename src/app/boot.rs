@@ -352,6 +352,8 @@ impl AppView {
         app.sync_fleet_server();
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
+        // Start this PC's listed tools once, inside the existing startup path.
+        crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to
         // one synchronous scan so history and desktop data still load.
         if !app.scan.is_alive() {
