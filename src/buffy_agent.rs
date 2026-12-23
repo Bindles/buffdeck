@@ -8390,6 +8390,60 @@ mod tests {
     }
 
     #[test]
+    fn agent_http_routes_need_good_token() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("http_token");
+        write_live_view_json(&dir, false, false);
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // GET /ctl/agent/view with no token or a wrong token: 403 bad token.
+        for raw in [
+            "GET /ctl/agent/view HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string(),
+            "GET /ctl/agent/view HTTP/1.1\r\nHost: 127.0.0.1\r\nx-buffdeck-token: wrong-token\r\n\r\n"
+                .to_string(),
+        ] {
+            let (status, body) = http_socket_req(&ctl, &raw);
+            assert_eq!(status, 403, "{}", body);
+            let out: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(out["ok"], false);
+            assert_eq!(out["error"], "bad token");
+        }
+        // POST /ctl/agent/do with no token or a wrong token: 403 bad token,
+        // and the route does not run: no bug, ledger, ctl line or confirm token.
+        let body = json!({"verb": "report-bug", "title": "no auth", "body": "x"}).to_string();
+        for header in ["", "x-buffdeck-token: wrong-token\r\n"] {
+            let raw = format!(
+                "POST /ctl/agent/do HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                header,
+                body.len(),
+                body
+            );
+            let (status, resp) = http_socket_req(&ctl, &raw);
+            assert_eq!(status, 403, "{}", resp);
+            let out: Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(out["ok"], false);
+            assert_eq!(out["error"], "bad token");
+        }
+        assert!(read_bugs(&dir).is_empty());
+        assert!(read_ledger(&dir).is_empty());
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        // The same route with the good token works: 200 and one bug line.
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 200, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], true, "{}", out);
+        assert_eq!(read_bugs(&dir).len(), 1);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
     fn agent_http_do_runs_verbs_with_cli_shape() {
         let _env = crate::util::TEST_ENV_LOCK
             .lock()

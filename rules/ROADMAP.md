@@ -10,7 +10,7 @@ Hours: 0 of 10 done
   files: src/buffy_agent.rs, docs/AGENTVIEW.md
   done when: `cargo test --bin buffdeck buffy_agent` passes with tests for a batch plan and a bug report line; docs/AGENTVIEW.md lists both verbs.
 
-- [ ] A2 agentview step 10: HTTP control routes
+- [x] A2 agentview step 10: HTTP control routes
   Expose the agent snapshot and action verbs over token-auth HTTP.
   files: src/buffy_agent.rs, src/control.rs, docs/AGENTVIEW.md
   done when: tests cover `GET /ctl/agent/view` and `POST /ctl/agent/do` with good and bad tokens; `cargo test --bin buffdeck` passes.

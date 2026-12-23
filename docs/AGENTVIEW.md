@@ -540,6 +540,15 @@ straight to `buffy_agent::cli` with the same arguments and exits with the
 same code. The exit codes are the CLI ones: 0 ok, 1 failed or refused, 2
 usage error, 3 `wait` timeout.
 
+**Tests for tokens.** `agent_http_view_matches_cli_json_and_section` covers
+`GET /ctl/agent/view` with a good token (whole view and `?section=`), with
+no token and with a wrong token. `agent_http_routes_need_good_token` covers
+`GET /ctl/agent/view` and `POST /ctl/agent/do` with no token and with a
+wrong token (403 `{"ok":false,"error":"bad token"}`, nothing written), and
+`POST /ctl/agent/do` with the good token (200, one bug line).
+
+**Next step number:** 13. Steps 1–12 are built; DESIGN has no step 13 yet.
+
 ## Counts and guide: DESIGN step 11 (built)
 
 **`buffdeck agent stats [--days N]`** prints one compact JSON object with
