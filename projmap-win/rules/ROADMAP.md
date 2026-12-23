@@ -30,7 +30,7 @@ Hours: 0 of 10 done
   files: projmap-win/src/main.rs
   done when: tests cover each candidate, the `.bak` fallback, and an empty AppData folder that must not win.
 
-- [ ] A6 Freebuff state local-projects scan
+- [x] A6 Freebuff state local-projects scan
   Check the tab reads local-projects next to the chosen state file and skips broken JSON without a crash.
   files: projmap-win/src/main.rs, projmap-win/src/projects.rs
   done when: tests load a temp state file with local projects and one with corrupt JSON.

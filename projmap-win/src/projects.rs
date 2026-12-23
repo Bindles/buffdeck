@@ -1339,6 +1339,22 @@ mod tests {
     }
 
     #[test]
+    fn freebuff_corrupt_state_still_scans_local_projects() {
+        let root = temp_root("desk-corrupt-scan");
+        let lp = root.join("local-projects");
+        let a = lp.join("uuid-broken-index");
+        fs::create_dir_all(&a).unwrap();
+        let state = root.join("state.json");
+        fs::write(&state, "not json at all").unwrap();
+        let list = freebuff_projects(&state);
+        assert!(
+            list.iter().any(|p| p.path == a.to_string_lossy()),
+            "local-projects scan still finds a folder when state.json is corrupt"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn freebuff_local_folder_scan_finds_unlisted_projects() {
         let root = temp_root("desk-scan");
         let lp = root.join("local-projects");

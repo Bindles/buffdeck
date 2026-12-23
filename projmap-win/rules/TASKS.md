@@ -1,10 +1,18 @@
-Now: A6 Freebuff state local-projects scan
+Now: A7 Stats and project checks
 
-- [ ] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
-- [ ] Find `freebuff_projects` in projmap-win/src/projects.rs; confirm tests load a temp state file with local projects and one with corrupt JSON.
-- [ ] Add a failing test first if corrupt JSON plus `local-projects/` scanning is not covered, then fix the code.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (plus buffdeck tests if BuffDeck files change).
-- [ ] Update README/docs if needed, tick A6 in rules/ROADMAP.md and move card A7 steps into rules/TASKS.md.
+- [ ] Read rules/RULES.md and projmap-win/README.md sections about project checks (`README.md`, `AGENTS.md`, `TODO.md`) and git status.
+- [ ] Find `checks()` in projmap-win/src/projects.rs and `project_stats()` in projmap-win/src/stats.rs; confirm tests cover a folder with all markers, a folder with none, and a non-git folder.
+- [ ] Add tests in projects.rs/stats.rs for any missing case (a failing test first where behaviour is added).
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
+- [ ] Update README/docs if needed, tick A7 in rules/ROADMAP.md and move card A8 steps into rules/TASKS.md.
+
+## Done: A6 Freebuff state local-projects scan
+
+- [x] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
+- [x] Found `freebuff_projects` in projmap-win/src/projects.rs. Existing tests cover a temp state file with local and cloud projects, corrupt state JSON falling back to `.bak`, and a plain `local-projects/` scan.
+- [x] Added `freebuff_corrupt_state_still_scans_local_projects` in projmap-win/src/projects.rs: corrupt `state.json` with no backup still scans `local-projects/`. No production change was needed.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (30 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] README text already matched the corrupt-JSON/no-crash and `local-projects/` rules; no README change was needed. Ticked A6 in rules/ROADMAP.md and moved card A7 steps into rules/TASKS.md.
 
 ## Done: A2 Launch and focus parsing tests
 
