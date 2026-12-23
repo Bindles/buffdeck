@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 6: leases (2026-12-23):** `buffdeck agent lease take
+  --what chat:buffy [--ttl 120] [--owner NAME]` and `buffdeck agent lease
+  release --id l-42 [--owner NAME]`. Leases are small files in
+  `<loop>/agent/leases/l-<n>.json` with owner, what, created, expires_at,
+  expires and ttl_s; they work offline. `view.leases` lists live leases; a
+  second take fails while one is held (`held by <owner> until HH:MM`); an
+  expired lease can be retaken; `chat:` leases are refused while Nick was
+  active in voice/chat in the last 8 s (voice state file mtimes); release
+  needs the owner. Every take/release writes one ledger line.
 - **agentview slice 5: permission levels and confirm tokens (2026-12-23):**
   every verb has a level (`read`, `write`, `destructive`). Destructive verbs
   (`card-delete`, `project-archive`, `chat-send`, `chat-stop`, and `stop`

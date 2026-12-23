@@ -26,6 +26,8 @@ buffdeck agent do open --project misc2 --key open-misc2  # retry returns the fir
 buffdeck agent do stop                       # destructive while a run is live: needs_confirm
 buffdeck agent do stop --confirm k-93ab      # single-use token, 60 s, online only
 buffdeck agent log --last 20               # recent action ledger lines as short text
+buffdeck agent lease take --what chat:buffy --ttl 120   # soft lock, refused while held
+buffdeck agent lease release --id l-42     # release a lease you own
 buffdeck agent help
 ```
 
@@ -78,7 +80,7 @@ builds the same shape from disk and keeps the last known `seq`.
   "voice": {"mute": false, "speaking": false, "send_target": "buffy"},
   "asks": [{"id": "a-1", "from": "nick", "time": "...", "text": "..."}],
   "answers": ["c-1 | ... => ..."],
-  "leases": [{"id": "l-ch-buffy", "owner": "buffy-0", "what": "chat:ch-buffy", "expires": "..."}],
+  "leases": [{"id": "l-1", "owner": "buffy-0", "what": "chat:buffy", "expires": "01:12", "expires_at": 1766...}],
   "gate": {"plan_mode": false, "freebuff_ack": true, "freebuff_auto_ack": false, "can_write": true},
   "last_results": [{"id": "c-8", "time": "...", "ok": true, "status": "ok"}],
   "errors": [{"id": "c-9", "time": "...", "error": "project not found: nope"}],
@@ -266,23 +268,66 @@ The ledger records the level of every call (`write` or `destructive`) and
 `confirm:true|false` (true when the call carried `--confirm`). The token
 itself is never written to the ledger or to `commands.md`.
 
+## Leases: DESIGN step 6 (built)
+
+Soft locks between Buffy and Nick, so they never fight over one chat. Local
+files only; leases work offline.
+
+```sh
+buffdeck agent lease take --what chat:buffy --ttl 120 [--owner NAME]
+# {"ok":true,"id":"l-1","what":"chat:buffy","owner":"buffy-0","expires":"01:12","expires_at":1766...,"ttl_s":120}
+buffdeck agent lease take --what chat:buffy --ttl 120
+# {"ok":false,"id":null,"error":"held by buffy-0 until 01:12","hint":"wait until 01:12 or release it: buffdeck agent lease release --id l-1","held_by":"buffy-0","until":"01:12","held_id":"l-1"}
+buffdeck agent lease release --id l-1 [--owner NAME]
+# {"ok":true,"id":"l-1","released":true,"what":"chat:buffy","owner":"buffy-0"}
+```
+
+- `<loop>/agent/leases/l-<n>.json` holds one lease: `id`, `owner` (default
+  `buffy-0`), `what`, `created`, `expires_at` (unix seconds), `expires`
+  (`HH:MM` local) and `ttl_s`. `--ttl` default 120, range 1..3600 (clamped
+  5..3600 in the file). Lease ids count up in `agent/lease-id.json`.
+- `view.leases` lists only live leases (`expires_at > now`), with `id`,
+  `owner`, `what`, `expires` and `expires_at`. Expired files are skipped by
+  `view`; `lease take` removes an expired file on the same `what` and then
+  takes it again.
+- A second take fails while a live lease holds the same `what` (`held by
+  <owner> until HH:MM`). Another `what` can be taken at the same time.
+- Release needs the same owner (`--owner` to name it). A wrong owner gets
+  `lease l-1 is held by <owner>`; a missing one `lease not found: l-1`; a
+  bad id (only `l-<digits>` is accepted) `bad lease id ...`.
+- **Typing guard:** `chat:` leases are refused while Nick was active in
+  voice/chat in the last 8 s (`TYPING_WINDOW_SECS`). No keyboard hook exists
+  in BuffDeck, so the signal is the newest write time of the voice/chat
+  state files in `BUFFY_VOICE_DIR` (`speaker.log`, `read.json`,
+  `target.json`, `active_persona.json`). A refusal returns `ok:false`,
+  `error:"Nick was active in chat N s ago; wait M s"` and `retry_in_s`. An
+  empty or missing voice folder has no signal and never blocks. Non-chat
+  leases are not blocked.
+- Every take and release writes one ledger line (`verb:"lease take"` or
+  `"lease release"`, `level:"write"`, args `what`/`ttl`/`owner` or
+  `id`/`owner`, `ok`, `error`, `result`).
+
 ## Hooks for the next steps (not built yet)
 
-- `buffy_agent::leases_dir` = `agent/leases/` is already read into the
-  `leases` block when files exist.
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
-- Unknown or planned verbs (`lease`, `report-bug`, `stats`) exit 2 with a
-  clear message today. `card-delete`, `project-archive`, `chat-send` and
+- Unknown or planned verbs (`report-bug`, `stats`) exit 2 with a clear
+  message today. `card-delete`, `project-archive`, `chat-send` and
   `chat-stop` have the `destructive` level ready for when they are built.
 
-## Next step (DESIGN step 6)
+## What DESIGN still has after leases
 
-Leases: `buffdeck agent lease take --what chat:buffy --ttl 120` and
-`lease release --id l-42`. Small files in `agent/leases/` with an owner and
-an expiry; a second take fails while one is held; an expired lease can be
-taken again; take refuses while Nick typed in the last few seconds; `view`
-shows the live leases.
+- Step 7: strict readers for `QUEUE.md`, `STATUS.md`, `LEADER.md`, voice
+  files, so `view` shows PCs, leader age and voice state, with a `queue`
+  event on a change.
+- Step 8: chats in the snapshot from files, and `chat-send` behind a confirm
+  token and the Freebuff auto-ack gate.
+- Step 9: `--batch --file plan.json`, `report-bug` (`agent/bugs.jsonl`), and
+  `do --raw` (return at once, no proof).
+- Step 10: HTTP `GET /ctl/agent/view` and `POST /ctl/agent/do`, same token
+  auth.
+- Step 11: docs + Buffy guide + `agent stats` from the ledger.
+- Step 12: click-free chat path (`chat-send` + leases instead of `wake.py`).
 
 ## Hard rules kept
 

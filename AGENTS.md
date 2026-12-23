@@ -763,8 +763,26 @@ unused and unexpired; it is marked used before the command is sent. Reuse
 returns `confirm token already used: ...`, expiry `confirm token expired: ...`,
 missing `confirm token not found: ...` (each with a hint). `needs_confirm`
 ledger lines are not key results, so `--key` never skips the confirm step;
-the ledger records `level` and `confirm:true|false`, never the token.
-Tests: `buffy_agent::tests` 21.
+the ledger records `level` and `confirm:true|false`, never the token. **Step 6
+(built, 2026-12-23):** leases. `buffdeck agent lease take --what
+chat:buffy [--ttl 120] [--owner NAME]` and `buffdeck agent lease release
+--id l-42 [--owner NAME]` (work offline). One file per lease in
+`<loop>/agent/leases/l-<n>.json` (`id` l-1.., `owner` default `buffy-0`,
+`what`, `created`, `expires_at` unix, `expires` HH:MM local, `ttl_s`; ids
+count up in `agent/lease-id.json`; `--ttl` 1..3600, clamped 5..3600).
+`view.leases` lists live leases only (`expires_at > now`, plus `expires_at`).
+A second take on the same `what` fails while held (`held by <owner> until
+HH:MM`, `held_by`/`until`/`held_id`); another `what` is free; `lease take`
+removes an expired file on the same `what` and retakes it. Release needs the
+same owner (`lease <id> is held by <owner>`), missing `lease not found:
+<id>`, bad id `bad lease id ...` (only `l-<digits>`). Typing guard: `chat:`
+leases are refused while the newest mtime of `speaker.log`/`read.json`/
+`target.json`/`active_persona.json` in `BUFFY_VOICE_DIR` is under 8 s
+(`TYPING_WINDOW_SECS`; returns `retry_in_s`; no keyboard hook exists, so
+voice state files are the signal; empty voice folder never blocks; non-chat
+leases not blocked). Every take/release writes a ledger line (`verb:"lease
+take"`/`"lease release"`, level write). Planned verbs now `report-bug`,
+`stats`. Tests: `buffy_agent::tests` 24.
 
 ## Chat activity feed (2026-12-22)
 

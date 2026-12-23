@@ -21,11 +21,16 @@
 //!   and does not send a second command. `agent log --last N` prints the last
 //!   lines as short text. Secrets are redacted with `control::redact_secrets`.
 //!
+//! - `agent/leases/*.json`: soft locks between Buffy and Nick (`lease take`
+//!   and `lease release`). One file per lease (`id`, `owner`, `what`,
+//!   `created`, `expires_at`, `expires`, `ttl_s`); `view` lists the live ones
+//!   and expired leases can be taken again.
+//!
 //! Reads: `view`, `changes --since <cursor>`, `wait --since <cursor>
-//! --timeout N`, `log --last N`. Hooks for the next steps in
-//! `research/agent-interface/DESIGN.md` (not built yet): `leases_dir`
-//! (`agent/leases/`). The snapshot shape is stable: every list is always a
-//! list, optional fields are `null`, ids are short and stable.
+//! --timeout N`, `log --last N`. The snapshot shape is stable: every list is
+//! always a list, optional fields are `null`, ids are short and stable.
+//! Steps still planned from `research/agent-interface/DESIGN.md`:
+//! `report-bug`, `stats`, `--batch`, `do --raw`, HTTP routes.
 
 // The hook helpers (events, ledger, cursor parse) are called by the next
 // agentview steps; this slice keeps the API ready, like `buffy_ctl`.
@@ -38,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chrono::TimeZone as _;
 use serde_json::{Value, json};
 
 /// How many recent results and errors the snapshot keeps.
@@ -47,7 +53,7 @@ pub const MAX_RESULTS: usize = 5;
 pub const EVENTS_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Planned verbs from DESIGN.md that are not built yet (clear error text).
-pub const PLANNED: [&str; 3] = ["lease", "report-bug", "stats"];
+pub const PLANNED: [&str; 2] = ["report-bug", "stats"];
 
 /// Who agentview actions are attributed to in the ledger.
 pub const LEDGER_WHO: &str = "buffy-0";
@@ -328,13 +334,15 @@ pub fn read_results(dir: &Path) -> (Vec<Value>, Vec<Value>) {
     (recent, errors)
 }
 
-/// Active leases (`agent/leases/*.json`). Empty until `lease take` exists.
+/// Live leases (`agent/leases/*.json`). Expired leases (`expires_at <= now`)
+/// are left out; files without `expires_at` count as live.
 pub fn read_leases(dir: &Path) -> (Vec<Value>, Vec<String>) {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     let Ok(rd) = fs::read_dir(leases_dir(dir)) else {
         return (rows, errors);
     };
+    let now = now_unix();
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     files.sort();
     for path in files {
@@ -352,6 +360,12 @@ pub fn read_leases(dir: &Path) -> (Vec<Value>, Vec<String>) {
             errors.push(format!("leases: bad file: {}", name));
             continue;
         };
+        let expires_at = v.get("expires_at").and_then(Value::as_u64);
+        if let Some(at) = expires_at
+            && at <= now
+        {
+            continue;
+        }
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -361,6 +375,7 @@ pub fn read_leases(dir: &Path) -> (Vec<Value>, Vec<String>) {
             "owner": v.get("owner").and_then(Value::as_str),
             "what": v.get("what").and_then(Value::as_str),
             "expires": v.get("expires").and_then(Value::as_str),
+            "expires_at": expires_at,
         }));
     }
     (rows, errors)
@@ -2076,6 +2091,294 @@ pub fn run_do(dir: &Path, req: &DoRequest, timeout: Duration) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Leases: `buffdeck agent lease take|release` (DESIGN step 6)
+// ---------------------------------------------------------------------------
+
+/// Default lease length in seconds.
+pub const LEASE_TTL_DEFAULT_SECS: u64 = 120;
+
+/// Longest lease in seconds.
+pub const LEASE_TTL_MAX_SECS: u64 = 3600;
+
+/// Shortest lease in seconds.
+pub const LEASE_TTL_MIN_SECS: u64 = 5;
+
+/// Seconds after voice/chat activity when `chat:` lease take is refused.
+pub const TYPING_WINDOW_SECS: u64 = 8;
+
+/// Voice/chat state files used as the "Nick is active" signal. No keyboard
+/// hook exists in BuffDeck; these files change when the speaker or voice
+/// layer touches a chat.
+const VOICE_ACTIVITY_FILES: [&str; 4] = [
+    "speaker.log",
+    "read.json",
+    "target.json",
+    "active_persona.json",
+];
+
+/// Seconds since the newest voice/chat state file write in `voice_dir`.
+/// `None` when no signal file exists. A future mtime counts as 0 (just now).
+pub fn voice_activity_age_s(voice_dir: &Path) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    for name in VOICE_ACTIVITY_FILES {
+        let Ok(meta) = fs::metadata(voice_dir.join(name)) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        best = Some(best.map_or(age, |b| b.min(age)));
+    }
+    best
+}
+
+/// True for a valid lease id: `l-` plus 1..=8 digits.
+pub fn is_lease_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("l-") else {
+        return false;
+    };
+    !rest.is_empty() && rest.len() <= 8 && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+fn lease_id_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join("lease-id.json")
+}
+
+fn next_lease_id(dir: &Path) -> Result<String, String> {
+    let prev = fs::read_to_string(lease_id_path(dir))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("n").and_then(Value::as_u64))
+        .unwrap_or(0);
+    for n in (prev + 1..).take(10_000) {
+        let id = format!("l-{}", n);
+        if !leases_dir(dir).join(format!("{}.json", id)).exists() {
+            let text = serde_json::to_string(&json!({"n": n})).unwrap_or_default();
+            write_atomic(&lease_id_path(dir), &text, "lease-id.json.tmp")?;
+            return Ok(id);
+        }
+    }
+    Err("cannot make a free lease id".to_string())
+}
+
+fn lease_error(error: impl Into<String>, hint: impl Into<String>) -> Value {
+    json!({"ok": false, "id": Value::Null, "error": error.into(), "hint": hint.into()})
+}
+
+/// Append one ledger line for a lease call (same shape as `do` lines).
+fn record_lease(dir: &Path, verb: &str, args: &Value, started: Instant, out: &Value) -> Value {
+    let line = json!({
+        "id": out.get("id").cloned().unwrap_or(Value::Null),
+        "key": Value::Null,
+        "time": crate::buffy_ctl::now_stamp(),
+        "who": LEDGER_WHO,
+        "level": verb_level("lease"),
+        "verb": verb,
+        "args": redact_value(args),
+        "dry_run": false,
+        "confirm": false,
+        "ok": out["ok"].as_bool().unwrap_or(false),
+        "proof": Value::Null,
+        "error": redact_value(&out.get("error").cloned().unwrap_or(Value::Null)),
+        "would": Value::Null,
+        "ms": started.elapsed().as_millis() as u64,
+        "result": redact_value(out),
+    });
+    let _ = append_ledger(dir, &line);
+    line
+}
+
+/// Take a lease on `what` (e.g. `chat:buffy`) for `ttl` seconds. Works
+/// offline (local files only). Refused while another live lease holds the same
+/// `what` (`held by <owner> until HH:MM`), and for `chat:` leases while Nick
+/// was active in voice/chat in the last `TYPING_WINDOW_SECS` seconds. An
+/// expired lease on the same `what` is removed and can be taken again.
+pub fn lease_take(
+    dir: &Path,
+    what: &str,
+    ttl: u64,
+    owner: Option<&str>,
+    voice_dir: &Path,
+) -> Value {
+    let started = Instant::now();
+    let what = what.trim().to_string();
+    let owner = owner
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(LEDGER_WHO)
+        .to_string();
+    let ttl = ttl.clamp(LEASE_TTL_MIN_SECS, LEASE_TTL_MAX_SECS);
+    let args = json!({"what": what, "ttl": ttl, "owner": owner});
+    let out = if what.is_empty() {
+        lease_error(
+            "lease take needs --what (e.g. chat:buffy)",
+            "call: buffdeck agent lease take --what chat:buffy --ttl 120",
+        )
+    } else if what.starts_with("chat:")
+        && let Some(age) = voice_activity_age_s(voice_dir)
+        && age < TYPING_WINDOW_SECS
+    {
+        let wait = TYPING_WINDOW_SECS - age;
+        json!({
+            "ok": false,
+            "id": Value::Null,
+            "error": format!("Nick was active in chat {} s ago; wait {} s", age, wait),
+            "hint": "try the same lease take again in a few seconds",
+            "retry_in_s": wait,
+        })
+    } else {
+        let now = now_unix();
+        let mut held: Option<Value> = None;
+        if let Ok(rd) = fs::read_dir(leases_dir(dir)) {
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for path in files {
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(v) = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                else {
+                    continue;
+                };
+                if v.get("what").and_then(Value::as_str) != Some(what.as_str()) {
+                    continue;
+                }
+                let expires_at = v.get("expires_at").and_then(Value::as_u64);
+                let live = expires_at.is_none_or(|at| at > now);
+                if live {
+                    held = Some(v);
+                    break;
+                }
+                // Expired lease on this `what`: remove it so it can be retaken.
+                let _ = fs::remove_file(&path);
+            }
+        }
+        if let Some(v) = held {
+            let by = v.get("owner").and_then(Value::as_str).unwrap_or("?");
+            let until = v.get("expires").and_then(Value::as_str).unwrap_or("?");
+            let id = v.get("id").and_then(Value::as_str).unwrap_or("?");
+            let mut out = lease_error(
+                format!("held by {} until {}", by, until),
+                format!(
+                    "wait until {} or release it: buffdeck agent lease release --id {}",
+                    until, id
+                ),
+            );
+            if let Some(o) = out.as_object_mut() {
+                o.insert("held_by".into(), json!(by));
+                o.insert("until".into(), json!(until));
+                o.insert("held_id".into(), json!(id));
+            }
+            out
+        } else {
+            match next_lease_id(dir) {
+                Ok(id) => {
+                    let expires_at = now + ttl;
+                    let expires = chrono::Local
+                        .timestamp_opt(expires_at as i64, 0)
+                        .single()
+                        .map(|t| t.format("%H:%M").to_string())
+                        .unwrap_or_else(|| "--:--".to_string());
+                    let body = json!({
+                        "id": id,
+                        "owner": owner,
+                        "what": what,
+                        "created": now,
+                        "expires_at": expires_at,
+                        "expires": expires,
+                        "ttl_s": ttl,
+                    });
+                    let path = leases_dir(dir).join(format!("{}.json", id));
+                    let text = serde_json::to_string(&body).unwrap_or_default();
+                    if let Err(e) = write_atomic(&path, &text, &format!("{}.json.tmp", id)) {
+                        lease_error(e, DO_HINT_VIEW)
+                    } else {
+                        json!({
+                            "ok": true,
+                            "id": id,
+                            "what": what,
+                            "owner": owner,
+                            "expires": expires,
+                            "expires_at": expires_at,
+                            "ttl_s": ttl,
+                        })
+                    }
+                }
+                Err(e) => lease_error(e, DO_HINT_VIEW),
+            }
+        }
+    };
+    record_lease(dir, "lease take", &args, started, &out);
+    out
+}
+
+/// Release a lease by id. Only the owner (default `buffy-0`, or `--owner`) can
+/// release it. Works offline.
+pub fn lease_release(dir: &Path, id: &str, owner: Option<&str>) -> Value {
+    let started = Instant::now();
+    let id = id.trim().to_string();
+    let owner = owner
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(LEDGER_WHO)
+        .to_string();
+    let args = json!({"id": id, "owner": owner});
+    let out = if !is_lease_id(&id) {
+        lease_error(
+            format!("bad lease id '{}' (expected l-<n>, e.g. l-42)", id),
+            "call: buffdeck agent view (leases)",
+        )
+    } else {
+        let path = leases_dir(dir).join(format!("{}.json", id));
+        if !path.is_file() {
+            lease_error(
+                format!("lease not found: {}", id),
+                "call: buffdeck agent view (leases)",
+            )
+        } else {
+            let v = fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            let Some(v) = v else {
+                return {
+                    let out = lease_error(format!("lease file unreadable: {}", id), DO_HINT_VIEW);
+                    record_lease(dir, "lease release", &args, started, &out);
+                    out
+                };
+            };
+            let held_by = v.get("owner").and_then(Value::as_str).unwrap_or("?");
+            if held_by != owner {
+                lease_error(
+                    format!("lease {} is held by {}", id, held_by),
+                    format!("use --owner {} or wait until the lease expires", held_by),
+                )
+            } else {
+                match fs::remove_file(&path) {
+                    Ok(()) => json!({
+                        "ok": true,
+                        "id": id,
+                        "released": true,
+                        "what": v.get("what").cloned().unwrap_or(Value::Null),
+                        "owner": held_by,
+                    }),
+                    Err(e) => {
+                        lease_error(format!("cannot remove lease {}: {}", id, e), DO_HINT_VIEW)
+                    }
+                }
+            }
+        }
+    };
+    record_lease(dir, "lease release", &args, started, &out);
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Output forms
 // ---------------------------------------------------------------------------
 
@@ -2368,6 +2671,12 @@ fn print_usage() {
     println!(
         "      print the last N lines of the action ledger (agent/ledger.jsonl) as short text (default 20)"
     );
+    println!("  buffdeck agent lease take --what chat:buffy [--ttl 120] [--owner NAME]");
+    println!(
+        "      take a soft lock in agent/leases/; refused while held, or while Nick was active in chat (8 s)"
+    );
+    println!("  buffdeck agent lease release --id l-42 [--owner NAME]");
+    println!("      release a lease you own (works offline; expired leases can be retaken)");
     println!("  buffdeck agent help");
     println!();
     println!(
@@ -2610,6 +2919,99 @@ fn cli_log(args: &[String]) -> i32 {
     0
 }
 
+fn lease_usage(msg: &str) -> i32 {
+    let out = json!({
+        "ok": false,
+        "id": Value::Null,
+        "error": msg,
+        "hint": "call: buffdeck agent lease take --what chat:buffy --ttl 120 | lease release --id l-42",
+    });
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    2
+}
+
+fn cli_lease(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return lease_usage("lease needs a subcommand: take | release");
+    };
+    let mut what: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut owner: Option<String> = None;
+    let mut ttl = LEASE_TTL_DEFAULT_SECS;
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (name, inline): (&str, Option<&str>) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (a, None),
+        };
+        let value = |args: &[String], i: &mut usize| -> Option<String> {
+            if let Some(v) = inline {
+                return Some(v.to_string());
+            }
+            *i += 1;
+            args.get(*i).cloned()
+        };
+        match name {
+            "--what" => match value(args, &mut i) {
+                Some(v) if !v.trim().is_empty() => what = Some(v),
+                _ => return lease_usage("lease take needs --what VALUE"),
+            },
+            "--id" => match value(args, &mut i) {
+                Some(v) if !v.trim().is_empty() => id = Some(v),
+                _ => return lease_usage("lease release needs --id VALUE"),
+            },
+            "--owner" => match value(args, &mut i) {
+                Some(v) if !v.trim().is_empty() => owner = Some(v),
+                _ => return lease_usage("--owner needs a value"),
+            },
+            "--ttl" => match value(args, &mut i) {
+                Some(v) => match v.trim().parse::<u64>() {
+                    Ok(n) if (1..=LEASE_TTL_MAX_SECS).contains(&n) => ttl = n,
+                    _ => {
+                        return lease_usage(&format!(
+                            "bad --ttl '{}' (1..{} seconds)",
+                            v, LEASE_TTL_MAX_SECS
+                        ));
+                    }
+                },
+                None => return lease_usage("--ttl needs seconds"),
+            },
+            other => return lease_usage(&format!("unknown option '{}'", other)),
+        }
+        i += 1;
+    }
+    let dir = crate::buffy_ctl::loop_dir();
+    let out = match sub {
+        "take" => match what.as_deref() {
+            Some(w) => lease_take(
+                &dir,
+                w,
+                ttl,
+                owner.as_deref(),
+                &crate::chat_activity::voice_dir(),
+            ),
+            None => return lease_usage("lease take needs --what (e.g. chat:buffy)"),
+        },
+        "release" => match id.as_deref() {
+            Some(v) => lease_release(&dir, v, owner.as_deref()),
+            None => return lease_usage("lease release needs --id l-<n>"),
+        },
+        other => {
+            return lease_usage(&format!(
+                "unknown lease subcommand '{}': take | release",
+                other
+            ));
+        }
+    };
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    if out["ok"].as_bool().unwrap_or(false) {
+        0
+    } else {
+        1
+    }
+}
+
 /// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
 pub fn cli(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -2626,6 +3028,7 @@ pub fn cli(args: &[String]) -> i32 {
         "wait" => cli_wait(&args[1..]),
         "do" => cli_do(&args[1..]),
         "log" => cli_log(&args[1..]),
+        "lease" => cli_lease(&args[1..]),
         other => {
             eprintln!("buffdeck agent: unknown command '{}'", other);
             eprintln!(
@@ -4291,6 +4694,237 @@ mod tests {
         assert_eq!(lines.len(), 3, "{:?}", lines);
         assert_eq!(lines[2]["level"], "destructive");
         assert_eq!(lines[2]["error"], "stop needs BuffDeck running");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn lease_take_and_release_round_trip() {
+        let (dir, voice, info) = sample_dir("lease_round");
+        // Empty voice dir: no recent activity.
+        let started = now_unix();
+        let res = lease_take(&dir, "chat:buffy", 120, None, &voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["id"], "l-1");
+        assert_eq!(res["what"], "chat:buffy");
+        assert_eq!(res["owner"], LEDGER_WHO);
+        assert_eq!(res["ttl_s"], 120);
+        let expires_at = res["expires_at"].as_u64().unwrap();
+        assert!(
+            expires_at >= started + 119 && expires_at <= now_unix() + 120,
+            "expires_at {}",
+            expires_at
+        );
+        let expires = res["expires"].as_str().unwrap();
+        assert_eq!(expires.len(), 5, "{}", expires);
+        assert!(expires.contains(':'), "{}", expires);
+        // File on disk in agent/leases/l-1.json.
+        let file = leases_dir(&dir).join("l-1.json");
+        assert!(file.is_file());
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(stored["id"], "l-1");
+        assert_eq!(stored["owner"], LEDGER_WHO);
+        assert_eq!(stored["what"], "chat:buffy");
+        assert_eq!(stored["expires_at"], expires_at);
+        assert_eq!(stored["ttl_s"], 120);
+        // View shows the live lease.
+        let view = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            3,
+            &Gate::default(),
+            &voice,
+        );
+        assert_eq!(view["leases"][0]["id"], "l-1");
+        assert_eq!(view["leases"][0]["what"], "chat:buffy");
+        assert_eq!(view["leases"][0]["expires_at"], expires_at);
+        // Ledger line for the take.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 1, "{:?}", lines);
+        assert_eq!(lines[0]["verb"], "lease take");
+        assert_eq!(lines[0]["level"], "write");
+        assert_eq!(lines[0]["ok"], true);
+        assert_eq!(lines[0]["id"], "l-1");
+        assert_eq!(lines[0]["args"]["what"], "chat:buffy");
+        assert_eq!(lines[0]["args"]["ttl"], 120);
+        assert!(
+            ledger_line_text(&lines[0]).contains("ok write lease take what=chat:buffy"),
+            "{}",
+            ledger_line_text(&lines[0])
+        );
+        // Release by the owner removes the file and the view entry.
+        let rel = lease_release(&dir, "l-1", None);
+        assert_eq!(rel["ok"], true, "{}", rel);
+        assert_eq!(rel["id"], "l-1");
+        assert_eq!(rel["released"], true);
+        assert_eq!(rel["what"], "chat:buffy");
+        assert!(!file.exists());
+        assert!(read_leases(&dir).0.is_empty());
+        // Releasing again is a clear error.
+        let rel = lease_release(&dir, "l-1", None);
+        assert_eq!(rel["ok"], false, "{}", rel);
+        assert_eq!(rel["error"], "lease not found: l-1");
+        // Another owner cannot release someone else's lease.
+        let res = lease_take(&dir, "chat:buffy", 60, Some("buffy-1"), &voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        let id = res["id"].as_str().unwrap().to_string();
+        assert_ne!(id, "l-1");
+        let rel = lease_release(&dir, &id, None);
+        assert_eq!(rel["ok"], false, "{}", rel);
+        assert_eq!(rel["error"], format!("lease {} is held by buffy-1", id));
+        assert!(leases_dir(&dir).join(format!("{}.json", id)).is_file());
+        let rel = lease_release(&dir, &id, Some("buffy-1"));
+        assert_eq!(rel["ok"], true, "{}", rel);
+        // Bad ids are refused before touching files.
+        let bad = lease_release(&dir, "../queue", None);
+        assert_eq!(bad["ok"], false, "{}", bad);
+        assert!(bad["error"].as_str().unwrap().contains("bad lease id"));
+        // Ledger: take ok, release ok, release not found, take ok, release
+        // wrong owner, release ok, bad id = 7 lines.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 7, "{:?}", lines);
+        assert_eq!(lines[5]["verb"], "lease release");
+        assert_eq!(lines[5]["ok"], true);
+        assert_eq!(
+            lines[4]["error"],
+            format!("lease {} is held by buffy-1", id)
+        );
+        // CLI usage errors exit 2 without touching the loop folder.
+        assert_eq!(cli(&args(&["lease"])), 2);
+        assert_eq!(cli(&args(&["lease", "take"])), 2);
+        assert_eq!(cli(&args(&["lease", "release"])), 2);
+        assert_eq!(cli(&args(&["lease", "bogus"])), 2);
+        assert_eq!(
+            cli(&args(&["lease", "take", "--what", "x", "--ttl", "abc"])),
+            2
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn lease_second_take_fails_while_held_and_expired_retake_works() {
+        let (dir, voice, _info) = sample_dir("lease_held");
+        let first = lease_take(&dir, "chat:buffy", 120, None, &voice);
+        assert_eq!(first["ok"], true, "{}", first);
+        // Second take on the same `what` fails while the first is live.
+        let second = lease_take(&dir, "chat:buffy", 120, None, &voice);
+        assert_eq!(second["ok"], false, "{}", second);
+        assert_eq!(second["id"], Value::Null);
+        assert_eq!(
+            second["error"],
+            format!(
+                "held by buffy-0 until {}",
+                first["expires"].as_str().unwrap()
+            )
+        );
+        assert_eq!(second["held_by"], "buffy-0");
+        assert_eq!(second["held_id"], first["id"]);
+        assert_eq!(second["until"], first["expires"]);
+        assert!(
+            second["hint"]
+                .as_str()
+                .unwrap()
+                .contains("lease release --id l-1"),
+            "{}",
+            second
+        );
+        // A different `what` can be taken at the same time.
+        let other = lease_take(&dir, "chat:other", 60, None, &voice);
+        assert_eq!(other["ok"], true, "{}", other);
+        assert_eq!(other["id"], "l-2");
+        assert_eq!(read_leases(&dir).0.len(), 2);
+        // Expire the first lease: it leaves the view and can be taken again.
+        let path = leases_dir(&dir).join("l-1.json");
+        let mut stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        stored["expires_at"] = json!(1);
+        stored["expires"] = json!("00:00");
+        fs::write(&path, serde_json::to_string(&stored).unwrap()).unwrap();
+        let (live, errors) = read_leases(&dir);
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(live.len(), 1, "{:?}", live);
+        assert_eq!(live[0]["id"], "l-2");
+        let retake = lease_take(&dir, "chat:buffy", 30, None, &voice);
+        assert_eq!(retake["ok"], true, "{}", retake);
+        assert_eq!(retake["id"], "l-3");
+        assert_eq!(retake["ttl_s"], 30);
+        // Old expired file was pruned; only the new lease and l-2 remain.
+        assert!(!path.exists());
+        assert!(leases_dir(&dir).join("l-3.json").is_file());
+        let (live, _) = read_leases(&dir);
+        assert_eq!(live.len(), 2, "{:?}", live);
+        assert!(live.iter().all(|l| l["id"] != "l-1"));
+        // Ledger: take ok, take fail (held), take ok (other), take ok (retake).
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 4, "{:?}", lines);
+        assert_eq!(lines[1]["ok"], false);
+        assert_eq!(lines[1]["verb"], "lease take");
+        assert!(
+            lines[1]["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("held by buffy-0 until ")
+        );
+        assert_eq!(lines[3]["ok"], true);
+        assert_eq!(lines[3]["id"], "l-3");
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn lease_take_refuses_while_nick_typed_recently() {
+        let (dir, _voice, _info) = sample_dir("lease_typing");
+        // A voice/chat state file written just now: Nick is active in chat.
+        let voice = dir.join("voice-state");
+        fs::create_dir_all(&voice).unwrap();
+        let active = voice.join("read.json");
+        fs::write(&active, "{\"last\":\"hello\"}").unwrap();
+        let res = lease_take(&dir, "chat:buffy", 120, None, &voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Nick was active in chat "),
+            "{}",
+            res
+        );
+        let wait = res["retry_in_s"].as_u64().unwrap();
+        assert!((1..=TYPING_WINDOW_SECS).contains(&wait), "wait {}", wait);
+        // Nothing was created, and the refusal is in the ledger.
+        assert!(read_leases(&dir).0.is_empty());
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 1, "{:?}", lines);
+        assert_eq!(lines[0]["verb"], "lease take");
+        assert_eq!(lines[0]["ok"], false);
+        assert_eq!(lines[0]["args"]["what"], "chat:buffy");
+        assert!(
+            lines[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Nick was active")
+        );
+        // A non-chat lease is not blocked by chat activity.
+        let board = lease_take(&dir, "board", 60, None, &voice);
+        assert_eq!(board["ok"], true, "{}", board);
+        // Old activity (30 s ago) no longer blocks the chat lease.
+        let old = SystemTime::now() - Duration::from_secs(30);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&active)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(
+            voice_activity_age_s(&voice).unwrap() >= 20,
+            "age must be old"
+        );
+        let res = lease_take(&dir, "chat:buffy", 120, None, &voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["id"], "l-2");
+        // An empty voice folder has no signal: take works.
+        let empty = dir.join("no-voice");
+        let res = lease_take(&dir, "chat:other", 60, None, &empty);
+        assert_eq!(res["ok"], true, "{}", res);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }
