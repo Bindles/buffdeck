@@ -74,10 +74,12 @@ builds the same shape from disk and keeps the last known `seq`.
     "next": {"label": "ANSWER QUESTIONS", "card": "001"}
   },
   "queue": [{"id": "q-2", "n": 2, "title": "contrib folder, map INDEX", "state": "open", "ready": true}],
+  "queue_ready": {"chat": "Buffy thread", "text": "wake.py test: reply with pong."},
   "chats": [{"id": "ch-buffy", "title": "Buffy", "project": null, "running": false, "last_reply_at": "19:27:31"}],
-  "pcs": [],
+  "pcs": [{"id": "asus", "name": "asus", "role": "Lead (12 h shifts)", "note": "Shared folder ready.", "heartbeat": "2026-12-22T20:29:13-05:00", "heartbeat_age_s": 42, "online": true, "current_job": "#2."}],
+  "leader": {"name": "asus", "since": "2026-12-22T18:39:21-05:00", "heartbeat": "2026-12-22T20:29:13-05:00", "age_s": 42, "cold": false, "order": ["asus", "legion", "aurora13"]},
   "team": {"lead": "auto", "assistant": "auto", "engines": [{"id": "freebuff-cli", "label": "Freebuff CLI", "state": "ready", "action": "launch", "detail": "ok"}]},
-  "voice": {"mute": false, "speaking": false, "send_target": "buffy"},
+  "voice": {"mute": false, "speaking": false, "send_target": "buffy", "mode": "buffy", "chat": "", "length": "full", "last": "read: spoken via kokoro:alex", "last_at": "2026-12-22 21:29:29"},
   "asks": [{"id": "a-1", "from": "nick", "time": "...", "text": "..."}],
   "answers": ["c-1 | ... => ..."],
   "leases": [{"id": "l-1", "owner": "buffy-0", "what": "chat:buffy", "expires": "01:12", "expires_at": 1766...}],
@@ -131,10 +133,10 @@ or `null`), plus the small facts that changed (`from`/`to`, `stage`,
 | `state` | `gate` | `can_write`, `plan_mode` |
 | `state` | `lease` / `lease_end` | lease id |
 | `card` | `added` / `moved` / `needs_you` / `next` / `removed` | card id; `stage`/`title`, `from`/`to`, `needs_you`, `next` |
-| `queue` | `added` / `changed` / `ready` / `removed` | queue id (`q-N`); `state`/`title`, `from`/`to`, `ready` |
+| `queue` | `added` / `changed` / `retitled` / `ready` / `removed` | queue id (`q-N`); `state`/`title`, `from`/`to`, `ready`; `ready` with `id:null` is the `- [ready]` block (`text`) |
 | `chat` | `opened` / `reply` / `running` / `closed` | chat id (`ch-...`); `title`, `at`, `running` |
 | `ask` | `asked` | ask id (`a-N`), `from`, `text` |
-| `lead` | `lead` / `engine` | lead or engine id, `state` |
+| `lead` | `lead` / `leader` / `pcs` / `engine` | model lead or engine id, `state`; `leader`: name, `heartbeat`, `cold`; `pcs`: `id:null` |
 | `voice` | `voice` | `mute`, `send_target` |
 | `action` | `result` | ctl result id, `ok`, `status` |
 | `error` | `error` | result id or `null`, `error` |
@@ -307,6 +309,48 @@ buffdeck agent lease release --id l-1 [--owner NAME]
   `"lease release"`, `level:"write"`, args `what`/`ttl`/`owner` or
   `id`/`owner`, `ok`, `error`, `result`).
 
+## Fleet readers: DESIGN step 7 (built)
+
+Strict readers for the shared fleet files and the voice files. Every reader
+skips bad lines with a warning in `view.errors`; none of them can break the
+snapshot.
+
+Where the files are (`fleet_dir`): `BUFFDECK_FLEET_DIR` when set, else
+`<work_root>/buffy`; the ASUS shared folder `C:\projects\buffy` is used only
+for the real loop (no `BUFFDECK_LOOP_DIR` override, default loop dir).
+
+- **`QUEUE.md`**: the `| # | Job | State |` table and `Next job: #N` (rows
+  `q-N`, `ready` on the next open job), plus the `- [ready]` block in
+  `queue_ready: {chat, text}`. A ready block with no text warns
+  `queue: ready block has no text`; a second one warns and is ignored.
+- **`LEADER.md`**: `leader: <pc> | since: <iso> | heartbeat: <iso>` and
+  `order: a, b, c` become `leader: {name, since, heartbeat, age_s, cold,
+  order}`. `cold` is true when `age_s > 900` (15 min, same as
+  `check-leader.py`). Bad lines, an unknown field, a bad heartbeat time or
+  a missing heartbeat give warnings; the rest still parses. No leader line
+  gives `leader:null` and `leader: no leader line`.
+- **`STATUS.md`**: the `## PCs` table (`| PC | Role | State right now |`)
+  gives `pcs` rows `{id, name, role, note, heartbeat, heartbeat_age_s,
+  online, current_job}`. `id` is the first word of the PC cell (lowercase
+  slug: `asus`, `11400`, `linux`). `STATUS-<id>.md` (`- machine:`, `- local
+  time:`, `- heartbeat:`, `- current job:`) fills the heartbeat fields;
+  `online` is true when the heartbeat is newer than 15 min (null when no
+  heartbeat). A row with fewer than 3 cells warns `status: bad pc row`; a
+  line without `:` warns `status: bad line`; a bad or empty known field
+  warns too. Tables outside `## PCs` are ignored. Other bullets such as
+  `- open PRs:` are ignored.
+- **Voice** (`BUFFY_VOICE_DIR`): `target.json` (`send_target`),
+  `read.json` (`mode`, `chat`, `length`) and `speaker.log` (`last_at`,
+  `last`, `speaking`). `speaking` is true when the newest `speak (` line
+  has no `spoken`/`dropped` line after it. A bad JSON file warns (`voice:
+  bad read.json`, `voice: bad target.json`) and its fields are null.
+- **Events**: a queue state change (`queue/changed`), a job title change
+  (`queue/retitled`), a removed job (`queue/removed`), a ready-block change
+  (`queue/ready`, `id:null`, `text`), a leader or heartbeat change
+  (`lead/leader`, `id`, `heartbeat`, `cold`) and a PC row change
+  (`lead/pcs`) each append an event when `seq` rises.
+- `view --text` adds `leader:`, `pcs:` and `voice:` lines.
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
@@ -315,11 +359,8 @@ buffdeck agent lease release --id l-1 [--owner NAME]
   message today. `card-delete`, `project-archive`, `chat-send` and
   `chat-stop` have the `destructive` level ready for when they are built.
 
-## What DESIGN still has after leases
+## What DESIGN still has after step 7
 
-- Step 7: strict readers for `QUEUE.md`, `STATUS.md`, `LEADER.md`, voice
-  files, so `view` shows PCs, leader age and voice state, with a `queue`
-  event on a change.
 - Step 8: chats in the snapshot from files, and `chat-send` behind a confirm
   token and the Freebuff auto-ack gate.
 - Step 9: `--batch --file plan.json`, `report-bug` (`agent/bugs.jsonl`), and

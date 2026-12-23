@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 7: fleet readers (2026-12-23):** strict readers for
+  `QUEUE.md` (table, `Next job`, `- [ready]` block as `queue_ready`),
+  `LEADER.md` (`view.leader` with `age_s`, `cold`, `order`), `STATUS.md`
+  PCs plus `STATUS-<id>.md` heartbeats (`view.pcs`), and voice files
+  (`view.voice`: `mode`, `chat`, `length`, `last`, `last_at`, `speaking`).
+  Malformed lines and files become warnings in `view.errors`. New events
+  for queue title changes, the ready block and leader/PC changes.
 - **agentview slice 6: leases (2026-12-23):** `buffdeck agent lease take
   --what chat:buffy [--ttl 120] [--owner NAME]` and `buffdeck agent lease
   release --id l-42 [--owner NAME]`. Leases are small files in

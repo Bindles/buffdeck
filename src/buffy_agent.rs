@@ -275,10 +275,34 @@ pub fn parse_loop_queue(text: &str) -> (Vec<Value>, Vec<String>) {
     (rows, Vec::new())
 }
 
-/// Read the queue: shared `buffy/QUEUE.md` first, else local `queue.md`.
+/// Fleet folder that holds the shared `QUEUE.md`, `STATUS.md`, `LEADER.md`
+/// and `STATUS-<pc>.md` files. Order: `BUFFDECK_FLEET_DIR`, then
+/// `<work_root>/buffy` (the local shared folder). The ASUS shared folder
+/// `C:\projects\buffy` is used only for the real loop (no `BUFFDECK_LOOP_DIR`
+/// override, default loop dir), so tests stay on their temp folders.
+pub fn fleet_dir(dir: &Path) -> PathBuf {
+    if let Some(v) = std::env::var_os("BUFFDECK_FLEET_DIR")
+        && !v.is_empty()
+    {
+        return PathBuf::from(v);
+    }
+    let local = crate::buffy_ctl::work_root(dir).join("buffy");
+    if local.is_dir()
+        || dir != crate::buffy_ctl::loop_dir().as_path()
+        || std::env::var_os("BUFFDECK_LOOP_DIR").is_some()
+    {
+        return local;
+    }
+    let shared = PathBuf::from(r"C:\projects\buffy");
+    if shared.is_dir() {
+        return shared;
+    }
+    local
+}
+
+/// Read the queue: shared `QUEUE.md` first, else local `queue.md`.
 pub fn read_queue(dir: &Path) -> (Vec<Value>, Vec<String>) {
-    let root = crate::buffy_ctl::work_root(dir);
-    let shared = root.join("buffy").join("QUEUE.md");
+    let shared = fleet_dir(dir).join("QUEUE.md");
     if shared.is_file()
         && let Ok(text) = fs::read_to_string(&shared)
     {
@@ -288,6 +312,408 @@ pub fn read_queue(dir: &Path) -> (Vec<Value>, Vec<String>) {
         return parse_loop_queue(&text);
     }
     (Vec::new(), Vec::new())
+}
+
+/// `- [ready]` block in the shared `QUEUE.md`: indented `chat: <title>` and
+/// the job text lines after it. Strict: a block with no text is skipped with
+/// a warning; extra blocks are ignored with a warning.
+pub fn parse_queue_ready(text: &str) -> (Value, Vec<String>) {
+    let mut errors = Vec::new();
+    let raw: Vec<&str> = text.lines().collect();
+    let mut found: Option<Value> = None;
+    for i in 0..raw.len() {
+        if raw[i].trim() != "- [ready]" {
+            continue;
+        }
+        let mut chat: Option<String> = None;
+        let mut body: Vec<String> = Vec::new();
+        let mut j = i + 1;
+        while j < raw.len() {
+            let line = raw[j];
+            let t = line.trim();
+            if t.is_empty() {
+                break;
+            }
+            if !line.starts_with(' ') && !line.starts_with('\t') {
+                break;
+            }
+            if let Some(c) = t.strip_prefix("chat:") {
+                chat = Some(cut(c.trim(), 80));
+            } else {
+                body.push(t.to_string());
+            }
+            j += 1;
+        }
+        if body.is_empty() {
+            errors.push("queue: ready block has no text".to_string());
+            continue;
+        }
+        if found.is_some() {
+            errors.push("queue: extra ready block ignored".to_string());
+            continue;
+        }
+        found = Some(json!({"chat": chat, "text": cut(&body.join(" "), 200)}));
+    }
+    (found.unwrap_or(Value::Null), errors)
+}
+
+/// Read the ready block from the shared `QUEUE.md` (null when absent).
+pub fn read_queue_ready(dir: &Path) -> (Value, Vec<String>) {
+    let shared = fleet_dir(dir).join("QUEUE.md");
+    match fs::read_to_string(&shared) {
+        Ok(text) => parse_queue_ready(&text),
+        Err(_) => (Value::Null, Vec::new()),
+    }
+}
+
+/// Seconds after which a leader heartbeat counts as cold (15 min, same as
+/// `check-leader.py`).
+pub const LEADER_COLD_SECS: u64 = 15 * 60;
+
+/// Parse an ISO 8601 time (with offset, `+0000`, or naive local) to unix secs.
+pub fn parse_iso_unix(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(t) {
+        return u64::try_from(dt.timestamp()).ok();
+    }
+    for fmt in ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S%z"] {
+        if let Ok(dt) = chrono::DateTime::parse_from_str(t, fmt) {
+            return u64::try_from(dt.timestamp()).ok();
+        }
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S") {
+        let local = chrono::Local.from_local_datetime(&ndt).single()?;
+        return u64::try_from(local.timestamp()).ok();
+    }
+    None
+}
+
+/// Strict `LEADER.md` reader: `leader: <pc> | since: <iso> | heartbeat: <iso>`
+/// plus `order: a, b, c`. Bad lines and bad times give warnings; the rest of
+/// the line still parses. Returns `null` when there is no leader line.
+pub fn parse_leader(text: &str, now: u64) -> (Value, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut leader_line: Option<&str> = None;
+    let mut order: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("leader:") {
+            if leader_line.is_some() {
+                errors.push(format!("leader: extra leader line: {}", cut(t, 60)));
+            } else {
+                leader_line = Some(rest);
+            }
+        } else if let Some(rest) = t.strip_prefix("order:") {
+            order = rest
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        } else {
+            errors.push(format!("leader: bad line: {}", cut(t, 60)));
+        }
+    }
+    let Some(rest) = leader_line else {
+        if !text.trim().is_empty() {
+            errors.push("leader: no leader line".to_string());
+        }
+        return (Value::Null, errors);
+    };
+    let mut name: Option<String> = None;
+    let mut since: Option<String> = None;
+    let mut heartbeat: Option<String> = None;
+    for part in rest.split('|') {
+        let Some((k, v)) = part.split_once(':') else {
+            // The first part after `leader:` is the leader name itself.
+            let bare = part.trim();
+            if name.is_none() && !bare.is_empty() {
+                name = Some(bare.to_string());
+            } else {
+                errors.push(format!("leader: bad part: {}", cut(bare, 40)));
+            }
+            continue;
+        };
+        let v = v.trim().to_string();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "leader" => name = Some(v),
+            "since" => since = Some(v),
+            "heartbeat" => heartbeat = Some(v),
+            other => errors.push(format!("leader: unknown field: {}", cut(other, 30))),
+        }
+    }
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        errors.push("leader: missing leader name".to_string());
+        return (Value::Null, errors);
+    };
+    let age_s = match &heartbeat {
+        Some(hb) => match parse_iso_unix(hb) {
+            Some(hb_unix) => Some(now.saturating_sub(hb_unix)),
+            None => {
+                errors.push(format!("leader: bad heartbeat time: {}", cut(hb, 40)));
+                None
+            }
+        },
+        None => {
+            errors.push("leader: missing heartbeat".to_string());
+            None
+        }
+    };
+    let cold = age_s.map(|a| a > LEADER_COLD_SECS);
+    (
+        json!({
+            "name": name,
+            "since": since,
+            "heartbeat": heartbeat,
+            "age_s": age_s,
+            "cold": cold,
+            "order": order,
+        }),
+        errors,
+    )
+}
+
+/// Read `LEADER.md` from the fleet folder (null when absent).
+pub fn read_leader(fleet: &Path, now: u64) -> (Value, Vec<String>) {
+    match fs::read_to_string(fleet.join("LEADER.md")) {
+        Ok(text) => parse_leader(&text, now),
+        Err(_) => (Value::Null, Vec::new()),
+    }
+}
+
+/// Strict `STATUS.md` PC table reader: the rows under `## PCs` with three
+/// cells (`| PC | Role | State right now |`). Bad rows give warnings.
+pub fn parse_status_pcs(text: &str) -> (Vec<Value>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    let mut in_pcs = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            in_pcs = h.trim().eq_ignore_ascii_case("PCs");
+            continue;
+        }
+        if !in_pcs || !t.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = t.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() < 3 {
+            errors.push(format!("status: bad pc row: {}", cut(t, 60)));
+            continue;
+        }
+        let is_header = cells[0].eq_ignore_ascii_case("PC")
+            || cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':'));
+        if is_header {
+            continue;
+        }
+        let name = cells[0];
+        if name.is_empty() {
+            errors.push(format!("status: bad pc row: {}", cut(t, 60)));
+            continue;
+        }
+        let id = slug(name.split_whitespace().next().unwrap_or(name));
+        rows.push(json!({
+            "id": id,
+            "name": name,
+            "role": cells[1],
+            "note": cut(cells[2], 160),
+        }));
+    }
+    (rows, errors)
+}
+
+/// Strict `STATUS-<pc>.md` reader: `- machine:`, `- local time: `,
+/// `- heartbeat:`, `- current job:`. Bad values give warnings.
+pub fn parse_pc_status(text: &str) -> (Value, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut machine: Option<String> = None;
+    let mut local_time: Option<String> = None;
+    let mut heartbeat: Option<String> = None;
+    let mut current_job: Option<String> = None;
+    for line in text.lines() {
+        // Indented lines are sub-items of the bullet above (e.g. `open PRs`
+        // list items): ignore them.
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("- ") else {
+            continue;
+        };
+        let Some((k, v)) = rest.split_once(':') else {
+            errors.push(format!("status: bad line: {}", cut(t, 60)));
+            continue;
+        };
+        let v = v.trim();
+        let key = k.trim().to_ascii_lowercase();
+        let known = matches!(
+            key.as_str(),
+            "machine" | "local time" | "heartbeat" | "current job"
+        );
+        if known && v.is_empty() {
+            errors.push(format!("status: empty field: {}", cut(k.trim(), 30)));
+            continue;
+        }
+        match key.as_str() {
+            "machine" => machine = Some(v.to_string()),
+            "local time" => local_time = Some(v.to_string()),
+            "heartbeat" => {
+                if parse_iso_unix(v).is_none() {
+                    errors.push(format!("status: bad heartbeat: {}", cut(v, 40)));
+                } else {
+                    heartbeat = Some(v.to_string());
+                }
+            }
+            "current job" => current_job = Some(cut(v, 80)),
+            // `open PRs:` and its indented list, and future fields: ignored.
+            _ => {}
+        }
+    }
+    (
+        json!({
+            "machine": machine,
+            "local_time": local_time,
+            "heartbeat": heartbeat,
+            "current_job": current_job,
+        }),
+        errors,
+    )
+}
+
+/// PCs from `STATUS.md`, each joined with its `STATUS-<id>.md` heartbeat.
+/// `online` is true when the heartbeat is newer than `LEADER_COLD_SECS`.
+pub fn build_pcs(fleet: &Path, now: u64) -> (Vec<Value>, Vec<String>) {
+    let mut errors = Vec::new();
+    let Ok(text) = fs::read_to_string(fleet.join("STATUS.md")) else {
+        return (Vec::new(), errors);
+    };
+    let (rows, parse_errors) = parse_status_pcs(&text);
+    errors.extend(parse_errors);
+    let pcs: Vec<Value> = rows
+        .into_iter()
+        .map(|mut row| {
+            let id = row["id"].as_str().unwrap_or("").to_string();
+            let mut heartbeat: Option<String> = None;
+            let mut heartbeat_age_s: Option<u64> = None;
+            let mut current_job: Option<String> = None;
+            let status_file = fleet.join(format!("STATUS-{}.md", id));
+            if let Ok(st) = fs::read_to_string(&status_file) {
+                let (parsed, st_errors) = parse_pc_status(&st);
+                errors.extend(st_errors);
+                heartbeat = parsed["heartbeat"].as_str().map(str::to_string);
+                current_job = parsed["current_job"].as_str().map(str::to_string);
+                if let Some(hb) = &heartbeat
+                    && let Some(unix) = parse_iso_unix(hb)
+                {
+                    heartbeat_age_s = Some(now.saturating_sub(unix));
+                }
+            }
+            let online = heartbeat_age_s.map(|a| a <= LEADER_COLD_SECS);
+            if let Some(o) = row.as_object_mut() {
+                o.insert("heartbeat".into(), json!(heartbeat));
+                o.insert("heartbeat_age_s".into(), json!(heartbeat_age_s));
+                o.insert("online".into(), json!(online));
+                o.insert("current_job".into(), json!(current_job));
+            }
+            row
+        })
+        .collect();
+    (pcs, errors)
+}
+
+fn voice_errors_and_fields(read: &Value) -> Value {
+    let s = |k: &str| match read.get(k).and_then(Value::as_str) {
+        Some(v) => json!(v),
+        None => Value::Null,
+    };
+    json!({"mode": s("mode"), "chat": s("chat"), "length": s("length")})
+}
+
+/// Parse `speaker.log` read-only: last line time and text, and whether a
+/// speak line is still open (no `spoken` line after it).
+fn parse_speaker_log(text: &str) -> (Option<String>, Option<String>, bool) {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let (last_at, last) = match lines.last() {
+        Some(line) => {
+            let bytes = line.as_bytes();
+            let looks_time = line.len() >= 19
+                && bytes[4] == b'-'
+                && bytes[7] == b'-'
+                && bytes[10] == b' '
+                && bytes[13] == b':'
+                && bytes[16] == b':';
+            if looks_time {
+                (
+                    Some(line[..19].to_string()),
+                    Some(cut(line[19..].trim(), 160)),
+                )
+            } else {
+                (None, Some(cut(line, 160)))
+            }
+        }
+        None => (None, None),
+    };
+    let mut speaking = false;
+    for line in lines.iter().rev() {
+        if line.contains("speak (") {
+            speaking = true;
+            break;
+        }
+        if line.contains("spoken") || line.contains("dropped") {
+            speaking = false;
+            break;
+        }
+    }
+    (last_at, last, speaking)
+}
+
+fn build_voice(dir: &Path, voice_dir: &Path) -> (Value, Vec<String>) {
+    let mut errors = Vec::new();
+    let read_text = fs::read_to_string(voice_dir.join("read.json")).ok();
+    let target_text = fs::read_to_string(voice_dir.join("target.json")).ok();
+    let mut target: Option<String> = None;
+    if let Some(text) = &target_text {
+        match serde_json::from_str::<Value>(text) {
+            Ok(v) => {
+                target = v.get("target").and_then(Value::as_str).map(str::to_string);
+                if target.is_none() {
+                    errors.push("voice: target.json has no target".to_string());
+                }
+            }
+            Err(_) => errors.push("voice: bad target.json".to_string()),
+        }
+    }
+    let mut fields = json!({"mode": Value::Null, "chat": Value::Null, "length": Value::Null});
+    if let Some(text) = &read_text {
+        match serde_json::from_str::<Value>(text) {
+            Ok(v) if v.is_object() => fields = voice_errors_and_fields(&v),
+            Ok(_) => errors.push("voice: bad read.json".to_string()),
+            Err(_) => errors.push("voice: bad read.json".to_string()),
+        }
+    }
+    let log_text = fs::read_to_string(voice_dir.join("speaker.log")).unwrap_or_default();
+    let (last_at, last, speaking) = parse_speaker_log(&log_text);
+    (
+        json!({
+            "mute": dir.join("voice.mute").exists(),
+            "speaking": speaking,
+            "send_target": target,
+            "mode": fields["mode"],
+            "chat": fields["chat"],
+            "length": fields["length"],
+            "last": last,
+            "last_at": last_at,
+        }),
+        errors,
+    )
 }
 
 /// Read results from `results.md`: `(last_results, last_errors)`.
@@ -449,18 +875,6 @@ fn build_asks(info: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn build_voice(dir: &Path, voice_dir: &Path) -> Value {
-    let target = fs::read_to_string(voice_dir.join("target.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("target").and_then(Value::as_str).map(str::to_string));
-    json!({
-        "mute": dir.join("voice.mute").exists(),
-        "speaking": false,
-        "send_target": target,
-    })
-}
-
 // ---------------------------------------------------------------------------
 // The snapshot
 // ---------------------------------------------------------------------------
@@ -551,6 +965,16 @@ pub fn build_view(
         None => Value::Null,
     };
     let (queue, mut errors) = read_queue(dir);
+    let fleet = fleet_dir(dir);
+    let now_unix_s = now_unix();
+    let (queue_ready, ready_errors) = read_queue_ready(dir);
+    errors.extend(ready_errors);
+    let (leader, leader_errors) = read_leader(&fleet, now_unix_s);
+    errors.extend(leader_errors);
+    let (pcs, pc_errors) = build_pcs(&fleet, now_unix_s);
+    errors.extend(pc_errors);
+    let (voice, voice_errors) = build_voice(dir, voice_dir);
+    errors.extend(voice_errors);
     let (leases, lease_errors) = read_leases(dir);
     errors.extend(lease_errors);
     let (last_results, last_errors) = read_results(dir);
@@ -600,10 +1024,12 @@ pub fn build_view(
             "next": next,
         },
         "queue": queue,
+        "queue_ready": queue_ready,
         "chats": build_chats(info),
-        "pcs": [],
+        "pcs": pcs,
+        "leader": leader,
         "team": team,
-        "voice": build_voice(dir, voice_dir),
+        "voice": voice,
         "asks": build_asks(info),
         "answers": info["answers"].as_array().cloned().unwrap_or_default(),
         "leases": leases,
@@ -698,12 +1124,16 @@ pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> 
     if old["voice"] != new["voice"] {
         out.push(with_key(
             with_key(
-                event(seq, now, "voice", "voice", null.clone()),
-                "mute",
-                new["voice"]["mute"].clone(),
+                with_key(
+                    event(seq, now, "voice", "voice", null.clone()),
+                    "mute",
+                    new["voice"]["mute"].clone(),
+                ),
+                "send_target",
+                new["voice"]["send_target"].clone(),
             ),
-            "send_target",
-            new["voice"]["send_target"].clone(),
+            "speaking",
+            new["voice"]["speaking"].clone(),
         ));
     }
     // Cards: added, moved, needs-you, next, removed.
@@ -775,6 +1205,15 @@ pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> 
                 "to",
                 q["state"].clone(),
             )),
+            Some(o) if o["title"] != q["title"] => out.push(with_key(
+                with_key(
+                    event(seq, now, "queue", "retitled", q["id"].clone()),
+                    "from",
+                    o["title"].clone(),
+                ),
+                "to",
+                q["title"].clone(),
+            )),
             Some(o) if o["ready"] != q["ready"] => out.push(with_key(
                 event(seq, now, "queue", "ready", q["id"].clone()),
                 "ready",
@@ -790,6 +1229,14 @@ pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> 
     removed.sort();
     for id in removed {
         out.push(event(seq, now, "queue", "removed", json!(id)));
+    }
+    // Ready block in QUEUE.md (`- [ready]`).
+    if old["queue_ready"] != new["queue_ready"] {
+        out.push(with_key(
+            event(seq, now, "queue", "ready", null.clone()),
+            "text",
+            new["queue_ready"]["text"].clone(),
+        ));
     }
     // Chats: opened, reply, running, closed.
     let old_chats = by_id(Some(&old["chats"]));
@@ -855,6 +1302,23 @@ pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> 
     removed.sort();
     for id in removed {
         out.push(event(seq, now, "state", "lease_end", json!(id)));
+    }
+    // Fleet: leader line and PCs from LEADER.md / STATUS.md.
+    if old["leader"]["name"] != new["leader"]["name"]
+        || old["leader"]["heartbeat"] != new["leader"]["heartbeat"]
+    {
+        out.push(with_key(
+            with_key(
+                event(seq, now, "lead", "leader", new["leader"]["name"].clone()),
+                "heartbeat",
+                new["leader"]["heartbeat"].clone(),
+            ),
+            "cold",
+            new["leader"]["cold"].clone(),
+        ));
+    }
+    if old["pcs"] != new["pcs"] {
+        out.push(event(seq, now, "lead", "pcs", null.clone()));
     }
     // Team: lead and engine states.
     if old["team"]["lead"] != new["team"]["lead"] {
@@ -2411,9 +2875,15 @@ pub fn brief_view(v: &Value) -> Value {
             })).collect::<Vec<_>>(),
         },
         "queue": pick("/queue"),
+        "queue_ready": pick("/queue_ready"),
         "chats": list("/chats").iter().map(|c| json!({
             "id": c["id"], "title": c["title"], "running": c["running"],
         })).collect::<Vec<_>>(),
+        "pcs": list("/pcs").iter().map(|p| json!({
+            "id": p["id"], "role": p["role"], "online": p["online"],
+            "heartbeat_age_s": p["heartbeat_age_s"],
+        })).collect::<Vec<_>>(),
+        "leader": pick("/leader"),
         "team": {
             "lead": pick("/team/lead"),
             "engines": list("/team/engines").iter().map(|e| json!({
@@ -2542,6 +3012,72 @@ pub fn view_text(v: &Value) -> String {
         } else {
             chats.join(" · ")
         }
+    ));
+    let leader = match v["leader"].as_object() {
+        Some(l) => format!(
+            "{} · age {}s · {} · order {}",
+            l.get("name").and_then(Value::as_str).unwrap_or("-"),
+            l.get("age_s")
+                .and_then(Value::as_u64)
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "?".to_string()),
+            match l.get("cold").and_then(Value::as_bool) {
+                Some(true) => "cold",
+                Some(false) => "fresh",
+                None => "unknown",
+            },
+            l.get("order")
+                .and_then(Value::as_array)
+                .map(|o| {
+                    o.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        ),
+        None => "-".to_string(),
+    };
+    out.push_str(&format!("leader: {}\n", leader));
+    let pcs: Vec<String> = v["pcs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let online = match p["online"].as_bool() {
+                Some(true) => "online",
+                Some(false) => "offline",
+                None => "?",
+            };
+            format!("{} {}", p["id"].as_str().unwrap_or(""), online)
+        })
+        .collect();
+    out.push_str(&format!(
+        "pcs: {}\n",
+        if pcs.is_empty() {
+            "-".to_string()
+        } else {
+            pcs.join(" · ")
+        }
+    ));
+    out.push_str(&format!(
+        "voice: target {} · mode {} · speaking {} · last {}\n",
+        s("/voice/send_target"),
+        if s("/voice/mode").is_empty() {
+            "-".to_string()
+        } else {
+            s("/voice/mode")
+        },
+        if v["voice"]["speaking"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        },
+        if s("/voice/last").is_empty() {
+            "-".to_string()
+        } else {
+            s("/voice/last")
+        },
     ));
     out.push_str(&format!(
         "asks: {} · leases: {}\n",
@@ -4925,6 +5461,286 @@ mod tests {
         let empty = dir.join("no-voice");
         let res = lease_take(&dir, "chat:other", 60, None, &empty);
         assert_eq!(res["ok"], true, "{}", res);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    fn iso_ago(secs_ago: i64) -> String {
+        let t = chrono::Local::now() - chrono::Duration::seconds(secs_ago);
+        t.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+    }
+
+    fn fleet_file(dir: &Path, name: &str, text: &str) {
+        let fleet = crate::buffy_ctl::work_root(dir).join("buffy");
+        fs::create_dir_all(&fleet).unwrap();
+        fs::write(fleet.join(name), text).unwrap();
+    }
+
+    #[test]
+    fn fleet_readers_parse_good_and_malformed_files() {
+        let (dir, _voice_loop, info) = sample_dir("fleet_good");
+        fleet_file(
+            &dir,
+            "QUEUE.md",
+            "# Shared queue\n\n| # | Job | State |\n| --- | --- | --- |\n| 1 | first job | done 2026-12-22 |\n| 2 | contrib folder | open |\n| 3 | web viewer | open |\n\nNext job: #2.\n\n- [ready]\n  chat: Buffy thread\n  wake.py test: reply with pong.\n",
+        );
+        fleet_file(
+            &dir,
+            "STATUS.md",
+            "# Status\n\n## PCs\n\n| PC | Role | State right now |\n| --- | --- | --- |\n| asus | Lead (12 h shifts) | Shared folder ready. |\n| legion | Worker | No report yet. |\n| 11400 PC (buffy-11400) | Worker | online and working |\n| broken row |\n\n## Other\n\n| not | pcs |\n",
+        );
+        fleet_file(
+            &dir,
+            "STATUS-asus.md",
+            &format!(
+                "# STATUS-asus.md\n\n- machine: asus\n- local time: {}\n- heartbeat: {}\n- current job: #2.\n- brokenline\n",
+                iso_ago(0),
+                iso_ago(1)
+            ),
+        );
+        fleet_file(
+            &dir,
+            "LEADER.md",
+            &format!(
+                "leader: asus | since: {} | heartbeat: {}\norder: asus, legion, aurora13\n",
+                iso_ago(120),
+                iso_ago(2)
+            ),
+        );
+        let voice = dir.join("voice-files");
+        fs::create_dir_all(&voice).unwrap();
+        fs::write(voice.join("target.json"), "{\"target\":\"buffy\"}").unwrap();
+        fs::write(
+            voice.join("read.json"),
+            "{\"mode\":\"buffy\",\"chat\":\"\",\"length\":\"full\"}",
+        )
+        .unwrap();
+        fs::write(
+            voice.join("speaker.log"),
+            "2026-12-22 21:29:24 read: speak (Buffy): hello there\n2026-12-22 21:29:29 read: spoken via kokoro:alex:af_heart@0.95\n",
+        )
+        .unwrap();
+
+        let view = build_view(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            9,
+            &Gate::default(),
+            &voice,
+        );
+        // Queue: rows, states and the ready block.
+        assert_eq!(view["queue"][0]["id"], "q-1");
+        assert_eq!(view["queue"][0]["state"], "done");
+        assert_eq!(view["queue"][1]["id"], "q-2");
+        assert_eq!(view["queue"][1]["state"], "open");
+        assert_eq!(view["queue"][1]["ready"], true);
+        assert_eq!(view["queue"][2]["id"], "q-3");
+        assert_eq!(view["queue"][2]["ready"], false);
+        assert_eq!(view["queue_ready"]["chat"], "Buffy thread");
+        assert_eq!(
+            view["queue_ready"]["text"],
+            "wake.py test: reply with pong."
+        );
+        // Leader: name, heartbeat age, fresh, order.
+        assert_eq!(view["leader"]["name"], "asus");
+        assert_eq!(view["leader"]["cold"], false);
+        let age = view["leader"]["age_s"].as_u64().unwrap();
+        assert!((1..=5).contains(&age), "age {}", age);
+        assert_eq!(
+            view["leader"]["order"],
+            json!(["asus", "legion", "aurora13"])
+        );
+        // PCs from STATUS.md, joined with STATUS-asus.md heartbeat.
+        let pcs = view["pcs"].as_array().unwrap();
+        assert_eq!(pcs.len(), 3, "{:?}", pcs);
+        assert_eq!(pcs[0]["id"], "asus");
+        assert_eq!(pcs[0]["role"], "Lead (12 h shifts)");
+        assert_eq!(pcs[0]["online"], true);
+        assert_eq!(pcs[0]["current_job"], "#2.");
+        let pc_age = pcs[0]["heartbeat_age_s"].as_u64().unwrap();
+        assert!((1..=5).contains(&pc_age), "pc age {}", pc_age);
+        assert_eq!(pcs[1]["id"], "legion");
+        assert!(pcs[1]["online"].is_null());
+        assert!(pcs[1]["heartbeat_age_s"].is_null());
+        assert_eq!(pcs[2]["id"], "11400");
+        assert_eq!(pcs[2]["name"], "11400 PC (buffy-11400)");
+        // Voice: target, read.json fields, speaker.log last line.
+        assert_eq!(view["voice"]["send_target"], "buffy");
+        assert_eq!(view["voice"]["mode"], "buffy");
+        assert_eq!(view["voice"]["length"], "full");
+        assert_eq!(view["voice"]["speaking"], false);
+        assert_eq!(view["voice"]["last_at"], "2026-12-22 21:29:29");
+        assert!(
+            view["voice"]["last"]
+                .as_str()
+                .unwrap()
+                .contains("spoken via kokoro"),
+            "{}",
+            view["voice"]
+        );
+        // Malformed lines are warnings in errors, never a crash.
+        let errors: Vec<String> = view["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        assert!(
+            errors.iter().any(|e| e.starts_with("status: bad pc row")),
+            "{:?}",
+            errors
+        );
+        assert!(
+            errors.iter().any(|e| e == "status: bad line: - brokenline"),
+            "{:?}",
+            errors
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.contains("not") && e.contains("pc row")),
+            "a table outside ## PCs must be ignored: {:?}",
+            errors
+        );
+        // Text view shows leader, pcs and voice.
+        let text = view_text(&view);
+        assert!(
+            text.contains("leader: asus · age ")
+                && text.contains("· fresh · order asus, legion, aurora13"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("pcs: asus online · legion ? · 11400 ?"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("voice: target buffy · mode buffy · speaking no · last "),
+            "{}",
+            text
+        );
+
+        // Malformed LEADER.md: bad heartbeat time is a warning, name kept.
+        let (leader, lerr) = parse_leader("leader: asus | heartbeat: not-a-date\n", now_unix());
+        assert_eq!(leader["name"], "asus");
+        assert!(leader["age_s"].is_null());
+        assert!(leader["cold"].is_null());
+        assert!(
+            lerr.iter()
+                .any(|e| e.starts_with("leader: bad heartbeat time")),
+            "{:?}",
+            lerr
+        );
+        // No leader line: null plus a warning; a stale heartbeat is cold.
+        let (leader, lerr) = parse_leader("just some text\n", now_unix());
+        assert_eq!(leader, Value::Null);
+        assert!(lerr.contains(&"leader: bad line: just some text".to_string()));
+        let (leader, _) = parse_leader(
+            "leader: asus | heartbeat: 2020-01-01T00:00:00+00:00\n",
+            now_unix(),
+        );
+        assert_eq!(leader["cold"], true);
+        assert!(leader["age_s"].as_u64().unwrap() > LEADER_COLD_SECS);
+        // Malformed voice files: warnings, fields null, view still builds.
+        fs::write(voice.join("read.json"), "{oops").unwrap();
+        fs::write(voice.join("target.json"), "{oops").unwrap();
+        let (v, verrs) = build_voice(&dir, &voice);
+        assert!(
+            verrs.contains(&"voice: bad read.json".to_string()),
+            "{:?}",
+            verrs
+        );
+        assert!(
+            verrs.contains(&"voice: bad target.json".to_string()),
+            "{:?}",
+            verrs
+        );
+        assert!(v["mode"].is_null());
+        assert!(v["send_target"].is_null());
+        // A speak line with no spoken line after it reads as speaking.
+        let (at, last, speaking) =
+            parse_speaker_log("2026-12-22 21:29:24 read: speak (Buffy): hello\n");
+        assert_eq!(at.as_deref(), Some("2026-12-22 21:29:24"));
+        assert_eq!(last.as_deref(), Some("read: speak (Buffy): hello"));
+        assert!(speaking);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn queue_and_leader_changes_emit_events() {
+        let (dir, voice, info) = sample_dir("fleet_events");
+        let gate = Gate::default();
+        let queue_v1 = "| # | Job | State |\n| --- | --- | --- |\n| 1 | first job | done |\n| 2 | contrib folder | open |\n| 3 | old title | open |\n| 4 | extra job | open |\n\nNext job: #2.\n\n- [ready]\n  chat: Buffy thread\n  wake.py test: reply with pong.\n";
+        fleet_file(&dir, "QUEUE.md", queue_v1);
+        fleet_file(
+            &dir,
+            "LEADER.md",
+            &format!("leader: asus | heartbeat: {}\n", iso_ago(10)),
+        );
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap(),
+            1
+        );
+        // Job list and leader change: state, title, removal, ready block, leader.
+        let queue_v2 = "| # | Job | State |\n| --- | --- | --- |\n| 1 | first job | done |\n| 2 | contrib folder | done |\n| 3 | new title | open |\n\nNext job: #3.\n\n- [ready]\n  chat: Buffy thread\n  wake.py test: reply with the single word pong.\n";
+        fleet_file(&dir, "QUEUE.md", queue_v2);
+        fleet_file(
+            &dir,
+            "LEADER.md",
+            &format!("leader: asus | heartbeat: {}\n", iso_ago(1)),
+        );
+        let seq = write_view(&dir, &info, "2026-12-23 01:10:05", &gate, &voice).unwrap();
+        assert_eq!(seq, 2);
+        let fresh: Vec<Value> = read_events(&dir)
+            .into_iter()
+            .filter(|e| e["seq"] == 2)
+            .collect();
+        let has = |kind: &str, what: &str, id: Value| {
+            fresh
+                .iter()
+                .any(|e| e["kind"] == kind && e["what"] == what && e["id"] == id)
+        };
+        let changed = fresh
+            .iter()
+            .find(|e| e["kind"] == "queue" && e["what"] == "changed")
+            .unwrap_or_else(|| panic!("no queue changed event: {:?}", fresh));
+        assert_eq!(changed["id"], "q-2");
+        assert_eq!(changed["from"], "open");
+        assert_eq!(changed["to"], "done");
+        let retitled = fresh
+            .iter()
+            .find(|e| e["kind"] == "queue" && e["what"] == "retitled")
+            .unwrap_or_else(|| panic!("no queue retitled event: {:?}", fresh));
+        assert_eq!(retitled["id"], "q-3");
+        assert_eq!(retitled["from"], "old title");
+        assert_eq!(retitled["to"], "new title");
+        assert!(has("queue", "removed", json!("q-4")), "{:?}", fresh);
+        let ready = fresh
+            .iter()
+            .find(|e| e["kind"] == "queue" && e["what"] == "ready" && e["id"].is_null())
+            .unwrap_or_else(|| panic!("no queue ready event: {:?}", fresh));
+        assert!(
+            ready["text"].as_str().unwrap().contains("single word pong"),
+            "{}",
+            ready
+        );
+        let leader_ev = fresh
+            .iter()
+            .find(|e| e["kind"] == "lead" && e["what"] == "leader")
+            .unwrap_or_else(|| panic!("no leader event: {:?}", fresh));
+        assert_eq!(leader_ev["id"], "asus");
+        assert_eq!(leader_ev["cold"], false);
+        // Same files again: no new seq, no new events.
+        assert_eq!(
+            write_view(&dir, &info, "2026-12-23 01:10:06", &gate, &voice).unwrap(),
+            2
+        );
+        assert_eq!(
+            read_events(&dir).iter().filter(|e| e["seq"] == 2).count(),
+            fresh.len()
+        );
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }

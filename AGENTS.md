@@ -782,7 +782,18 @@ leases are refused while the newest mtime of `speaker.log`/`read.json`/
 voice state files are the signal; empty voice folder never blocks; non-chat
 leases not blocked). Every take/release writes a ledger line (`verb:"lease
 take"`/`"lease release"`, level write). Planned verbs now `report-bug`,
-`stats`. Tests: `buffy_agent::tests` 24.
+`stats`. **Step 7 (built, 2026-12-23):** strict fleet readers. `fleet_dir`
+(`BUFFDECK_FLEET_DIR`, else `<work_root>/buffy`; `C:\projects\buffy` only
+for the real loop). `QUEUE.md` table + `- [ready]` block (`queue_ready:
+{chat,text}`); `LEADER.md` -> `leader:{name,since,heartbeat,age_s,cold,
+order}` (`cold` when age > 900 s); `STATUS.md` `## PCs` table + `STATUS-
+<id>.md` -> `pcs:[{id,name,role,note,heartbeat,heartbeat_age_s,online,
+current_job}]`; voice `target.json`/`read.json`/`speaker.log` -> `voice:
+{mute,speaking,send_target,mode,chat,length,last,last_at}`. Bad lines and
+bad files become warnings in `view.errors` (never a crash). Events: queue
+`changed`/`retitled`/`removed`/`ready` (ready block) and `lead/leader`,
+`lead/pcs`. `view --text` adds leader/pcs/voice lines. Tests:
+`buffy_agent::tests` 26.
 
 ## Chat activity feed (2026-12-22)
 
