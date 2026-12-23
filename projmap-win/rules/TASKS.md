@@ -1,8 +1,6 @@
-Now: B5 README truth pass after Group B
+No safe Group B card left
 
-- [ ] Read rules/RULES.md, projmap-win/README.md and the new Group B tests.
-- [ ] Update README test notes and claims so each claim matches a test or is marked BuffDeck-side.
-- [ ] Run the README commands + fmt, tick B5.
+B1-B5 are done (10h). All safe Group B cards are complete.
 
 ## Done: A8 README truth pass
 

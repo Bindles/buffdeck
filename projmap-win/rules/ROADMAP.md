@@ -1,7 +1,7 @@
 # Roadmap: projmap
 
 Goal: harden the Windows ProjMap app described in projmap-win/README.md with tests and honest docs.
-Hours: 9 of 10 done
+Hours: 10 of 10 done
 
 ## Cards
 
@@ -47,7 +47,7 @@ Hours: 9 of 10 done
 
 ## Group B
 
-Group B hours: 9 of 10 done (B1-B4 done 9h; B5 safe 1h)
+Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
 
 - [x] B1 App list, search and sort tests (3h)
   Extract the pure project list, palette and status logic in `src/main.rs` into testable functions and cover the view filters, fuzzy search, sort modes, frecency order and status lines.
@@ -69,7 +69,7 @@ Group B hours: 9 of 10 done (B1-B4 done 9h; B5 safe 1h)
   files: projmap-win/src/stats.rs
   done when: tests cover `human_bytes`, `human_count`, `fun_line` branches, `rank_for` boundaries, `health_score` partial TODO and cap, `best_streak`/`language_total`, binary files skipped, nested skip dirs, and `project_stats_many`; tests pass and fmt check is clean.
 
-- [ ] B5 README truth pass after Group B (1h)
+- [x] B5 README truth pass after Group B (1h)
   Make the README test notes and build/lookup claims match the code and the new Group B tests; update any claim that is wider than the tests.
   files: projmap-win/README.md
   done when: the README commands run clean, test notes name the real projmap-win test coverage, and every README claim has a matching test or is marked as BuffDeck-side; fmt check is clean.

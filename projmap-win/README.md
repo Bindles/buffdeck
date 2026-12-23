@@ -92,8 +92,21 @@ An empty `.config\freebuff-desktop` folder no longer hides a real state file
 under AppData. `state.json.bak` is used when `state.json` is missing or
 broken, and `local-projects/` next to the chosen state file is scanned too.
 
-## Notes
+## Tests
 
+Run `cargo test --manifest-path projmap-win/Cargo.toml`. Tests use temp folders,
+fake process output and a headless test binary; they never start a visible
+ProjMap window.
+
+- **projmap-win tests cover:** map load/save/backup and discovery; project
+  create, existing-folder link and remove; checks and structure repair; git
+  info and branch counts (origin/upstream remote, reflog, worktree `.git` +
+  `commondir`, packed refs, detached HEAD); stats scans, formatting and health;
+  Freebuff Desktop state path/candidates, local-projects scan and lock strip;
+  project list views, fuzzy search, sort modes, palette, frecency and status
+  lines; and the Windows Terminal / `cmd.exe` / Explorer argument builders.
+- **BuffDeck-side claims:** the lookup order in "Where BuffDeck looks for
+  ProjMap (Windows)" and the launch/focus steps in "Launch and focus" describe
+  BuffDeck's `src/project/projmap.rs`; their tests live in the BuffDeck tree,
+  not in projmap-win.
 - BuffDeck never sends prompts to ProjMap; it only opens and focuses the app.
-- Tests for process parsing and discovery use temp folders and fake output;
-  they never start a visible ProjMap window.
