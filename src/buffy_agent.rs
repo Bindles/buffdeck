@@ -8009,6 +8009,29 @@ mod tests {
     }
 
     #[test]
+    fn batch_bad_plan_line_refuses_whole_batch_and_writes_no_ledger() {
+        let (dir, voice, info) = sample_dir("batch_bad_plan");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert!(read_ledger(&dir).is_empty());
+        // A malformed plan file refuses the whole batch; no call runs.
+        for bad in ["{oops", "[\n{\"verb\": \"view\"},\nnot json\n]", "\"nope\""] {
+            let err = run_batch(&dir, bad).unwrap_err();
+            assert!(!err.is_empty(), "{}", err);
+        }
+        assert!(read_ledger(&dir).is_empty());
+        assert!(read_bugs(&dir).is_empty());
+        assert!(read_chat_outbox(&dir).is_empty());
+        assert!(!confirm_path(&dir).exists());
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
     fn report_bug_appends_and_reads_back() {
         let (dir, voice, info) = sample_dir("bugs");
         let gate = Gate {

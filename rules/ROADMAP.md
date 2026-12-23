@@ -5,7 +5,7 @@ Hours: 0 of 10 done
 
 ## Cards
 
-- [ ] A1 agentview step 9: batch plan and bug report
+- [x] A1 agentview step 9: batch plan and bug report
   Add `--batch --file plan.json` and `report-bug` to the agentview CLI.
   files: src/buffy_agent.rs, docs/AGENTVIEW.md
   done when: `cargo test --bin buffdeck buffy_agent` passes with tests for a batch plan and a bug report line; docs/AGENTVIEW.md lists both verbs.
