@@ -1,11 +1,11 @@
-## Active: Group C - C6 STATE-FALLBACK: state override falls back when it has no state file (2h)
+## Done: C6 STATE-FALLBACK
 
-Group C: C1-C5 done; C6 open (2h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
+- [x] Read rules/RULES.md, projmap-win/README.md lines 76-86, and `freebuff_state_candidates_in`/`pick_freebuff_state_path`/`freebuff_state_path` in `projmap-win/src/projects.rs`.
+- [x] Added failing test `freebuff_state_override_missing_falls_back_and_keeps_profile_default` and updated the existing override tests; first run failed on missing `pick_freebuff_state_path_for`, then exposed a missing temp folder in the test setup.
+- [x] Made the override the first candidate and continued the normal candidate order, kept the profile default when no state file exists anywhere, updated README override wording and tests note.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (52 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked C6 and committed.
 
-- [ ] Read rules/RULES.md, projmap-win/README.md lines 76-86, and `freebuff_state_candidates_in`/`pick_freebuff_state_path`/`freebuff_state_path` in `projmap-win/src/projects.rs`.
-- [ ] Add failing tests for a live override winning, a missing override falling through to profile state, a `.bak` only override, and no state file anywhere keeping the profile default; make the existing override env test create its file.
-- [ ] Make the override the first candidate and continue the normal candidate order; when none has a state file keep the profile default (not a missing override); update README wording.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C6, stage only card files and projmap-win/rules files, commit naming C6 STATE-FALLBACK.
+Group C: C1-C6 done (10h, all safe cards complete; no Nick-needed cards in Group C).
 
 ## Done: C5 REMOVE-MAP
 

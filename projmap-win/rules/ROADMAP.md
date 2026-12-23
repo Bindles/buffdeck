@@ -76,7 +76,7 @@ Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
 
 ## Group C
 
-Group C hours: 8 of 10 done (C1-C5 done; C6 open; all safe, no Nick needed).
+Group C hours: 10 of 10 done (C1-C6 done; no safe card left in Group C).
 
 - [x] C1 FREEBUFF-TAB: make the Freebuff tab a real view (2h)
   The README calls Freebuff a tab, but the app has no tab: the read-only list sits at the bottom of the All projects screen and disappears when empty. Add a Projects / Freebuff tab switch in the sidebar, show the read-only Freebuff list on its own screen with an empty state, and switch back to Projects when a project is opened, created, added or searched.
@@ -108,7 +108,7 @@ Group C hours: 8 of 10 done (C1-C5 done; C6 open; all safe, no Nick needed).
   closes: projmap-win/README.md line 99 ("project create, existing-folder link and remove") and line 4 ("local map of your coding projects").
   done when: tests cover the confirm state and message, cancel keeps the entry, confirm removes an existing folder's map entry and keeps every folder file, and the Remove action is shown for present projects; tests and fmt check pass.
 
-- [ ] C6 STATE-FALLBACK: state override falls back when it has no state file (2h)
+- [x] C6 STATE-FALLBACK: state override falls back when it has no state file (2h)
   The README says the candidate list picks the first path with `state.json` or `state.json.bak`, and when none has one it keeps the profile default. Today `FREEBUFF_DESKTOP_STATE_PATH` is the only candidate when set, so a missing override hides a real profile state file. Make the override the first candidate, then continue the normal order; when none has a state file, keep the profile default.
   files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md lines 76-86 ("looks at these candidates in order and picks the first one that has `state.json` or `state.json.bak`. When none has a state file, it keeps the profile default") and line 101.

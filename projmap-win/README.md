@@ -82,7 +82,8 @@ folder alone, such as the Electron userData folder, never selects a state
 path):
 
 1. `FREEBUFF_DESKTOP_STATE_PATH` when set (the override the official app
-   honors and hands to its agent shells).
+   honors and hands to its agent shells). It is the first candidate; if it has
+   no state file, the normal order continues.
 2. `%USERPROFILE%\.config\freebuff-desktop\state.json` (verified real path of
    the Windows app), then the home folder's
    `.config\freebuff-desktop\state.json` when it differs from `%USERPROFILE%`.
@@ -106,7 +107,8 @@ ProjMap window.
   removed entry stays off the map after reload); checks and structure repair; git
   info and branch counts (origin/upstream remote, reflog, worktree `.git` +
   `commondir`, packed refs, detached HEAD); stats scans, formatting and health;
-  Freebuff Desktop state path/candidates, local-projects scan and lock strip;
+  Freebuff Desktop state path/candidates (including missing-override fallback),
+  local-projects scan and lock strip;
   project list views, fuzzy search, sort modes, palette, frecency and status
   lines; and the Windows Terminal / `cmd.exe` / Explorer argument builders.
 - **BuffDeck-side claims:** the lookup order in "Where BuffDeck looks for

@@ -857,10 +857,10 @@ fn freebuff_state_candidates_in(
     appdata: Option<&Path>,
     override_path: Option<&Path>,
 ) -> Vec<PathBuf> {
-    if let Some(p) = override_path {
-        return vec![p.to_path_buf()];
-    }
     let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(p) = override_path {
+        out.push(p.to_path_buf());
+    }
     let mut push = |p: PathBuf| {
         if !out.contains(&p) {
             out.push(p);
@@ -898,17 +898,26 @@ fn freebuff_state_candidates_in(
 /// path). An existing AppData folder alone (for example the Electron userData
 /// folder `%APPDATA%\Freebuff`, which always exists) never selects a state
 /// path.
+fn has_state_file(p: &Path) -> bool {
+    p.is_file() || state_bak_path(p).is_some_and(|bak| bak.is_file())
+}
+
+fn pick_freebuff_state_path_for(candidates: &[PathBuf], default: &Path) -> PathBuf {
+    candidates
+        .iter()
+        .find(|p| has_state_file(p))
+        .cloned()
+        .unwrap_or_else(|| default.to_path_buf())
+}
+
 fn pick_freebuff_state_path(candidates: &[PathBuf]) -> PathBuf {
-    let has_state = |p: &Path| p.is_file() || state_bak_path(p).is_some_and(|bak| bak.is_file());
-    if let Some(p) = candidates.iter().find(|p| has_state(p)) {
-        return p.clone();
-    }
-    candidates.first().cloned().unwrap_or_else(|| {
+    let default = candidates.first().cloned().unwrap_or_else(|| {
         home_dir()
             .join(".config")
             .join("freebuff-desktop")
             .join("state.json")
-    })
+    });
+    pick_freebuff_state_path_for(candidates, &default)
 }
 
 pub fn freebuff_state_path() -> PathBuf {
@@ -926,14 +935,28 @@ pub fn freebuff_state_path() -> PathBuf {
             std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
         }
     });
+    let windows = cfg!(windows);
     let candidates = freebuff_state_candidates_in(
-        cfg!(windows),
+        windows,
         &home,
         userprofile.as_deref(),
         appdata.as_deref(),
         override_path.as_deref(),
     );
-    pick_freebuff_state_path(&candidates)
+    let defaults = freebuff_state_candidates_in(
+        windows,
+        &home,
+        userprofile.as_deref(),
+        appdata.as_deref(),
+        None,
+    );
+    let default = defaults.first().cloned().unwrap_or_else(|| {
+        home_dir()
+            .join(".config")
+            .join("freebuff-desktop")
+            .join("state.json")
+    });
+    pick_freebuff_state_path_for(&candidates, &default)
 }
 
 /// Read all Freebuff Desktop projects (local folders and cloud projects) from
@@ -1559,8 +1582,12 @@ mod tests {
         let root = temp_root("desk-path-override");
         let home = root.join("home");
         let custom = root.join("custom").join("state.json");
+        let home_state = home
+            .join(".config")
+            .join("freebuff-desktop")
+            .join("state.json");
         let candidates = freebuff_state_candidates_in(true, &home, None, None, Some(&custom));
-        assert_eq!(candidates, vec![custom]);
+        assert_eq!(candidates, vec![custom, home_state]);
         let candidates = freebuff_state_candidates_in(
             false,
             &home,
@@ -1583,6 +1610,8 @@ mod tests {
     fn freebuff_state_path_reads_the_state_path_override() {
         let root = temp_root("desk-path-env");
         let custom = root.join("custom").join("state.json");
+        fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        fs::write(&custom, "{}").unwrap();
         let prev = std::env::var_os("FREEBUFF_DESKTOP_STATE_PATH");
         // SAFETY: this is the only test in this crate that reads or writes this
         // variable, and no other code in this crate reads it.
@@ -1593,6 +1622,59 @@ mod tests {
             None => unsafe { std::env::remove_var("FREEBUFF_DESKTOP_STATE_PATH") },
         }
         assert_eq!(got, custom);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freebuff_state_override_missing_falls_back_and_keeps_profile_default() {
+        let root = temp_root("desk-path-fallback");
+        let home = root.join("home");
+        let profile = root.join("profile");
+        let appdata = root.join("Roaming");
+        let profile_state = profile
+            .join(".config")
+            .join("freebuff-desktop")
+            .join("state.json");
+        let override_state = root.join("override").join("custom.json");
+        let candidates = freebuff_state_candidates_in(
+            true,
+            &home,
+            Some(&profile),
+            Some(&appdata),
+            Some(&override_state),
+        );
+        assert_eq!(candidates[0], override_state);
+        assert!(candidates.contains(&profile_state));
+
+        // No state file anywhere: keep the profile default, not the missing override.
+        assert_eq!(
+            pick_freebuff_state_path_for(&candidates, &profile_state),
+            profile_state
+        );
+
+        // Missing override falls through to a real profile state file.
+        fs::create_dir_all(profile_state.parent().unwrap()).unwrap();
+        fs::write(&profile_state, "{}").unwrap();
+        assert_eq!(
+            pick_freebuff_state_path_for(&candidates, &profile_state),
+            profile_state
+        );
+
+        // A .bak only override wins when it is first.
+        fs::create_dir_all(override_state.parent().unwrap()).unwrap();
+        fs::write(override_state.with_file_name("custom.json.bak"), "{}").unwrap();
+        assert_eq!(
+            pick_freebuff_state_path_for(&candidates, &profile_state),
+            override_state
+        );
+
+        // A live override wins over the profile state.
+        fs::create_dir_all(override_state.parent().unwrap()).unwrap();
+        fs::write(&override_state, "{}").unwrap();
+        assert_eq!(
+            pick_freebuff_state_path_for(&candidates, &profile_state),
+            override_state
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
