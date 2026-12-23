@@ -792,8 +792,26 @@ current_job}]`; voice `target.json`/`read.json`/`speaker.log` -> `voice:
 {mute,speaking,send_target,mode,chat,length,last,last_at}`. Bad lines and
 bad files become warnings in `view.errors` (never a crash). Events: queue
 `changed`/`retitled`/`removed`/`ready` (ready block) and `lead/leader`,
-`lead/pcs`. `view --text` adds leader/pcs/voice lines. Tests:
-`buffy_agent::tests` 26.
+`lead/pcs`. `view --text` adds leader/pcs/voice lines. **Step 8 (built,
+2026-12-23):** chats from files. `view.chats` rows are `{id (ch-<slug>),
+title, project, running, state, last_reply_at}`; `state` (`running`,
+`waiting`, `done`, `idle`, or `null`) comes from the read-only Freebuff
+Desktop/CLI files (`freebuff_queue::scan`, matched by title, running wins);
+`running` is true only for `running`. Events: `chat/running` adds `state`, and
+state-only changes are `chat/state`. New verb `do chat-send --chat CHAT --text
+T` (destructive; `--chat` takes id, slug or title). Guards in order: app gate,
+Freebuff auto-ack gate (`freebuff_ack` and `freebuff_auto_ack` both on, else
+refused with no token), known chat (`chat not found`), no live turn (`chat <id>
+has a live turn; wait until it ends` for any `running:true` chat), Nick not
+active in chat (voice state file mtime under 8 s, `retry_in_s`), then the
+single-use confirm token (`k-<4 hex>`, 60 s, bound to verb + chat + text).
+After the token, one line `{id, time, who, chat, title, text}` goes to
+`<loop>/agent/chat-outbox.jsonl` and is read back; result `ok:true, id, did,
+sent:true, chat, title, outbox, proof{chat,outbox,line}, cursor`. Agentview
+types into no window and writes no ctl command; outbox delivery is step 12.
+`--dry-run` returns `would: "send to chat CHAT: TEXT"` (offline, no outbox);
+`--key` replays the confirmed result. Ledger: level destructive, `confirm`,
+args `chat`/`text`, redacted. Tests: `buffy_agent::tests` 31.
 
 ## Chat activity feed (2026-12-22)
 

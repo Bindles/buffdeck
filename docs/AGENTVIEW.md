@@ -25,6 +25,8 @@ buffdeck agent do open --project misc2 --dry-run    # would + dry_run:true, chan
 buffdeck agent do open --project misc2 --key open-misc2  # retry returns the first result
 buffdeck agent do stop                       # destructive while a run is live: needs_confirm
 buffdeck agent do stop --confirm k-93ab      # single-use token, 60 s, online only
+buffdeck agent do chat-send --chat ch-buffy --text "ping"   # destructive: token + both Freebuff acks + idle chat
+buffdeck agent do chat-send --chat ch-buffy --text "ping" --confirm k-93ab
 buffdeck agent log --last 20               # recent action ledger lines as short text
 buffdeck agent lease take --what chat:buffy --ttl 120   # soft lock, refused while held
 buffdeck agent lease release --id l-42     # release a lease you own
@@ -75,7 +77,7 @@ builds the same shape from disk and keeps the last known `seq`.
   },
   "queue": [{"id": "q-2", "n": 2, "title": "contrib folder, map INDEX", "state": "open", "ready": true}],
   "queue_ready": {"chat": "Buffy thread", "text": "wake.py test: reply with pong."},
-  "chats": [{"id": "ch-buffy", "title": "Buffy", "project": null, "running": false, "last_reply_at": "19:27:31"}],
+  "chats": [{"id": "ch-buffy", "title": "Buffy", "project": null, "running": true, "state": "running", "last_reply_at": "19:27:31"}],
   "pcs": [{"id": "asus", "name": "asus", "role": "Lead (12 h shifts)", "note": "Shared folder ready.", "heartbeat": "2026-12-22T20:29:13-05:00", "heartbeat_age_s": 42, "online": true, "current_job": "#2."}],
   "leader": {"name": "asus", "since": "2026-12-22T18:39:21-05:00", "heartbeat": "2026-12-22T20:29:13-05:00", "age_s": 42, "cold": false, "order": ["asus", "legion", "aurora13"]},
   "team": {"lead": "auto", "assistant": "auto", "engines": [{"id": "freebuff-cli", "label": "Freebuff CLI", "state": "ready", "action": "launch", "detail": "ok"}]},
@@ -103,8 +105,13 @@ Rules:
 - Queue source: `<work>/buffy/QUEUE.md` table (`| # | Job | State |`, plus
   `Next job: #N`; that open job is `ready`), else `<loop>/queue.md`
   checkboxes (`- [ ]` / `- [x]`).
-- Chats come from the read-only chat activity feed (newest first), not from
-  clicks. `running` is `false` in this slice.
+- Chats come from files, never from clicks: the chat activity feed
+  (`speaker.log`) gives the recent chat rows (`ch-<slug>`, title, project,
+  `last_reply_at`), and the Freebuff Desktop/CLI files (`freebuff_queue::scan`:
+  thread `turn_state`/queue items, CLI `run-state.json`) match each title to a
+  chat `state` (`running`, `waiting`, `done`, `idle`, or `null` when no
+  Freebuff chat has that title). `running` is true only when `state` is
+  `running`.
 - `pcs` is empty in this slice; `voice.speaking` is `false` until voice
   events exist.
 
@@ -134,7 +141,7 @@ or `null`), plus the small facts that changed (`from`/`to`, `stage`,
 | `state` | `lease` / `lease_end` | lease id |
 | `card` | `added` / `moved` / `needs_you` / `next` / `removed` | card id; `stage`/`title`, `from`/`to`, `needs_you`, `next` |
 | `queue` | `added` / `changed` / `retitled` / `ready` / `removed` | queue id (`q-N`); `state`/`title`, `from`/`to`, `ready`; `ready` with `id:null` is the `- [ready]` block (`text`) |
-| `chat` | `opened` / `reply` / `running` / `closed` | chat id (`ch-...`); `title`, `at`, `running` |
+| `chat` | `opened` / `reply` / `running` / `state` / `closed` | chat id (`ch-...`); `title`, `at`; `running`: `running`, `state`; `state`: `state` |
 | `ask` | `asked` | ask id (`a-N`), `from`, `text` |
 | `lead` | `lead` / `leader` / `pcs` / `engine` | model lead or engine id, `state`; `leader`: name, `heartbeat`, `cold`; `pcs`: `id:null` |
 | `voice` | `voice` | `mute`, `send_target` |
@@ -351,18 +358,71 @@ for the real loop (no `BUFFDECK_LOOP_DIR` override, default loop dir).
   (`lead/pcs`) each append an event when `seq` rises.
 - `view --text` adds `leader:`, `pcs:` and `voice:` lines.
 
+## Chats and chat-send: DESIGN step 8 (built)
+
+**Chats from files.** `view.chats` rows have `id` (`ch-<slug>`), `title`,
+`project`, `running`, `state` and `last_reply_at`. `state` comes from the
+read-only Freebuff files: Desktop thread `turn_state` / queue items (SQLite,
+read-only) and CLI `run-state.json`; a matching title is looked up
+case-insensitively (a running chat wins over other states). `state` is one of
+`running`, `waiting`, `done`, `idle`, or `null` when no Freebuff chat has that
+title. `running` is true only for `state: "running"`. No screenshot, click or
+UI Automation is used. `view --text` prints the state (`ch-buffy "Buffy" running
+last 19:27:31`), `view --brief` keeps `state`. Events: `chat/running` carries
+`running` and `state`; a state change without a running change is
+`chat/state`.
+
+**`chat-send`.**
+
+```sh
+buffdeck agent do chat-send --chat ch-buffy --text "ping" [--confirm k-93ab] [--key K] [--dry-run]
+```
+
+`--chat` takes the chat id (`ch-buffy`), the slug (`buffy`) or the exact title
+(`Buffy`, case-insensitive). `chat-send` is `destructive`. The checks run in
+this order, and every refusal writes one ledger line, sends nothing and does
+not consume a confirm token:
+
+1. **App gate** (`check_gate`): the app must run, `can_write` true, PLAN off.
+2. **Freebuff auto-ack gate**: `gate.freebuff_ack` and
+   `gate.freebuff_auto_ack` must both be true. Otherwise
+   `error: "chat-send needs the Freebuff auto-ack gate (<which is off>)"` and
+   no confirm token is issued.
+3. **Known chat**: unknown id/title gives `chat not found: <name>` with a hint
+   to call `buffdeck agent view --section chats`.
+4. **No live turn**: if any chat in `view.chats` has `running: true`, the call
+   is refused with `chat <id> has a live turn; wait until it ends`.
+5. **Nick not active**: if the newest mtime of `speaker.log` / `read.json` /
+   `target.json` / `active_persona.json` in `BUFFY_VOICE_DIR` is under 8 s
+   (`TYPING_WINDOW_SECS`), the call is refused with `Nick was active in chat N
+   s ago; wait M s` and `retry_in_s`.
+6. **Confirm token**: without `--confirm` the call returns `needs_confirm:
+   true` with a `k-<4 hex>` token (60 s, single use, bound to verb + chat +
+   text). The retry with `--confirm T` consumes the token.
+
+After the token is consumed, the message is written as one JSON line to
+`<loop>/agent/chat-outbox.jsonl` (`id`, `time`, `who`, `chat`, `title`, `text`)
+and read back. The result is `{"ok":true,"id":"act-...","did":"send to
+chat ch-buffy: ping","sent":true,"chat":"ch-buffy","title":"Buffy",
+"outbox":"chat-outbox.jsonl","proof":{"chat":"ch-buffy","outbox":
+"chat-outbox.jsonl","line":"act-..."},"cursor":"c-<seq>"}`. `sent:true`
+means the line is in the outbox; it does not mean Freebuff has replied.
+Agentview types into no window and uses no ctl command line. Delivering outbox
+lines to Freebuff is DESIGN step 12. `--dry-run` returns `would: "send to chat
+CHAT: TEXT"`, works offline and writes no outbox line. `--key` replays the
+first confirmed result. The ledger records `level: "destructive"`,
+`confirm:true|false`, args `chat` and `text`, and redacts secrets.
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
   `freebuff_auto_ack` and `plan_mode`; `check_gate` enforces them for `do`.
 - Unknown or planned verbs (`report-bug`, `stats`) exit 2 with a clear
-  message today. `card-delete`, `project-archive`, `chat-send` and
-  `chat-stop` have the `destructive` level ready for when they are built.
+  message today. `card-delete`, `project-archive` and `chat-stop` have the
+  `destructive` level ready for when they are built.
 
-## What DESIGN still has after step 7
+## What DESIGN still has after step 8
 
-- Step 8: chats in the snapshot from files, and `chat-send` behind a confirm
-  token and the Freebuff auto-ack gate.
 - Step 9: `--batch --file plan.json`, `report-bug` (`agent/bugs.jsonl`), and
   `do --raw` (return at once, no proof).
 - Step 10: HTTP `GET /ctl/agent/view` and `POST /ctl/agent/do`, same token

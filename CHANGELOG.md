@@ -8,6 +8,16 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 8: chats from files and chat-send (2026-12-23):**
+  `view.chats` now reads chat `state` (`running`, `waiting`, `done`, `idle` or
+  `null`) and `running` from the read-only Freebuff Desktop/CLI files, with no
+  screenshot, click or UI Automation. New destructive verb `buffdeck agent do
+  chat-send --chat CHAT --text T`: it needs the app gate, both Freebuff acks
+  (`freebuff_ack` and `freebuff_auto_ack`), a known chat, no live turn on any
+  chat, Nick not active in chat in the last 8 s, and a single-use confirm
+  token. A confirmed send writes one line to `<loop>/agent/chat-outbox.jsonl`
+  and reads it back (`sent:true`); agentview types into no window. New
+  `chat/state` event and `state` in `chat/running`. Ledger and docs updated.
 - **agentview slice 7: fleet readers (2026-12-23):** strict readers for
   `QUEUE.md` (table, `Next job`, `- [ready]` block as `queue_ready`),
   `LEADER.md` (`view.leader` with `age_s`, `cold`, `order`), `STATUS.md`

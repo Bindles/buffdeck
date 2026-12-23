@@ -26,6 +26,10 @@
 //!   `created`, `expires_at`, `expires`, `ttl_s`); `view` lists the live ones
 //!   and expired leases can be taken again.
 //!
+//! - `agent/chat-outbox.jsonl`: lines written by a confirmed `do chat-send`
+//!   (`id`, `time`, `who`, `chat`, `title`, `text`). Delivery from the outbox
+//!   to Freebuff is DESIGN step 12; agentview types into no window.
+//!
 //! Reads: `view`, `changes --since <cursor>`, `wait --since <cursor>
 //! --timeout N`, `log --last N`. The snapshot shape is stable: every list is
 //! always a list, optional fields are `null`, ids are short and stable.
@@ -89,6 +93,14 @@ pub fn leases_dir(dir: &Path) -> PathBuf {
 /// Writer state for `seq` (`agent/seq.json`). Buffy never reads this directly.
 pub fn seq_path(dir: &Path) -> PathBuf {
     agent_dir(dir).join("seq.json")
+}
+
+/// Name of the chat-send outbox inside `agent/`.
+pub const CHAT_OUTBOX: &str = "chat-outbox.jsonl";
+
+/// Confirmed `chat-send` lines: `<loop>/agent/chat-outbox.jsonl`.
+pub fn chat_outbox_path(dir: &Path) -> PathBuf {
+    agent_dir(dir).join(CHAT_OUTBOX)
 }
 
 /// Cursor string for a sequence number: `c-431`.
@@ -824,7 +836,48 @@ fn str_or_null(v: Option<&Value>) -> Value {
     }
 }
 
-fn build_chats(info: &Value) -> Vec<Value> {
+/// State of a chat title from the Freebuff files (`running`, `waiting`,
+/// `done`, `idle`). When two sources share a title, `running` wins, then the
+/// newest chat.
+fn chat_state_for(
+    fb: &[crate::freebuff_queue::FreebuffChat],
+    title: &str,
+) -> Option<(String, bool)> {
+    use crate::freebuff_queue::ChatState;
+    let rank = |s: ChatState| match s {
+        ChatState::Running => 3,
+        ChatState::Waiting => 2,
+        ChatState::Done => 1,
+        ChatState::Idle => 0,
+    };
+    let mut best: Option<&crate::freebuff_queue::FreebuffChat> = None;
+    for c in fb {
+        if !c.title.eq_ignore_ascii_case(title) {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some(b) => {
+                rank(c.state) > rank(b.state)
+                    || (rank(c.state) == rank(b.state) && c.updated_at > b.updated_at)
+            }
+        };
+        if replace {
+            best = Some(c);
+        }
+    }
+    best.map(|c| {
+        (
+            c.state.label().to_ascii_lowercase(),
+            c.state == ChatState::Running,
+        )
+    })
+}
+
+/// Chats from files: each activity row becomes a chat with a short stable id
+/// (`ch-<slug>`), its project, its `state` and `running` from the Freebuff
+/// Desktop/CLI files (`state` is `null` when no Freebuff chat has that title).
+fn build_chats(info: &Value, fb: &[crate::freebuff_queue::FreebuffChat]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut used: Vec<String> = Vec::new();
     for row in info["activity"].as_array().into_iter().flatten() {
@@ -845,11 +898,14 @@ fn build_chats(info: &Value) -> Vec<Value> {
         } else {
             json!(project)
         };
+        let state = chat_state_for(fb, title);
+        let running = state.as_ref().is_some_and(|(_, r)| *r);
         out.push(json!({
             "id": id,
             "title": title,
             "project": project,
-            "running": false,
+            "running": running,
+            "state": state.map(|(s, _)| s),
             "last_reply_at": row["time"].as_str().unwrap_or(""),
         }));
     }
@@ -881,7 +937,8 @@ fn build_asks(info: &Value) -> Vec<Value> {
 
 /// Build the agentview snapshot from the `info.json` value plus the small
 /// strict readers. Stable shape: every list is a list, optional fields are
-/// `null`. Pure given the files in `dir`, `info`, `gate` and `voice_dir`.
+/// `null`. Chat state comes from the read-only Freebuff Desktop/CLI files
+/// (`freebuff_queue::scan`), never from a screenshot or a click.
 pub fn build_view(
     dir: &Path,
     info: &Value,
@@ -889,6 +946,20 @@ pub fn build_view(
     seq: u64,
     gate: &Gate,
     voice_dir: &Path,
+) -> Value {
+    let fb = crate::freebuff_queue::scan();
+    build_view_with_chats(dir, info, now, seq, gate, voice_dir, &fb.chats)
+}
+
+/// Same snapshot with explicit Freebuff chat rows (pure; used by tests).
+pub fn build_view_with_chats(
+    dir: &Path,
+    info: &Value,
+    now: &str,
+    seq: u64,
+    gate: &Gate,
+    voice_dir: &Path,
+    fb_chats: &[crate::freebuff_queue::FreebuffChat],
 ) -> Value {
     let app_state = info["app"].as_str().unwrap_or("closed");
     let app_pid = info["pid"].as_u64().unwrap_or(0);
@@ -1025,7 +1096,7 @@ pub fn build_view(
         },
         "queue": queue,
         "queue_ready": queue_ready,
-        "chats": build_chats(info),
+        "chats": build_chats(info, fb_chats),
         "pcs": pcs,
         "leader": leader,
         "team": team,
@@ -1255,9 +1326,18 @@ pub fn diff_events(old: &Value, new: &Value, seq: u64, now: &str) -> Vec<Value> 
                 c["last_reply_at"].clone(),
             )),
             Some(o) if o["running"] != c["running"] => out.push(with_key(
-                event(seq, now, "chat", "running", c["id"].clone()),
-                "running",
-                c["running"].clone(),
+                with_key(
+                    event(seq, now, "chat", "running", c["id"].clone()),
+                    "running",
+                    c["running"].clone(),
+                ),
+                "state",
+                c["state"].clone(),
+            )),
+            Some(o) if o["state"] != c["state"] => out.push(with_key(
+                event(seq, now, "chat", "state", c["id"].clone()),
+                "state",
+                c["state"].clone(),
             )),
             Some(_) => {}
         }
@@ -1419,10 +1499,23 @@ pub fn write_view(
     gate: &Gate,
     voice_dir: &Path,
 ) -> Result<u64, String> {
+    let fb = crate::freebuff_queue::scan();
+    write_view_with_chats(dir, info, now, gate, voice_dir, &fb.chats)
+}
+
+/// Same as `write_view` with explicit Freebuff chat rows (pure; used by tests).
+pub fn write_view_with_chats(
+    dir: &Path,
+    info: &Value,
+    now: &str,
+    gate: &Gate,
+    voice_dir: &Path,
+    fb_chats: &[crate::freebuff_queue::FreebuffChat],
+) -> Result<u64, String> {
     let old: Option<Value> = fs::read_to_string(view_path(dir))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
-    let base = build_view(dir, info, now, 0, gate, voice_dir);
+    let base = build_view_with_chats(dir, info, now, 0, gate, voice_dir, fb_chats);
     let mut key = base.clone();
     if let Some(o) = key.as_object_mut() {
         o.insert("seq".into(), json!(0));
@@ -1585,8 +1678,8 @@ pub fn current_view(dir: &Path) -> Value {
 // Actions: `buffdeck agent do <verb>` (DESIGN step 3)
 // ---------------------------------------------------------------------------
 
-/// The 15 ctl verbs `do` accepts (short agent names).
-pub const DO_VERBS: [&str; 15] = [
+/// The `do` verbs: the 15 ctl verbs plus `chat-send` (outbox only, no ctl).
+pub const DO_VERBS: [&str; 16] = [
     "open",
     "home",
     "board",
@@ -1602,6 +1695,7 @@ pub const DO_VERBS: [&str; 15] = [
     "start-next",
     "stop",
     "refresh",
+    "chat-send",
 ];
 
 /// Default seconds `do` waits for the app tick to apply a verb.
@@ -1620,6 +1714,8 @@ pub struct DoRequest {
     pub did: String,
     pub text: String,
     pub card: String,
+    /// Target chat for `chat-send` (id like `ch-buffy`, or the chat title).
+    pub chat: String,
     pub project: Option<String>,
     pub timeout_secs: u64,
     /// `--dry-run`: return `would` and change nothing (works offline).
@@ -1713,6 +1809,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
     };
     let mut project: Option<String> = None;
     let mut card: Option<String> = None;
+    let mut chat: Option<String> = None;
     let mut text: Option<String> = None;
     let mut idea: Option<String> = None;
     let mut timeout_secs = DO_TIMEOUT_SECS;
@@ -1726,6 +1823,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
         match a {
             "--project" => project = Some(flag_value(args, &mut i, "--project")?),
             "--card" => card = Some(flag_value(args, &mut i, "--card")?),
+            "--chat" => chat = Some(flag_value(args, &mut i, "--chat")?),
             "--text" => text = Some(flag_value(args, &mut i, "--text")?),
             "--idea" => idea = Some(flag_value(args, &mut i, "--idea")?),
             "--timeout" => {
@@ -1746,6 +1844,9 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             }
             other if other.starts_with("--card=") => {
                 card = Some(inline_value("--card", &other["--card=".len()..])?)
+            }
+            other if other.starts_with("--chat=") => {
+                chat = Some(inline_value("--chat", &other["--chat=".len()..])?)
             }
             other if other.starts_with("--text=") => {
                 text = Some(inline_value("--text", &other["--text=".len()..])?)
@@ -1783,6 +1884,7 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
         if !rest.is_empty()
             || project.is_some()
             || card.is_some()
+            || chat.is_some()
             || text.is_some()
             || idea.is_some()
         {
@@ -1880,6 +1982,30 @@ pub fn parse_do_request(args: &[String]) -> Result<DoRequest, DoFailure> {
             no_args("start-next")?;
             req.ctl_text = "start next".to_string();
             req.did = "start-next".to_string();
+        }
+        "chat-send" => {
+            let chat_raw = chat.clone().unwrap_or_default();
+            let chat_name = crate::buffy_ctl::clean_text(&chat_raw);
+            if chat_name.is_empty() {
+                return Err(do_fail(
+                    "chat-send needs a chat (--chat ID or title)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            let t = pick(text.clone(), &rest);
+            if t.is_empty() {
+                return Err(do_fail(
+                    "chat-send needs text (--text T)",
+                    verbs_hint(),
+                    true,
+                ));
+            }
+            req.chat = chat_name.clone();
+            req.text = t.clone();
+            // Confirm tokens bind to this verb + target + text.
+            req.ctl_text = format!("chat-send {} {}", chat_name, t);
+            req.did = format!("send to chat {}: {}", chat_name, t);
         }
         "stop" => {
             no_args("stop")?;
@@ -2206,6 +2332,7 @@ pub fn do_args(req: &DoRequest) -> Value {
         "select" => json!({"card": req.card}),
         "note" => json!({"project": req.project, "text": req.text}),
         "park" | "ask" | "start" => json!({"text": req.text}),
+        "chat-send" => json!({"chat": req.chat, "text": req.text}),
         _ => json!({}),
     }
 }
@@ -2230,6 +2357,7 @@ pub fn dry_run_would(req: &DoRequest, view: &Value) -> String {
         "start-next" => "start the next action".to_string(),
         "stop" => "stop the current run".to_string(),
         "refresh" => "refresh the project list".to_string(),
+        "chat-send" => format!("send to chat {}: {}", req.chat, req.text),
         other => format!("show {}", other),
     }
 }
@@ -2385,6 +2513,19 @@ pub fn run_do_from_view(
     timeout: Duration,
     view_before: &Value,
 ) -> Value {
+    let voice_dir = crate::chat_activity::voice_dir();
+    run_do_with_voice(dir, req, timeout, view_before, &voice_dir)
+}
+
+/// Same as `run_do_from_view`, with an explicit voice/chat folder for the
+/// `chat-send` typing guard (tests pass a temp folder).
+pub fn run_do_with_voice(
+    dir: &Path,
+    req: &DoRequest,
+    timeout: Duration,
+    view_before: &Value,
+    voice_dir: &Path,
+) -> Value {
     let _ = crate::buffy_ctl::ensure_files(dir);
     let started = Instant::now();
     let level = action_level(&req.verb, view_before);
@@ -2443,6 +2584,97 @@ pub fn run_do_from_view(
         record_action(dir, req, level, started, &out);
         return out;
     }
+    // chat-send guards run before the confirm token: the Freebuff auto-ack
+    // gate, a known chat, no live turn, and Nick not active in chat. Nothing
+    // is typed into any window; a confirmed line goes to the agent outbox.
+    let mut chat_target: Option<Value> = None;
+    if req.verb == "chat-send" {
+        let fb_ack = view_before
+            .pointer("/gate/freebuff_ack")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fb_auto = view_before
+            .pointer("/gate/freebuff_auto_ack")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !fb_ack || !fb_auto {
+            let missing = match (fb_ack, fb_auto) {
+                (false, false) => "freebuff_ack and freebuff_auto_ack are off",
+                (false, true) => "freebuff_ack is off",
+                _ => "freebuff_auto_ack is off",
+            };
+            let out = json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!("chat-send needs the Freebuff auto-ack gate ({})", missing),
+                "hint": "Freebuff stays human-started by default: turn on both Freebuff acks in CONFIG -> ACCOUNTS, or send by hand",
+            });
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
+        let chats: Vec<&Value> = view_before["chats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        let want = req.chat.trim();
+        let want_id = format!("ch-{}", slug(want));
+        let found = chats
+            .iter()
+            .find(|c| {
+                c["id"]
+                    .as_str()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(want))
+            })
+            .or_else(|| {
+                chats
+                    .iter()
+                    .find(|c| c["id"].as_str() == Some(want_id.as_str()))
+            })
+            .or_else(|| {
+                chats.iter().find(|c| {
+                    c["title"]
+                        .as_str()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(want))
+                })
+            });
+        let Some(row) = found else {
+            let out = json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!("chat not found: {}", want),
+                "hint": "call: buffdeck agent view --section chats",
+            });
+            record_action(dir, req, level, started, &out);
+            return out;
+        };
+        if let Some(run) = chats.iter().find(|c| c["running"].as_bool() == Some(true)) {
+            let running_id = run["id"].as_str().unwrap_or("-");
+            let out = json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!("chat {} has a live turn; wait until it ends", running_id),
+                "hint": "call: buffdeck agent wait --since c-<seq> or buffdeck agent view --section chats",
+            });
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
+        if let Some(age) = voice_activity_age_s(voice_dir)
+            && age < TYPING_WINDOW_SECS
+        {
+            let wait = TYPING_WINDOW_SECS - age;
+            let out = json!({
+                "ok": false,
+                "id": Value::Null,
+                "error": format!("Nick was active in chat {} s ago; wait {} s", age, wait),
+                "hint": "try chat-send again in a few seconds",
+                "retry_in_s": wait,
+            });
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
+        chat_target = Some((*row).clone());
+    }
     // Destructive verbs need a single-use confirm token (60 s). The gate ran
     // first, so a token never works while the app is not running.
     if level == "destructive" {
@@ -2478,6 +2710,9 @@ pub fn run_do_from_view(
         }
     }
     let before_seq = view_before["seq"].as_u64().unwrap_or(0);
+    if let Some(chat) = chat_target {
+        return chat_send_write(dir, req, &chat, level, started, view_before);
+    }
     let id = match next_action_id(dir) {
         Ok(i) => i,
         Err(e) => {
@@ -2552,6 +2787,91 @@ pub fn run_do_from_view(
 pub fn run_do(dir: &Path, req: &DoRequest, timeout: Duration) -> Value {
     let view = current_view(dir);
     run_do_from_view(dir, req, timeout, &view)
+}
+
+fn append_chat_outbox(dir: &Path, line: &Value) -> Result<(), String> {
+    fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(chat_outbox_path(dir))
+        .map_err(|e| format!("cannot open {}: {}", CHAT_OUTBOX, e))?;
+    writeln!(f, "{}", serde_json::to_string(line).unwrap_or_default())
+        .map_err(|e| format!("cannot write {}: {}", CHAT_OUTBOX, e))
+}
+
+/// Lines written by confirmed `chat-send` calls, oldest first.
+pub fn read_chat_outbox(dir: &Path) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(chat_outbox_path(dir)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(Value::is_object)
+        .collect()
+}
+
+/// Write one confirmed `chat-send` line to `agent/chat-outbox.jsonl`, read it
+/// back, and return the result with proof. Delivery from the outbox to
+/// Freebuff is DESIGN step 12; agentview types into no window.
+fn chat_send_write(
+    dir: &Path,
+    req: &DoRequest,
+    chat: &Value,
+    level: &str,
+    started: Instant,
+    view_before: &Value,
+) -> Value {
+    let id = match next_action_id(dir) {
+        Ok(i) => i,
+        Err(e) => {
+            let out = json!({"ok": false, "id": Value::Null, "error": e, "hint": DO_HINT_VIEW});
+            record_action(dir, req, level, started, &out);
+            return out;
+        }
+    };
+    let chat_id = chat["id"].as_str().unwrap_or("").to_string();
+    let title = chat["title"].as_str().unwrap_or("").to_string();
+    let line = json!({
+        "id": id,
+        "time": crate::buffy_ctl::now_stamp(),
+        "who": LEDGER_WHO,
+        "chat": chat_id,
+        "title": title,
+        "text": req.text,
+    });
+    if let Err(e) = append_chat_outbox(dir, &line) {
+        let out = json!({"ok": false, "id": id, "error": e, "hint": DO_HINT_VIEW});
+        record_action(dir, req, level, started, &out);
+        return out;
+    }
+    let seen = read_chat_outbox(dir)
+        .iter()
+        .any(|l| l["id"].as_str() == Some(id.as_str()) && l["text"] == json!(req.text));
+    if !seen {
+        let out = json!({
+            "ok": false,
+            "id": id,
+            "error": "chat-send outbox line was not read back",
+            "hint": DO_HINT_VIEW,
+        });
+        record_action(dir, req, level, started, &out);
+        return out;
+    }
+    let seq = view_before["seq"].as_u64().unwrap_or(0);
+    let out = json!({
+        "ok": true,
+        "id": id,
+        "did": req.did,
+        "sent": true,
+        "chat": chat_id,
+        "title": title,
+        "outbox": CHAT_OUTBOX,
+        "proof": {"chat": chat_id, "outbox": CHAT_OUTBOX, "line": id},
+        "cursor": make_cursor(seq),
+    });
+    record_action(dir, req, level, started, &out);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -2877,7 +3197,7 @@ pub fn brief_view(v: &Value) -> Value {
         "queue": pick("/queue"),
         "queue_ready": pick("/queue_ready"),
         "chats": list("/chats").iter().map(|c| json!({
-            "id": c["id"], "title": c["title"], "running": c["running"],
+            "id": c["id"], "title": c["title"], "running": c["running"], "state": c["state"],
         })).collect::<Vec<_>>(),
         "pcs": list("/pcs").iter().map(|p| json!({
             "id": p["id"], "role": p["role"], "online": p["online"],
@@ -2998,9 +3318,10 @@ pub fn view_text(v: &Value) -> String {
         .flatten()
         .map(|c| {
             format!(
-                "{} \"{}\" last {}",
+                "{} \"{}\" {} last {}",
                 c["id"].as_str().unwrap_or(""),
                 c["title"].as_str().unwrap_or(""),
+                c["state"].as_str().unwrap_or("?"),
                 c["last_reply_at"].as_str().unwrap_or("-")
             )
         })
@@ -3195,6 +3516,12 @@ fn print_usage() {
     );
     println!(
         "             start-next | stop | refresh      (writes use the app tick; --timeout SECS, default 5)"
+    );
+    println!(
+        "             chat-send --chat CHAT --text T   destructive: needs --confirm, both Freebuff acks,"
+    );
+    println!(
+        "             no live turn and Nick not active in chat; writes agent/chat-outbox.jsonl (no window)"
     );
     println!("      flags: --dry-run  return would + dry_run:true, change nothing (works offline)");
     println!(
@@ -3701,7 +4028,7 @@ mod tests {
             freebuff_ack: true,
             freebuff_auto_ack: false,
         };
-        let v = build_view(&dir, &info, "2026-12-23 01:10:02", 7, &gate, &voice);
+        let v = test_view(&dir, &info, "2026-12-23 01:10:02", 7, &gate, &voice);
 
         // Every top-level block is present, even when empty.
         for key in [
@@ -3920,7 +4247,7 @@ mod tests {
         let voice = dir.join("voice");
         crate::buffy_ctl::ensure_files(&dir).unwrap();
         let info = sample_info(&dir, &voice);
-        let v = build_view(
+        let v = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -4001,7 +4328,7 @@ mod tests {
             text
         );
         assert!(
-            text.contains("chats: ch-buffy \"Buffy\" last 19:27:31"),
+            text.contains("chats: ch-buffy \"Buffy\" ? last 19:27:31"),
             "{}",
             text
         );
@@ -4058,7 +4385,7 @@ mod tests {
             "team": {"manager_model": null, "assistant_model": null, "engines": []},
             "activity": [],
         });
-        let view = build_view(
+        let view = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -4460,7 +4787,7 @@ mod tests {
         // Offline snapshot: dry-run still works (gate closed).
         let mut info = live_info(0, "workbench");
         info["app"] = json!("closed");
-        let closed = build_view(
+        let closed = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -4664,7 +4991,7 @@ mod tests {
         // Refusal: closed snapshot, a new key. Nothing sent, one ledger line.
         let mut closed_info = live_info(0, "workbench");
         closed_info["app"] = json!("closed");
-        let closed = build_view(
+        let closed = test_view(
             &dir,
             &closed_info,
             "2026-12-23 01:10:03",
@@ -4844,7 +5171,7 @@ mod tests {
             "team": {"manager_model": null, "assistant_model": null, "engines": []},
             "activity": [],
         });
-        let closed = build_view(
+        let closed = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -5203,7 +5530,7 @@ mod tests {
         let mut closed_info = live_info(0, "workbench");
         closed_info["app"] = json!("closed");
         closed_info["running"] = json!(true);
-        let closed = build_view(
+        let closed = test_view(
             &dir,
             &closed_info,
             "2026-12-23 01:10:03",
@@ -5263,7 +5590,7 @@ mod tests {
         assert_eq!(stored["expires_at"], expires_at);
         assert_eq!(stored["ttl_s"], 120);
         // View shows the live lease.
-        let view = build_view(
+        let view = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -5475,6 +5802,43 @@ mod tests {
         fs::write(fleet.join(name), text).unwrap();
     }
 
+    /// Snapshot helper for tests: same as `build_view` with no Freebuff chats.
+    fn test_view(
+        dir: &Path,
+        info: &Value,
+        now: &str,
+        seq: u64,
+        gate: &Gate,
+        voice: &Path,
+    ) -> Value {
+        build_view_with_chats(dir, info, now, seq, gate, voice, &[])
+    }
+
+    fn cli_chat(cli_home: &Path, project: &str, stamp: &str, title: &str, run_state: &str) {
+        let dir = cli_home
+            .join("projects")
+            .join(project)
+            .join("chats")
+            .join(stamp);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("chat-title.txt"), title).unwrap();
+        fs::write(dir.join("run-state.json"), run_state).unwrap();
+    }
+
+    fn chat_fb(
+        title: &str,
+        state: crate::freebuff_queue::ChatState,
+    ) -> crate::freebuff_queue::FreebuffChat {
+        crate::freebuff_queue::FreebuffChat {
+            source_id: 1,
+            id: format!("cli:p:{}", title),
+            title: title.to_string(),
+            state,
+            updated_at: 10,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn fleet_readers_parse_good_and_malformed_files() {
         let (dir, _voice_loop, info) = sample_dir("fleet_good");
@@ -5520,7 +5884,7 @@ mod tests {
         )
         .unwrap();
 
-        let view = build_view(
+        let view = test_view(
             &dir,
             &info,
             "2026-12-23 01:10:02",
@@ -5741,6 +6105,496 @@ mod tests {
             read_events(&dir).iter().filter(|e| e["seq"] == 2).count(),
             fresh.len()
         );
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn chats_come_from_files_with_state_running_true_false_and_events() {
+        let (dir, voice, info) = sample_dir("chats_files");
+        let root = crate::buffy_ctl::work_root(&dir);
+        let desktop = root.join("desktop-home");
+        let cli = root.join("cli-home");
+        fs::create_dir_all(&desktop).unwrap();
+        cli_chat(
+            &cli,
+            "buffy-proj",
+            "20261223-010000",
+            "Buffy",
+            r#"{"output":{"type":"inProgress"}}"#,
+        );
+        cli_chat(
+            &cli,
+            "alpha-proj",
+            "20261223-010100",
+            "Alpha chat",
+            r#"{"output":{"type":"lastMessage"}}"#,
+        );
+        let fb = crate::freebuff_queue::scan_with(&desktop, &cli);
+        let running = fb.chats.iter().find(|c| c.title == "Buffy").unwrap();
+        assert_eq!(running.state, crate::freebuff_queue::ChatState::Running);
+        let gate = Gate::default();
+        let view = build_view_with_chats(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            3,
+            &gate,
+            &voice,
+            &fb.chats,
+        );
+        assert_eq!(view["chats"][0]["id"], "ch-buffy");
+        assert_eq!(view["chats"][0]["title"], "Buffy");
+        assert_eq!(view["chats"][0]["running"], true);
+        assert_eq!(view["chats"][0]["state"], "running");
+        assert_eq!(view["chats"][1]["id"], "ch-alpha-chat");
+        assert_eq!(view["chats"][1]["running"], false);
+        assert_eq!(view["chats"][1]["state"], "done");
+        // Brief and text show the state without opening anything.
+        let brief = brief_view(&view);
+        assert_eq!(brief["chats"][0]["state"], "running");
+        let text = view_text(&view);
+        assert!(
+            text.contains("ch-buffy \"Buffy\" running last 19:27:31"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("ch-alpha-chat \"Alpha chat\" done last 19:20:00"),
+            "{}",
+            text
+        );
+        // write_view_with_chats: a turn end and a state-only change are events.
+        assert_eq!(
+            write_view_with_chats(&dir, &info, "2026-12-23 01:10:02", &gate, &voice, &fb.chats)
+                .unwrap(),
+            1
+        );
+        cli_chat(
+            &cli,
+            "buffy-proj",
+            "20261223-010000",
+            "Buffy",
+            r#"{"output":{"type":"lastMessage"}}"#,
+        );
+        cli_chat(&cli, "alpha-proj", "20261223-010100", "Alpha chat", "{}");
+        let fb2 = crate::freebuff_queue::scan_with(&desktop, &cli);
+        let seq = write_view_with_chats(
+            &dir,
+            &info,
+            "2026-12-23 01:10:05",
+            &gate,
+            &voice,
+            &fb2.chats,
+        )
+        .unwrap();
+        assert_eq!(seq, 2);
+        let fresh: Vec<Value> = read_events(&dir)
+            .into_iter()
+            .filter(|e| e["seq"] == 2)
+            .collect();
+        let running_ev = fresh
+            .iter()
+            .find(|e| e["kind"] == "chat" && e["what"] == "running" && e["id"] == "ch-buffy")
+            .unwrap_or_else(|| panic!("no chat running event: {:?}", fresh));
+        assert_eq!(running_ev["running"], false);
+        assert_eq!(running_ev["state"], "done");
+        let state_ev = fresh
+            .iter()
+            .find(|e| e["kind"] == "chat" && e["what"] == "state" && e["id"] == "ch-alpha-chat")
+            .unwrap_or_else(|| panic!("no chat state event: {:?}", fresh));
+        assert_eq!(state_ev["state"], "idle");
+        // A chat with no Freebuff row keeps state null and running false.
+        let plain =
+            build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 3, &gate, &voice, &[]);
+        assert!(plain["chats"][0]["state"].is_null());
+        assert_eq!(plain["chats"][0]["running"], false);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn chat_send_refused_without_confirm_and_needs_auto_ack_gate() {
+        let (dir, voice, info) = sample_dir("chat_send_gate");
+        let empty_voice = dir.join("no-activity");
+        let gates_on = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: true,
+        };
+        let view = build_view_with_chats(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            5,
+            &gates_on,
+            &voice,
+            &[],
+        );
+        assert_eq!(view["chats"][0]["running"], false);
+        let req = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "hello from agent",
+        ]))
+        .unwrap();
+        assert_eq!(req.verb, "chat-send");
+        assert_eq!(req.chat, "ch-buffy");
+        assert_eq!(req.text, "hello from agent");
+        assert_eq!(req.did, "send to chat ch-buffy: hello from agent");
+        assert_eq!(req.ctl_text, "chat-send ch-buffy hello from agent");
+        assert_eq!(action_level(&req.verb, &view), "destructive");
+        // Missing chat or text is a usage error.
+        assert!(
+            parse_do_request(&args(&["chat-send", "--text", "hi"]))
+                .unwrap_err()
+                .usage
+        );
+        assert!(
+            parse_do_request(&args(&["chat-send", "--chat", "ch-buffy"]))
+                .unwrap_err()
+                .usage
+        );
+        // Dry-run works offline and writes no outbox line.
+        let dry = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "hello",
+            "--dry-run",
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &dry, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["dry_run"], true);
+        assert_eq!(res["would"], "send to chat ch-buffy: hello");
+        assert!(read_chat_outbox(&dir).is_empty());
+        // 1. Without --confirm: needs_confirm, nothing sent, token stored.
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["needs_confirm"], true);
+        assert_eq!(res["id"], Value::Null);
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        assert!(token.starts_with("k-"), "{}", token);
+        assert!(read_chat_outbox(&dir).is_empty());
+        let lines = read_ledger(&dir);
+        let last = lines.last().unwrap();
+        assert_eq!(last["verb"], "chat-send");
+        assert_eq!(last["level"], "destructive");
+        assert_eq!(last["ok"], false);
+        assert_eq!(last["args"]["chat"], "ch-buffy");
+        assert_eq!(last["args"]["text"], "hello from agent");
+        // 2. Auto-ack gate off: refused before any token is issued.
+        for (ack, auto, needle) in [
+            (true, false, "freebuff_auto_ack is off"),
+            (false, true, "freebuff_ack is off"),
+            (false, false, "freebuff_ack and freebuff_auto_ack are off"),
+        ] {
+            let gate = Gate {
+                plan_mode: false,
+                freebuff_ack: ack,
+                freebuff_auto_ack: auto,
+            };
+            let noack =
+                build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 6, &gate, &voice, &[]);
+            let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &noack, &empty_voice);
+            assert_eq!(res["ok"], false, "{}", res);
+            assert!(res.get("needs_confirm").is_none(), "{}", res);
+            let err = res["error"].as_str().unwrap();
+            assert!(err.contains("auto-ack gate"), "{}", err);
+            assert!(err.contains(needle), "{}", err);
+            assert!(read_chat_outbox(&dir).is_empty());
+        }
+        // 3. Offline: the plain gate refuses first.
+        let mut closed_info = info.clone();
+        closed_info["app"] = json!("closed");
+        let closed = build_view_with_chats(
+            &dir,
+            &closed_info,
+            "2026-12-23 01:10:03",
+            7,
+            &gates_on,
+            &voice,
+            &[],
+        );
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &closed, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["error"], "chat-send needs BuffDeck running");
+        // 4. Unknown chat is refused with a hint.
+        let missing =
+            parse_do_request(&args(&["chat-send", "--chat", "nope", "--text", "hi"])).unwrap();
+        let res = run_do_with_voice(&dir, &missing, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["error"], "chat not found: nope");
+        assert!(read_chat_outbox(&dir).is_empty());
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn chat_send_with_valid_token_writes_outbox_once() {
+        let (dir, voice, info) = sample_dir("chat_send_ok");
+        let empty_voice = dir.join("no-activity");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: true,
+        };
+        let view = build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice, &[]);
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        let ask = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--key",
+            "cs-1",
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &ask, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["needs_confirm"], true, "{}", res);
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        // Confirmed retry: the outbox gets exactly one line.
+        let req = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--confirm",
+            &token,
+            "--key",
+            "cs-1",
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["sent"], true);
+        assert_eq!(res["chat"], "ch-buffy");
+        assert_eq!(res["title"], "Buffy");
+        assert_eq!(res["outbox"], CHAT_OUTBOX);
+        assert_eq!(res["did"], "send to chat ch-buffy: ping");
+        assert_eq!(res["cursor"], "c-5");
+        assert_eq!(res["proof"]["chat"], "ch-buffy");
+        assert_eq!(res["proof"]["outbox"], CHAT_OUTBOX);
+        let id = res["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("act-"), "{}", id);
+        assert_eq!(res["proof"]["line"], id.as_str());
+        let outbox = read_chat_outbox(&dir);
+        assert_eq!(outbox.len(), 1, "{:?}", outbox);
+        assert_eq!(outbox[0]["id"], id.as_str());
+        assert_eq!(outbox[0]["chat"], "ch-buffy");
+        assert_eq!(outbox[0]["title"], "Buffy");
+        assert_eq!(outbox[0]["text"], "ping");
+        assert_eq!(outbox[0]["who"], LEDGER_WHO);
+        assert!(outbox[0]["time"].as_str().unwrap().len() >= 19);
+        // No ctl command line was written: the ctl path is untouched.
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        // Ledger: needs_confirm line, then the ok destructive line.
+        let lines = read_ledger(&dir);
+        assert_eq!(lines.len(), 2, "{:?}", lines);
+        assert_eq!(lines[1]["ok"], true);
+        assert_eq!(lines[1]["level"], "destructive");
+        assert_eq!(lines[1]["confirm"], true);
+        assert_eq!(lines[1]["verb"], "chat-send");
+        assert_eq!(lines[1]["key"], "cs-1");
+        assert_eq!(lines[1]["id"], id.as_str());
+        assert!(
+            ledger_line_text(&lines[1])
+                .contains("ok destructive chat-send chat=ch-buffy text=ping"),
+            "{}",
+            ledger_line_text(&lines[1])
+        );
+        // Token is used; the same key replays and writes no second line.
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        assert_eq!(stored["tokens"][0]["used"], true);
+        let replay = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(replay["replayed"], true, "{}", replay);
+        assert_eq!(replay["ok"], true);
+        assert_eq!(replay["id"], id.as_str());
+        assert_eq!(replay["sent"], true);
+        assert_eq!(read_chat_outbox(&dir).len(), 1);
+        assert_eq!(read_ledger(&dir).len(), 2);
+        // Token reuse is refused.
+        let reuse = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--confirm",
+            &token,
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &reuse, Duration::from_secs(1), &view, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert!(
+            res["error"].as_str().unwrap().contains("already used"),
+            "{}",
+            res
+        );
+        assert_eq!(read_chat_outbox(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn chat_send_refused_while_a_turn_is_live() {
+        let (dir, voice, info) = sample_dir("chat_send_live");
+        let empty_voice = dir.join("no-activity");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: true,
+        };
+        let idle = build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice, &[]);
+        let ask = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &ask, Duration::from_secs(1), &idle, &empty_voice);
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        use crate::freebuff_queue::ChatState;
+        // A live turn on the target chat: refused even with a valid token.
+        let fb = vec![chat_fb("Buffy", ChatState::Running)];
+        let live = build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 6, &gate, &voice, &fb);
+        assert_eq!(live["chats"][0]["running"], true);
+        assert_eq!(live["chats"][0]["state"], "running");
+        let req = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--confirm",
+            &token,
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &live, &empty_voice);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert_eq!(
+            res["error"],
+            "chat ch-buffy has a live turn; wait until it ends"
+        );
+        assert!(read_chat_outbox(&dir).is_empty());
+        // The token was not consumed by the refusal.
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        assert_eq!(stored["tokens"][0]["used"], false);
+        // A live turn on another chat also blocks a send.
+        let fb_other = vec![chat_fb("Alpha chat", ChatState::Running)];
+        let live_other = build_view_with_chats(
+            &dir,
+            &info,
+            "2026-12-23 01:10:02",
+            6,
+            &gate,
+            &voice,
+            &fb_other,
+        );
+        let res = run_do_with_voice(
+            &dir,
+            &req,
+            Duration::from_secs(1),
+            &live_other,
+            &empty_voice,
+        );
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(
+            res["error"],
+            "chat ch-alpha-chat has a live turn; wait until it ends"
+        );
+        assert!(read_chat_outbox(&dir).is_empty());
+        // With the turn gone the same token works.
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &idle, &empty_voice);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["sent"], true);
+        assert_eq!(read_chat_outbox(&dir).len(), 1);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn chat_send_refused_right_after_nick_typed() {
+        let (dir, voice, info) = sample_dir("chat_send_typing");
+        let gate = Gate {
+            plan_mode: false,
+            freebuff_ack: true,
+            freebuff_auto_ack: true,
+        };
+        let view = build_view_with_chats(&dir, &info, "2026-12-23 01:10:02", 5, &gate, &voice, &[]);
+        // Quiet folder first: get a token.
+        let quiet = dir.join("quiet-voice");
+        let ask = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &ask, Duration::from_secs(1), &view, &quiet);
+        let token = res["confirm_token"].as_str().unwrap().to_string();
+        // A voice/chat state file written just now: Nick is active in chat.
+        let active = dir.join("active-voice");
+        fs::create_dir_all(&active).unwrap();
+        let state = active.join("speaker.log");
+        fs::write(&state, "2026-12-23 01:09:59 read: speak (Buffy): hi\n").unwrap();
+        let req = parse_do_request(&args(&[
+            "chat-send",
+            "--chat",
+            "ch-buffy",
+            "--text",
+            "ping",
+            "--confirm",
+            &token,
+        ]))
+        .unwrap();
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &active);
+        assert_eq!(res["ok"], false, "{}", res);
+        assert_eq!(res["id"], Value::Null);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Nick was active in chat "),
+            "{}",
+            res
+        );
+        let wait = res["retry_in_s"].as_u64().unwrap();
+        assert!((1..=TYPING_WINDOW_SECS).contains(&wait), "wait {}", wait);
+        assert!(read_chat_outbox(&dir).is_empty());
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(confirm_path(&dir)).unwrap()).unwrap();
+        assert_eq!(stored["tokens"][0]["used"], false);
+        let lines = read_ledger(&dir);
+        assert!(
+            lines.last().unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("Nick was active")
+        );
+        // 30 s later the same token works and writes the outbox line.
+        let old = SystemTime::now() - Duration::from_secs(30);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&state)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(voice_activity_age_s(&active).unwrap() >= 20);
+        let res = run_do_with_voice(&dir, &req, Duration::from_secs(1), &view, &active);
+        assert_eq!(res["ok"], true, "{}", res);
+        assert_eq!(res["sent"], true);
+        assert_eq!(read_chat_outbox(&dir).len(), 1);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }
