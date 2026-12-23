@@ -1,9 +1,16 @@
-## D2 VERBATIM-PATH
+## D3 FREEBUFF-TAB-ONLY
 
-- [ ] Read rules/RULES.md, README lines 104-106, `Registry::load_from` and `add_existing_named` in `projmap-win/src/projects.rs`.
-- [ ] Add failing tests for stripping `\\?\` and `\\?\UNC\` prefixes, add-existing with a verbatim path helper, and loading a map with verbatim paths; confirm they fail.
-- [ ] Normalise canonical linked paths and loaded map/removed paths with the plain-path helper; update README test note.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D2 and move D3 steps here.
+- [ ] Read rules/RULES.md, README line 73, and the Freebuff section render condition in `projmap-win/src/main.rs`.
+- [ ] Add a failing test for the Freebuff list visibility helper (Projects tab with entries must hide it); confirm it fails.
+- [ ] Use the tab visibility helpers in render so the Freebuff list shows only on the Freebuff tab; keep the Projects tab condition using `shows_projects`.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D3 and move D4 steps here.
+
+## Done: D2 VERBATIM-PATH
+
+- [x] Read rules/RULES.md, README lines 104-106, `Registry::load_from` and `add_existing_named` in `projmap-win/src/projects.rs`.
+- [x] Added failing tests `verbatim_windows_paths_become_plain` and `loading_map_strips_verbatim_paths_and_keeps_removed_plain`; first run failed on missing helper, and the real Windows run exposed the existing add-existing test expecting the verbatim path.
+- [x] Added `strip_verbatim_prefix` for `\\?\C:\...` and `\\?\UNC\...`; linked paths and loaded project/removed paths now use plain form with dedupe, and the README test note names verbatim paths.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (56 passed, 0 failed), `cargo clippy --manifest-path projmap-win/Cargo.toml` (21 existing warnings, no new) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked D2 and committed.
 
 ## Done: D1 ADD-PATH-INPUT
 

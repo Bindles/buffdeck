@@ -105,6 +105,18 @@ pub fn default_root() -> PathBuf {
     home_dir().join("Projects")
 }
 
+/// Strip a Windows verbatim prefix (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share` -> `\\server\share`). Plain paths pass through.
+pub fn strip_verbatim_prefix(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{rest}")
+    } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 /// Expand a typed `~`, `~/…` or `~\…` path against the home folder.
 pub fn expand_user_path(raw: &str, home: &Path) -> PathBuf {
     let raw = raw.trim();
@@ -654,6 +666,34 @@ impl Registry {
             }
         }
 
+        // Store plain paths, not Windows verbatim canonical paths (`\\?\...`).
+        for r in &mut removed {
+            let plain = strip_verbatim_prefix(r);
+            if plain != *r {
+                *r = plain;
+                changed = true;
+            }
+        }
+        let removed_before = removed.len();
+        let mut seen_removed: HashSet<String> = HashSet::new();
+        removed.retain(|r| seen_removed.insert(r.clone()));
+        if removed.len() != removed_before {
+            changed = true;
+        }
+        for p in &mut projects {
+            let plain = strip_verbatim_prefix(&p.path);
+            if plain != p.path {
+                p.path = plain;
+                changed = true;
+            }
+        }
+        let projects_before = projects.len();
+        let mut seen_projects: HashSet<String> = HashSet::new();
+        projects.retain(|p| seen_projects.insert(p.path.clone()));
+        if projects.len() != projects_before {
+            changed = true;
+        }
+
         // Keep entries whose folder is gone for now (unplugged drive, moved
         // folder). Mark them missing and restore them when the folder returns.
         for p in &mut projects {
@@ -777,7 +817,7 @@ impl Registry {
         if !path.is_dir() {
             return Err(format!("Not a folder: {}", path.display()));
         }
-        let path_str = path.to_string_lossy().to_string();
+        let path_str = strip_verbatim_prefix(&path.to_string_lossy());
         if let Some(p) = self.projects.iter().find(|p| p.path == path_str) {
             return Ok(p.clone());
         }
@@ -1111,6 +1151,59 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_windows_paths_become_plain() {
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\C:\Users\me\demo"),
+            r"C:\Users\me\demo"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\?\UNC\server\share\demo"),
+            r"\\server\share\demo"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"C:\Users\me\demo"),
+            r"C:\Users\me\demo"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(r"\\server\share\demo"),
+            r"\\server\share\demo"
+        );
+        assert_eq!(strip_verbatim_prefix("/home/me/demo"), "/home/me/demo");
+    }
+
+    #[test]
+    fn loading_map_strips_verbatim_paths_and_keeps_removed_plain() {
+        let root = temp_root("verbatim-load");
+        let real = root.join("linked");
+        fs::create_dir_all(&real).unwrap();
+        let plain = real.to_string_lossy().to_string();
+        let verbatim = format!("\\\\?\\{plain}");
+        let map = MapFile {
+            version: 1,
+            root: root.to_string_lossy().to_string(),
+            projects: vec![Project {
+                name: "linked".into(),
+                path: verbatim.clone(),
+                ..Default::default()
+            }],
+            removed: vec![verbatim],
+        };
+        fs::write(
+            root.join(MAP_FILE_NAME),
+            serde_json::to_string_pretty(&map).unwrap(),
+        )
+        .unwrap();
+        let reg = Registry::load_from(root.clone());
+        assert_eq!(reg.projects.len(), 1);
+        assert_eq!(reg.projects[0].path, plain);
+        assert!(!reg.projects[0].missing);
+        assert_eq!(reg.removed, vec![plain.clone()]);
+        let saved = fs::read_to_string(&reg.map_file).unwrap();
+        assert!(!saved.contains("\\\\?\\"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn names_are_validated() {
         assert!(validate_name("projmap").is_ok());
         assert!(validate_name("my-app_2.0").is_ok());
@@ -1316,6 +1409,7 @@ mod tests {
         let mut reg = Registry::load_from(root.clone());
         let p = reg.add_existing(&folder.to_string_lossy()).unwrap();
         assert_eq!(p.name, "my-app");
+        assert!(!p.path.starts_with("\\\\?\\"));
         assert!(Path::new(&p.path).is_dir());
         assert!(Path::new(&p.path).join("README.md").is_file());
         assert!(folder.is_dir());
@@ -1807,10 +1901,7 @@ mod tests {
         assert_eq!(p.name, "linked");
         assert_eq!(
             p.path,
-            fs::canonicalize(&linked)
-                .unwrap()
-                .to_string_lossy()
-                .to_string()
+            strip_verbatim_prefix(&fs::canonicalize(&linked).unwrap().to_string_lossy())
         );
         assert!(linked.is_dir(), "the folder stays in place");
 

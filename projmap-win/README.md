@@ -101,7 +101,8 @@ Run `cargo test --manifest-path projmap-win/Cargo.toml`. Tests use temp folders,
 fake process output and a headless test binary; they never start a visible
 ProjMap window.
 
-- **projmap-win tests cover:** map load/save/backup and discovery; project
+- **projmap-win tests cover:** map load/save/backup (including plain Windows
+  paths from verbatim canonical paths) and discovery; project
   create (with Windows-safe name checks: no device names or trailing dots/spaces),
   existing-folder link (full Windows paths, printable characters and `~`/`~\`
   home shortcuts) and remove (present or missing entry, folder untouched,

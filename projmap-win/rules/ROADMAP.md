@@ -116,7 +116,7 @@ Group C hours: 10 of 10 done (C1-C6 done; no safe card left in Group C).
 
 ## Group D
 
-Group D hours: 2 of 10 done (D1-D5: safe cards; no Nick-needed cards).
+Group D hours: 5 of 10 done (D1-D5: safe cards; no Nick-needed cards).
 
 - [x] D1 ADD-PATH-INPUT: accept full Windows folder paths in Add folder (2h)
   The Add folder modal says "Use a full path, or ~/… for a folder in your home", but the input only accepts ASCII letters, digits, `-_. /~` and space. A full Windows path (`C:\Users\...`), paths with parentheses/`&`/non-ASCII names, or a `~\` home path cannot be typed. Accept every printable character for the path input, expand both `~/` and `~\` home shortcuts, and update the modal hint.
@@ -124,7 +124,7 @@ Group D hours: 2 of 10 done (D1-D5: safe cards; no Nick-needed cards).
   closes: projmap-win/README.md lines 3-6 ("Windows build of ProjMap ... local map of your coding projects") and line 106 ("existing-folder link and remove (present or missing entry, folder untouched...)").
   done when: tests cover drive colon/backslash, spaces, parentheses, `&`, non-ASCII, rejected control chars, and `~`, `~/`, `~\` home expansion; add-existing still links a temp folder; tests and fmt check pass.
 
-- [ ] D2 VERBATIM-PATH: strip `\\?\` from canonical Windows paths (3h)
+- [x] D2 VERBATIM-PATH: strip `\\?\` from canonical Windows paths (3h)
   `fs::canonicalize` on Windows returns a verbatim path (`\\?\C:\...`, `\\?\UNC\server\share\...`). The map then stores that form, so the folder path display and launches look odd, `short_path` never shortens it to `~`, and discovery can add the same folder again under the plain path. Strip the verbatim prefix on linked folders and when loading the map, and keep removed paths in the same plain form.
   files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md line 104 ("map load/save/backup and discovery") and line 106 ("existing-folder link and remove ... removed entry stays off the map after reload").
