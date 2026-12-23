@@ -101,7 +101,8 @@ fake process output and a headless test binary; they never start a visible
 ProjMap window.
 
 - **projmap-win tests cover:** map load/save/backup and discovery; project
-  create, existing-folder link and remove; checks and structure repair; git
+  create (with Windows-safe name checks: no device names or trailing dots/spaces),
+  existing-folder link and remove; checks and structure repair; git
   info and branch counts (origin/upstream remote, reflog, worktree `.git` +
   `commondir`, packed refs, detached HEAD); stats scans, formatting and health;
   Freebuff Desktop state path/candidates, local-projects scan and lock strip;

@@ -101,6 +101,9 @@ pub fn default_root() -> PathBuf {
 }
 
 pub fn validate_name(name: &str) -> Result<(), String> {
+    if name.ends_with(' ') || name.ends_with('.') {
+        return Err("Name cannot end with a space or dot.".into());
+    }
     let name = name.trim();
     if name.is_empty() {
         return Err("Type a project name.".into());
@@ -111,11 +114,22 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     if name.starts_with('.') {
         return Err("Name cannot start with a dot.".into());
     }
+    if name.ends_with('.') {
+        return Err("Name cannot end with a space or dot.".into());
+    }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
         return Err("Use only letters, digits, '-', '_' or '.'.".into());
+    }
+    // Windows device names are reserved even with an extension, e.g. NUL.txt.
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let numbered = stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(stem.as_bytes()[3], b'1'..=b'9');
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered {
+        return Err("Windows reserves that name. Pick another.".into());
     }
     Ok(())
 }
@@ -683,8 +697,8 @@ impl Registry {
     /// Make a new project folder: git repo + README.md + AGENTS.md + TODO.md,
     /// then add it to the map.
     pub fn create_project(&mut self, raw_name: &str) -> Result<Project, String> {
+        validate_name(raw_name)?;
         let name = raw_name.trim();
-        validate_name(name)?;
         let dir = self.root.join(name);
         if dir.exists() {
             return Err(format!("Folder already exists: {}", dir.display()));
@@ -1034,10 +1048,31 @@ mod tests {
     fn names_are_validated() {
         assert!(validate_name("projmap").is_ok());
         assert!(validate_name("my-app_2.0").is_ok());
+        assert!(validate_name("con-app").is_ok());
+        assert!(validate_name("console").is_ok());
+        assert!(validate_name("com10").is_ok());
+        assert!(validate_name("lpt0").is_ok());
         assert!(validate_name("").is_err());
         assert!(validate_name("..hidden").is_err());
         assert!(validate_name("has space").is_err());
         assert!(validate_name("a/b").is_err());
+        for bad in [
+            "CON",
+            "con",
+            "Con.txt",
+            "PRN",
+            "prn.log",
+            "AUX",
+            "NUL",
+            "com1",
+            "COM9.log",
+            "LPT1",
+            "lpt9",
+            "trailing.",
+            "trailing ",
+        ] {
+            assert!(validate_name(bad).is_err(), "must refuse {bad:?}");
+        }
     }
 
     #[test]
@@ -1658,13 +1693,24 @@ mod tests {
         let root = temp_root("bad-name");
         let mut reg = Registry::load_from(root.clone());
         let good = reg.create_project("good").unwrap();
-        for bad in ["bad name", ".hidden", "a/b", ""] {
+        for bad in [
+            "bad name",
+            ".hidden",
+            "a/b",
+            "",
+            "CON",
+            "nul.txt",
+            "trailing.",
+            "space ",
+        ] {
             assert!(reg.create_project(bad).is_err(), "must refuse {bad:?}");
         }
         assert_eq!(reg.projects.len(), 1);
         assert_eq!(reg.projects[0].path, good.path);
         assert!(!root.join("bad name").exists());
         assert!(!root.join(".hidden").exists());
+        assert!(!root.join("CON").exists());
+        assert!(!root.join("nul.txt").exists());
         let again = Registry::load_from(root.clone());
         assert_eq!(again.projects.len(), 1);
         assert_eq!(again.projects[0].name, "good");

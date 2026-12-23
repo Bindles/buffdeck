@@ -76,7 +76,7 @@ Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
 
 ## Group C
 
-Group C hours: 4 of 10 done (C1-C2 done; C3-C6 open; all safe, no Nick needed).
+Group C hours: 5 of 10 done (C1-C3 done; C4-C6 open; all safe, no Nick needed).
 
 - [x] C1 FREEBUFF-TAB: make the Freebuff tab a real view (2h)
   The README calls Freebuff a tab, but the app has no tab: the read-only list sits at the bottom of the All projects screen and disappears when empty. Add a Projects / Freebuff tab switch in the sidebar, show the read-only Freebuff list on its own screen with an empty state, and switch back to Projects when a project is opened, created, added or searched.
@@ -90,7 +90,7 @@ Group C hours: 4 of 10 done (C1-C2 done; C3-C6 open; all safe, no Nick needed).
   closes: projmap-win/README.md lines 65-69 ("Open folder and Open GitHub: explorer.exe \"<target>\" with one quoted argument ... plain http(s) URLs (no query string ...)").
   done when: tests cover GitHub forms, other http(s) remotes with query/fragment stripped, ssh/git non-GitHub remotes returning no link, and the UI uses the empty link as disabled; tests and fmt check pass.
 
-- [ ] C3 SAFE-NAME: reject Windows-unsafe project names (1h)
+- [x] C3 SAFE-NAME: reject Windows-unsafe project names (1h)
   The Windows app creates a folder from the typed project name, but `validate_name` accepts Windows device names and names ending in a dot or space. Reject CON/PRN/AUX/NUL, COM1-9, LPT1-9 (any case, with or without extension) and trailing dots/spaces, while keeping names like `con-app` valid and leaving no folder behind.
   files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md line 3 ("the Windows build of ProjMap ... local map of your coding projects") and line 99 ("project create, existing-folder link and remove").

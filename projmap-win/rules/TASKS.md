@@ -1,11 +1,18 @@
-## Active: Group C - C3 SAFE-NAME: reject Windows-unsafe project names (1h)
+## Active: Group C - C4 PALETTE-WINDOW: keep the selected jump row visible (1h)
 
-Group C: C1-C2 done; C3-C6 open (6h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
+Group C: C1-C3 done; C4-C6 open (5h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
 
-- [ ] Read rules/RULES.md, `validate_name`/`create_project` in `projmap-win/src/projects.rs`, and the new-project modal in `projmap-win/src/main.rs`.
-- [ ] Add failing tests for reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case and with an extension), trailing dot/space, valid names like `con-app`, and no folder left behind.
-- [ ] Reject those names in `validate_name`, keep valid hyphenated/underscored names, and make the modal hint plain about Windows-safe names.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C3, move C4 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C3 SAFE-NAME.
+- [ ] Read rules/RULES.md, the Quick jump render/key handling in `projmap-win/src/main.rs`, and the existing palette test.
+- [ ] Add failing tests for the 7-row window at the top, moving at the end, empty results, and a clamped selection index.
+- [ ] Add a pure palette window helper, use it for rendering and click indices, clamp `palette_idx` after filtering/jump, and show the visible row range/count.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C4, move C5 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C4 PALETTE-WINDOW.
+
+## Done: C3 SAFE-NAME
+
+- [x] Read rules/RULES.md, `validate_name`/`create_project` in `projmap-win/src/projects.rs`, and the new-project modal in `projmap-win/src/main.rs`.
+- [x] Added failing assertions in `names_are_validated` and `bad_create_names_leave_no_folder_or_entry`; first run failed on `CON`, then on trailing-space creation because `create_project` trimmed before validating.
+- [x] Rejected reserved device names (with or without extension) and trailing dots/spaces in `validate_name`, made `create_project` validate the raw name, updated the modal hint and README name-check note.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (48 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked C3 and committed.
 
 ## Done: C2 WEB-LINK
 

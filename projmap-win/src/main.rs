@@ -2120,7 +2120,7 @@ impl Render for ProjMapApp {
             let panel = modal_panel(520.0, ACCENT)
                 .child(modal_title("New project", "Enter create · Esc cancel"))
                 .child(div().text_sm().text_color(rgb(DIM)).child(format!(
-                    "Creates {root_short}/<name> with git, README.md, AGENTS.md and TODO.md. The map file updates too."
+                    "Creates {root_short}/<name> with git, README.md, AGENTS.md and TODO.md. The map file updates too. Use letters, digits, '-', '_' or '.'; no Windows device names (CON, NUL, COM1...) or trailing dots/spaces."
                 )))
                 .child(
                     div()
