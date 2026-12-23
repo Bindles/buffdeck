@@ -1,9 +1,11 @@
-## D5 QUERY-INPUT
+## Done: D5 QUERY-INPUT
 
-- [ ] Read rules/RULES.md, README lines 112-114, and the Quick jump/search key handling in `projmap-win/src/main.rs`.
-- [ ] Add failing tests for the shared query-input push helper and fuzzy matching of a Windows path with backslash, colon, accents and punctuation; confirm they fail.
-- [ ] Use the printable-char helper for the search and Quick jump inputs with the existing 48-character limits, and update the README test note.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D5 and finish Group D.
+- [x] Read rules/RULES.md, README lines 112-114, and the Quick jump/search key handling in `projmap-win/src/main.rs`.
+- [x] Added failing tests `query_input_accepts_full_names_and_windows_paths` and `palette_matches_windows_path_with_accent_and_punctuation`; first run failed on missing helper.
+- [x] Added `push_query_chars` using the printable-char helper for search and Quick jump (48-character limit kept), and updated the README test note.
+- [x] First implementation added two collapsible-if clippy warnings; rewrote the handlers with `map(...).unwrap_or(false)`. Ran `cargo test --manifest-path projmap-win/Cargo.toml` (59 passed, 0 failed), `cargo clippy --manifest-path projmap-win/Cargo.toml` (20 existing warnings, no new) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked D5 and committed.
+
+Group D: D1-D5 done (10h, all safe cards complete; no Nick-needed cards in Group D).
 
 ## Done: D4 GH-LINK-CASE
 

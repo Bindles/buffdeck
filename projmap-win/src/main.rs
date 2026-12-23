@@ -298,6 +298,18 @@ fn accepts_text_input_char(c: char) -> bool {
     !c.is_control()
 }
 
+/// Append printable characters up to `max_len` bytes; true when anything changed.
+fn push_query_chars(input: &mut String, chars: &str, max_len: usize) -> bool {
+    let mut changed = false;
+    for c in chars.chars() {
+        if accepts_text_input_char(c) && input.len() < max_len {
+            input.push(c);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn short_path(p: &str) -> String {
     let home = projects::home_dir().to_string_lossy().to_string();
     if p == home {
@@ -1475,21 +1487,15 @@ impl ProjMapApp {
                     if mods.control || mods.alt || mods.platform {
                         return;
                     }
-                    if let Some(ch) = ev.keystroke.key_char.as_deref() {
-                        let mut changed = false;
-                        for c in ch.chars() {
-                            if (c.is_ascii_alphanumeric()
-                                || matches!(c, '-' | '_' | '.' | '/' | ' '))
-                                && self.palette_query.len() < 48
-                            {
-                                self.palette_query.push(c);
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            self.palette_idx = 0;
-                            cx.notify();
-                        }
+                    let changed = ev
+                        .keystroke
+                        .key_char
+                        .as_deref()
+                        .map(|ch| push_query_chars(&mut self.palette_query, ch, 48))
+                        .unwrap_or(false);
+                    if changed {
+                        self.palette_idx = 0;
+                        cx.notify();
                     }
                 }
             }
@@ -1515,19 +1521,14 @@ impl ProjMapApp {
                     if mods.control || mods.alt || mods.platform {
                         return;
                     }
-                    if let Some(ch) = ev.keystroke.key_char.as_deref() {
-                        let mut changed = false;
-                        for c in ch.chars() {
-                            if (c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
-                                && self.query.len() < 48
-                            {
-                                self.query.push(c);
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            cx.notify();
-                        }
+                    let changed = ev
+                        .keystroke
+                        .key_char
+                        .as_deref()
+                        .map(|ch| push_query_chars(&mut self.query, ch, 48))
+                        .unwrap_or(false);
+                    if changed {
+                        cx.notify();
                     }
                 }
             }
@@ -3964,7 +3965,7 @@ mod tests {
         YELLOW, accepts_text_input_char, clamp_palette_index, cmd_start_args, cmd_terminal_args,
         explorer_arg, frecent_score, freebuff_empty_line, freebuff_list_shown, fuzzy_match_chars,
         matches_view, needs_hand, palette_position_label, palette_results_for, palette_window,
-        status_info, visible_projects_for, wt_chat_args, wt_terminal_args,
+        push_query_chars, status_info, visible_projects_for, wt_chat_args, wt_terminal_args,
     };
 
     /// Show args as the Windows command line: empty args become `""` and
@@ -3996,6 +3997,27 @@ mod tests {
         for c in ['\n', '\r', '\t', '\0', '\u{7f}'] {
             assert!(!accepts_text_input_char(c), "must reject {c:?}");
         }
+    }
+
+    #[test]
+    fn query_input_accepts_full_names_and_windows_paths() {
+        let mut q = String::new();
+        assert!(push_query_chars(&mut q, "C:\\work\\café (app) & co", 48));
+        assert_eq!(q, "C:\\work\\café (app) & co");
+        let mut ctl = String::from("ok");
+        assert!(!push_query_chars(&mut ctl, "\n\t\u{7f}", 48));
+        assert_eq!(ctl, "ok");
+        let mut limited = String::new();
+        push_query_chars(&mut limited, "abcdef", 4);
+        assert_eq!(limited, "abcd");
+    }
+
+    #[test]
+    fn palette_matches_windows_path_with_accent_and_punctuation() {
+        let projects = vec![project("café app", "C:\\work\\café (app) & co", 0, 0)];
+        let hits = palette_results_for(&projects, "c:\\work\\café (app)", 10_000);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "café app");
     }
 
     #[test]

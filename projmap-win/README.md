@@ -111,8 +111,9 @@ ProjMap window.
   `commondir`, packed refs, detached HEAD); stats scans, formatting and health;
   Freebuff Desktop state path/candidates (including missing-override fallback),
   local-projects scan and lock strip;
-  project list views, fuzzy search, sort modes, palette (selection window and row
-  count), frecency and status lines; and the Windows Terminal / `cmd.exe` /
+  project list views, fuzzy search (full names and Windows paths), sort modes,
+  palette (selection window and row count), frecency and status lines; and the
+  Windows Terminal / `cmd.exe` /
   Explorer argument builders.
 - **BuffDeck-side claims:** the lookup order in "Where BuffDeck looks for
   ProjMap (Windows)" and the launch/focus steps in "Launch and focus" describe
