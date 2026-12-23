@@ -1,3 +1,19 @@
+## Active: Group C - C2 WEB-LINK: only open plain http(s) remote links (2h)
+
+Group C: C1 done; C2-C6 open (8h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
+
+- [ ] Read rules/RULES.md, projmap-win/README.md lines 62-69, `gh_link` in `projmap-win/src/projects.rs`, and the GitHub card/actions in `projmap-win/src/main.rs`.
+- [ ] Add failing tests for other http(s) remotes with query/fragment stripped, ssh/git non-GitHub remotes returning no link, and GitHub forms staying as they are.
+- [ ] Normalise only plain web targets in `gh_link`: GitHub as before, other http(s) remotes without query/fragment, ssh/git non-GitHub remotes empty; keep Open GitHub disabled when the link is empty and use a plain "no web remote yet" label; update README to match.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C2, move C3 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C2 WEB-LINK.
+
+## Done: C1 FREEBUFF-TAB
+
+- [x] Read rules/RULES.md, projmap-win/README.md lines 62-100, and the sidebar/main render plus Freebuff Desk section in `projmap-win/src/main.rs`.
+- [x] Added failing test `freebuff_tab_is_a_real_view_with_its_own_empty_line`; first run failed on missing `MainTab` and `freebuff_empty_line`.
+- [x] Added `MainTab::{Projects, Freebuff}`, sidebar tab buttons, a Freebuff-only screen with its own empty state and fresh state read, back-to-Projects on open/create/add/search/palette/Esc, and tab visibility tests.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (48 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0); README line 67 matched the new tab, no README change was needed. Ticked C1 and committed.
+
 No safe Group B card left
 
 B1-B5 are done (10h). All safe Group B cards are complete.

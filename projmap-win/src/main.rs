@@ -100,6 +100,33 @@ impl ViewKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainTab {
+    Projects,
+    Freebuff,
+}
+
+impl MainTab {
+    fn label(self) -> &'static str {
+        match self {
+            MainTab::Projects => "Projects",
+            MainTab::Freebuff => "Freebuff",
+        }
+    }
+
+    fn shows_projects(self) -> bool {
+        self == MainTab::Projects
+    }
+
+    fn shows_freebuff(self) -> bool {
+        self == MainTab::Freebuff
+    }
+}
+
+fn freebuff_empty_line() -> &'static str {
+    "No Freebuff Desktop projects found. Check the state.json path or press Ctrl+R to refresh this read-only list."
+}
+
 #[cfg(windows)]
 mod win {
     use std::os::windows::process::CommandExt;
@@ -488,6 +515,30 @@ fn side_button(
             })
             .child(hint),
     )
+}
+
+fn tab_button(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_1()
+        .justify_center()
+        .px_2()
+        .py_2()
+        .rounded_md()
+        .text_xs()
+        .cursor_pointer()
+        .bg(rgb(if active { SELECTED } else { BG }))
+        .border_1()
+        .border_color(rgb(if active { ACCENT } else { BORDER }))
+        .text_color(rgb(if active { ACCENT } else { DIM }))
+        .font_weight(if active {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .child(text)
 }
 
 /// Full-screen dim layer behind a dialog.
@@ -889,6 +940,7 @@ fn progress_track(frac: f32, color: u32) -> Div {
 
 struct ProjMapApp {
     registry: Registry,
+    tab: MainTab,
     selected: Option<String>,
     view: ViewKind,
     stats: HashMap<String, ProjectStats>,
@@ -921,6 +973,7 @@ impl ProjMapApp {
         window.focus(&focus_handle, cx);
         Self {
             registry,
+            tab: MainTab::Projects,
             selected: None,
             view: ViewKind::All,
             stats,
@@ -986,7 +1039,30 @@ impl ProjMapApp {
         palette_results_for(&self.registry.projects, &self.palette_query, now_secs())
     }
 
+    fn open_tab(&mut self, tab: MainTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.selected = None;
+        self.creating = false;
+        self.searching = false;
+        self.adding = false;
+        self.palette = false;
+        self.palette_query.clear();
+        self.palette_idx = 0;
+        self.unlock = false;
+        self.help = false;
+        self.celebrate = None;
+        self.status.clear();
+        self.status_bad = false;
+        if tab == MainTab::Freebuff {
+            self.query.clear();
+            self.desk = freebuff_projects(&freebuff_state_path());
+            self.desk_sizes.clear();
+        }
+        cx.notify();
+    }
+
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         self.palette = true;
         self.palette_query.clear();
         self.palette_idx = 0;
@@ -1021,6 +1097,7 @@ impl ProjMapApp {
     }
 
     fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         self.creating = true;
         self.searching = false;
         self.palette = false;
@@ -1041,6 +1118,7 @@ impl ProjMapApp {
     }
 
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         self.searching = true;
         self.creating = false;
         self.adding = false;
@@ -1054,6 +1132,7 @@ impl ProjMapApp {
     }
 
     fn set_selection(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         if let Some(p) = &target {
             self.refresh_stats(p);
             self.registry.touch(p);
@@ -1072,6 +1151,7 @@ impl ProjMapApp {
     }
 
     fn set_view(&mut self, view: ViewKind, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         self.view = view;
         self.selected = None;
         self.creating = false;
@@ -1135,6 +1215,7 @@ impl ProjMapApp {
     }
 
     fn start_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = MainTab::Projects;
         self.adding = true;
         self.add_path.clear();
         self.creating = false;
@@ -1162,6 +1243,7 @@ impl ProjMapApp {
                 self.refresh_stats(&p.path);
                 self.adding = false;
                 self.add_path.clear();
+                self.tab = MainTab::Projects;
                 self.view = ViewKind::All;
                 self.set_status(
                     format!(
@@ -1216,6 +1298,7 @@ impl ProjMapApp {
                 self.unlock = false;
                 self.new_name.clear();
                 self.query.clear();
+                self.tab = MainTab::Projects;
                 self.view = ViewKind::All;
                 self.celebrate = Some(format!(
                     "{} is born! Fresh repo, README, rules and a map entry.",
@@ -1437,6 +1520,8 @@ impl ProjMapApp {
                     cx.notify();
                 } else if self.selected.is_some() {
                     self.set_selection(None, cx);
+                } else if self.tab == MainTab::Freebuff {
+                    self.open_tab(MainTab::Projects, cx);
                 }
             }
             _ => {
@@ -1661,7 +1746,11 @@ impl ProjMapApp {
 
 impl Render for ProjMapApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected.clone();
+        let selected = if self.tab == MainTab::Freebuff {
+            None
+        } else {
+            self.selected.clone()
+        };
         let projects = self.registry.projects.clone();
         let root_short = short_path(&self.registry.root.to_string_lossy());
         let map_short = short_path(&self.registry.map_file.to_string_lossy());
@@ -1820,6 +1909,33 @@ impl Render for ProjMapApp {
                     cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx)),
                 ),
             )
+            .child(div().pt_1().child(label("TABS")))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        tab_button(
+                            "tab-projects",
+                            MainTab::Projects.label(),
+                            self.tab == MainTab::Projects,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _w, cx| this.open_tab(MainTab::Projects, cx),
+                        )),
+                    )
+                    .child(
+                        tab_button(
+                            "tab-freebuff",
+                            MainTab::Freebuff.label(),
+                            self.tab == MainTab::Freebuff,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _w, cx| this.open_tab(MainTab::Freebuff, cx),
+                        )),
+                    ),
+            )
             .child(div().pt_1().child(label("VIEWS")));
 
         // Human views instead of a folder tree.
@@ -1832,7 +1948,7 @@ impl Render for ProjMapApp {
         let mut nav = div().flex().flex_col().gap_1();
         for (idx, v) in views.iter().enumerate() {
             let v = *v;
-            let active = self.view == v && selected.is_none();
+            let active = self.view == v && selected.is_none() && self.tab == MainTab::Projects;
             nav = nav.child(
                 div()
                     .id(("nav", idx))
@@ -2957,397 +3073,400 @@ impl Render for ProjMapApp {
             }
         } else {
             // ---------- Card view (human home) ----------
-            let title = if self.query.trim().is_empty() {
-                self.view.label().to_string()
-            } else {
-                format!("Search: \"{}\"", self.query.trim())
-            };
-            let need_word = if need_count == 1 { "needs" } else { "need" };
-            let summary = if self.query.trim().is_empty() {
-                format!(
-                    "{} project{} under {root_short}. {} {need_word} a hand · {} on a roll.",
-                    projects.len(),
-                    if projects.len() == 1 { "" } else { "s" },
-                    need_count,
-                    roll_count
-                )
-            } else {
-                format!(
-                    "{} of {} project{} match \"{}\".",
-                    visible.len(),
-                    projects.len(),
-                    if projects.len() == 1 { "" } else { "s" },
-                    self.query.trim()
-                )
-            };
-
-            let all_stats: Vec<&ProjectStats> = projects
-                .iter()
-                .filter_map(|p| self.stats.get(&p.path))
-                .collect();
-            let total_files: u64 = all_stats.iter().map(|s| s.files).sum();
-            let total_lines: u64 = all_stats.iter().map(|s| s.lines).sum();
-            let total_commits: u64 = all_stats.iter().map(|s| s.commits).sum();
-            let total_bytes: u64 = all_stats.iter().map(|s| s.bytes).sum();
-            let merged = merge_languages(all_stats.iter().copied());
-            let avg_color = rank_color(avg_health);
-            let avg_parts = vec![
-                (avg_color, avg_health as f32 / 100.0),
-                (BORDER, 1.0 - avg_health as f32 / 100.0),
-            ];
-
-            let header = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(TEXT))
-                                .child(title),
-                        )
-                        .child(div().text_sm().text_color(rgb(DIM)).child(summary)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .flex_none()
-                        .child(donut(76.0, 9.0, avg_parts))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_2xl()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(avg_color))
-                                        .child(format!("{}%", avg_health)),
-                                )
-                                .child(label("AVG HEALTH"))
-                                .child(div().text_xs().text_color(rgb(DIM)).child(format!(
-                                    "{} · {}",
-                                    count_word(total_files, "file"),
-                                    count_word(total_commits, "commit")
-                                ))),
-                        ),
-                );
-
-            let tiles = div()
-                .flex()
-                .flex_row()
-                .gap_3()
-                .child(stat_tile(
-                    "ov-projects",
-                    projects.len().to_string(),
-                    "in the map".into(),
-                    "PROJECTS",
-                    ACCENT,
-                ))
-                .child(stat_tile(
-                    "ov-lines",
-                    human_count(total_lines),
-                    format!(
-                        "{} language{}",
-                        merged.len(),
-                        if merged.len() == 1 { "" } else { "s" }
-                    ),
-                    "LINES",
-                    GREEN,
-                ))
-                .child(stat_tile(
-                    "ov-commits",
-                    human_count(total_commits),
-                    "across all repos".into(),
-                    "COMMITS",
-                    ORANGE,
-                ))
-                .child(stat_tile(
-                    "ov-size",
-                    human_bytes(total_bytes),
-                    count_word(total_files, "file"),
-                    "TOTAL SIZE",
-                    PURPLE,
-                ));
-
-            // Sort row.
-            let mut sort_row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(label("SORT"));
-            for (id, mode) in [
-                ("sort-name", SortMode::Name),
-                ("sort-health", SortMode::Health),
-                ("sort-recent", SortMode::Recent),
-            ] {
-                let active = self.sort == mode;
-                sort_row = sort_row.child(
-                    div()
-                        .id(id)
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if active { rgb(SELECTED) } else { rgb(SIDEBAR) })
-                        .text_xs()
-                        .font_weight(if active {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if active { ACCENT } else { DIM }))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(TEXT)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.sort = mode;
-                            cx.notify();
-                        }))
-                        .child(mode.label()),
-                );
-            }
-            sort_row = sort_row.child(div().flex_1()).child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(DIM))
-                    .child(format!("{} shown", visible.len())),
-            );
-
-            // Card grid.
-            let mut grid = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_start()
-                .gap_4()
-                .w_full();
-
-            if visible.is_empty() {
-                let empty_text = if projects.is_empty() {
-                    "No projects yet. Make the first one and watch the cards light up."
-                } else if !self.query.trim().is_empty() {
-                    "No project matches that name. Press Esc to clear the search."
+            if self.tab == MainTab::Projects {
+                let title = if self.query.trim().is_empty() {
+                    self.view.label().to_string()
                 } else {
-                    self.view.empty_line()
+                    format!("Search: \"{}\"", self.query.trim())
                 };
-                grid = grid.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .w_full()
-                        .py_8()
-                        .rounded_lg()
-                        .bg(rgb(CARD))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_end()
-                                .gap_2()
-                                .h(px(28.))
-                                .child(div().w(px(8.)).h(px(14.)).rounded_md().bg(rgb(ACCENT)))
-                                .child(div().w(px(8.)).h(px(28.)).rounded_md().bg(rgb(ORANGE)))
-                                .child(div().w(px(8.)).h(px(20.)).rounded_md().bg(rgb(PURPLE)))
-                                .child(div().w(px(8.)).h(px(10.)).rounded_md().bg(rgb(GREEN))),
-                        )
-                        .child(div().text_sm().text_color(rgb(DIM)).child(empty_text))
-                        .when(projects.is_empty(), |this| {
-                            this.child(action_primary("empty-new", "+ New Project").on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.start_create(window, cx)
-                                }),
-                            ))
-                        }),
-                );
-            }
-
-            for (idx, p) in visible.iter().enumerate() {
-                let st = self
-                    .stats
-                    .get(&p.path)
-                    .cloned()
-                    .unwrap_or_else(Self::empty_stats);
-                let (headline, scolor, next_step) = if p.missing {
-                    (
-                        "Folder missing".to_string(),
-                        RED,
-                        "The folder is not on disk right now. The map keeps it safe.".to_string(),
+                let need_word = if need_count == 1 { "needs" } else { "need" };
+                let summary = if self.query.trim().is_empty() {
+                    format!(
+                        "{} project{} under {root_short}. {} {need_word} a hand · {} on a roll.",
+                        projects.len(),
+                        if projects.len() == 1 { "" } else { "s" },
+                        need_count,
+                        roll_count
                     )
                 } else {
-                    status_info(&st)
+                    format!(
+                        "{} of {} project{} match \"{}\".",
+                        visible.len(),
+                        projects.len(),
+                        if projects.len() == 1 { "" } else { "s" },
+                        self.query.trim()
+                    )
                 };
-                let hc = rank_color(st.health);
-                let parts = vec![
-                    (hc, st.health as f32 / 100.0),
-                    (BORDER, 1.0 - st.health as f32 / 100.0),
+
+                let all_stats: Vec<&ProjectStats> = projects
+                    .iter()
+                    .filter_map(|p| self.stats.get(&p.path))
+                    .collect();
+                let total_files: u64 = all_stats.iter().map(|s| s.files).sum();
+                let total_lines: u64 = all_stats.iter().map(|s| s.lines).sum();
+                let total_commits: u64 = all_stats.iter().map(|s| s.commits).sum();
+                let total_bytes: u64 = all_stats.iter().map(|s| s.bytes).sum();
+                let merged = merge_languages(all_stats.iter().copied());
+                let avg_color = rank_color(avg_health);
+                let avg_parts = vec![
+                    (avg_color, avg_health as f32 / 100.0),
+                    (BORDER, 1.0 - avg_health as f32 / 100.0),
                 ];
-                let click_path = p.path.clone();
-                let name = p.name.clone();
-                let short = short_path(&p.path);
-                grid = grid.child(
-                    div()
-                        .id(("card", idx))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .w(px(280.))
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(CARD))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(CARD_HI)).border_color(rgb(ACCENT)))
-                        .shadow_sm()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.set_selection(Some(click_path.clone()), cx)
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_lg()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(TEXT))
-                                                .truncate()
-                                                .child(name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(MONO_FONT)
-                                                .text_xs()
-                                                .text_color(rgb(DIM))
-                                                .truncate()
-                                                .child(short),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_none()
-                                        .child(donut(46.0, 7.0, parts))
-                                        .child(
-                                            div()
-                                                .font_family(MONO_FONT)
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(hc))
-                                                .child(format!("{}%", st.health)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(status_chip(&headline, scolor))
-                                .when(st.is_repo && !st.has_github, |this| {
-                                    this.child(status_chip("no remote", DIM))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .size(px(5.))
-                                        .rounded_full()
-                                        .flex_none()
-                                        .bg(rgb(scolor)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(scolor))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(next_step),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(TEXT))
-                                .truncate()
-                                .child(fun_line(&name, &st)),
-                        )
-                        .child(mini_activity(&st, 26.))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_xs()
-                                .text_color(rgb(DIM))
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!(
-                                    "{} · {} · {}",
-                                    count_word(st.files, "file"),
-                                    count_word(st.lines, "line"),
-                                    count_word(st.commits, "commit")
-                                )),
+
+                let header = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child(title),
+                            )
+                            .child(div().text_sm().text_color(rgb(DIM)).child(summary)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .flex_none()
+                            .child(donut(76.0, 9.0, avg_parts))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(avg_color))
+                                            .child(format!("{}%", avg_health)),
+                                    )
+                                    .child(label("AVG HEALTH"))
+                                    .child(div().text_xs().text_color(rgb(DIM)).child(format!(
+                                        "{} · {}",
+                                        count_word(total_files, "file"),
+                                        count_word(total_commits, "commit")
+                                    ))),
+                            ),
+                    );
+
+                let tiles = div()
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .child(stat_tile(
+                        "ov-projects",
+                        projects.len().to_string(),
+                        "in the map".into(),
+                        "PROJECTS",
+                        ACCENT,
+                    ))
+                    .child(stat_tile(
+                        "ov-lines",
+                        human_count(total_lines),
+                        format!(
+                            "{} language{}",
+                            merged.len(),
+                            if merged.len() == 1 { "" } else { "s" }
                         ),
+                        "LINES",
+                        GREEN,
+                    ))
+                    .child(stat_tile(
+                        "ov-commits",
+                        human_count(total_commits),
+                        "across all repos".into(),
+                        "COMMITS",
+                        ORANGE,
+                    ))
+                    .child(stat_tile(
+                        "ov-size",
+                        human_bytes(total_bytes),
+                        count_word(total_files, "file"),
+                        "TOTAL SIZE",
+                        PURPLE,
+                    ));
+
+                // Sort row.
+                let mut sort_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(label("SORT"));
+                for (id, mode) in [
+                    ("sort-name", SortMode::Name),
+                    ("sort-health", SortMode::Health),
+                    ("sort-recent", SortMode::Recent),
+                ] {
+                    let active = self.sort == mode;
+                    sort_row = sort_row.child(
+                        div()
+                            .id(id)
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if active { rgb(SELECTED) } else { rgb(SIDEBAR) })
+                            .text_xs()
+                            .font_weight(if active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if active { ACCENT } else { DIM }))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(TEXT)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.sort = mode;
+                                cx.notify();
+                            }))
+                            .child(mode.label()),
+                    );
+                }
+                sort_row = sort_row.child(div().flex_1()).child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DIM))
+                        .child(format!("{} shown", visible.len())),
                 );
+
+                // Card grid.
+                let mut grid = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_4()
+                    .w_full();
+
+                if visible.is_empty() {
+                    let empty_text = if projects.is_empty() {
+                        "No projects yet. Make the first one and watch the cards light up."
+                    } else if !self.query.trim().is_empty() {
+                        "No project matches that name. Press Esc to clear the search."
+                    } else {
+                        self.view.empty_line()
+                    };
+                    grid = grid.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .w_full()
+                            .py_8()
+                            .rounded_lg()
+                            .bg(rgb(CARD))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_end()
+                                    .gap_2()
+                                    .h(px(28.))
+                                    .child(div().w(px(8.)).h(px(14.)).rounded_md().bg(rgb(ACCENT)))
+                                    .child(div().w(px(8.)).h(px(28.)).rounded_md().bg(rgb(ORANGE)))
+                                    .child(div().w(px(8.)).h(px(20.)).rounded_md().bg(rgb(PURPLE)))
+                                    .child(div().w(px(8.)).h(px(10.)).rounded_md().bg(rgb(GREEN))),
+                            )
+                            .child(div().text_sm().text_color(rgb(DIM)).child(empty_text))
+                            .when(projects.is_empty(), |this| {
+                                this.child(action_primary("empty-new", "+ New Project").on_click(
+                                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.start_create(window, cx)
+                                    }),
+                                ))
+                            }),
+                    );
+                }
+
+                for (idx, p) in visible.iter().enumerate() {
+                    let st = self
+                        .stats
+                        .get(&p.path)
+                        .cloned()
+                        .unwrap_or_else(Self::empty_stats);
+                    let (headline, scolor, next_step) = if p.missing {
+                        (
+                            "Folder missing".to_string(),
+                            RED,
+                            "The folder is not on disk right now. The map keeps it safe."
+                                .to_string(),
+                        )
+                    } else {
+                        status_info(&st)
+                    };
+                    let hc = rank_color(st.health);
+                    let parts = vec![
+                        (hc, st.health as f32 / 100.0),
+                        (BORDER, 1.0 - st.health as f32 / 100.0),
+                    ];
+                    let click_path = p.path.clone();
+                    let name = p.name.clone();
+                    let short = short_path(&p.path);
+                    grid = grid.child(
+                        div()
+                            .id(("card", idx))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .w(px(280.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(rgb(CARD))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(CARD_HI)).border_color(rgb(ACCENT)))
+                            .shadow_sm()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.set_selection(Some(click_path.clone()), cx)
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(TEXT))
+                                                    .truncate()
+                                                    .child(name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(MONO_FONT)
+                                                    .text_xs()
+                                                    .text_color(rgb(DIM))
+                                                    .truncate()
+                                                    .child(short),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap_1()
+                                            .flex_none()
+                                            .child(donut(46.0, 7.0, parts))
+                                            .child(
+                                                div()
+                                                    .font_family(MONO_FONT)
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(hc))
+                                                    .child(format!("{}%", st.health)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(status_chip(&headline, scolor))
+                                    .when(st.is_repo && !st.has_github, |this| {
+                                        this.child(status_chip("no remote", DIM))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(5.))
+                                            .rounded_full()
+                                            .flex_none()
+                                            .bg(rgb(scolor)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(scolor))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(next_step),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .truncate()
+                                    .child(fun_line(&name, &st)),
+                            )
+                            .child(mini_activity(&st, 26.))
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!(
+                                        "{} · {} · {}",
+                                        count_word(st.files, "file"),
+                                        count_word(st.lines, "line"),
+                                        count_word(st.commits, "commit")
+                                    )),
+                            ),
+                    );
+                }
+
+                detail = detail
+                    .child(header.flex_none())
+                    .child(tiles.flex_none())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap_3()
+                            .child(sort_row)
+                            .child(grid),
+                    )
+                    .child(div().flex_none().text_xs().text_color(rgb(DIM)).child(
+                        "Cards tell you what needs you first. Click a card to open its full page.",
+                    ));
             }
 
-            detail = detail
-                .child(header.flex_none())
-                .child(tiles.flex_none())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap_3()
-                        .child(sort_row)
-                        .child(grid),
-                )
-                .child(div().flex_none().text_xs().text_color(rgb(DIM)).child(
-                    "Cards tell you what needs you first. Click a card to open its full page.",
-                ));
-
             // Read-only list of all Freebuff Desktop projects (local folders and cloud projects).
-            if !self.desk.is_empty() {
+            if self.tab == MainTab::Freebuff || !self.desk.is_empty() {
                 let local_count = self.desk.iter().filter(|d| d.location == "local").count();
                 let cloud_count = self.desk.len() - local_count;
                 let show_sizes = !self.desk_sizes.is_empty();
@@ -3409,6 +3528,17 @@ impl Render for ProjMapApp {
                         cloud_count
                     )));
                 let mut rows = div().flex().flex_col().flex_none().gap_1();
+                if self.desk.is_empty() {
+                    rows = rows.child(
+                        div()
+                            .p_4()
+                            .rounded_md()
+                            .bg(rgb(SIDEBAR))
+                            .text_sm()
+                            .text_color(rgb(DIM))
+                            .child(freebuff_empty_line()),
+                    );
+                }
                 if local_count > 0 {
                     rows = rows.child(
                         div()
@@ -3662,10 +3792,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENT, DAY, DIM, GREEN, RED, SortMode, ViewKind, YELLOW, cmd_start_args,
-        cmd_terminal_args, explorer_arg, frecent_score, fuzzy_match_chars, matches_view,
-        needs_hand, palette_results_for, status_info, visible_projects_for, wt_chat_args,
-        wt_terminal_args,
+        ACCENT, DAY, DIM, GREEN, MainTab, RED, SortMode, ViewKind, YELLOW, cmd_start_args,
+        cmd_terminal_args, explorer_arg, frecent_score, freebuff_empty_line, fuzzy_match_chars,
+        matches_view, needs_hand, palette_results_for, status_info, visible_projects_for,
+        wt_chat_args, wt_terminal_args,
     };
 
     /// Show args as the Windows command line: empty args become `""` and
@@ -3684,6 +3814,18 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn freebuff_tab_is_a_real_view_with_its_own_empty_line() {
+        assert!(MainTab::Projects.shows_projects());
+        assert!(!MainTab::Projects.shows_freebuff());
+        assert!(!MainTab::Freebuff.shows_projects());
+        assert!(MainTab::Freebuff.shows_freebuff());
+        assert_eq!(MainTab::Projects.label(), "Projects");
+        assert_eq!(MainTab::Freebuff.label(), "Freebuff");
+        assert!(freebuff_empty_line().contains("state.json"));
+        assert!(freebuff_empty_line().contains("Freebuff Desktop"));
     }
 
     #[test]

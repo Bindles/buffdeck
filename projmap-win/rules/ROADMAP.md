@@ -73,3 +73,43 @@ Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
   Make the README test notes and build/lookup claims match the code and the new Group B tests; update any claim that is wider than the tests.
   files: projmap-win/README.md
   done when: the README commands run clean, test notes name the real projmap-win test coverage, and every README claim has a matching test or is marked as BuffDeck-side; fmt check is clean.
+
+## Group C
+
+Group C hours: 2 of 10 done (C1 done; C2-C6 open; all safe, no Nick needed).
+
+- [x] C1 FREEBUFF-TAB: make the Freebuff tab a real view (2h)
+  The README calls Freebuff a tab, but the app has no tab: the read-only list sits at the bottom of the All projects screen and disappears when empty. Add a Projects / Freebuff tab switch in the sidebar, show the read-only Freebuff list on its own screen with an empty state, and switch back to Projects when a project is opened, created, added or searched.
+  files: projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 67 ("The **Freebuff** tab reads the Freebuff Desktop project index.").
+  done when: tab state tests cover Projects vs Freebuff visibility, the empty Freebuff line and return-to-Projects actions; `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` pass.
+
+- [ ] C2 WEB-LINK: only open plain http(s) remote links (2h)
+  The README says Open GitHub sends plain http(s) URLs with no query string through Explorer. `gh_link` leaves non-GitHub remotes raw (including `git@...` and `?query`). Normalise GitHub as before; for other remotes keep an http(s) URL without query/fragment; return no link for ssh/git remotes so Open GitHub stays disabled instead of sending a bad target to Explorer.
+  files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 65-69 ("Open folder and Open GitHub: explorer.exe \"<target>\" with one quoted argument ... plain http(s) URLs (no query string ...)").
+  done when: tests cover GitHub forms, other http(s) remotes with query/fragment stripped, ssh/git non-GitHub remotes returning no link, and the UI uses the empty link as disabled; tests and fmt check pass.
+
+- [ ] C3 SAFE-NAME: reject Windows-unsafe project names (1h)
+  The Windows app creates a folder from the typed project name, but `validate_name` accepts Windows device names and names ending in a dot or space. Reject CON/PRN/AUX/NUL, COM1-9, LPT1-9 (any case, with or without extension) and trailing dots/spaces, while keeping names like `con-app` valid and leaving no folder behind.
+  files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 3 ("the Windows build of ProjMap ... local map of your coding projects") and line 99 ("project create, existing-folder link and remove").
+  done when: tests cover each reserved name, extension form, trailing dot/space and valid hyphenated names, and `create_project` leaves no folder on a bad name; tests and fmt check pass.
+
+- [ ] C4 PALETTE-WINDOW: keep the selected jump row visible (1h)
+  Quick jump draws only the first 7 results but Up/Down can move the selection past them. Add a pure window helper so the 7-row window follows the selected row, clamp the index after filtering, and show the row range/result count.
+  files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 100 ("project list views, fuzzy search, sort modes, palette, frecency and status lines").
+  done when: tests cover the first 7 rows, the window moving at the end, empty results and clamped selection; tests and fmt check pass.
+
+- [ ] C5 REMOVE-MAP: remove any project from the map with a confirm (2h)
+  The map can link existing folders and the README lists remove, but the UI only shows Remove from map for missing folders. Add a two-step confirm for any project (present or missing); removing drops only the map entry and never touches the folder, and the screen says so plainly.
+  files: projmap-win/src/main.rs, projmap-win/src/projects.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md line 99 ("project create, existing-folder link and remove") and line 4 ("local map of your coding projects").
+  done when: tests cover the confirm state and message, cancel keeps the entry, confirm removes an existing folder's map entry and keeps every folder file, and the Remove action is shown for present projects; tests and fmt check pass.
+
+- [ ] C6 STATE-FALLBACK: state override falls back when it has no state file (2h)
+  The README says the candidate list picks the first path with `state.json` or `state.json.bak`, and when none has one it keeps the profile default. Today `FREEBUFF_DESKTOP_STATE_PATH` is the only candidate when set, so a missing override hides a real profile state file. Make the override the first candidate, then continue the normal order; when none has a state file, keep the profile default.
+  files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 76-86 ("looks at these candidates in order and picks the first one that has `state.json` or `state.json.bak`. When none has a state file, it keeps the profile default") and line 101.
+  done when: tests cover a live override winning, a missing override falling through to profile state, a `.bak` only override, and no state file anywhere keeping the profile default; tests and fmt check pass.
