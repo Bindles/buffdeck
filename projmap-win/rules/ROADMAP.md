@@ -116,7 +116,7 @@ Group C hours: 10 of 10 done (C1-C6 done; no safe card left in Group C).
 
 ## Group D
 
-Group D hours: 5 of 10 done (D1-D5: safe cards; no Nick-needed cards).
+Group D hours: 6 of 10 done (D1-D5: safe cards; no Nick-needed cards).
 
 - [x] D1 ADD-PATH-INPUT: accept full Windows folder paths in Add folder (2h)
   The Add folder modal says "Use a full path, or ~/… for a folder in your home", but the input only accepts ASCII letters, digits, `-_. /~` and space. A full Windows path (`C:\Users\...`), paths with parentheses/`&`/non-ASCII names, or a `~\` home path cannot be typed. Accept every printable character for the path input, expand both `~/` and `~\` home shortcuts, and update the modal hint.
@@ -130,7 +130,7 @@ Group D hours: 5 of 10 done (D1-D5: safe cards; no Nick-needed cards).
   closes: projmap-win/README.md line 104 ("map load/save/backup and discovery") and line 106 ("existing-folder link and remove ... removed entry stays off the map after reload").
   done when: tests cover `\\?\C:\...`, `\\?\UNC\server\share\...` and plain paths passing through, add-existing using the plain path, and loading a map with verbatim paths normalising them; tests and fmt check pass.
 
-- [ ] D3 FREEBUFF-TAB-ONLY: show the Freebuff list only on the Freebuff tab (1h)
+- [x] D3 FREEBUFF-TAB-ONLY: show the Freebuff list only on the Freebuff tab (1h)
   The Freebuff list still renders at the bottom of the Projects card view and project detail whenever Freebuff Desktop has entries (`self.tab == MainTab::Freebuff || !self.desk.is_empty()`). Use the tab visibility helpers so the Freebuff list shows only on the Freebuff tab.
   files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md line 73 ("The **Freebuff** tab reads the Freebuff Desktop project index.").

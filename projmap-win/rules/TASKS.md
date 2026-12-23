@@ -1,9 +1,16 @@
-## D3 FREEBUFF-TAB-ONLY
+## D4 GH-LINK-CASE
 
-- [ ] Read rules/RULES.md, README line 73, and the Freebuff section render condition in `projmap-win/src/main.rs`.
-- [ ] Add a failing test for the Freebuff list visibility helper (Projects tab with entries must hide it); confirm it fails.
-- [ ] Use the tab visibility helpers in render so the Freebuff list shows only on the Freebuff tab; keep the Projects tab condition using `shows_projects`.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D3 and move D4 steps here.
+- [ ] Read rules/RULES.md, README lines 65-69, and `gh_link` in `projmap-win/src/projects.rs`.
+- [ ] Add failing assertions for uppercase HTTPS/GITHUB, mixed-case `www`, uppercase `git@GitHub.com:` and preserved path case; confirm they fail.
+- [ ] Match GitHub prefixes case-insensitively while keeping the repository path case, and keep lower-case links working.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D4 and move D5 steps here.
+
+## Done: D3 FREEBUFF-TAB-ONLY
+
+- [x] Read rules/RULES.md, README line 73, and the Freebuff section render condition in `projmap-win/src/main.rs`.
+- [x] Added failing test `freebuff_list_only_shows_on_freebuff_tab`; first run failed on missing helper.
+- [x] Added `freebuff_list_shown` using `MainTab::shows_freebuff`; render now uses `shows_projects` and `shows_freebuff` so the Freebuff list shows only on its own tab.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (57 passed, 0 failed), `cargo clippy --manifest-path projmap-win/Cargo.toml` (20 existing warnings, one fewer than baseline, no new) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked D3 and committed.
 
 ## Done: D2 VERBATIM-PATH
 

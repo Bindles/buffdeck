@@ -288,6 +288,11 @@ fn explorer_arg(target: &str) -> String {
     format!("\"{}\"", target.trim())
 }
 
+/// The Freebuff list lives only on its own tab, even when desktop entries exist.
+fn freebuff_list_shown(tab: MainTab, _desk_len: usize) -> bool {
+    tab.shows_freebuff()
+}
+
 /// Printable characters accepted in path and query text inputs.
 fn accepts_text_input_char(c: char) -> bool {
     !c.is_control()
@@ -1852,10 +1857,10 @@ impl ProjMapApp {
 
 impl Render for ProjMapApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = if self.tab == MainTab::Freebuff {
-            None
-        } else {
+        let selected = if self.tab.shows_projects() {
             self.selected.clone()
+        } else {
+            None
         };
         let projects = self.registry.projects.clone();
         let root_short = short_path(&self.registry.root.to_string_lossy());
@@ -3236,7 +3241,7 @@ impl Render for ProjMapApp {
             }
         } else {
             // ---------- Card view (human home) ----------
-            if self.tab == MainTab::Projects {
+            if self.tab.shows_projects() {
                 let title = if self.query.trim().is_empty() {
                     self.view.label().to_string()
                 } else {
@@ -3629,7 +3634,7 @@ impl Render for ProjMapApp {
             }
 
             // Read-only list of all Freebuff Desktop projects (local folders and cloud projects).
-            if self.tab == MainTab::Freebuff || !self.desk.is_empty() {
+            if freebuff_list_shown(self.tab, self.desk.len()) {
                 let local_count = self.desk.iter().filter(|d| d.location == "local").count();
                 let cloud_count = self.desk.len() - local_count;
                 let show_sizes = !self.desk_sizes.is_empty();
@@ -3957,9 +3962,9 @@ mod tests {
     use super::{
         ACCENT, DAY, DIM, GREEN, MainTab, PALETTE_ROWS, RED, RemoveConfirm, SortMode, ViewKind,
         YELLOW, accepts_text_input_char, clamp_palette_index, cmd_start_args, cmd_terminal_args,
-        explorer_arg, frecent_score, freebuff_empty_line, fuzzy_match_chars, matches_view,
-        needs_hand, palette_position_label, palette_results_for, palette_window, status_info,
-        visible_projects_for, wt_chat_args, wt_terminal_args,
+        explorer_arg, frecent_score, freebuff_empty_line, freebuff_list_shown, fuzzy_match_chars,
+        matches_view, needs_hand, palette_position_label, palette_results_for, palette_window,
+        status_info, visible_projects_for, wt_chat_args, wt_terminal_args,
     };
 
     /// Show args as the Windows command line: empty args become `""` and
@@ -3991,6 +3996,14 @@ mod tests {
         for c in ['\n', '\r', '\t', '\0', '\u{7f}'] {
             assert!(!accepts_text_input_char(c), "must reject {c:?}");
         }
+    }
+
+    #[test]
+    fn freebuff_list_only_shows_on_freebuff_tab() {
+        assert!(!freebuff_list_shown(MainTab::Projects, 0));
+        assert!(!freebuff_list_shown(MainTab::Projects, 3));
+        assert!(freebuff_list_shown(MainTab::Freebuff, 0));
+        assert!(freebuff_list_shown(MainTab::Freebuff, 3));
     }
 
     #[test]
