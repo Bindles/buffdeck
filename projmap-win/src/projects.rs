@@ -140,9 +140,16 @@ pub fn gh_link(url: &str) -> String {
         .or_else(|| clean.strip_prefix("http://github.com/"))
         .or_else(|| clean.strip_prefix("http://www.github.com/"))
         .or_else(|| clean.strip_prefix("https://www.github.com/"));
-    match rest {
-        Some(r) => format!("https://github.com/{}", r.trim_end_matches(".git")),
-        None => u.to_string(),
+    if let Some(r) = rest {
+        return format!("https://github.com/{}", r.trim_end_matches(".git"));
+    }
+    // Only plain web remotes can go to Explorer. Other http(s) links are
+    // kept without query/fragment; ssh/git remotes get no web link.
+    let lower = clean.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        clean.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -1059,6 +1066,16 @@ mod tests {
             gh_link("https://gitlab.com/me/demo"),
             "https://gitlab.com/me/demo"
         );
+        assert_eq!(
+            gh_link("https://gitlab.com/me/demo?tab=readme#top"),
+            "https://gitlab.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("http://code.example.com/me/demo.git/"),
+            "http://code.example.com/me/demo.git"
+        );
+        assert_eq!(gh_link("git@gitlab.com:me/demo.git"), "");
+        assert_eq!(gh_link("ssh://git@gitlab.com/me/demo.git"), "");
         assert_eq!(gh_link(""), "");
     }
 

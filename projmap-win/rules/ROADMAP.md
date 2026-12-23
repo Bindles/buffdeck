@@ -76,7 +76,7 @@ Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
 
 ## Group C
 
-Group C hours: 2 of 10 done (C1 done; C2-C6 open; all safe, no Nick needed).
+Group C hours: 4 of 10 done (C1-C2 done; C3-C6 open; all safe, no Nick needed).
 
 - [x] C1 FREEBUFF-TAB: make the Freebuff tab a real view (2h)
   The README calls Freebuff a tab, but the app has no tab: the read-only list sits at the bottom of the All projects screen and disappears when empty. Add a Projects / Freebuff tab switch in the sidebar, show the read-only Freebuff list on its own screen with an empty state, and switch back to Projects when a project is opened, created, added or searched.
@@ -84,7 +84,7 @@ Group C hours: 2 of 10 done (C1 done; C2-C6 open; all safe, no Nick needed).
   closes: projmap-win/README.md line 67 ("The **Freebuff** tab reads the Freebuff Desktop project index.").
   done when: tab state tests cover Projects vs Freebuff visibility, the empty Freebuff line and return-to-Projects actions; `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` pass.
 
-- [ ] C2 WEB-LINK: only open plain http(s) remote links (2h)
+- [x] C2 WEB-LINK: only open plain http(s) remote links (2h)
   The README says Open GitHub sends plain http(s) URLs with no query string through Explorer. `gh_link` leaves non-GitHub remotes raw (including `git@...` and `?query`). Normalise GitHub as before; for other remotes keep an http(s) URL without query/fragment; return no link for ssh/git remotes so Open GitHub stays disabled instead of sending a bad target to Explorer.
   files: projmap-win/src/projects.rs, projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md lines 65-69 ("Open folder and Open GitHub: explorer.exe \"<target>\" with one quoted argument ... plain http(s) URLs (no query string ...)").

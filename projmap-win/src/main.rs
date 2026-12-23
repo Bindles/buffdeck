@@ -2751,7 +2751,7 @@ impl Render for ProjMapApp {
                     "not a git repo yet".to_string()
                 };
                 let gh_line = if s.github.is_empty() {
-                    "no remote yet".to_string()
+                    "no web remote yet".to_string()
                 } else {
                     s.github.clone()
                 };

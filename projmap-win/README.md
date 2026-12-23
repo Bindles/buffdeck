@@ -62,9 +62,11 @@ then `~/Projects/projmap/target/{release,debug}/projmap`.
   `cmd.exe /C`).
 - **Open folder** and **Open GitHub**: `explorer.exe "<target>"` with one
   quoted argument. Explorer opens folders in File Explorer and plain http(s)
-  URLs (no query string, such as the normalised `https://github.com/...`
-  link) in the default browser. Explorer can mishandle URLs with `?` on some
-  Windows builds; ProjMap's GitHub links do not have one.
+  URLs (no query string or fragment, such as the normalised
+  `https://github.com/...` link) in the default browser. Explorer can mishandle
+  URLs with `?` on some Windows builds; ProjMap strips any query string or
+  fragment from web links. Open GitHub is enabled only for GitHub or other
+  plain http(s) remotes; an ssh/git remote gets no web link.
 
 ## Freebuff Desktop state (read-only)
 

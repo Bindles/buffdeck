@@ -1,11 +1,18 @@
-## Active: Group C - C2 WEB-LINK: only open plain http(s) remote links (2h)
+## Active: Group C - C3 SAFE-NAME: reject Windows-unsafe project names (1h)
 
-Group C: C1 done; C2-C6 open (8h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
+Group C: C1-C2 done; C3-C6 open (6h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
 
-- [ ] Read rules/RULES.md, projmap-win/README.md lines 62-69, `gh_link` in `projmap-win/src/projects.rs`, and the GitHub card/actions in `projmap-win/src/main.rs`.
-- [ ] Add failing tests for other http(s) remotes with query/fragment stripped, ssh/git non-GitHub remotes returning no link, and GitHub forms staying as they are.
-- [ ] Normalise only plain web targets in `gh_link`: GitHub as before, other http(s) remotes without query/fragment, ssh/git non-GitHub remotes empty; keep Open GitHub disabled when the link is empty and use a plain "no web remote yet" label; update README to match.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C2, move C3 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C2 WEB-LINK.
+- [ ] Read rules/RULES.md, `validate_name`/`create_project` in `projmap-win/src/projects.rs`, and the new-project modal in `projmap-win/src/main.rs`.
+- [ ] Add failing tests for reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, any case and with an extension), trailing dot/space, valid names like `con-app`, and no folder left behind.
+- [ ] Reject those names in `validate_name`, keep valid hyphenated/underscored names, and make the modal hint plain about Windows-safe names.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C3, move C4 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C3 SAFE-NAME.
+
+## Done: C2 WEB-LINK
+
+- [x] Read rules/RULES.md, projmap-win/README.md lines 62-69, `gh_link` in `projmap-win/src/projects.rs`, and the GitHub card/actions in `projmap-win/src/main.rs`.
+- [x] Added failing assertions to `github_links_are_normalised`; first run failed on the GitLab query/fragment link.
+- [x] Changed `gh_link` to keep GitHub normalisation, strip query/fragment from other http(s) remotes, and return empty for ssh/git non-GitHub remotes; changed the empty label to "no web remote yet" so Open GitHub stays disabled; updated README.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (48 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked C2 and committed.
 
 ## Done: C1 FREEBUFF-TAB
 
