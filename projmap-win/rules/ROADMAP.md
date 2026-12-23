@@ -40,7 +40,7 @@ Hours: 0 of 10 done
   files: projmap-win/src/projects.rs, projmap-win/src/stats.rs
   done when: tests cover a folder with all markers, a folder with none, and a non-git folder.
 
-- [ ] A8 README truth pass
+- [x] A8 README truth pass
   Make the README build, test and lookup notes match the code and tests.
   files: projmap-win/README.md
   done when: the README commands run clean and every lookup step in the text has a matching test.

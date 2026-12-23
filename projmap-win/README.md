@@ -82,7 +82,8 @@ path):
 1. `FREEBUFF_DESKTOP_STATE_PATH` when set (the override the official app
    honors and hands to its agent shells).
 2. `%USERPROFILE%\.config\freebuff-desktop\state.json` (verified real path of
-   the Windows app).
+   the Windows app), then the home folder's
+   `.config\freebuff-desktop\state.json` when it differs from `%USERPROFILE%`.
 3. `%APPDATA%\freebuff-desktop\state.json`.
 4. `%APPDATA%\Freebuff\state.json` (Electron userData folder).
 

@@ -1,10 +1,11 @@
-Now: A8 README truth pass
+Now: projmap roadmap complete (all cards done)
 
-- [ ] Read rules/RULES.md and all of projmap-win/README.md.
-- [ ] Check README build/test/lookup/state notes against the code and tests; fix any text that does not match (README is the only card file).
-- [ ] Run the README commands: `cargo build --release --manifest-path projmap-win/Cargo.toml` and `cargo test --manifest-path projmap-win/Cargo.toml`; run `cargo fmt --manifest-path projmap-win/Cargo.toml --check`.
-- [ ] If BuffDeck lookup tests are changed, also run `cargo test --bin buffdeck project`, `cargo test --bin buffdeck` and `cargo fmt -- src/project/projmap.rs src/project/tests.rs --check`.
-- [ ] Tick A8 in rules/ROADMAP.md; update ROADMAP hours if needed.
+## Done: A8 README truth pass
+
+- [x] Read rules/RULES.md and all of projmap-win/README.md.
+- [x] Compared README build, lookup, launch/focus, project action and Freebuff state notes with the code and tests. Fixed the Freebuff state candidate list to note that the home folder's `.config\freebuff-desktop\state.json` is also checked after `%USERPROFILE%` when those folders differ.
+- [x] Ran the README commands: `cargo build --release --manifest-path projmap-win/Cargo.toml` (exit 0, produced `projmap-win/target/release/projmap.exe`) and `cargo test --manifest-path projmap-win/Cargo.toml` (32 passed, 0 failed), plus `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] Ticked A8 in rules/ROADMAP.md.
 
 ## Done: A7 Stats and project checks
 
