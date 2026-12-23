@@ -116,7 +116,7 @@ Group C hours: 10 of 10 done (C1-C6 done; no safe card left in Group C).
 
 ## Group D
 
-Group D hours: 6 of 10 done (D1-D5: safe cards; no Nick-needed cards).
+Group D hours: 8 of 10 done (D1-D5: safe cards; no Nick-needed cards).
 
 - [x] D1 ADD-PATH-INPUT: accept full Windows folder paths in Add folder (2h)
   The Add folder modal says "Use a full path, or ~/… for a folder in your home", but the input only accepts ASCII letters, digits, `-_. /~` and space. A full Windows path (`C:\Users\...`), paths with parentheses/`&`/non-ASCII names, or a `~\` home path cannot be typed. Accept every printable character for the path input, expand both `~/` and `~\` home shortcuts, and update the modal hint.
@@ -136,7 +136,7 @@ Group D hours: 6 of 10 done (D1-D5: safe cards; no Nick-needed cards).
   closes: projmap-win/README.md line 73 ("The **Freebuff** tab reads the Freebuff Desktop project index.").
   done when: tests assert the tab section helper shows Freebuff only for the Freebuff tab even with entries, and `shows_projects`/`shows_freebuff` are used by the render conditions; tests and fmt check pass.
 
-- [ ] D4 GH-LINK-CASE: normalise GitHub links regardless of scheme/host case (2h)
+- [x] D4 GH-LINK-CASE: normalise GitHub links regardless of scheme/host case (2h)
   `gh_link` only recognises lowercase `https://github.com/`, `http://www.github.com/` and `git@github.com:` prefixes, so a valid remote like `HTTPS://GITHUB.COM/me/demo.git` stays uppercase instead of the normalised `https://github.com/...` link. Match the scheme/host prefixes without case sensitivity and keep the repository path case.
   files: projmap-win/src/projects.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md lines 65-69 ("plain http(s) URLs (no query string or fragment, such as the normalised `https://github.com/...` link)").

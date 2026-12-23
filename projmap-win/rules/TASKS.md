@@ -1,9 +1,16 @@
-## D4 GH-LINK-CASE
+## D5 QUERY-INPUT
 
-- [ ] Read rules/RULES.md, README lines 65-69, and `gh_link` in `projmap-win/src/projects.rs`.
-- [ ] Add failing assertions for uppercase HTTPS/GITHUB, mixed-case `www`, uppercase `git@GitHub.com:` and preserved path case; confirm they fail.
-- [ ] Match GitHub prefixes case-insensitively while keeping the repository path case, and keep lower-case links working.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D4 and move D5 steps here.
+- [ ] Read rules/RULES.md, README lines 112-114, and the Quick jump/search key handling in `projmap-win/src/main.rs`.
+- [ ] Add failing tests for the shared query-input push helper and fuzzy matching of a Windows path with backslash, colon, accents and punctuation; confirm they fail.
+- [ ] Use the printable-char helper for the search and Quick jump inputs with the existing 48-character limits, and update the README test note.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml`, `cargo clippy --manifest-path projmap-win/Cargo.toml` (no new warnings) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`; tick D5 and finish Group D.
+
+## Done: D4 GH-LINK-CASE
+
+- [x] Read rules/RULES.md, README lines 65-69, and `gh_link` in `projmap-win/src/projects.rs`.
+- [x] Added failing uppercase HTTPS/GITHUB, mixed-case `www`, uppercase `git@GitHub.com:` and `ssh://git@GITHUB.com/` assertions to `github_links_are_normalised`; first run failed on the uppercase URL.
+- [x] Matched all GitHub prefixes through a lower-cased copy while slicing the original cleaned URL, so the repository path keeps its case.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (57 passed, 0 failed), `cargo clippy --manifest-path projmap-win/Cargo.toml` (20 existing warnings, no new) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked D4 and committed.
 
 ## Done: D3 FREEBUFF-TAB-ONLY
 

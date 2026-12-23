@@ -176,19 +176,28 @@ pub fn gh_link(url: &str) -> String {
         .next()
         .unwrap_or(u)
         .trim_end_matches('/');
-    let rest = clean
-        .strip_prefix("git@github.com:")
-        .or_else(|| clean.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| clean.strip_prefix("https://github.com/"))
-        .or_else(|| clean.strip_prefix("http://github.com/"))
-        .or_else(|| clean.strip_prefix("http://www.github.com/"))
-        .or_else(|| clean.strip_prefix("https://www.github.com/"));
+    let lower = clean.to_ascii_lowercase();
+    let rest = [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+        "http://github.com/",
+        "http://www.github.com/",
+        "https://www.github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        if lower.starts_with(prefix) {
+            Some(&clean[prefix.len()..])
+        } else {
+            None
+        }
+    });
     if let Some(r) = rest {
         return format!("https://github.com/{}", r.trim_end_matches(".git"));
     }
     // Only plain web remotes can go to Explorer. Other http(s) links are
     // kept without query/fragment; ssh/git remotes get no web link.
-    let lower = clean.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
         clean.to_string()
     } else {
@@ -1255,6 +1264,22 @@ mod tests {
         assert_eq!(
             gh_link("http://www.github.com/me/demo.git?x=1"),
             "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("HTTPS://GITHUB.COM/Me/Demo.git"),
+            "https://github.com/Me/Demo"
+        );
+        assert_eq!(
+            gh_link("HTTP://WWW.GitHub.com/me/demo?tab=readme"),
+            "https://github.com/me/demo"
+        );
+        assert_eq!(
+            gh_link("git@GitHub.COM:Me/Demo.git"),
+            "https://github.com/Me/Demo"
+        );
+        assert_eq!(
+            gh_link("ssh://git@GITHUB.com/Me/Demo.git"),
+            "https://github.com/Me/Demo"
         );
         assert_eq!(
             gh_link("https://gitlab.com/me/demo"),
