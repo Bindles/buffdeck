@@ -828,7 +828,25 @@ bug: T`, `--key`) appends `{id,time,title,body,where,commit}` to
 `commit` = short git HEAD or null), reads it back and prints it with
 `ok:true`. `do --raw VERB ...` (or `VERB ... --raw`) appends the ctl line and
 returns at once with `{ok:true,raw:true,sent:true,id,did,cursor}`, no proof.
-Planned verbs now `stats`. Tests: `buffy_agent::tests` 36.
+Planned verbs now `stats`. **Step 10 (built, 2026-12-23):** HTTP + alias.
+Loopback control server (`127.0.0.1` only, `x-buffdeck-token` auth, same token
+as `/ctl/buffy-info`) in `src/control/http/routes_local.rs`:
+`GET /ctl/agent/view[?section=NAME]` returns the same compact JSON as
+`buffdeck agent view` (or the section value; 400 `{ok:false,error,hint}` for
+an unknown section) and `POST /ctl/agent/do` takes one JSON object (`verb`
+plus CLI flag names as fields: `project`, `card`, `chat`, `text`, `idea`,
+`title`, `body`, `where`, `key`, `confirm`, `timeout`, `dry_run`, `raw`),
+which maps to the same CLI args and runs through `parse_do_request`/`run_do`
+so the reply JSON matches the CLI: 200 when `ok:true`; 400 for a usage error,
+unknown verb or field, gate refusal (app closed, `can_write` false, PLAN on),
+`needs_confirm` without a token, or a failure; nothing is sent when refused.
+Body cap `AGENT_HTTP_MAX_BODY` = 48 KB for `/ctl/agent/do`, larger
+`Content-Length` answers 413 JSON without reading the body
+(`read_http_request_limited` / `ReadRequestError::TooLarge` in
+`src/control/http/request.rs`); general control routes keep 64 KB and also
+answer 413 now. `buffdeck-msg agent <args>` alias passes args straight to
+`buffy_agent::cli` and exits with the same code. Tests: `buffy_agent::tests`
+42.
 
 ## Chat activity feed (2026-12-22)
 

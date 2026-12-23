@@ -3,6 +3,34 @@ use super::{HttpRequest, write_http};
 use std::net::TcpStream;
 use std::sync::Arc;
 
+/// One value from a raw query string (`section=gate`), percent-decoded.
+fn query_param(query: &str, name: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k != name {
+            continue;
+        }
+        let v = v.replace('+', " ");
+        let bytes = v.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        return Some(String::from_utf8_lossy(&out).to_string());
+    }
+    None
+}
+
 pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpRequest) -> bool {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/ctl/targets") => {
@@ -229,6 +257,17 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
                     write_http(stream, 400, "application/json", &err_json(&e).to_string());
                 }
             }
+        }
+        ("GET", "/ctl/agent/view") => {
+            let section = query_param(&req.query, "section");
+            let dir = crate::buffy_ctl::loop_dir();
+            let (status, body) = crate::buffy_agent::http_view(&dir, section.as_deref());
+            write_http(stream, status, "application/json", &body);
+        }
+        ("POST", "/ctl/agent/do") => {
+            let dir = crate::buffy_ctl::loop_dir();
+            let (status, body) = crate::buffy_agent::http_do(&dir, &req.body);
+            write_http(stream, status, "application/json", &body);
         }
         _ => return false,
     }

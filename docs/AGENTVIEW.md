@@ -36,10 +36,23 @@ buffdeck agent lease release --id l-42     # release a lease you own
 buffdeck agent help
 ```
 
-`buffdeck-msg agent view ...` is an alias. The command works with BuffDeck
-closed (the snapshot is then built from disk in one pass and
+`buffdeck-msg agent <args>` is an alias: it passes the same arguments to
+`buffdeck agent <args>` and exits with the same code. The command works with
+BuffDeck closed (the snapshot is then built from disk in one pass and
 `app.state` is `closed`). Run it from the repo as
 `cargo run --quiet -- agent view` or `target/debug/buffdeck.exe agent view`.
+
+HTTP on the loopback control port (`127.0.0.1` only, header
+`x-buffdeck-token` from `ctl.env`, same token as `/ctl/buffy-info`):
+
+```sh
+curl -s -H "x-buffdeck-token: $TOKEN" "http://127.0.0.1:$PORT/ctl/agent/view"
+curl -s -H "x-buffdeck-token: $TOKEN" "http://127.0.0.1:$PORT/ctl/agent/view?section=gate"
+curl -s -H "x-buffdeck-token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"verb":"open","project":"misc2"}' "http://127.0.0.1:$PORT/ctl/agent/do"
+curl -s -H "x-buffdeck-token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"verb":"stop","confirm":"k-93ab"}' "http://127.0.0.1:$PORT/ctl/agent/do"
+```
 
 ## Where it lives
 
@@ -481,6 +494,47 @@ waits for the app tick itself. Dry-run, `--key`, the app gate and the confirm
 token for destructive verbs still apply. `--raw` does not change
 `chat-send` or `report-bug` (both already return after their local write).
 
+## HTTP and the alias: DESIGN step 10 (built)
+
+**Routes** live in `src/control/http/routes_local.rs` beside the Buffy Loop
+routes, on the same loopback control server. The server binds `127.0.0.1`
+only. Every request needs the control token in the `x-buffdeck-token` header;
+a missing or wrong token gets 403 `{"ok":false,"error":"bad token"}` before
+any route runs. `POST` bodies must be JSON (the body is parsed as JSON
+regardless of the content type header), and the same origin rules as the
+other control routes apply.
+
+- `GET /ctl/agent/view[?section=NAME]` returns the same compact JSON as
+  `buffdeck agent view` (or `buffdeck agent view --section NAME` for a
+  section). Status 200 on success; 400 with
+  `{"ok":false,"error":"no section: NAME (...)","hint":...}` for an unknown
+  section. Read-only: it works even when the app gate is off.
+- `POST /ctl/agent/do` takes one JSON object: `verb` plus the CLI flag names
+  as fields: `project`, `card`, `chat`, `text`, `idea`, `title`, `body`,
+  `where`, `key`, `confirm` (strings), `timeout` (seconds), `dry_run` and
+  `raw` (true/false). The fields are turned into the same arguments as the
+  CLI and go through the same parser and runner, so the reply JSON is the
+  same object the CLI prints: 200 when `ok:true`; 400 for a usage error, an
+  unknown verb or field, a gate refusal (app not running, `can_write` false,
+  PLAN mode on), a `needs_confirm` answer, a refusal or a failure, with the
+  same `error` and `hint` text as the CLI. A destructive verb without a
+  valid `confirm` token is refused with `needs_confirm:true` and nothing is
+  sent.
+- **Body cap.** `POST /ctl/agent/do` reads at most 48 KB
+  (`AGENT_HTTP_MAX_BODY`); a larger `Content-Length` gets 413
+  `{"ok":false,"id":null,"error":"request body is too large (max 49152
+  bytes)","hint":...}` and the body is never read or parsed. Other control
+  routes keep the 64 KB cap, which now also answers 413 JSON instead of
+  closing the connection.
+- `POST /ctl/agent/do` never takes a batch; use the CLI `view --batch` for
+  that. HTTP `do` waits for the app tick like the CLI (default 5 s, `timeout`
+  in the body up to 120 s) unless `raw` or `dry_run` is set.
+
+**Alias.** `buffdeck-msg agent <args>` (and `buffdeck msg agent <args>`) goes
+straight to `buffy_agent::cli` with the same arguments and exits with the
+same code. The exit codes are the CLI ones: 0 ok, 1 failed or refused, 2
+usage error, 3 `wait` timeout.
+
 ## Hooks for the next steps (not built yet)
 
 - `gate` carries `can_write` (app running), `freebuff_ack`,
@@ -489,10 +543,11 @@ token for destructive verbs still apply. `--raw` does not change
   `card-delete`, `project-archive` and `chat-stop` have the `destructive`
   level ready for when they are built.
 
-## What DESIGN still has after step 9
+## What DESIGN still has after step 10
 
-- Step 10: HTTP `GET /ctl/agent/view` and `POST /ctl/agent/do`, same token
-  auth.
+- Step 11: docs + Buffy guide (`C:\projects\buffy\AGENTVIEW.md`) + outcome
+  check: `agent stats` (jobs done, actions ok/fail, time per job) from the
+  ledger.
 - Step 11: docs + Buffy guide + `agent stats` from the ledger.
 - Step 12: click-free chat path (`chat-send` + leases instead of `wake.py`).
 

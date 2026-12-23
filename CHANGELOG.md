@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **agentview slice 10: HTTP routes and alias (2026-12-23):** the loopback
+  control port (`127.0.0.1` only, `x-buffdeck-token` auth) gains
+  `GET /ctl/agent/view[?section=NAME]` (same JSON as `buffdeck agent view`)
+  and `POST /ctl/agent/do` (JSON `verb` + CLI flag fields, same result and
+  error JSON as the CLI: 200 ok, 400 error, 413 body too large). The
+  `/ctl/agent/do` body cap is 48 KB; other control routes keep 64 KB and now
+  answer 413 JSON. `buffdeck-msg agent <args>` is confirmed and tested as a
+  straight alias with the same exit code.
 - **agentview slice 9: read-only batch, report-bug and do --raw
   (2026-12-23):** `buffdeck agent view --batch --file plan.json` runs a JSON
   list of read-only calls (`view`, `changes`, `wait`, `log`) and prints one

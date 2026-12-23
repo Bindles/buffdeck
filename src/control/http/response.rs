@@ -7,6 +7,7 @@ pub fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body:
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        413 => "Payload Too Large",
         429 => "Too Many Requests",
         503 => "Service Unavailable",
         _ => "Error",

@@ -18,7 +18,16 @@ pub(crate) fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Why a request could not be read.
+pub(crate) enum ReadRequestError {
+    /// The request head was read, but `Content-Length` is over the limit.
+    TooLarge { path: String, max: usize },
+    /// Malformed, incomplete or missing request.
+    Bad,
+}
+
 /// Read one HTTP request (headers + Content-Length body). Returns `None` on error/timeout.
+#[allow(dead_code)] // used by tests; the server calls `read_http_request_limited`
 pub fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Option<HttpRequest> {
     read_http_request_with(stream, &|_, _| max_body)
 }
@@ -29,6 +38,15 @@ pub fn read_http_request_with(
     stream: &mut TcpStream,
     max_body: &dyn Fn(&str, &HashMap<String, String>) -> usize,
 ) -> Option<HttpRequest> {
+    read_http_request_limited(stream, max_body).ok()
+}
+
+/// Like [`read_http_request_with`], but tells a body over the limit apart from
+/// a bad request, so the server can answer with a 413 JSON error.
+pub(crate) fn read_http_request_limited(
+    stream: &mut TcpStream,
+    max_body: &dyn Fn(&str, &HashMap<String, String>) -> usize,
+) -> Result<HttpRequest, ReadRequestError> {
     let mut raw: Vec<u8> = Vec::new();
     let mut buf = [0u8; 8192];
     let head_end;
@@ -38,20 +56,20 @@ pub fn read_http_request_with(
             break;
         }
         if raw.len() > 32 * 1024 {
-            return None;
+            return Err(ReadRequestError::Bad);
         }
         match stream.read(&mut buf) {
-            Ok(0) => return None,
+            Ok(0) => return Err(ReadRequestError::Bad),
             Ok(n) => raw.extend_from_slice(&buf[..n]),
-            Err(_) => return None,
+            Err(_) => return Err(ReadRequestError::Bad),
         }
     }
     let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
     let mut lines = head.split("\r\n");
-    let first = lines.next()?;
+    let first = lines.next().ok_or(ReadRequestError::Bad)?;
     let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?;
+    let method = parts.next().ok_or(ReadRequestError::Bad)?.to_string();
+    let target = parts.next().ok_or(ReadRequestError::Bad)?;
     let (path_raw, query) = match target.split_once('?') {
         Some((p, q)) => (p, q.to_string()),
         None => (target, String::new()),
@@ -67,8 +85,9 @@ pub fn read_http_request_with(
         .get("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if content_len > max_body(&path, &headers) {
-        return None;
+    let max = max_body(&path, &headers);
+    if content_len > max {
+        return Err(ReadRequestError::TooLarge { path, max });
     }
     let body_start = head_end + 4;
     let mut body_bytes: Vec<u8> = raw[body_start..].to_vec();
@@ -80,7 +99,7 @@ pub fn read_http_request_with(
         }
     }
     body_bytes.truncate(content_len);
-    Some(HttpRequest {
+    Ok(HttpRequest {
         method,
         path,
         query,

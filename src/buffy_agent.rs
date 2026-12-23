@@ -2918,6 +2918,142 @@ pub fn run_do(dir: &Path, req: &DoRequest, timeout: Duration) -> Value {
     run_do_from_view(dir, req, timeout, &view)
 }
 
+/// Largest request body accepted by `POST /ctl/agent/do` (DESIGN step 10).
+pub const AGENT_HTTP_MAX_BODY: usize = 48 * 1024;
+
+const HTTP_DO_HINT: &str =
+    "POST /ctl/agent/do with JSON {\"verb\": \"...\", ...}; call: buffdeck agent help";
+
+/// `GET /ctl/agent/view[?section=NAME]`: the same JSON as `buffdeck agent view`
+/// (or `--section NAME`). Returns `(http_status, body)`: 200 with the snapshot
+/// or section value, 400 with `{ok:false, error, hint}` for an unknown section.
+pub fn http_view(dir: &Path, section: Option<&str>) -> (u16, String) {
+    let view = current_view(dir);
+    let section = section.map(str::trim).filter(|s| !s.is_empty());
+    let opts = ViewOptions {
+        section: section.map(str::to_string),
+        ..ViewOptions::default()
+    };
+    match render(&view, &opts) {
+        Ok(text) => (200, text),
+        Err(e) => {
+            let out = json!({
+                "ok": false,
+                "error": e,
+                "hint": "call: buffdeck agent view [--section NAME]",
+            });
+            (400, out.to_string())
+        }
+    }
+}
+
+/// Parse a `POST /ctl/agent/do` JSON body into a `DoRequest`. The body is a
+/// flat object: `verb` plus the same flag names the CLI takes (`project`,
+/// `card`, `chat`, `text`, `idea`, `title`, `body`, `where`, `timeout`,
+/// `dry_run`, `raw`, `key`, `confirm`). The flags are turned into CLI args and
+/// go through `parse_do_request`, so the body, checks and errors are the same
+/// as the CLI.
+pub fn parse_http_do(body: &str) -> Result<DoRequest, DoFailure> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| do_fail("bad JSON", HTTP_DO_HINT, true))?;
+    let Some(obj) = value.as_object() else {
+        return Err(do_fail(
+            "body must be a JSON object with verb",
+            HTTP_DO_HINT,
+            true,
+        ));
+    };
+    let mut args: Vec<String> = Vec::new();
+    let str_field = |k: &str, v: &Value| -> Result<String, DoFailure> {
+        v.as_str().map(str::to_string).ok_or_else(|| {
+            do_fail(
+                format!("field '{}' must be a string", k),
+                HTTP_DO_HINT,
+                true,
+            )
+        })
+    };
+    for (k, v) in obj {
+        match k.as_str() {
+            "verb" => {}
+            "dry_run" => {
+                let b = v.as_bool().ok_or_else(|| {
+                    do_fail("field 'dry_run' must be true or false", HTTP_DO_HINT, true)
+                })?;
+                if b {
+                    args.push("--dry-run".to_string());
+                }
+            }
+            "raw" => {
+                let b = v.as_bool().ok_or_else(|| {
+                    do_fail("field 'raw' must be true or false", HTTP_DO_HINT, true)
+                })?;
+                if b {
+                    args.push("--raw".to_string());
+                }
+            }
+            "timeout" => {
+                let n = v.as_u64().ok_or_else(|| {
+                    do_fail("field 'timeout' must be seconds", HTTP_DO_HINT, true)
+                })?;
+                args.push("--timeout".to_string());
+                args.push(n.to_string());
+            }
+            "project" | "card" | "chat" | "text" | "idea" | "title" | "body" | "where" | "key"
+            | "confirm" => {
+                let s = str_field(k, v)?;
+                args.push(format!("--{}", k));
+                args.push(s);
+            }
+            other => {
+                return Err(do_fail(
+                    format!("unknown field '{}'", other),
+                    HTTP_DO_HINT,
+                    true,
+                ));
+            }
+        }
+    }
+    let verb = obj
+        .get("verb")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| do_fail("missing verb", verbs_hint(), true))?;
+    args.insert(0, verb.to_string());
+    parse_do_request(&args)
+}
+
+/// Run one `POST /ctl/agent/do` body. Returns `(http_status, json_body)`:
+/// 200 with the result when `ok:true`; 400 with the same `{ok:false, id,
+/// error, hint}` JSON the CLI prints for a usage error, gate refusal,
+/// `needs_confirm` or failure; 413 when the body is over `AGENT_HTTP_MAX_BODY`.
+pub fn http_do(dir: &Path, body: &str) -> (u16, String) {
+    if body.len() > AGENT_HTTP_MAX_BODY {
+        let out = json!({
+            "ok": false,
+            "id": Value::Null,
+            "error": format!(
+                "request body is too large ({} bytes; max {} bytes)",
+                body.len(),
+                AGENT_HTTP_MAX_BODY
+            ),
+            "hint": HTTP_DO_HINT,
+        });
+        return (413, out.to_string());
+    }
+    let req = match parse_http_do(body) {
+        Ok(r) => r,
+        Err(f) => {
+            let out = json!({"ok": false, "id": Value::Null, "error": f.error, "hint": f.hint});
+            return (400, out.to_string());
+        }
+    };
+    let out = run_do(dir, &req, Duration::from_secs(req.timeout_secs));
+    let ok = out["ok"].as_bool().unwrap_or(false);
+    (if ok { 200 } else { 400 }, out.to_string())
+}
+
 fn append_chat_outbox(dir: &Path, line: &Value) -> Result<(), String> {
     fs::create_dir_all(agent_dir(dir)).map_err(|e| format!("cannot create agent folder: {}", e))?;
     let mut f = OpenOptions::new()
@@ -3948,7 +4084,9 @@ fn section_list(view: &Value) -> String {
 }
 
 fn print_usage() {
-    println!("buffdeck agent — agentview: one compact JSON snapshot of BuffDeck (read-only)");
+    println!(
+        "buffdeck agent — agentview: one compact JSON snapshot of BuffDeck and small safe actions"
+    );
     println!();
     println!("usage:");
     println!("  buffdeck agent view [--text] [--brief] [--section NAME]");
@@ -4011,6 +4149,14 @@ fn print_usage() {
     println!("  buffdeck agent lease release --id l-42 [--owner NAME]");
     println!("      release a lease you own (works offline; expired leases can be retaken)");
     println!("  buffdeck agent help");
+    println!();
+    println!("http (loopback control port, same x-buffdeck-token):");
+    println!("  GET  /ctl/agent/view[?section=NAME]   same JSON as agent view");
+    println!(
+        "  POST /ctl/agent/do                    JSON body: verb + flags (project, card, chat, text, title, body, where, timeout, dry_run, raw, key, confirm); max {} bytes",
+        AGENT_HTTP_MAX_BODY
+    );
+    println!("  status: 200 ok, 400 error (same JSON as the CLI), 413 body too large");
     println!();
     println!(
         "planned for later steps (not built yet): {}",
@@ -4411,7 +4557,9 @@ fn cli_lease(args: &[String]) -> i32 {
     }
 }
 
-/// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...`.
+/// Entry point for `buffdeck agent ...` and `buffdeck-msg agent ...` (the
+/// `buffdeck-msg agent <args>` alias passes `args` straight here and exits
+/// with the same code).
 pub fn cli(args: &[String]) -> i32 {
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
@@ -7136,6 +7284,9 @@ mod tests {
 
     #[test]
     fn batch_runs_read_calls_in_order_and_has_caps() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, voice, info) = sample_dir("batch_ok");
         let gate = Gate::default();
         write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
@@ -7582,6 +7733,481 @@ mod tests {
         assert_eq!(again["replayed"], true, "{}", again);
         assert_eq!(again["raw"], true);
         assert_eq!(again["id"], first["id"]);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    // ----- HTTP on the local control port (DESIGN step 10) -----
+
+    /// Write a live app snapshot so the gate is open (`can_write` true) while
+    /// the test process PID is alive.
+    fn write_live_view_json(dir: &Path, running: bool, plan_mode: bool) {
+        fs::create_dir_all(agent_dir(dir)).unwrap();
+        let v = json!({
+            "v": 1,
+            "seq": 5,
+            "cursor": "c-5",
+            "app": {"state": "running", "pid": std::process::id()},
+            "gate": {
+                "can_write": true,
+                "freebuff_ack": true,
+                "freebuff_auto_ack": false,
+                "plan_mode": plan_mode,
+            },
+            "running": running,
+            "chats": [],
+        });
+        fs::write(agent_dir(dir).join("view.json"), v.to_string()).unwrap();
+    }
+
+    fn test_ctl() -> std::sync::Arc<crate::control::Control> {
+        let (out_tx, _out_rx) = std::sync::mpsc::channel();
+        std::sync::Arc::new(crate::control::Control {
+            token: "test-token".into(),
+            inner: std::sync::Mutex::new(crate::control::Inner::default()),
+            out_tx: std::sync::Mutex::new(out_tx),
+            outbound_retry: std::sync::Mutex::new(Vec::new()),
+            pairing: std::sync::Mutex::new(None),
+            nonces: std::sync::Mutex::new(crate::peers::NonceCache::new()),
+            build_inflight: std::sync::atomic::AtomicBool::new(false),
+            build_last_ms: std::sync::atomic::AtomicI64::new(0),
+            build_idle: std::sync::atomic::AtomicBool::new(false),
+            build_step_lock: std::sync::Mutex::new(()),
+            a2a_inflight: std::sync::atomic::AtomicBool::new(false),
+            a2a_last_ms: std::sync::atomic::AtomicI64::new(0),
+            plan_block: std::sync::atomic::AtomicBool::new(false),
+            task_board_sync_ms: std::sync::atomic::AtomicI64::new(0),
+            claims_replayed: std::sync::atomic::AtomicBool::new(false),
+            threads_cache: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Send one raw HTTP request to a one-shot loopback control connection.
+    fn http_socket_req(ctl: &std::sync::Arc<crate::control::Control>, raw: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = ctl.clone();
+        let h = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            crate::control::handle_ctl_conn(c, stream);
+        });
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client.write_all(raw.as_bytes()).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        h.join().unwrap();
+        let (head, body) = resp.split_once("\r\n\r\n").expect("http response");
+        let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, body.to_string())
+    }
+
+    fn http_get(ctl: &std::sync::Arc<crate::control::Control>, path: &str) -> (u16, String) {
+        let raw = format!(
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-buffdeck-token: test-token\r\n\r\n",
+            path
+        );
+        http_socket_req(ctl, &raw)
+    }
+
+    fn http_post(
+        ctl: &std::sync::Arc<crate::control::Control>,
+        path: &str,
+        body: &str,
+    ) -> (u16, String) {
+        let raw = format!(
+            "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-buffdeck-token: test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            path,
+            body.len(),
+            body
+        );
+        http_socket_req(ctl, &raw)
+    }
+
+    fn set_loop_env(dir: &Path) -> Option<std::ffi::OsString> {
+        let old = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: callers hold TEST_ENV_LOCK and restore the value.
+        unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", dir) };
+        old
+    }
+
+    fn restore_loop_env(old: Option<std::ffi::OsString>) {
+        match old {
+            Some(v) => unsafe { std::env::set_var("BUFFDECK_LOOP_DIR", v) },
+            None => unsafe { std::env::remove_var("BUFFDECK_LOOP_DIR") },
+        }
+    }
+
+    #[test]
+    fn agent_http_view_matches_cli_json_and_section() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, voice, info) = sample_dir("http_view");
+        let gate = Gate::default();
+        write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
+        let cli_json = render(&current_view(&dir), &ViewOptions::default()).unwrap();
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        // Whole view over HTTP is the same JSON as `buffdeck agent view`.
+        let (status, body) = http_get(&ctl, "/ctl/agent/view");
+        assert_eq!(status, 200, "{}", body);
+        assert_eq!(body, cli_json);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        let view = current_view(&dir);
+        assert_eq!(parsed, view);
+        assert_eq!(parsed["cursor"], "c-1");
+        // `?section=gate` is the same as `view --section gate`.
+        let opts = ViewOptions {
+            section: Some("gate".into()),
+            ..Default::default()
+        };
+        let cli_gate = render(&view, &opts).unwrap();
+        let (status, body) = http_get(&ctl, "/ctl/agent/view?section=gate");
+        assert_eq!(status, 200, "{}", body);
+        assert_eq!(body, cli_gate);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            view["gate"],
+            "section value"
+        );
+        // Unknown section: same error text as the CLI, HTTP 400.
+        let bad = ViewOptions {
+            section: Some("nope".into()),
+            ..Default::default()
+        };
+        let cli_err = render(&view, &bad).unwrap_err();
+        let (status, body) = http_get(&ctl, "/ctl/agent/view?section=nope");
+        assert_eq!(status, 400, "{}", body);
+        let out: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"], cli_err.as_str());
+        assert!(out["hint"].as_str().unwrap().contains("agent view"));
+        // No token: 403, same as the other control routes.
+        let raw = "GET /ctl/agent/view HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        let (status, body) = http_socket_req(&ctl, raw);
+        assert_eq!(status, 403);
+        assert!(body.contains("bad token"), "{}", body);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn agent_http_do_runs_verbs_with_cli_shape() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("http_do");
+        write_live_view_json(&dir, false, false);
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // A write verb over HTTP: report-bug appends to bugs.jsonl.
+        let body = json!({
+            "verb": "report-bug",
+            "title": "http bug",
+            "body": "over http",
+            "where": "tests"
+        })
+        .to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 200, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], true, "{}", out);
+        assert_eq!(out["did"], "report bug: http bug");
+        assert_eq!(out["where"], "tests");
+        assert_eq!(out["proof"]["file"], BUGS_FILE);
+        let bugs = read_bugs(&dir);
+        assert_eq!(bugs.len(), 1, "{:?}", bugs);
+        assert_eq!(bugs[0]["title"], "http bug");
+        // `--raw` ctl verb sends the line and returns at once, no proof.
+        let body = json!({"verb": "refresh", "raw": true}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 200, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], true, "{}", out);
+        assert_eq!(out["raw"], true);
+        assert_eq!(out["sent"], true);
+        assert!(out.get("proof").is_none(), "{}", out);
+        let commands = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert!(
+            commands
+                .lines()
+                .any(|l| !commands_before.contains(l) && l.contains("| refresh")),
+            "{}",
+            commands
+        );
+        // Dry-run returns the CLI's dry-run JSON (no ctl line).
+        let body = json!({"verb": "open", "project": "misc2", "dry_run": true}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 200, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["dry_run"], true);
+        assert_eq!(out["would"], "open project misc2");
+        // Unknown verb: same error and hint text as the CLI, HTTP 400.
+        let body = json!({"verb": "dance"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], false);
+        let cli_fail = parse_do_request(&args(&["dance"])).unwrap_err();
+        assert_eq!(out["error"], cli_fail.error.as_str());
+        assert_eq!(out["hint"], cli_fail.hint.as_str());
+        assert!(out["id"].is_null());
+        // Unknown field, bad JSON and a missing verb are 400 usage errors.
+        for (body, want) in [
+            (
+                json!({"verb": "open", "nope": 1}).to_string(),
+                "unknown field 'nope'",
+            ),
+            ("{oops".to_string(), "bad JSON"),
+            (json!({"project": "misc2"}).to_string(), "missing verb"),
+        ] {
+            let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+            assert_eq!(status, 400, "{}", resp);
+            let out: Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(out["ok"], false);
+            assert!(
+                out["error"].as_str().unwrap().contains(want),
+                "want {}: {}",
+                want,
+                out
+            );
+        }
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn agent_http_do_destructive_without_token_is_refused() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("http_confirm");
+        write_live_view_json(&dir, true, false);
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // `stop` while a run is live is destructive: no token -> needs_confirm.
+        let body = json!({"verb": "stop"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["needs_confirm"], true, "{}", out);
+        assert_eq!(out["expires_s"], 60);
+        assert!(out["id"].is_null());
+        let token = out["confirm_token"].as_str().unwrap().to_string();
+        assert!(token.starts_with("k-"), "{}", token);
+        // The same error JSON as the CLI, apart from the random token.
+        let req = parse_do_request(&args(&["stop"])).unwrap();
+        let cli_out = run_do_from_view(&dir, &req, Duration::from_secs(1), &current_view(&dir));
+        for key in ["ok", "id", "needs_confirm", "expires_s"] {
+            assert_eq!(out.get(key), cli_out.get(key), "key {}", key);
+        }
+        // Error and hint match apart from the random token.
+        for v in [&out, &cli_out] {
+            assert!(
+                v["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("stop is destructive: repeat with --confirm k-"),
+                "{}",
+                v
+            );
+            assert!(
+                v["hint"].as_str().unwrap().contains("--confirm k-"),
+                "{}",
+                v
+            );
+        }
+        // chat-send without the Freebuff auto-ack gate is refused too.
+        let body = json!({"verb": "chat-send", "chat": "ch-buffy", "text": "hi"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], false);
+        assert!(
+            out["error"].as_str().unwrap().contains("Freebuff auto-ack"),
+            "{}",
+            out
+        );
+        // Nothing was sent: no ctl line, no outbox line, ledger holds only the
+        // refused calls, and the confirm store holds a token, never a command.
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        assert!(read_chat_outbox(&dir).is_empty());
+        let ledger = read_ledger(&dir);
+        assert!(ledger.iter().all(|l| l["ok"] == false), "{:?}", ledger);
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn agent_http_do_gate_off_returns_refusal() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("http_gate_off");
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        let commands_before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        // App closed (no live view.json): every write verb is refused with the
+        // gate's own error and hint.
+        let view = current_view(&dir);
+        let (want_err, want_hint) = check_gate(&view, "home").unwrap_err();
+        let body = json!({"verb": "home"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"], want_err.as_str());
+        assert_eq!(out["hint"], want_hint.as_str());
+        assert_eq!(out["error"], "home needs BuffDeck running");
+        // report-bug also needs the gate: no bug line while closed.
+        let body = json!({"verb": "report-bug", "title": "t", "body": "b"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        assert!(resp.contains("needs BuffDeck running"), "{}", resp);
+        assert!(read_bugs(&dir).is_empty());
+        // PLAN mode on: refused as well.
+        write_live_view_json(&dir, false, true);
+        let body = json!({"verb": "open", "project": "misc2"}).to_string();
+        let (status, resp) = http_post(&ctl, "/ctl/agent/do", &body);
+        assert_eq!(status, 400, "{}", resp);
+        let out: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(out["ok"], false);
+        assert!(
+            out["error"].as_str().unwrap().contains("PLAN mode is on"),
+            "{}",
+            out
+        );
+        assert_eq!(
+            commands_before,
+            fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap()
+        );
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn agent_http_do_body_cap_and_413() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("http_cap");
+        write_live_view_json(&dir, false, false);
+        let old = set_loop_env(&dir);
+        let ctl = test_ctl();
+        // Head only: Content-Length over the agent cap -> 413 JSON, no handler run.
+        let big_len = AGENT_HTTP_MAX_BODY + 1;
+        let raw = format!(
+            "POST /ctl/agent/do HTTP/1.1\r\nHost: 127.0.0.1\r\nx-buffdeck-token: test-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            big_len
+        );
+        let (status, body) = http_socket_req(&ctl, &raw);
+        assert_eq!(status, 413, "{}", body);
+        let out: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(out["ok"], false);
+        assert!(out["id"].is_null());
+        assert!(
+            out["error"].as_str().unwrap().contains("too large"),
+            "{}",
+            out
+        );
+        assert!(
+            out["error"]
+                .as_str()
+                .unwrap()
+                .contains(&AGENT_HTTP_MAX_BODY.to_string()),
+            "{}",
+            out
+        );
+        assert!(out["hint"].as_str().unwrap().contains("agent do"));
+        // The same cap in `http_do` itself.
+        let big = "x".repeat(big_len);
+        let (status, body) = http_do(&dir, &big);
+        assert_eq!(status, 413);
+        assert!(body.contains("too large"), "{}", body);
+        // A body at the cap is not refused by the size check (it is bad JSON
+        // here, so the normal 400 path answers).
+        let at_cap = " ".repeat(AGENT_HTTP_MAX_BODY);
+        let (status, body) = http_do(&dir, &at_cap);
+        assert_eq!(status, 400);
+        assert!(body.contains("bad JSON"), "{}", body);
+        // The general 64 KB cap for other routes still answers 413 too.
+        let raw = format!(
+            "POST /ctl/open-folder HTTP/1.1\r\nHost: 127.0.0.1\r\nx-buffdeck-token: test-token\r\nContent-Length: {}\r\n\r\n",
+            64 * 1024 + 1
+        );
+        let (status, body) = http_socket_req(&ctl, &raw);
+        assert_eq!(status, 413, "{}", body);
+        assert!(body.contains("too large"), "{}", body);
+        // Nothing was written to the loop.
+        assert!(read_bugs(&dir).is_empty());
+        assert!(read_chat_outbox(&dir).is_empty());
+        restore_loop_env(old);
+        let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
+    }
+
+    #[test]
+    fn agent_alias_passes_args_and_exit_code_through() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (dir, _voice, _info) = sample_dir("alias");
+        write_live_view_json(&dir, false, false);
+        let old = set_loop_env(&dir);
+        // Help and bad verbs: same exit code as `buffdeck agent ...`.
+        assert_eq!(crate::msg_cli::cli(&args(&["agent", "help"])), 0);
+        assert_eq!(
+            crate::msg_cli::cli(&args(&["agent", "help"])),
+            cli(&args(&["help"]))
+        );
+        assert_eq!(crate::msg_cli::cli(&args(&["agent", "dance"])), 2);
+        assert_eq!(crate::msg_cli::cli(&args(&["agent", "do"])), 2);
+        assert_eq!(crate::msg_cli::cli(&args(&["agent", "view", "--batch"])), 2);
+        // Args pass through: `view --section gate` works, a bad section is 1.
+        assert_eq!(
+            crate::msg_cli::cli(&args(&["agent", "view", "--section", "gate"])),
+            0
+        );
+        assert_eq!(
+            crate::msg_cli::cli(&args(&["agent", "view", "--section", "nope"])),
+            1
+        );
+        assert_eq!(
+            crate::msg_cli::cli(&args(&["agent", "view", "--section", "nope"])),
+            cli(&args(&["view", "--section", "nope"]))
+        );
+        // `agent do report-bug ...` writes the file, as the direct CLI does.
+        assert_eq!(
+            crate::msg_cli::cli(&args(&[
+                "agent",
+                "do",
+                "report-bug",
+                "--title",
+                "alias bug",
+                "--body",
+                "via alias",
+            ])),
+            0
+        );
+        let bugs = read_bugs(&dir);
+        assert_eq!(bugs.len(), 1, "{:?}", bugs);
+        assert_eq!(bugs[0]["title"], "alias bug");
+        assert_eq!(bugs[0]["body"], "via alias");
+        // `agent do --raw home` sends the ctl line and exits 0.
+        let before = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert_eq!(
+            crate::msg_cli::cli(&args(&["agent", "do", "--raw", "home"])),
+            0
+        );
+        let after = fs::read_to_string(crate::buffy_ctl::commands_path(&dir)).unwrap();
+        assert!(after.lines().any(|l| l.contains("| home")), "{}", after);
+        assert_ne!(before, after);
+        restore_loop_env(old);
         let _ = fs::remove_dir_all(crate::buffy_ctl::work_root(&dir));
     }
 }
