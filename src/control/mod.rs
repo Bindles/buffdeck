@@ -63,7 +63,7 @@ mod helper;
 mod http;
 mod messages;
 mod pairing;
-mod remote;
+pub(crate) mod remote;
 mod runtime;
 mod state;
 mod targets;

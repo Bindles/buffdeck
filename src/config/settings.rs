@@ -156,6 +156,10 @@ pub struct Settings {
     /// Pinned factory folders (up to 4). Per PC, never in the project folder.
     #[serde(default)]
     pub factory_pins: Vec<String>,
+    /// Home PC per factory (canonical directory root -> PC name). Per PC,
+    /// never in the project folder (ONE-SPEC §5.7, D14).
+    #[serde(default)]
+    pub factory_home_pc: std::collections::BTreeMap<String, String>,
     /// Allow the picker fallback to type keys into a Freebuff CLI tab (still
     /// needs `freebuff_ack` + `freebuff_automation_ack`). Off by default.
     #[serde(default)]
@@ -261,6 +265,7 @@ impl Default for Settings {
             team_assistant_model: default_assistant_model(),
             factories_in_motion: true,
             factory_pins: Vec::new(),
+            factory_home_pc: std::collections::BTreeMap::new(),
             auto_model_fallback: false,
             allow_training_free_models: false,
         }

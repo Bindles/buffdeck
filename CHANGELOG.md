@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE `one run` and home PC map (C2 REMOTE-1a, 2026-12-23):**
+  `Settings.factory_home_pc` maps a canonical directory root to one home PC;
+  `move_home_pc` pins a factory when it moves to another PC and refuses a 5th
+  pin. `buffdeck-msg one run <dir> [--pc <PC>]` registers the folder, writes
+  `<root>/.buffdeck/factory-lease.json` (30 s TTL) and `last_cwd` for a local
+  run, or sets the home PC/pin and waits on an offline PC with no silent
+  move. Help lists the new command.
 - **ONE hot list and factory slots (C1 FACT-1, 2026-12-23):** `src/factory.rs`
   adds `hot_projects` and `hot_projects_from_roots` over the B5 usage rows
   (72 h window, hot above 50,000 estimated prompt tokens, cold pins kept),

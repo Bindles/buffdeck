@@ -1,6 +1,6 @@
 ## Active: Group C
 
-Group C: C1 FACT-1 is done. Next is C2 REMOTE-1a (2h), then C3 REMOTE-1b and C4 SUPPLY-1. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
+Group C: C1 FACT-1 and C2 REMOTE-1a are done. Next is C3 REMOTE-1b (2h), then C4 SUPPLY-1 (3h). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
 
 ## Done: C1 FACT-1: hot list and factory slots
 
@@ -10,13 +10,21 @@ Group C: C1 FACT-1 is done. Next is C2 REMOTE-1a (2h), then C3 REMOTE-1b and C4 
 - [x] Ran `cargo test --bin buffdeck` (960 passed, 0 failed, 7 ignored), `CARGO_TARGET_DIR=/tmp/bd_release_check cargo build --release` (exit 0) and `cargo fmt --check` (clean after `cargo fmt`).
 - [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md and CHANGELOG.md; ticked C1 in rules/ROADMAP.md and moved C2 steps into rules/TASKS.md; staged only card files and rules files.
 
-## Active: C2 REMOTE-1a: `one run <dir> [--pc <PC>]` and home PC map (2h)
+## Done: C2 REMOTE-1a: `one run <dir> [--pc <PC>]` and home PC map
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 home PC and §5.11, docs/ONE-KANBAN.md REMOTE-1, `src/msg_cli/one.rs`, `src/config/settings.rs` and `src/control/remote/`.
-- [ ] Write failing tests for `Settings.factory_home_pc` round trip, pin-on-move and pin cap, lease marker written before a local run, `one run` local, `one run --pc` wait on an offline PC with no silent move, and help text listing `one run`.
-- [ ] Implement `Settings.factory_home_pc`, factory lease marker and home-PC helpers in `src/control/remote/factories.rs`, and `one run <dir> [--pc <PC>]` in `src/msg_cli/one.rs` + help.
-- [ ] Run `cargo test --bin buffdeck msg_cli::one` and `cargo test --bin buffdeck control::remote::factories`, then full `cargo test --bin buffdeck`, release build and fmt check.
-- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C2, move C3 steps in, stage only card files and rules files, commit naming C2.
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 home PC and §5.11, docs/ONE-KANBAN.md REMOTE-1, `src/msg_cli/one.rs`, `src/config/settings.rs` and `src/control/remote/`.
+- [x] Wrote failing tests for `Settings.factory_home_pc` round trip, pin-on-move and pin cap, lease marker, `one run` local, `one run --pc` wait on an offline PC with no silent move, and help text listing `one run`; first run failed 6+4 tests.
+- [x] Implemented `Settings.factory_home_pc`, lease marker and home-PC helpers in `src/control/remote/factories.rs`, and `one run <dir> [--pc <PC>]` in `src/msg_cli/one.rs` + help; `remote::factories` 6 passed, `one_run` 4 passed, config 1 passed.
+- [x] Ran full `cargo test --bin buffdeck` (971 passed, 0 failed, 7 ignored; one unrelated flaky `buffy_agent` test passed alone and the rerun without the release build passed), release build (exit 0) and fmt check (clean).
+- [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; ticked C2, moved C3 steps in, staged only card files and rules files.
+
+## Active: C3 REMOTE-1b: signed factory peer actions and lease (2h)
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.11, docs/ONE-KANBAN.md REMOTE-1, `src/control/remote/fleet.rs`, `src/control/remote/actions.rs`, `src/control/remote/factories.rs`, `src/control/state.rs` and the remote action tests.
+- [ ] Write failing tests for `/factory-action`: signed call accepted, one signed call per move, lease required before run, lease then run, stop releases lease, open queues command, offline send waits with no silent move, trust gate, rate limit, and refusal of settings/account/model/shell and missing root.
+- [ ] Implement `handle_remote_factory_action` and `send_factory_action` in `src/control/remote/factories.rs`, add `/factory-action` to `src/control/remote/fleet.rs`, and add lease/command state in `src/control/state.rs`.
+- [ ] Run `cargo test --bin buffdeck control::remote::factories`, then full `cargo test --bin buffdeck`, release build and fmt check.
+- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C3, move C4 steps in, stage only card files and rules files, commit naming C3.
 
 ## Waiting: B2 SLICE-REL-1: release build and user walk
 

@@ -501,7 +501,11 @@ project hot on their own.
   recent token use for that project (local token estimate first; peer fleet
   snapshot for other PCs); a pinned project with no token history defaults
   to this PC. The user can change it on the factory row or PROJECT header
-  (`Settings.factory_home_pc`: project root → PC name).
+  (  `Settings.factory_home_pc`: project root → PC name). Built 2026-12-23
+  (REMOTE-1a): `Settings.factory_home_pc` stores canonical root → PC;
+  `move_home_pc` pins on a move to another PC; `one run --pc <PC>` changes
+  the home PC and waits on an offline PC; the local run writes
+  `<root>/.buffdeck/factory-lease.json` (30 s TTL).
 - Buffy starts runs for a factory **only on its home PC**. Another paired PC
   shows the factory as `Runs on <PC>` and cannot start it. A per-factory
   lease (signed fleet call, renewed every tick) guarantees that two PCs
@@ -523,8 +527,9 @@ not just an identity:
   one.rs`): `buffdeck-msg one start <dir> "<idea>"`, `one open <dir>`,
   `one list [--all]`, `one archive <dir>`, `one unarchive <dir>`,
   `one run <dir> [--pc <PC>]`. Built 2026-12-23: `one start|open|list|archive|
-  unarchive` run with the app closed against `Settings.known_dirs`; `one run`
-  waits on REMOTE-1.
+  unarchive|run` run with the app closed against `Settings.known_dirs`; `one
+  run` writes the local lease marker before a local run and waits on an
+  offline PC instead of moving silently (REMOTE-1a).
 - **A directory is self-contained and portable**: its brain files, tickets,
   specs, reviews, run logs, takeover digest and usage rows travel with the
   folder (copy it or git-sync it to another PC and the whole project comes
@@ -676,7 +681,9 @@ models.
 - **Signed and small**: all remote actions use the existing signed peer calls
   (agent/control trust, rate-limited). The receiver accepts only factory
   actions on a directory root (run, stop, lease, open board); it refuses
-  remote model, provider, account or settings changes.
+  remote model, provider, account or settings changes. Built 2026-12-23
+  (REMOTE-1a): the `one run` CLI, `Settings.factory_home_pc`, pin-on-move
+  and the lease marker; the signed `/factory-action` route is REMOTE-1b.
 
 ## 6. Unified engine layer ("run them all as one app")
 

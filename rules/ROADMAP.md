@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 20 of 20 done (Groups A and B: 7 of 10; Group C: 10h planned, 3h done)
+Hours: 20 of 20 done (Groups A and B: 7 of 10; Group C: 10h planned, 5h done)
 
 ## Cards
 
@@ -71,7 +71,7 @@ Group B hours: 7 of 10 done (B3-B6 safe done 7h; B2 and C1 need Nick 3h; no safe
 
 ## Group C
 
-Group C hours: 3 of 10 done (C1 FACT-1 3h done; REMOTE-1a 2h, REMOTE-1b 2h, SUPPLY-1 3h open); all safe cards, no Nick needed.
+Group C hours: 5 of 10 done (C1 FACT-1 3h, C2 REMOTE-1a 2h done; REMOTE-1b 2h, SUPPLY-1 3h open); all safe cards, no Nick needed.
 
 - [x] C1 FACT-1: hot list and factory slots (3h)
   Add `src/factory.rs` with `hot_projects`, 4 factory slots, next up, slot state, home PC default, and round-robin motion, fed by the B5 usage rows.
@@ -79,11 +79,11 @@ Group C hours: 3 of 10 done (C1 FACT-1 3h done; REMOTE-1a 2h, REMOTE-1b 2h, SUPP
   closes: ONE-KANBAN FACT-1 row and ONE-SPEC §5.7 / D12 hot list; wires §5.8 usage rows ("hot-list wiring waits on FACT-1").
   done when: `cargo test --bin buffdeck factory::` passes with at least 16 tests on usage fixtures for the 72 h window, lite 50,000 threshold, cold pins, pin cap, 4 slots, next up, slot states, home PC default and motion order; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: 21 tests; full 960 passed / 0 failed / 7 ignored; release and fmt pass.)
 
-- [ ] C2 REMOTE-1a: `one run <dir> [--pc <PC>]` and home PC map (2h)
+- [x] C2 REMOTE-1a: `one run <dir> [--pc <PC>]` and home PC map (2h)
   Add `Settings.factory_home_pc`, factory home PC selection, pin-on-move, and `buffdeck-msg one run <dir> [--pc <PC>]` with a local lease marker and explicit wait on an offline PC.
-  files: src/config/settings.rs, src/control/remote/factories.rs, src/msg_cli/one.rs, src/msg_cli/help.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
+  files: src/config/settings.rs, src/config/tests.rs, src/control/mod.rs, src/control/remote/mod.rs, src/control/remote/factories.rs, src/msg_cli/one.rs, src/msg_cli/help.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
   closes: the open `one run` part of ONE-KANBAN DIR-POWER, the home-PC rule in ONE-SPEC §5.7 / D14, and the CLI part of §5.11 / D20.
-  done when: `cargo test --bin buffdeck msg_cli::one` passes with tests that `one run` registers the directory, sets `factory_home_pc`, pins on move, writes the lease before run, and refuses a silent move to an offline PC; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass.
+  done when: `cargo test --bin buffdeck msg_cli::one` passes with tests that `one run` registers the directory, sets `factory_home_pc`, pins on move, writes the lease before run, and refuses a silent move to an offline PC; `cargo test --bin buffdeck`, `cargo build --release` and `cargo fmt --check` pass. (Done: remote::factories 6, one_run 4, config 1; full 971 passed / 0 failed / 7 ignored; release and fmt pass.)
 
 - [ ] C3 REMOTE-1b: signed factory peer actions and lease (2h)
   Add the signed `/factory-action` peer route and client call for run, stop, lease and open on a directory root; refuse settings, accounts, models and shell; require control trust and a live lease before run.

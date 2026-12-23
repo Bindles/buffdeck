@@ -2,6 +2,7 @@
 
 mod actions;
 mod bus;
+pub(crate) mod factories;
 mod fleet;
 mod messages;
 mod state;

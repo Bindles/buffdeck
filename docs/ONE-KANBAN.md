@@ -92,11 +92,10 @@ elsewhere -> reroute ... never auto-press take over`.
 | D0 | **Decision gate (user):** keep/drop/change the parked streams (§2) | — | user picks; then re-cut waves |
 
 `START-1` · `CALM-1` are built (2026-12-22). `DIR-POWER` CLI directory
-actions, `DIR-INDEX`, `USAGE-1` rows + totals and `GUIDE-1` are built
-(2026-12-23). Remaining v5 cards parked in §2.3 (cut into a wave at/after D0):
-`DIR-POWER` `one run` (with `REMOTE-1`), `REMOTE-1` (one-click PC control),
-`SUPPLY-1` (free supply guarantee), `CLI-1`, `ACCT-1`. Hot-list wiring for
-usage rows is built in `src/factory.rs` (FACT-1, 2026-12-23).
+actions and `one run`, `DIR-INDEX`, `USAGE-1` rows + totals, `FACT-1` hot
+list/factory slots and `GUIDE-1` are built (2026-12-23). Remaining v5 cards
+parked in §2.3 (cut into a wave at/after D0): `REMOTE-1` signed `/factory-action`
+route + HOME chip, `SUPPLY-1` (free supply guarantee), `CLI-1`, `ACCT-1`.
 
 ### BLOCKED
 
@@ -187,8 +186,8 @@ integrator).
 | EFFORT-1 (cond.) | `src/effort.rs` | `effort_for(step, attempt)` + switch, only if spike wins | ≥ 8 tests; default OFF; never max default |
 | START-1 | `src/views_one/home.rs`, `src/team.rs` (extend) | **DONE 2026-12-22** (in `src/views_one/mod.rs` + `src/folder.rs`): HOME first block `What do you want to build?` + **Start** creates folder, brain files, first card (GRILLING); ONE layout default ON | tests: Start makes folder + card + step with no provider/model question; first-run HOME 2 blocks; e2e `one-start` |
 | CALM-1 | `src/views_one/{home,projects}.rs`, `src/config/` (`known_dirs`) | **DONE 2026-12-22; refreshed 2026-12-23**: HOME ≤ 4 projects + one search line (≤ 8 rows, archived after active; `ARCHIVED` pill; `set_known_archived`); `Archive` / `Unarchive` BOARD button built (`one-archive`; folder stays on disk); v6 correction set `one_ui` default OFF (see FULL-ONE-1) | tests: 30 known dirs → HOME shows 4; archive hides and restores; ≤ 3 blocks / ≤ 12 controls |
-| DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | **DONE 2026-12-23 (CLI directory actions)**: `buffdeck-msg one start|open|list|archive|unarchive` updates `Settings.known_dirs` + `last_cwd` with the app closed; `one list --all` adds archived + missing groups; moved folder re-resolves; archive never deletes. `one run <dir> [--pc <PC>]` stays parked with REMOTE-1 | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes |
-| REMOTE-1 | `src/control/remote/`, `src/views_one/factories.rs`, `src/app/tick/factories.rs` | `Runs on <PC>` menu + one-click move/run/open/stop/take over here over signed peer calls; offline waits | tests: one signed call per move; lease before run; offline no silent move; e2e `one-remote` |
+| DIR-POWER | `src/folder.rs` (extend), `src/msg_cli/one.rs` | **DONE 2026-12-23 (CLI directory actions + `one run`)**: `buffdeck-msg one start|open|list|archive|unarchive|run <dir> [--pc <PC>]` updates `Settings.known_dirs`, `last_cwd` and `factory_home_pc` with the app closed; `one list --all` adds archived + missing groups; moved folder re-resolves; archive never deletes; local `one run` writes the lease marker, `--pc` moves the home PC/pin and waits on an offline PC (no silent move) | tests: each command changes the same state as the UI; moved folder re-resolves; archive never deletes; `one_run` 4 tests pass |
+| REMOTE-1 | `src/control/remote/`, `src/views_one/factories.rs`, `src/app/tick/factories.rs` | **PART 2026-12-23 (REMOTE-1a)**: home PC map, pin-on-move, factory lease marker and `one run <dir> [--pc <PC>]` in `src/control/remote/factories.rs` + `src/msg_cli/one.rs`. Still open (REMOTE-1b): signed `/factory-action` peer route, HOME `Runs on <PC>` chip/menu, e2e `one-remote` | tests so far: lease live/expire, pin on move + pin cap, `one run` local lease and offline wait; `remote::factories` 6 tests + `one_run` 4 tests pass |
 | SUPPLY-1 | `src/engine.rs`, `src/team.rs`, `src/app/tick/one.rs` | `free_pool` (≥ 3 ready sources on different engines, zero Freebuff), refill, same-tick rotate, `Cooling` + reset time, auto-resume, activity line; **v6: lends an idle engine from a paired PC via the factory lease** | tests: limit → next source in one tick; all out → auto-resume; never Paid; zero-Freebuff pool ≥ 3; paired-PC lend; e2e `one-supply` |
 
 ## 3. Contracts (slice S0 — fixed and implemented)

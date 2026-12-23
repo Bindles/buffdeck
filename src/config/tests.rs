@@ -51,6 +51,21 @@ fn one_ui_is_off_by_default_and_slice_flags_stay_off() {
 }
 
 #[test]
+fn factory_home_pc_round_trips_and_old_files_load() {
+    let old = settings_from(r#"{"theme":"neon"}"#);
+    assert!(old.factory_home_pc.is_empty());
+    let mut s = Settings::default();
+    s.factory_home_pc.insert("/work/app".into(), "PC-B".into());
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains("factory_home_pc"), "{text}");
+    let back = settings_from(&text);
+    assert_eq!(
+        back.factory_home_pc.get("/work/app").map(String::as_str),
+        Some("PC-B")
+    );
+}
+
+#[test]
 fn workflow_preset_defaults_round_trips_and_old_files_load() {
     use crate::providers::WorkflowPreset;
     assert_eq!(

@@ -54,15 +54,16 @@ pub(super) fn one_cli(args: &[String]) -> i32 {
         "list" => one_list(rest),
         "archive" => one_archive(rest, true),
         "unarchive" => one_archive(rest, false),
+        "run" => one_run(rest),
         "help" | "-h" | "--help" | "?" => {
             println!(
-                "usage: buffdeck-msg one walktest|board <dir> [--json] | fallback --dry <file> [--json] | start <dir> \"<idea>\" | open|archive|unarchive <dir> | list [--all] [--json]"
+                "usage: buffdeck-msg one walktest|board <dir> [--json] | fallback --dry <file> [--json] | start <dir> \"<idea>\" | open|archive|unarchive|run <dir> [--pc <PC>] | list [--all] [--json]"
             );
             0
         }
         other => {
             eprintln!(
-                "buffdeck-msg one: unknown command '{}' (try: walktest, board, fallback, start, open, list, archive, unarchive)",
+                "buffdeck-msg one: unknown command '{}' (try: walktest, board, fallback, start, open, list, archive, unarchive, run)",
                 other
             );
             1
@@ -170,6 +171,103 @@ fn one_archive(args: &[String], archived: bool) -> i32 {
         if archived { "archived" } else { "unarchived" },
         dir.name,
         root
+    );
+    0
+}
+
+fn one_run(args: &[String]) -> i32 {
+    use crate::control::remote::factories::{
+        LEASE_TTL_MS, move_home_pc, set_home_pc, this_pc, write_lease,
+    };
+    let mut pos: Vec<&str> = Vec::new();
+    let mut target_pc: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--pc" {
+            if i + 1 >= args.len() {
+                eprintln!("buffdeck-msg one run: --pc needs a PC name");
+                return 1;
+            }
+            target_pc = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--pc=") {
+            target_pc = Some(v.to_string());
+        } else if !a.starts_with("--") {
+            pos.push(a.as_str());
+        }
+        i += 1;
+    }
+    let Some(raw) = pos.first().copied() else {
+        eprintln!("buffdeck-msg one run: missing <dir>");
+        return 1;
+    };
+    let mut settings = crate::config::load_settings();
+    let dir = match crate::folder::open_known_path(
+        &mut settings.known_dirs,
+        std::path::Path::new(raw),
+        crate::folder::known_now(),
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("buffdeck-msg one run: {}", e);
+            return 1;
+        }
+    };
+    let root = dir.root.to_string_lossy().to_string();
+    let this = this_pc(&settings);
+    let requested = target_pc
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_string());
+    let target = requested.clone().unwrap_or_else(|| this.clone());
+    let moving = requested.is_some() && !target.eq_ignore_ascii_case(&this);
+    if let Some(pc) = requested.as_deref() {
+        let moved = if moving {
+            move_home_pc(&mut settings, &root, pc, &this)
+        } else {
+            set_home_pc(&mut settings, &root, pc)
+        };
+        if let Err(e) = moved {
+            eprintln!("buffdeck-msg one run: {}", e);
+            return 1;
+        }
+    }
+    if moving {
+        if let Err(e) = save_one_settings(&settings) {
+            eprintln!("buffdeck-msg one run: {}", e);
+            return 1;
+        }
+        let paired = crate::peers::find_peer(&crate::peers::load_peers(), &target).is_some();
+        if paired {
+            println!(
+                "moved {} to {}; waiting for the signed run call there",
+                dir.name, target
+            );
+        } else {
+            println!("runs on {} · offline; waiting (no silent move)", target);
+        }
+        return 0;
+    }
+    let now = crate::util::now_ms();
+    let lease = match write_lease(std::path::Path::new(&root), &this, now, LEASE_TTL_MS) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("buffdeck-msg one run: {}", e);
+            return 1;
+        }
+    };
+    settings.last_cwd = root.clone();
+    if let Err(e) = save_one_settings(&settings) {
+        eprintln!("buffdeck-msg one run: {}", e);
+        return 1;
+    }
+    println!(
+        "running {} on {} (lease until {})",
+        dir.name, this, lease.expires_at
     );
     0
 }
@@ -643,6 +741,97 @@ mod tests {
     }
 
     #[test]
+    fn one_run_local_writes_lease_and_sets_last_cwd() {
+        with_temp_home("run-local", |home| {
+            let app = home.join("app");
+            std::fs::create_dir_all(&app).unwrap();
+            let root = crate::folder::directory_of(&app)
+                .unwrap()
+                .root
+                .to_string_lossy()
+                .to_string();
+            assert_eq!(cli_args(&["run", app.to_str().unwrap()]), 0);
+            let s = crate::config::load_settings();
+            assert!(crate::folder::same_root(&s.last_cwd, &root));
+            assert!(
+                s.known_dirs
+                    .iter()
+                    .any(|k| crate::folder::same_root(&k.root, &root))
+            );
+            let lease = crate::control::remote::factories::read_lease(std::path::Path::new(&root))
+                .expect("local one run writes a lease marker");
+            assert_eq!(lease.pc, crate::control::remote::factories::this_pc(&s));
+            assert!(lease.expires_at > crate::util::now_ms());
+        });
+    }
+
+    #[test]
+    fn one_run_other_pc_sets_home_and_pin_and_waits_without_silent_move() {
+        with_temp_home("run-remote", |home| {
+            let app = home.join("app");
+            std::fs::create_dir_all(&app).unwrap();
+            let root = crate::folder::directory_of(&app)
+                .unwrap()
+                .root
+                .to_string_lossy()
+                .to_string();
+            // Set a known last_cwd so we can prove it does not move silently.
+            let other = home.join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            assert_eq!(cli_args(&["open", other.to_str().unwrap()]), 0);
+            let before = crate::config::load_settings().last_cwd;
+            assert_eq!(cli_args(&["run", app.to_str().unwrap(), "--pc", "PC-B"]), 0);
+            let s = crate::config::load_settings();
+            assert_eq!(s.last_cwd, before, "offline PC must not move last_cwd here");
+            assert_eq!(
+                s.factory_home_pc.get(&root).map(String::as_str),
+                Some("PC-B")
+            );
+            assert!(
+                s.factory_pins
+                    .iter()
+                    .any(|p| crate::folder::same_root(p, &root))
+            );
+            assert!(
+                crate::control::remote::factories::read_lease(std::path::Path::new(&root))
+                    .is_none(),
+                "offline PC must not run a local lease"
+            );
+        });
+    }
+
+    #[test]
+    fn one_run_accepts_equals_pc_and_this_pc_is_local() {
+        with_temp_home("run-eq", |home| {
+            let app = home.join("app");
+            std::fs::create_dir_all(&app).unwrap();
+            let this = crate::control::remote::factories::this_pc(&crate::config::load_settings());
+            let arg = format!("--pc={this}");
+            assert_eq!(cli_args(&["run", app.to_str().unwrap(), &arg]), 0);
+            let s = crate::config::load_settings();
+            let root = crate::folder::directory_of(&app)
+                .unwrap()
+                .root
+                .to_string_lossy()
+                .to_string();
+            assert!(crate::folder::same_root(&s.last_cwd, &root));
+            assert!(
+                crate::control::remote::factories::read_lease(std::path::Path::new(&root))
+                    .is_some()
+            );
+        });
+    }
+
+    #[test]
+    fn one_run_missing_dir_fails_plainly() {
+        with_temp_home("run-missing", |home| {
+            let missing = home.join("not-there");
+            assert_ne!(cli_args(&["run", missing.to_str().unwrap()]), 0);
+            assert_ne!(cli_args(&["run"]), 0);
+        });
+    }
+
+    #[test]
     fn one_help_lists_directory_commands() {
         let help = super::super::help::ONE_HELP.join("\n");
         for verb in [
@@ -651,6 +840,7 @@ mod tests {
             "one list",
             "one archive",
             "one unarchive",
+            "one run",
         ] {
             assert!(help.contains(verb), "missing help for {verb}");
         }
