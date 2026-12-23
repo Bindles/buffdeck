@@ -95,8 +95,8 @@ elsewhere -> reroute ... never auto-press take over`.
 actions, `DIR-INDEX`, `USAGE-1` rows + totals and `GUIDE-1` are built
 (2026-12-23). Remaining v5 cards parked in §2.3 (cut into a wave at/after D0):
 `DIR-POWER` `one run` (with `REMOTE-1`), `REMOTE-1` (one-click PC control),
-`SUPPLY-1` (free supply guarantee), `CLI-1`, `ACCT-1`, and hot-list wiring
-for usage rows (with `FACT-1`).
+`SUPPLY-1` (free supply guarantee), `CLI-1`, `ACCT-1`. Hot-list wiring for
+usage rows is built in `src/factory.rs` (FACT-1, 2026-12-23).
 
 ### BLOCKED
 
@@ -172,7 +172,7 @@ integrator).
 | BRAIN-2 | `src/one/prompts.rs` | step prompts read from `.agents/sequence/*.md`; writes grill answers, spec, tickets as files | prompt path tests; no hard-coded prompt text in UI |
 | REVIEW-1 | `src/one/review.rs` | two-axis review (SPEC + STANDARDS) by a different crew member; `docs/reviews/NNN-*.md` | pass needs both axes; reviewer engine differs when ready |
 | TAKE-1 | `src/takeover.rs` | presence + away driving + digest | ≥ 12 tests: transitions, 4-run cap, gates, digest |
-| FACT-1 | `src/factory.rs` | hot list, pins ≤ 4, 4 slots, next up, home PC, `motion_order` | ≥ 16 tests on the usage fixtures |
+| FACT-1 | `src/factory.rs` | **DONE 2026-12-23**: `hot_projects`, `hot_projects_from_roots`, `factory_slots` (pins first, 4 slots, next up), `slot_state`, `home_pc_for` and `motion_order`; usage rows from `src/usage.rs` feed the hot list (72 h window, lite 50,000, cold pins, pin ≤ 4) | 21 tests on usage fixtures pass |
 | FACT-WIRE | `src/app/tick/factories.rs` | tick scheduling (≤ 4 runs, one per factory, round-robin, home PC only, present/takeover, lease); pin/home PC persistence | tests: never 2 PCs on one factory; no runs when motion OFF |
 | FACT-UI | `src/views_one/factories.rs` | HOME 4-slot strip + pin + PC chip + next up; PROJECT header chip | row tests; `one-factories`, `one-home-pc` hooks |
 | SYNC-1 | `src/workspace_sync.rs` (extend), `src/control/remote/` | peer usage rows, home-PC lease, lend idle engine | signed lease tests; stale lease expires |

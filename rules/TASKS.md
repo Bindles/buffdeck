@@ -1,6 +1,22 @@
-## No safe Group B card left
+## Active: Group C
 
-B3-B6 are done (7h). B2 and C1 still wait on Nick; do not start them without him.
+Group C: C1 FACT-1 is done. Next is C2 REMOTE-1a (2h), then C3 REMOTE-1b and C4 SUPPLY-1. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him.
+
+## Done: C1 FACT-1: hot list and factory slots
+
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §5.7, docs/ONE-KANBAN.md FACT-1, src/usage.rs, src/folder.rs and src/board.rs.
+- [x] Wrote 21 failing tests in `src/factory.rs` on usage fixtures for the 72 h window, lite threshold, pinned cold project, pin cap, 4 slots, next up, slot states, home PC default and motion order; first run had 20 failed and 1 passed.
+- [x] Implemented `src/factory.rs` (`hot_projects`, `hot_projects_from_roots`, `factory_slots`, `slot_state`, `home_pc_for`, `motion_order`) and wired usage rows into the hot list; added `mod factory;` in `src/main.rs`. `factory::` then passed 21 tests.
+- [x] Ran `cargo test --bin buffdeck` (960 passed, 0 failed, 7 ignored), `CARGO_TARGET_DIR=/tmp/bd_release_check cargo build --release` (exit 0) and `cargo fmt --check` (clean after `cargo fmt`).
+- [x] Updated docs/ONE-SPEC.md, docs/ONE-KANBAN.md and CHANGELOG.md; ticked C1 in rules/ROADMAP.md and moved C2 steps into rules/TASKS.md; staged only card files and rules files.
+
+## Active: C2 REMOTE-1a: `one run <dir> [--pc <PC>]` and home PC map (2h)
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md §5.7 home PC and §5.11, docs/ONE-KANBAN.md REMOTE-1, `src/msg_cli/one.rs`, `src/config/settings.rs` and `src/control/remote/`.
+- [ ] Write failing tests for `Settings.factory_home_pc` round trip, pin-on-move and pin cap, lease marker written before a local run, `one run` local, `one run --pc` wait on an offline PC with no silent move, and help text listing `one run`.
+- [ ] Implement `Settings.factory_home_pc`, factory lease marker and home-PC helpers in `src/control/remote/factories.rs`, and `one run <dir> [--pc <PC>]` in `src/msg_cli/one.rs` + help.
+- [ ] Run `cargo test --bin buffdeck msg_cli::one` and `cargo test --bin buffdeck control::remote::factories`, then full `cargo test --bin buffdeck`, release build and fmt check.
+- [ ] Update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md; tick C2, move C3 steps in, stage only card files and rules files, commit naming C2.
 
 ## Waiting: B2 SLICE-REL-1: release build and user walk
 

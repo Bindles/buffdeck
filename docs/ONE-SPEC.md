@@ -456,7 +456,7 @@ fleet snapshot (`MachineSnapshot`: account `today_tokens` + `project`,
 `desktop.active_project`). Desktop chats show 0 local tokens and never make a
 project hot on their own.
 
-**Hot list (new `src/factory.rs`, FACT-1).**
+**Hot list (new `src/factory.rs`, FACT-1 — built 2026-12-23).**
 - Defaults: window **72 h**, lite threshold **50,000** estimated prompt
   tokens. A project is **hot** when the chats updated in the window sum to
   more than `LITE_TOKENS`; it leaves the list when its window use drops to
@@ -473,7 +473,10 @@ project hot on their own.
 - Slot state, from the project's board and `team::project_next`: `Building`
   (a ticket is in BUILDING or REVIEW), `Queued` (a ready ticket exists),
   `NeedsYou` (the board needs you and nothing is building), `Waiting` (no
-  ready ticket), `Empty`.
+  ready ticket), `Empty`. Built 2026-12-23: `factory::hot_projects`,
+  `hot_projects_from_roots`, `factory_slots`, `slot_state`, `home_pc_for`
+  and `motion_order` are in `src/factory.rs` with 21 tests; usage rows from
+  `src/usage.rs` feed the hot list.
 
 **Always in development.** While the app is open and the user is present
 (the normal Auto mode), Buffy keeps every runnable factory moving:
@@ -565,7 +568,8 @@ not just an identity:
   and reads `<root>/.buffdeck/usage.jsonl` (`ts, dir_root, chat, model,
   engine, prompt_tokens, tool_calls`), skips corrupt lines, drops unknown
   fields, merges local and peer rows by canonical root, counts unique chats,
-  and keeps the `estimated` label; hot-list wiring waits on FACT-1.
+  and keeps the `estimated` label; since FACT-1 (2026-12-23) `factory::`
+  reads these rows for the hot list.
 
 ### 5.9 Always a team alongside: lead + companion + 2 fallbacks (v4)
 

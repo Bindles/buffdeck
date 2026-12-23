@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE hot list and factory slots (C1 FACT-1, 2026-12-23):** `src/factory.rs`
+  adds `hot_projects` and `hot_projects_from_roots` over the B5 usage rows
+  (72 h window, hot above 50,000 estimated prompt tokens, cold pins kept),
+  `factory_slots` (pins first in pin order, then hottest, 4 slots, the rest
+  as Next up), `slot_state` (Building, Queued, NeedsYou, Waiting, Empty),
+  `home_pc_for` (most recent token use, override wins, default this PC) and
+  `motion_order` round-robin. Pin cap stays 4 via `folder::toggle_pin`;
+  `factory::` has 21 tests on usage fixtures.
 - **ONE one-page guide (B6 GUIDE-1, 2026-12-23):** `docs/ONE-GUIDE.md` is a
   100-line guide to the 4 screens, 6 words, 2 files, start/open/continue,
   walk test, picker/blocker fallback, lead+companion+fallbacks, TEAM-only
