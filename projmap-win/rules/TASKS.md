@@ -1,10 +1,18 @@
-Now: A2 Launch and focus parsing tests
+Now: A6 Freebuff state local-projects scan
 
-- [ ] Read rules/RULES.md and projmap-win/README.md section "Launch and focus".
-- [ ] Find `parse_tasklist_csv` and `projmap_window_rank` in src/project/projmap.rs; check tests in src/project/tests.rs cover a running ProjMap window, a process without a matching window, and malformed CSV.
-- [ ] Add a failing test first for any missing case, then fix the code.
-- [ ] Run `cargo test --bin buffdeck project`, `cargo test --bin buffdeck`, `cargo test --manifest-path projmap-win/Cargo.toml`, and fmt checks.
-- [ ] Update README/docs if needed, tick A2 in rules/ROADMAP.md and move card A6 steps into rules/TASKS.md.
+- [ ] Read rules/RULES.md and projmap-win/README.md section "Freebuff Desktop state (read-only)".
+- [ ] Find `freebuff_projects` in projmap-win/src/projects.rs; confirm tests load a temp state file with local projects and one with corrupt JSON.
+- [ ] Add a failing test first if corrupt JSON plus `local-projects/` scanning is not covered, then fix the code.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (plus buffdeck tests if BuffDeck files change).
+- [ ] Update README/docs if needed, tick A6 in rules/ROADMAP.md and move card A7 steps into rules/TASKS.md.
+
+## Done: A2 Launch and focus parsing tests
+
+- [x] Read rules/RULES.md and projmap-win/README.md section "Launch and focus".
+- [x] Found `parse_tasklist_csv` and `projmap_window_rank` in `src/project/projmap.rs`, with existing tests in `src/project/tests.rs` for a running ProjMap window, a non-matching/console window, and malformed CSV.
+- [x] Added `parse_tasklist_csv_skips_malformed_lines` in `src/project/tests.rs` to cover short, non-numeric, and header-like CSV lines while keeping one valid PID. No production behaviour change was needed.
+- [x] Ran `cargo test --bin buffdeck project` (65 passed, 0 failed), `cargo test --bin buffdeck` (928 passed, 0 failed, 7 ignored), `cargo test --manifest-path projmap-win/Cargo.toml` (29 passed, 0 failed), `cargo fmt -- src/project/projmap.rs src/project/tests.rs --check` (exit 0), and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0).
+- [x] README launch/focus text already matched the code; no README change was needed. Ticked A2 in rules/ROADMAP.md and moved card A6 steps into rules/TASKS.md.
 
 ## Done: A1 Binary discovery tests
 

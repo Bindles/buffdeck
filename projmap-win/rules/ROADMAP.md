@@ -10,7 +10,7 @@ Hours: 0 of 10 done
   files: projmap-win/src/main.rs, projmap-win/README.md
   done when: tests cover each lookup step with temp folders and fake paths; `cargo test --manifest-path projmap-win/Cargo.toml` passes.
 
-- [ ] A2 Launch and focus parsing tests
+- [x] A2 Launch and focus parsing tests
   Test the `tasklist` CSV parse and the window title check used to restore and focus ProjMap.
   files: projmap-win/src/main.rs
   done when: tests cover a running process with a ProjMap window, one without, and malformed CSV; cargo test passes.

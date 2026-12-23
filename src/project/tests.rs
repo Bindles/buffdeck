@@ -434,6 +434,12 @@ fn parse_tasklist_csv_reads_pids() {
 }
 
 #[test]
+fn parse_tasklist_csv_skips_malformed_lines() {
+    let sample = "\"projmap.exe\",\"abc\",\"Console\"\n\"projmap.exe\"\n\nnot,a,pid\n\"projmap.exe\",\"77\",\"Console\"";
+    assert_eq!(parse_tasklist_csv(sample), vec![77]);
+}
+
+#[test]
 fn projmap_window_rank_skips_consoles_and_prefers_exact_title() {
     assert_eq!(projmap_window_rank("ProjMap", "GPUI"), Some(0));
     assert_eq!(projmap_window_rank("projmap", "GPUI"), Some(0));
