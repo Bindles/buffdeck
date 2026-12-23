@@ -1,11 +1,25 @@
-## Active: Group C - C4 PALETTE-WINDOW: keep the selected jump row visible (1h)
+## Active: Group C - C6 STATE-FALLBACK: state override falls back when it has no state file (2h)
 
-Group C: C1-C3 done; C4-C6 open (5h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
+Group C: C1-C5 done; C6 open (2h left, all safe, no Nick needed). Do not start BuffDeck Workbench work; this is projmap-win only.
 
-- [ ] Read rules/RULES.md, the Quick jump render/key handling in `projmap-win/src/main.rs`, and the existing palette test.
-- [ ] Add failing tests for the 7-row window at the top, moving at the end, empty results, and a clamped selection index.
-- [ ] Add a pure palette window helper, use it for rendering and click indices, clamp `palette_idx` after filtering/jump, and show the visible row range/count.
-- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C4, move C5 steps into rules/TASKS.md, stage only card files and projmap-win/rules files, commit naming C4 PALETTE-WINDOW.
+- [ ] Read rules/RULES.md, projmap-win/README.md lines 76-86, and `freebuff_state_candidates_in`/`pick_freebuff_state_path`/`freebuff_state_path` in `projmap-win/src/projects.rs`.
+- [ ] Add failing tests for a live override winning, a missing override falling through to profile state, a `.bak` only override, and no state file anywhere keeping the profile default; make the existing override env test create its file.
+- [ ] Make the override the first candidate and continue the normal candidate order; when none has a state file keep the profile default (not a missing override); update README wording.
+- [ ] Run `cargo test --manifest-path projmap-win/Cargo.toml` and `cargo fmt --manifest-path projmap-win/Cargo.toml --check`, tick C6, stage only card files and projmap-win/rules files, commit naming C6 STATE-FALLBACK.
+
+## Done: C5 REMOVE-MAP
+
+- [x] Read rules/RULES.md, README lines 4 and 99, `Registry::remove_project` in `projmap-win/src/projects.rs`, and the project detail actions/modal render in `projmap-win/src/main.rs`.
+- [x] Added failing tests `remove_confirm_arms_cancels_and_takes_plain_message` and `remove_existing_project_keeps_folder_and_saves_map`; first run failed on missing `RemoveConfirm`, then exposed that discovery re-added an existing removed folder.
+- [x] Added `RemoveConfirm` and the two-step modal, showed Remove from map on present and missing project detail pages, persisted `removed` paths in the map so discovery skips them until added again, and updated README test notes.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (51 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked C5 and committed.
+
+## Done: C4 PALETTE-WINDOW
+
+- [x] Read rules/RULES.md, the Quick jump render/key handling in `projmap-win/src/main.rs`, and the existing palette test.
+- [x] Added failing test `palette_window_keeps_selected_row_visible`; first run failed on missing window helpers.
+- [x] Added `PALETTE_ROWS`, `palette_window`, `clamp_palette_index` and `palette_position_label`, made the 7-row window follow Up/Down/clicks, clamped stale indices, and showed the row range/count.
+- [x] Ran `cargo test --manifest-path projmap-win/Cargo.toml` (49 passed, 0 failed) and `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0). Ticked C4 and committed.
 
 ## Done: C3 SAFE-NAME
 

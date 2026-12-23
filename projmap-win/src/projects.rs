@@ -56,6 +56,10 @@ pub struct MapFile {
     pub root: String,
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Folders removed from the map on purpose; discovery skips them until
+    /// they are added again.
+    #[serde(default)]
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +67,7 @@ pub struct Registry {
     pub root: PathBuf,
     pub map_file: PathBuf,
     pub projects: Vec<Project>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -616,11 +621,13 @@ impl Registry {
         let map_file = root.join(MAP_FILE_NAME);
         let backup_file = backup_path(&map_file);
         let mut projects: Vec<Project> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
         let mut changed = false;
         let mut loaded = false;
         if let Ok(text) = fs::read_to_string(&map_file) {
             if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
                 projects = map.projects;
+                removed = map.removed;
                 loaded = true;
             }
         }
@@ -629,6 +636,7 @@ impl Registry {
             if let Ok(text) = fs::read_to_string(&backup_file) {
                 if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
                     projects = map.projects;
+                    removed = map.removed;
                     changed = true;
                 }
             }
@@ -643,6 +651,9 @@ impl Registry {
         // Pick up every project folder on disk that is not in the map yet.
         let found = discover_projects(&root);
         for p in found {
+            if removed.iter().any(|r| r == &p.path) {
+                continue;
+            }
             if !projects.iter().any(|q| q.path == p.path) {
                 projects.push(p);
                 changed = true;
@@ -654,6 +665,7 @@ impl Registry {
             root,
             map_file,
             projects,
+            removed,
         };
         if changed {
             reg.save();
@@ -666,6 +678,7 @@ impl Registry {
             version: 1,
             root: self.root.to_string_lossy().to_string(),
             projects: self.projects.clone(),
+            removed: self.removed.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&map) {
             let text = text + "\n";
@@ -717,6 +730,7 @@ impl Registry {
             let _ = fs::remove_dir_all(&dir);
             return Err(e);
         }
+        self.removed.retain(|r| r != &project.path);
         self.projects.push(project.clone());
         self.projects.sort_by_key(|a| a.name.to_lowercase());
         self.save();
@@ -780,18 +794,22 @@ impl Registry {
             last_opened_unix: 0,
             missing: false,
         };
+        self.removed.retain(|r| r != &project.path);
         self.projects.push(project.clone());
         self.projects.sort_by_key(|a| a.name.to_lowercase());
         self.save();
         Ok(project)
     }
 
-    /// Remove an entry from the map (for a folder that is gone). The folder
-    /// on disk is never touched.
+    /// Remove an entry from the map (present or missing folder). The folder
+    /// on disk is never touched, and discovery skips it until it is added again.
     pub fn remove_project(&mut self, path: &str) -> bool {
         let before = self.projects.len();
         self.projects.retain(|p| p.path != path);
         if self.projects.len() != before {
+            if !self.removed.iter().any(|r| r == path) {
+                self.removed.push(path.to_string());
+            }
             self.save();
             true
         } else {
@@ -1428,6 +1446,22 @@ mod tests {
         assert!(reloaded.projects.is_empty());
         assert!(moved.is_dir());
         let _ = fs::remove_dir_all(&moved);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_existing_project_keeps_folder_and_saves_map() {
+        let root = temp_root("remove-present");
+        let mut reg = Registry::load_from(root.clone());
+        let p = reg.create_project("present").unwrap();
+        let marker = Path::new(&p.path).join("README.md");
+        assert!(marker.is_file());
+        assert!(reg.remove_project(&p.path));
+        assert!(marker.is_file(), "folder files stay after map removal");
+        let reloaded = Registry::load_from(root.clone());
+        assert!(reloaded.projects.is_empty());
+        let text = fs::read_to_string(&reg.map_file).unwrap_or_default();
+        assert!(!text.contains("\"present\""));
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -76,7 +76,7 @@ Group B hours: 10 of 10 done (B1-B5 done 10h; no safe card left)
 
 ## Group C
 
-Group C hours: 5 of 10 done (C1-C3 done; C4-C6 open; all safe, no Nick needed).
+Group C hours: 8 of 10 done (C1-C5 done; C6 open; all safe, no Nick needed).
 
 - [x] C1 FREEBUFF-TAB: make the Freebuff tab a real view (2h)
   The README calls Freebuff a tab, but the app has no tab: the read-only list sits at the bottom of the All projects screen and disappears when empty. Add a Projects / Freebuff tab switch in the sidebar, show the read-only Freebuff list on its own screen with an empty state, and switch back to Projects when a project is opened, created, added or searched.
@@ -96,13 +96,13 @@ Group C hours: 5 of 10 done (C1-C3 done; C4-C6 open; all safe, no Nick needed).
   closes: projmap-win/README.md line 3 ("the Windows build of ProjMap ... local map of your coding projects") and line 99 ("project create, existing-folder link and remove").
   done when: tests cover each reserved name, extension form, trailing dot/space and valid hyphenated names, and `create_project` leaves no folder on a bad name; tests and fmt check pass.
 
-- [ ] C4 PALETTE-WINDOW: keep the selected jump row visible (1h)
+- [x] C4 PALETTE-WINDOW: keep the selected jump row visible (1h)
   Quick jump draws only the first 7 results but Up/Down can move the selection past them. Add a pure window helper so the 7-row window follows the selected row, clamp the index after filtering, and show the row range/result count.
   files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md line 100 ("project list views, fuzzy search, sort modes, palette, frecency and status lines").
   done when: tests cover the first 7 rows, the window moving at the end, empty results and clamped selection; tests and fmt check pass.
 
-- [ ] C5 REMOVE-MAP: remove any project from the map with a confirm (2h)
+- [x] C5 REMOVE-MAP: remove any project from the map with a confirm (2h)
   The map can link existing folders and the README lists remove, but the UI only shows Remove from map for missing folders. Add a two-step confirm for any project (present or missing); removing drops only the map entry and never touches the folder, and the screen says so plainly.
   files: projmap-win/src/main.rs, projmap-win/src/projects.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md line 99 ("project create, existing-folder link and remove") and line 4 ("local map of your coding projects").

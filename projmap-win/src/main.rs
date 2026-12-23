@@ -127,6 +127,74 @@ fn freebuff_empty_line() -> &'static str {
     "No Freebuff Desktop projects found. Check the state.json path or press Ctrl+R to refresh this read-only list."
 }
 
+const PALETTE_ROWS: usize = 7;
+
+/// Visible row window for the quick jump list; the selected row stays in view.
+fn palette_window(len: usize, selected: usize, rows: usize) -> std::ops::Range<usize> {
+    if len == 0 || rows == 0 {
+        return 0..0;
+    }
+    let rows = rows.min(len);
+    let selected = clamp_palette_index(len, selected);
+    let start = if selected >= rows {
+        selected + 1 - rows
+    } else {
+        0
+    };
+    let start = start.min(len - rows);
+    start..start + rows
+}
+
+fn clamp_palette_index(len: usize, idx: usize) -> usize {
+    if len == 0 { 0 } else { idx.min(len - 1) }
+}
+
+fn palette_position_label(len: usize, selected: usize, rows: usize) -> String {
+    let window = palette_window(len, selected, rows);
+    if window.is_empty() {
+        "no matches".to_string()
+    } else {
+        format!("{}-{} of {}", window.start + 1, window.end, len)
+    }
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+struct RemoveConfirm {
+    path: Option<String>,
+    name: String,
+}
+
+impl RemoveConfirm {
+    fn arm(&mut self, path: &str, name: &str) -> String {
+        self.path = Some(path.to_string());
+        self.name = name.to_string();
+        self.message()
+    }
+
+    fn message(&self) -> String {
+        if self.path.is_some() {
+            format!(
+                "Remove {} from the map? Its folder and files on disk stay untouched.",
+                self.name
+            )
+        } else {
+            String::new()
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.path = None;
+        self.name.clear();
+    }
+
+    fn take(&mut self) -> Option<(String, String)> {
+        self.path.take().map(|path| {
+            let name = std::mem::take(&mut self.name);
+            (path, name)
+        })
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use std::os::windows::process::CommandExt;
@@ -958,6 +1026,7 @@ struct ProjMapApp {
     add_path: String,
     desk: Vec<FreebuffProject>,
     desk_sizes: HashMap<String, u64>,
+    remove_confirm: RemoveConfirm,
     celebrate: Option<String>,
     focus_handle: FocusHandle,
     status: String,
@@ -991,6 +1060,7 @@ impl ProjMapApp {
             add_path: String::new(),
             desk: freebuff_projects(&freebuff_state_path()),
             desk_sizes: HashMap::new(),
+            remove_confirm: RemoveConfirm::default(),
             celebrate: None,
             focus_handle,
             status: String::new(),
@@ -1050,6 +1120,7 @@ impl ProjMapApp {
         self.palette_idx = 0;
         self.unlock = false;
         self.help = false;
+        self.remove_confirm.cancel();
         self.celebrate = None;
         self.status.clear();
         self.status_bad = false;
@@ -1063,6 +1134,7 @@ impl ProjMapApp {
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = MainTab::Projects;
+        self.remove_confirm.cancel();
         self.palette = true;
         self.palette_query.clear();
         self.palette_idx = 0;
@@ -1085,7 +1157,8 @@ impl ProjMapApp {
 
     fn palette_accept(&mut self, cx: &mut Context<Self>) {
         let results = self.palette_results();
-        if let Some(p) = results.get(self.palette_idx) {
+        let idx = clamp_palette_index(results.len(), self.palette_idx);
+        if let Some(p) = results.get(idx) {
             let path = p.path.clone();
             self.palette = false;
             self.palette_query.clear();
@@ -1133,6 +1206,7 @@ impl ProjMapApp {
 
     fn set_selection(&mut self, target: Option<String>, cx: &mut Context<Self>) {
         self.tab = MainTab::Projects;
+        self.remove_confirm.cancel();
         if let Some(p) = &target {
             self.refresh_stats(p);
             self.registry.touch(p);
@@ -1152,6 +1226,7 @@ impl ProjMapApp {
 
     fn set_view(&mut self, view: ViewKind, cx: &mut Context<Self>) {
         self.tab = MainTab::Projects;
+        self.remove_confirm.cancel();
         self.view = view;
         self.selected = None;
         self.creating = false;
@@ -1347,6 +1422,12 @@ impl ProjMapApp {
                 _ => {}
             }
         }
+        if self.remove_confirm.path.is_some() {
+            if key == "escape" {
+                self.cancel_remove(cx);
+            }
+            return;
+        }
         if self.help {
             if key == "escape" || ev.keystroke.key_char.as_deref() == Some("?") {
                 self.help = false;
@@ -1361,13 +1442,16 @@ impl ProjMapApp {
                 "up" => {
                     if self.palette_idx > 0 {
                         self.palette_idx -= 1;
+                        self.palette_idx =
+                            clamp_palette_index(self.palette_results().len(), self.palette_idx);
                         cx.notify();
                     }
                 }
                 "down" => {
                     let len = self.palette_results().len();
-                    if self.palette_idx + 1 < len {
-                        self.palette_idx += 1;
+                    let next = clamp_palette_index(len, self.palette_idx + 1);
+                    if next != self.palette_idx {
+                        self.palette_idx = next;
                         cx.notify();
                     }
                 }
@@ -1598,7 +1682,27 @@ impl ProjMapApp {
         }
     }
 
+    fn ask_remove(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        self.remove_confirm.arm(&path, &name);
+        self.palette = false;
+        self.creating = false;
+        self.searching = false;
+        self.adding = false;
+        self.unlock = false;
+        self.help = false;
+        self.status.clear();
+        self.status_bad = false;
+        cx.notify();
+    }
+
+    fn cancel_remove(&mut self, cx: &mut Context<Self>) {
+        let name = std::mem::take(&mut self.remove_confirm.name);
+        self.remove_confirm.cancel();
+        self.set_status(format!("Kept {name} in the map."), false, cx);
+    }
+
     fn remove_from_map(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        self.remove_confirm.cancel();
         if self.registry.remove_project(&path) {
             self.stats.remove(&path);
             self.selected = None;
@@ -2220,6 +2324,37 @@ impl Render for ProjMapApp {
             modal = Some(modal_backdrop().child(panel));
         }
 
+        if let Some((path, name)) = self
+            .remove_confirm
+            .path
+            .clone()
+            .map(|path| (path, self.remove_confirm.name.clone()))
+        {
+            let message = self.remove_confirm.message();
+            let panel = modal_panel(520.0, RED)
+                .child(modal_title("Remove from map", "Esc keeps it"))
+                .child(div().text_sm().text_color(rgb(TEXT)).child(message))
+                .child(div().text_xs().text_color(rgb(DIM)).child(
+                    "Only the map entry is removed. The folder and every file stay where they are.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            action_primary("confirm-remove", "Remove from map").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.remove_from_map(path.clone(), name.clone(), cx)
+                                }),
+                            ),
+                        )
+                        .child(action_plain("cancel-remove", "Keep in map").on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| this.cancel_remove(cx)),
+                        )),
+                );
+            modal = Some(modal_backdrop().child(panel));
+        }
+
         if self.palette {
             let results = self.palette_results();
             let input_display = if self.palette_query.is_empty() {
@@ -2237,8 +2372,12 @@ impl Render for ProjMapApp {
                         .child("No project matches that jump."),
                 );
             }
-            for (idx, p) in results.iter().take(7).enumerate() {
-                let active = idx == self.palette_idx;
+            let window = palette_window(results.len(), self.palette_idx, PALETTE_ROWS);
+            let position = palette_position_label(results.len(), self.palette_idx, PALETTE_ROWS);
+            let selected = clamp_palette_index(results.len(), self.palette_idx);
+            for (offset, p) in results[window.clone()].iter().enumerate() {
+                let idx = window.start + offset;
+                let active = idx == selected;
                 let sub = match self.stats.get(&p.path) {
                     Some(s) => format!(
                         "{} · {}% health · {}",
@@ -2298,41 +2437,55 @@ impl Render for ProjMapApp {
                         }),
                 );
             }
-            let panel = modal_panel(640.0, ACCENT)
-                .child(modal_title(
-                    "Quick jump",
-                    "Enter open · ↑↓ pick · Esc close",
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(rgb(BG))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_sm()
-                                .text_color(rgb(if self.palette_query.is_empty() {
-                                    DIM
-                                } else {
-                                    TEXT
-                                }))
-                                .child(input_display),
-                        ),
-                )
-                .child(rows)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(DIM))
-                        .child("Sorted by how often and how recently you open each project."),
-                );
+            let panel =
+                modal_panel(640.0, ACCENT)
+                    .child(modal_title(
+                        "Quick jump",
+                        "Enter open · ↑↓ pick · Esc close",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(rgb(BG))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_sm()
+                                    .text_color(rgb(if self.palette_query.is_empty() {
+                                        DIM
+                                    } else {
+                                        TEXT
+                                    }))
+                                    .child(input_display),
+                            ),
+                    )
+                    .child(rows)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(div().text_xs().text_color(rgb(DIM)).child(
+                                "Sorted by how often and how recently you open each project.",
+                            ))
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(rgb(DIM))
+                                    .flex_none()
+                                    .child(position),
+                            ),
+                    );
             modal = Some(modal_backdrop().child(panel));
         }
 
@@ -2943,57 +3096,65 @@ impl Render for ProjMapApp {
                     .child(div().flex().flex_1().min_w_0().child(files_card));
 
                 // Actions.
-                let actions = if p.missing {
-                    let rp = path_str.clone();
-                    let rn = name_str.clone();
-                    div().flex().flex_wrap().gap_2().child(
-                        action_plain("missing-remove-top", "Remove from map").on_click(
-                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                this.remove_from_map(rp.clone(), rn.clone(), cx)
-                            }),
-                        ),
-                    )
-                } else {
-                    let p_chat = path_str.clone();
-                    let p_term = path_str.clone();
-                    let p_open = path_str.clone();
-                    let p_copy = path_str.clone();
-                    let gh_url = s.github.clone();
-                    let gh_btn = if gh_url.is_empty() {
-                        action_disabled("open-github", "Open GitHub")
+                let actions =
+                    if p.missing {
+                        let rp = path_str.clone();
+                        let rn = name_str.clone();
+                        div().flex().flex_wrap().gap_2().child(
+                            action_plain("missing-remove-top", "Remove from map").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.ask_remove(rp.clone(), rn.clone(), cx)
+                                }),
+                            ),
+                        )
                     } else {
-                        action_plain("open-github", "Open GitHub").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| this.open_link(gh_url.clone(), cx),
-                        ))
-                    };
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(action_primary("new-chat", "New Freebuff chat").on_click(
-                            cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                this.launch_chat(p_chat.clone(), cx)
-                            }),
-                        ))
-                        .child(
-                            action_plain("open-term", "Terminal here").on_click(cx.listener(
+                        let p_chat = path_str.clone();
+                        let p_term = path_str.clone();
+                        let p_open = path_str.clone();
+                        let p_copy = path_str.clone();
+                        let p_remove = path_str.clone();
+                        let n_remove = name_str.clone();
+                        let gh_url = s.github.clone();
+                        let gh_btn = if gh_url.is_empty() {
+                            action_disabled("open-github", "Open GitHub")
+                        } else {
+                            action_plain("open-github", "Open GitHub").on_click(cx.listener(
                                 move |this, _: &ClickEvent, _w, cx| {
+                                    this.open_link(gh_url.clone(), cx)
+                                },
+                            ))
+                        };
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(action_primary("new-chat", "New Freebuff chat").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.launch_chat(p_chat.clone(), cx)
+                                }),
+                            ))
+                            .child(action_plain("open-term", "Terminal here").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                     this.launch_terminal(p_term.clone(), cx)
-                                },
-                            )),
-                        )
-                        .child(
-                            action_plain("open-folder", "Open folder").on_click(cx.listener(
-                                move |this, _: &ClickEvent, _w, cx| {
+                                }),
+                            ))
+                            .child(action_plain("open-folder", "Open folder").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                     this.open_link(p_open.clone(), cx)
+                                }),
+                            ))
+                            .child(action_plain("copy-path", "Copy path").on_click(cx.listener(
+                                move |this, _: &ClickEvent, _w, cx| {
+                                    this.copy_path(p_copy.clone(), cx)
                                 },
-                            )),
-                        )
-                        .child(action_plain("copy-path", "Copy path").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| this.copy_path(p_copy.clone(), cx),
-                        )))
-                        .child(gh_btn)
-                };
+                            )))
+                            .child(gh_btn)
+                            .child(action_plain("remove-map", "Remove from map").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.ask_remove(p_remove.clone(), n_remove.clone(), cx)
+                                }),
+                            ))
+                    };
 
                 // Fun line.
                 let fun = div()
@@ -3792,10 +3953,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENT, DAY, DIM, GREEN, MainTab, RED, SortMode, ViewKind, YELLOW, cmd_start_args,
-        cmd_terminal_args, explorer_arg, frecent_score, freebuff_empty_line, fuzzy_match_chars,
-        matches_view, needs_hand, palette_results_for, status_info, visible_projects_for,
-        wt_chat_args, wt_terminal_args,
+        ACCENT, DAY, DIM, GREEN, MainTab, PALETTE_ROWS, RED, RemoveConfirm, SortMode, ViewKind,
+        YELLOW, clamp_palette_index, cmd_start_args, cmd_terminal_args, explorer_arg,
+        frecent_score, freebuff_empty_line, fuzzy_match_chars, matches_view, needs_hand,
+        palette_position_label, palette_results_for, palette_window, status_info,
+        visible_projects_for, wt_chat_args, wt_terminal_args,
     };
 
     /// Show args as the Windows command line: empty args become `""` and
@@ -3826,6 +3988,43 @@ mod tests {
         assert_eq!(MainTab::Freebuff.label(), "Freebuff");
         assert!(freebuff_empty_line().contains("state.json"));
         assert!(freebuff_empty_line().contains("Freebuff Desktop"));
+    }
+
+    #[test]
+    fn palette_window_keeps_selected_row_visible() {
+        assert_eq!(PALETTE_ROWS, 7);
+        assert_eq!(palette_window(10, 0, 7), 0..7);
+        assert_eq!(palette_window(10, 6, 7), 0..7);
+        assert_eq!(palette_window(10, 7, 7), 1..8);
+        assert_eq!(palette_window(10, 9, 7), 3..10);
+        assert_eq!(palette_window(3, 2, 7), 0..3);
+        assert_eq!(palette_window(0, 0, 7), 0..0);
+        assert_eq!(clamp_palette_index(0, 99), 0);
+        assert_eq!(clamp_palette_index(3, 99), 2);
+        assert_eq!(palette_position_label(10, 9, 7), "4-10 of 10");
+        assert_eq!(palette_position_label(0, 0, 7), "no matches");
+    }
+
+    #[test]
+    fn remove_confirm_arms_cancels_and_takes_plain_message() {
+        let mut confirm = RemoveConfirm::default();
+        assert!(confirm.message().is_empty());
+        assert!(confirm.take().is_none());
+        let msg = confirm.arm("C:/work/demo", "demo");
+        assert_eq!(
+            msg,
+            "Remove demo from the map? Its folder and files on disk stay untouched."
+        );
+        assert_eq!(confirm.message(), msg);
+        confirm.cancel();
+        assert!(confirm.message().is_empty());
+        assert!(confirm.take().is_none());
+        confirm.arm("C:/work/demo", "demo");
+        assert_eq!(
+            confirm.take(),
+            Some(("C:/work/demo".to_string(), "demo".to_string()))
+        );
+        assert!(confirm.take().is_none());
     }
 
     #[test]
