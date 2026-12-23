@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 6 of 10 done
+Hours: 7 of 10 done
 
 ## Cards
 
@@ -37,7 +37,7 @@ Hours: 6 of 10 done
 
 ## Group B
 
-Group B hours: 6 of 10 done (B3-B5 done 6h; B6 safe 1h; B2 and C1 need Nick 3h)
+Group B hours: 7 of 10 done (B3-B6 safe done 7h; B2 and C1 need Nick 3h; no safe card open)
 
 - [x] B3 DIR-POWER: one CLI directory actions (2h)
   Add `buffdeck-msg one start|open|list|archive|unarchive` on the same folder registry the ONE UI uses; `one run` stays parked with REMOTE-1.
@@ -54,9 +54,9 @@ Group B hours: 6 of 10 done (B3-B5 done 6h; B6 safe 1h; B2 and C1 need Nick 3h)
   files: src/usage.rs, src/main.rs, docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md, TASKS.md
   done when: `cargo test --bin buffdeck usage::` passes with fixture totals, estimate label, missing/corrupt row handling, and no secret fields; `cargo test --bin buffdeck` and `cargo build --release` pass.
 
-- [ ] B6 GUIDE-1: one-page ONE guide (1h)
+- [x] B6 GUIDE-1: one-page ONE guide (1h)
   Write `docs/ONE-GUIDE.md` (<= 100 lines) with the 6 glossary entries and current HOME/BOARD/TEAM/SETTINGS controls, and align the built/parked rows in `docs/ONE-KANBAN.md`.
-  files: docs/ONE-GUIDE.md, docs/ONE-KANBAN.md, README.md
+  files: docs/ONE-GUIDE.md, docs/ONE-KANBAN.md, CHANGELOG.md
   done when: `docs/ONE-GUIDE.md` is <= 100 lines, has the 6 glossary terms and the current control names, `docs/ONE-KANBAN.md` links it and has no stale Archive claim, and `git diff --check` is clean.
 
 - [ ] B2 SLICE-REL-1: release build and user walk (1h)

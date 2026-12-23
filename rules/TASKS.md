@@ -1,8 +1,6 @@
-## Now: B6 GUIDE-1: one-page ONE guide
+## No safe Group B card left
 
-- [ ] Read rules/RULES.md, docs/ONE-SPEC.md, docs/ONE-KANBAN.md and current ONE controls in src/views_one.
-- [ ] Write `docs/ONE-GUIDE.md` (<= 100 lines) with the 6 glossary terms and current controls; align stale built/parked rows in docs/ONE-KANBAN.md.
-- [ ] Run `git diff --check` and the full checks, then tick B6.
+B3-B6 are done (7h). B2 and C1 still wait on Nick; do not start them without him.
 
 ## Waiting: B2 SLICE-REL-1: release build and user walk
 

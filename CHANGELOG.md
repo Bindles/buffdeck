@@ -8,6 +8,13 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE one-page guide (B6 GUIDE-1, 2026-12-23):** `docs/ONE-GUIDE.md` is a
+  100-line guide to the 4 screens, 6 words, 2 files, start/open/continue,
+  walk test, picker/blocker fallback, lead+companion+fallbacks, TEAM-only
+  models, factories, accounts, undo, and closed-app CLI directory actions.
+  `docs/ONE-KANBAN.md` now marks DIR-INDEX, USAGE-1, GUIDE-1 and the CLI
+  DIR-POWER actions as built, notes the Archive/Unarchive BOARD button, and
+  records the v6 default (`one_ui` OFF); README links the guide.
 - **ONE per-directory usage rows (B5 USAGE-1, 2026-12-23):** `src/usage.rs`
   appends and reads estimate rows under `<root>/.buffdeck/usage.jsonl`
   (`ts, dir_root, chat, model, engine, prompt_tokens, tool_calls`). It skips
