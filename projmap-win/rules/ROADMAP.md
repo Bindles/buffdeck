@@ -1,7 +1,7 @@
 # Roadmap: projmap
 
 Goal: harden the Windows ProjMap app described in projmap-win/README.md with tests and honest docs.
-Hours: 5 of 10 done
+Hours: 7 of 10 done
 
 ## Cards
 
@@ -47,7 +47,7 @@ Hours: 5 of 10 done
 
 ## Group B
 
-Group B hours: 5 of 10 done (B1-B2 done 5h; B3-B5 safe 5h)
+Group B hours: 7 of 10 done (B1-B3 done 7h; B4-B5 safe 3h)
 
 - [x] B1 App list, search and sort tests (3h)
   Extract the pure project list, palette and status logic in `src/main.rs` into testable functions and cover the view filters, fuzzy search, sort modes, frecency order and status lines.
@@ -59,7 +59,7 @@ Group B hours: 5 of 10 done (B1-B2 done 5h; B3-B5 safe 5h)
   files: projmap-win/src/projects.rs
   done when: tests cover each git info field and branch count case with temp folders (no visible app window); `cargo test --manifest-path projmap-win/Cargo.toml` passes and fmt check is clean.
 
-- [ ] B3 Registry path and discovery edge tests (2h)
+- [x] B3 Registry path and discovery edge tests (2h)
   Cover relative and preferred-name existing-folder links, invalid create names with no folder left behind, skipped discovery folders, and a broken map with no backup.
   files: projmap-win/src/projects.rs
   done when: tests cover relative path against the map root, `add_existing_named` preferred name, `create_project` bad name leaving no folder/entry, skipped directories not discovered, and broken main map with no backup starting clean; tests pass and fmt check is clean.

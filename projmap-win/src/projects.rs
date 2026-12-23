@@ -1603,4 +1603,96 @@ mod tests {
         assert_eq!(git_info(&main).branch, head);
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn add_existing_expands_relative_paths_and_preferred_names() {
+        let root = temp_root("add-rel");
+        let mut reg = Registry::load_from(root.clone());
+        let linked = root.join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        let p = reg.add_existing("linked").unwrap();
+        assert_eq!(p.name, "linked");
+        assert_eq!(
+            p.path,
+            fs::canonicalize(&linked)
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        );
+        assert!(linked.is_dir(), "the folder stays in place");
+
+        let uuid_dir = root.join("uuid-1234");
+        fs::create_dir_all(&uuid_dir).unwrap();
+        let named = reg
+            .add_existing_named(&uuid_dir.to_string_lossy(), Some("Pretty Name"))
+            .unwrap();
+        assert_eq!(named.name, "Pretty Name");
+        let again = reg
+            .add_existing_named(&uuid_dir.to_string_lossy(), Some("Other Name"))
+            .unwrap();
+        assert_eq!(again.path, named.path);
+        assert_eq!(reg.projects.len(), 2, "duplicate folder is not added twice");
+        assert!(reg.add_existing("missing-relative").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bad_create_names_leave_no_folder_or_entry() {
+        let root = temp_root("bad-name");
+        let mut reg = Registry::load_from(root.clone());
+        let good = reg.create_project("good").unwrap();
+        for bad in ["bad name", ".hidden", "a/b", ""] {
+            assert!(reg.create_project(bad).is_err(), "must refuse {bad:?}");
+        }
+        assert_eq!(reg.projects.len(), 1);
+        assert_eq!(reg.projects[0].path, good.path);
+        assert!(!root.join("bad name").exists());
+        assert!(!root.join(".hidden").exists());
+        let again = Registry::load_from(root.clone());
+        assert_eq!(again.projects.len(), 1);
+        assert_eq!(again.projects[0].name, "good");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovery_skips_hidden_and_build_folders() {
+        let root = temp_root("discover-skip");
+        for dir in [
+            "target/skipme",
+            "node_modules/pkg",
+            ".hidden-app",
+            "real-app",
+        ] {
+            let d = root.join(dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("README.md"), "# mark\n").unwrap();
+        }
+        let reg = Registry::load_from(root.clone());
+        let names: Vec<&str> = reg.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["real-app"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn broken_map_without_backup_starts_clean_and_resaves() {
+        let root = temp_root("broken-no-backup");
+        let manual = root.join("manual");
+        fs::create_dir_all(&manual).unwrap();
+        fs::write(manual.join("README.md"), "# manual\n").unwrap();
+        let map_file = root.join(MAP_FILE_NAME);
+        fs::write(&map_file, "{ broken json").unwrap();
+        assert!(!backup_path(&map_file).exists());
+        let reg = Registry::load_from(root.clone());
+        assert_eq!(reg.projects.len(), 1);
+        assert_eq!(reg.projects[0].name, "manual");
+        let text = fs::read_to_string(&map_file).unwrap();
+        assert!(text.contains("manual"), "valid map is saved again: {text}");
+        assert!(
+            backup_path(&map_file).is_file(),
+            "save writes the backup too"
+        );
+        let again = Registry::load_from(root.clone());
+        assert_eq!(again.projects.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

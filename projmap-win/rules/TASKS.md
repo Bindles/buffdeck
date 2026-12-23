@@ -1,10 +1,4 @@
-Now: B3 Registry path and discovery edge tests
-
-- [ ] Read rules/RULES.md, `Registry::load_from`, `add_existing_named`, `create_project` and discovery in `projmap-win/src/projects.rs`.
-- [ ] Write failing tests for relative paths, preferred names, bad create names leaving nothing behind, skipped folders and broken map with no backup.
-- [ ] Run tests + fmt, tick B3 and move B4 steps in.
-
-Next safe: B4 Stats formatting and health edge tests
+Now: B4 Stats formatting and health edge tests
 
 - [ ] Read rules/RULES.md and helpers in `projmap-win/src/stats.rs`.
 - [ ] Write failing tests for human_bytes/human_count, fun_line branches, rank boundaries, health score partial TODO/cap, streak/total, binary skip, nested skip dirs and project_stats_many.
