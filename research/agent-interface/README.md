@@ -1,0 +1,3 @@
+# Agent interface research
+
+This folder studies how a good interface lets an agent do work that was impossible before. It starts from Max Bittker's talk "RuneScape Bench: MMOs for Agents" (https://www.youtube.com/watch?v=cNm4zyUtWj0), where agents first failed at RuneScape in a browser and then reached a 10000x+ efficiency number after the author built an interface made for agents. The goal is to apply that idea to Buffy driving Nick's workflow in BuffDeck. Findings from parallel research cards are in `findings/`; `DESIGN.md` is the recommended interface and the ordered build plan for the agent part in buffdeck. This is research only: no agent code is built here.
