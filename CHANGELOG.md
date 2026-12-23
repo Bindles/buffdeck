@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Added
+- **ONE crew plan and auto-select (D3 ENG-1, 2026-12-23):** `src/engine.rs` adds
+  `order_for` (ready free sources, non-Freebuff before Freebuff), `crew_plan`
+  (up to four roles on distinct engines: lead, companion, fallback 1,
+  fallback 2; a zero-Freebuff plan still returns 3+ engines) and `next_crew`
+  (limit, picker, session busy or stopped moves to the next ready plan member
+  with `moved to <name> (<reason>)`, cools the failed source, asks for the user
+  with the earliest reset when all are out, and never picks a paid plan).
+  13 `engine::tests` tests.
 - **ONE factory strip and `Runs on <PC>` chip (FACT-UI, 2026-12-23):**
   `src/views_one/factories.rs` adds the shared chip label (`this PC`,
   `Runs on <PC>`, `Runs on <PC> · offline`), the chip menu (this PC, paired

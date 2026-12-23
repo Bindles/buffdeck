@@ -95,6 +95,20 @@ impl SupplySource {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrewChoice {
+    pub engine: EngineId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrewMove {
+    pub next: Option<CrewChoice>,
+    pub activity: Option<String>,
+    pub needs_you: bool,
+    pub waiting_reset_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RotateOutcome {
     pub next: Option<usize>,
@@ -116,6 +130,96 @@ pub fn free_pool(sources: &[SupplySource]) -> Vec<SupplySource> {
         .filter(|s| !s.paid && s.state == SupplyState::Ready)
         .cloned()
         .collect()
+}
+
+/// Ready free sources in crew order: non-Freebuff first, Freebuff last.
+pub fn order_for(sources: &[SupplySource], _preset: &str) -> Vec<SupplySource> {
+    let mut ordered = free_pool(sources);
+    ordered.sort_by_key(|s| s.engine == EngineId::Freebuff);
+    ordered
+}
+
+/// Up to four crew roles on distinct engines: lead, companion, two fallbacks.
+pub fn crew_plan(
+    _step: &str,
+    sources: &[SupplySource],
+    preset: &str,
+    _now: i64,
+) -> Vec<CrewChoice> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut plan = Vec::new();
+    for src in order_for(sources, preset) {
+        if !seen.insert(src.engine.key()) {
+            continue;
+        }
+        plan.push(CrewChoice {
+            engine: src.engine,
+            name: src.name,
+        });
+        if plan.len() == 4 {
+            break;
+        }
+    }
+    plan
+}
+
+fn ready_for(sources: &[SupplySource], engine: EngineId) -> bool {
+    sources
+        .iter()
+        .any(|s| !s.paid && s.engine == engine && s.state == SupplyState::Ready)
+}
+
+/// Move from `current` to the next ready plan member after a limit, picker,
+/// session-busy or stopped event. The failed source cools; when no member is
+/// ready the result asks for the user and gives the earliest reset time.
+pub fn next_crew(
+    plan: &[CrewChoice],
+    current: &CrewChoice,
+    reason: &str,
+    sources: &mut [SupplySource],
+    now: i64,
+    reset_at_ms: Option<i64>,
+) -> CrewMove {
+    let reason = if reason.trim().is_empty() {
+        "limit"
+    } else {
+        reason.trim()
+    };
+    let reset = reset_at_ms.unwrap_or(now.saturating_add(DEFAULT_COOL_MS));
+    for src in sources.iter_mut() {
+        if src.engine == current.engine && !src.paid && src.state == SupplyState::Ready {
+            src.state = SupplyState::Cooling;
+            src.reset_at = Some(reset);
+        }
+    }
+    let start = plan
+        .iter()
+        .position(|c| c.engine == current.engine)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    for offset in 0..plan.len() {
+        let choice = &plan[(start + offset) % plan.len()];
+        if choice.engine == current.engine || !ready_for(sources, choice.engine) {
+            continue;
+        }
+        return CrewMove {
+            next: Some(choice.clone()),
+            activity: Some(format!("moved to {} ({reason})", choice.name)),
+            needs_you: false,
+            waiting_reset_at: None,
+        };
+    }
+    let waiting_reset_at = sources
+        .iter()
+        .filter(|s| !s.paid && matches!(s.state, SupplyState::Cooling | SupplyState::Limit))
+        .filter_map(|s| s.reset_at)
+        .min();
+    CrewMove {
+        next: None,
+        activity: None,
+        needs_you: true,
+        waiting_reset_at,
+    }
 }
 
 /// Number of different engines among the ready free sources.
@@ -578,5 +682,215 @@ mod tests {
         assert_ne!(EngineId::Freecode.key(), EngineId::Hosted.key());
         assert_ne!(EngineId::Freebuff.key(), EngineId::Freecode.key());
         assert_eq!(SupplyState::Cooling.label(), "cooling");
+    }
+
+    fn crew_sources_three() -> Vec<SupplySource> {
+        vec![
+            SupplySource::new(EngineId::Freecode, "freecode", SupplyState::Ready),
+            SupplySource::new(EngineId::Hosted, "Use this PC", SupplyState::Ready),
+            SupplySource::new(EngineId::Provider(3), "Kilo Code", SupplyState::Ready),
+        ]
+    }
+
+    #[test]
+    fn order_for_puts_ready_non_freebuff_sources_first() {
+        let sources = vec![
+            SupplySource::new(EngineId::Freebuff, "Freebuff CLI", SupplyState::Ready),
+            SupplySource::new(EngineId::Freecode, "freecode", SupplyState::Ready),
+            SupplySource::new(EngineId::Hosted, "Use this PC", SupplyState::Ready),
+            SupplySource::paid(EngineId::Provider(1), "Paid plan"),
+            SupplySource::cooling(EngineId::Provider(3), "Kilo Code", NOW + 1000),
+        ];
+        let ordered = order_for(&sources, "freebuff_center");
+        let keys: Vec<String> = ordered.iter().map(|s| s.engine.key()).collect();
+        assert_eq!(keys, ["freecode", "hosted", "freebuff"]);
+    }
+
+    #[test]
+    fn crew_plan_with_no_freebuff_has_three_live_engines() {
+        let mut s = settings_with_kilo();
+        s.freebuff_ack = false;
+        let sources = pool_from_statuses(&all_ready_statuses(), &s);
+        let plan = crew_plan("grill", &sources, "freebuff_center", NOW);
+        assert_eq!(plan.len(), 3, "{plan:?}");
+        let keys: BTreeSet<String> = plan.iter().map(|c| c.engine.key()).collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+        assert!(keys.contains("freecode"));
+        assert!(keys.contains("hosted"));
+        assert!(keys.iter().any(|k| k.starts_with("provider-")));
+        assert!(plan.iter().all(|c| c.engine != EngineId::Freebuff));
+    }
+
+    #[test]
+    fn crew_plan_four_roles_put_freebuff_last() {
+        let sources = vec![
+            SupplySource::new(EngineId::Freebuff, "Freebuff CLI", SupplyState::Ready),
+            SupplySource::new(EngineId::Freecode, "freecode", SupplyState::Ready),
+            SupplySource::new(EngineId::Hosted, "Use this PC", SupplyState::Ready),
+            SupplySource::new(EngineId::Provider(3), "Kilo Code", SupplyState::Ready),
+        ];
+        let plan = crew_plan("build", &sources, "freebuff_center", NOW);
+        assert_eq!(plan.len(), 4, "{plan:?}");
+        let keys: Vec<String> = plan.iter().map(|c| c.engine.key()).collect();
+        assert_eq!(keys, ["freecode", "hosted", "provider-3", "freebuff"]);
+        assert_eq!(plan[0].name, "freecode");
+        assert_eq!(plan[1].name, "Use this PC");
+    }
+
+    #[test]
+    fn crew_plan_dedups_repeated_engine_and_caps_at_four() {
+        let sources = vec![
+            SupplySource::new(EngineId::Freecode, "freecode A", SupplyState::Ready),
+            SupplySource::new(EngineId::Freecode, "freecode B", SupplyState::Ready),
+            SupplySource::new(EngineId::Hosted, "Use this PC", SupplyState::Ready),
+            SupplySource::new(EngineId::Provider(1), "OpenCode", SupplyState::Ready),
+            SupplySource::new(EngineId::Provider(2), "Kilo Code", SupplyState::Ready),
+            SupplySource::new(EngineId::Provider(4), "Antigravity", SupplyState::Ready),
+        ];
+        let plan = crew_plan("review", &sources, "freebuff_center", NOW);
+        assert_eq!(plan.len(), 4, "{plan:?}");
+        let keys: BTreeSet<String> = plan.iter().map(|c| c.engine.key()).collect();
+        assert_eq!(keys.len(), 4, "{keys:?}");
+        assert_eq!(plan[0].name, "freecode A");
+    }
+
+    #[test]
+    fn crew_plan_with_only_paid_or_unready_sources_is_empty() {
+        let sources = vec![
+            SupplySource::paid(EngineId::Freebuff, "Paid plan"),
+            SupplySource::cooling(EngineId::Freecode, "freecode", NOW + 1),
+            SupplySource::new(EngineId::Hosted, "Use this PC", SupplyState::Working),
+        ];
+        assert!(crew_plan("grill", &sources, "freebuff_center", NOW).is_empty());
+    }
+
+    #[test]
+    fn next_crew_on_limit_moves_to_companion_and_cools_lead() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        let out = next_crew(
+            &plan,
+            &plan[0],
+            "limit",
+            &mut sources,
+            NOW,
+            Some(NOW + 5_000),
+        );
+        assert_eq!(out.next, Some(plan[1].clone()), "{out:?}");
+        assert_eq!(
+            out.activity.as_deref(),
+            Some("moved to Use this PC (limit)")
+        );
+        assert!(!out.needs_you);
+        assert_eq!(sources[0].state, SupplyState::Cooling);
+        assert_eq!(sources[0].reset_at, Some(NOW + 5_000));
+    }
+
+    #[test]
+    fn next_crew_reroutes_picker_session_busy_and_stopped() {
+        for reason in ["picker", "session busy", "stopped"] {
+            let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+            let mut sources = crew_sources_three();
+            let out = next_crew(&plan, &plan[0], reason, &mut sources, NOW, None);
+            assert_eq!(out.next, Some(plan[1].clone()), "{reason}: {out:?}");
+            assert_eq!(
+                out.activity.as_deref(),
+                Some(format!("moved to Use this PC ({reason})").as_str())
+            );
+            assert!(!out.needs_you);
+        }
+    }
+
+    #[test]
+    fn next_crew_skips_plan_member_that_is_not_ready() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        sources[1].state = SupplyState::Limit;
+        sources[1].reset_at = Some(NOW + 500);
+        let out = next_crew(&plan, &plan[0], "limit", &mut sources, NOW, None);
+        assert_eq!(out.next, Some(plan[2].clone()), "{out:?}");
+        assert_eq!(out.activity.as_deref(), Some("moved to Kilo Code (limit)"));
+        assert!(!out.needs_you);
+    }
+
+    #[test]
+    fn next_crew_all_out_needs_you_with_earliest_reset() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        sources[1].state = SupplyState::Cooling;
+        sources[1].reset_at = Some(NOW + 2_000);
+        sources[2].state = SupplyState::Limit;
+        sources[2].reset_at = Some(NOW + 3_000);
+        let out = next_crew(
+            &plan,
+            &plan[0],
+            "limit",
+            &mut sources,
+            NOW,
+            Some(NOW + 5_000),
+        );
+        assert_eq!(out.next, None, "{out:?}");
+        assert!(out.activity.is_none());
+        assert!(out.needs_you);
+        assert_eq!(out.waiting_reset_at, Some(NOW + 2_000));
+    }
+
+    #[test]
+    fn next_crew_never_picks_a_paid_plan_member() {
+        let plan = vec![
+            CrewChoice {
+                engine: EngineId::Freecode,
+                name: "freecode".into(),
+            },
+            CrewChoice {
+                engine: EngineId::Freebuff,
+                name: "Paid plan".into(),
+            },
+        ];
+        let mut sources = vec![
+            SupplySource::new(EngineId::Freecode, "freecode", SupplyState::Ready),
+            SupplySource::paid(EngineId::Freebuff, "Paid plan"),
+        ];
+        let out = next_crew(&plan, &plan[0], "limit", &mut sources, NOW, None);
+        assert_eq!(out.next, None, "{out:?}");
+        assert!(out.needs_you);
+    }
+
+    #[test]
+    fn next_crew_wraps_to_an_earlier_ready_member() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        let out = next_crew(&plan, &plan[2], "session busy", &mut sources, NOW, None);
+        assert_eq!(out.next, Some(plan[0].clone()), "{out:?}");
+        assert_eq!(
+            out.activity.as_deref(),
+            Some("moved to freecode (session busy)")
+        );
+    }
+
+    #[test]
+    fn next_crew_defaults_reason_and_reset_when_missing() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        let out = next_crew(&plan, &plan[0], "", &mut sources, NOW, None);
+        assert_eq!(out.next, Some(plan[1].clone()), "{out:?}");
+        assert_eq!(
+            out.activity.as_deref(),
+            Some("moved to Use this PC (limit)")
+        );
+        assert_eq!(sources[0].reset_at, Some(NOW + DEFAULT_COOL_MS));
+    }
+
+    #[test]
+    fn next_crew_with_unknown_current_starts_at_plan_head() {
+        let plan = crew_plan("build", &crew_sources_three(), "freebuff_center", NOW);
+        let mut sources = crew_sources_three();
+        let unknown = CrewChoice {
+            engine: EngineId::Provider(99),
+            name: "other".into(),
+        };
+        let out = next_crew(&plan, &unknown, "stopped", &mut sources, NOW, None);
+        assert_eq!(out.next, Some(plan[0].clone()), "{out:?}");
+        assert_eq!(out.activity.as_deref(), Some("moved to freecode (stopped)"));
     }
 }

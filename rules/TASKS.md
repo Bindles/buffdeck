@@ -1,6 +1,20 @@
 ## Active: Group D
 
-Group D is done (FACT-WIRE, FACT-UI): no safe Group D card remains. B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
+Group D safe cards: D1-D2 done, D3-D6 open (ENG-1, TEAM-1, CREW-1, ORCH-1). B2 SLICE-REL-1 and C1 WB8b still wait on Nick; do not start them without him. Leave CLI-1 and ACCT-1 alone.
+
+## Done: D3 ENG-1: crew plan and auto-select
+
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md lines 595-637 and 898-908, docs/ONE-KANBAN.md ENG-1, and `src/engine.rs`.
+- [x] Added 13 failing tests in `src/engine.rs` for `order_for`, `crew_plan` (distinct engines, zero Freebuff, fallbacks) and `next_crew` (limit/picker/session busy/stopped, all-out NEEDS YOU with reset time, never Paid); first run failed to compile with 23 errors on the missing helpers.
+- [x] Implemented `CrewChoice`, `CrewMove`, `order_for`, `crew_plan` and `next_crew` in `src/engine.rs` without changing the existing supply pool behavior; fixed two test fixtures (all-out also cools the third member; wrap starts at the last member).
+- [x] Ran `cargo test --bin buffdeck engine::` (26 passed), full `cargo test --bin buffdeck` (1018 passed, 0 failed, 7 ignored), `cargo fmt --check` (clean) and `cargo clippy --all-targets` (9 test + 2 bin pre-existing warnings, no new warnings); updated docs/ONE-KANBAN.md and CHANGELOG.md, ticked D3 and moved D4 steps here.
+
+## D4 TEAM-1: Buffy and Assistant picks plus boot crew
+
+- [ ] Read rules/RULES.md, docs/ONE-SPEC.md lines 362-398, 624-627 and 645-650, docs/ONE-KANBAN.md TEAM-1, `src/config/settings.rs`, `src/folder.rs`, `src/board.rs` and `src/views_one/mod.rs` next action.
+- [ ] Add `src/team.rs` and `mod team;` in `src/main.rs`; write failing tests for `ModelChoice` (AutoFreeFirst default, Pinned, BuiltinRules manager-only, bad values to AutoFreeFirst), `boot_crew` with zero Freebuff, `project_next`, `new_project` and `open_project` in temp folders.
+- [ ] Implement `src/team.rs` using `engine::crew_plan`, `folder::start_project`/`ensure_layout` and the board next action; confirm at least 14 tests pass.
+- [ ] Run `cargo test --bin buffdeck team::`, full `cargo test --bin buffdeck`, `cargo fmt --check` and `cargo clippy --all-targets` (no new warnings); update docs/ONE-SPEC.md, docs/ONE-KANBAN.md, CHANGELOG.md and rules/ROADMAP.md; tick D4 and move D5 steps here.
 
 ## Done: D2 FACT-UI: HOME factory strip, chip and menu, PROJECT header chip
 
