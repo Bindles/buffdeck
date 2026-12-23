@@ -959,4 +959,168 @@ mod tests {
         assert_eq!(merged[1].name, "Rust");
         assert_eq!(merged[1].lines, 15);
     }
+
+    #[test]
+    fn formatting_helpers_keep_plain_units() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1024), "1.0 KB");
+        assert_eq!(human_bytes(1024 * 1024), "1.0 MB");
+        assert_eq!(human_bytes(1024 * 1024 * 1024), "1.00 GB");
+        assert_eq!(human_count(0), "0");
+        assert_eq!(human_count(9_999), "9999");
+        assert_eq!(human_count(10_000), "10.0k");
+        assert_eq!(human_count(1_500_000), "1.5M");
+    }
+
+    #[test]
+    fn fun_line_branches_and_rank_boundaries() {
+        let mut s = empty_project_stats();
+        assert_eq!(
+            fun_line("demo", &s),
+            "No git repo yet. Press Fix structure to start one."
+        );
+        s.is_repo = true;
+        s.dirty = true;
+        assert_eq!(
+            fun_line("demo", &s),
+            "Uncommitted changes are waiting. Commit them and ship!"
+        );
+        s.dirty = false;
+        s.commits = 3;
+        assert_eq!(
+            fun_line("demo", &s),
+            "demo has been quiet for 14 days. Give it a commit!"
+        );
+        s.recent_commits = 1;
+        s.todo_done = 2;
+        s.todo_open = 2;
+        assert_eq!(
+            fun_line("demo", &s),
+            "On a roll: 2 done, 2 left in TODO.md."
+        );
+        s.todo_done = 0;
+        s.todo_open = 0;
+        s.recent_commits = 5;
+        assert_eq!(
+            fun_line("demo", &s),
+            "Hot streak! Lots of commits in the last 14 days."
+        );
+        s.recent_commits = 1;
+        s.health = 90;
+        assert_eq!(
+            fun_line("demo", &s),
+            "This project is in top shape. Keep it shiny!"
+        );
+        s.health = 50;
+        assert_eq!(
+            fun_line("demo", &s),
+            "Nice and tidy. Keep the map clean and the commits small."
+        );
+
+        assert_eq!(rank_for(0), "BABY STEPS");
+        assert_eq!(rank_for(34), "BABY STEPS");
+        assert_eq!(rank_for(35), "SEEDLING");
+        assert_eq!(rank_for(54), "SEEDLING");
+        assert_eq!(rank_for(55), "BUILDER");
+        assert_eq!(rank_for(74), "BUILDER");
+        assert_eq!(rank_for(75), "SHIP IT");
+        assert_eq!(rank_for(89), "SHIP IT");
+        assert_eq!(rank_for(90), "LEGEND");
+        assert_eq!(rank_for(100), "LEGEND");
+    }
+
+    #[test]
+    fn health_score_handles_partial_todo_and_cap() {
+        let full = Checks {
+            readme: true,
+            agents: true,
+            todo: true,
+            git: true,
+        };
+        assert_eq!(health_score(&full, false, 0, 0, 0, 0, 0), 40);
+        assert_eq!(health_score(&full, false, 0, 0, 1, 3, 0), 42);
+        assert_eq!(health_score(&full, true, 100, 100, 100, 0, 1000), 100);
+        let empty = Checks {
+            readme: false,
+            agents: false,
+            todo: false,
+            git: false,
+        };
+        // github 15 + 5 commits 10 + recent 10 + readme length 5 = 40
+        assert_eq!(health_score(&empty, true, 5, 1, 0, 5, 80), 40);
+    }
+
+    #[test]
+    fn streak_and_language_total_use_activity_and_slices() {
+        let mut s = empty_project_stats();
+        s.languages = vec![
+            LangSlice {
+                name: "Rust".into(),
+                lines: 10,
+            },
+            LangSlice {
+                name: "Markdown".into(),
+                lines: 4,
+            },
+        ];
+        assert_eq!(s.language_total(), 14);
+        let days = [0u64, 1, 1, 0, 1, 1, 1, 0, 2, 0];
+        s.activity = days
+            .iter()
+            .map(|&count| DayBar { label: "M", count })
+            .collect();
+        assert_eq!(s.best_streak(), 3);
+    }
+
+    #[test]
+    fn stats_scan_skips_binary_files_and_build_folders() {
+        let root = temp_root("skip-scan");
+        let dir = root.join("mixed");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("main.rs"), "fn main() {}\n// two\n").unwrap();
+        fs::write(dir.join("src").join("keep.rs"), "fn keep() {}\n").unwrap();
+        fs::write(dir.join("blob.txt"), b"has\0nul\n").unwrap();
+        fs::write(dir.join("target").join("gen.rs"), "fn skipped() {}\n").unwrap();
+        fs::write(dir.join("node_modules").join("pkg.js"), "let x = 1;\n").unwrap();
+        let s = project_stats(&dir);
+        assert_eq!(s.files, 3, "binary blob still counts as a file");
+        assert_eq!(s.lines, 3);
+        let rust = s
+            .languages
+            .iter()
+            .find(|l| l.name == "Rust")
+            .expect("Rust lines");
+        assert_eq!(rust.lines, 3);
+        assert!(!s.languages.iter().any(|l| l.name == "JavaScript"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_stats_many_covers_every_path() {
+        let root = temp_root("many");
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("a.rs"), "fn a() {}\n").unwrap();
+        fs::write(b.join("b.md"), "# b\n").unwrap();
+        let paths = vec![
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+            root.join("missing").to_string_lossy().to_string(),
+        ];
+        let got = project_stats_many(&paths);
+        assert_eq!(got.len(), 3);
+        for p in &paths {
+            assert!(got.contains_key(p));
+        }
+        assert_eq!(got[&paths[0]].files, 1);
+        assert_eq!(got[&paths[1]].files, 1);
+        assert_eq!(got[&paths[2]].files, 0);
+        assert!(project_stats_many(&[]).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

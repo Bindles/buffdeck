@@ -1,10 +1,4 @@
-Now: B4 Stats formatting and health edge tests
-
-- [ ] Read rules/RULES.md and helpers in `projmap-win/src/stats.rs`.
-- [ ] Write failing tests for human_bytes/human_count, fun_line branches, rank boundaries, health score partial TODO/cap, streak/total, binary skip, nested skip dirs and project_stats_many.
-- [ ] Run tests + fmt, tick B4 and move B5 steps in.
-
-Next safe: B5 README truth pass after Group B
+Now: B5 README truth pass after Group B
 
 - [ ] Read rules/RULES.md, projmap-win/README.md and the new Group B tests.
 - [ ] Update README test notes and claims so each claim matches a test or is marked BuffDeck-side.

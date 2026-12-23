@@ -1,7 +1,7 @@
 # Roadmap: projmap
 
 Goal: harden the Windows ProjMap app described in projmap-win/README.md with tests and honest docs.
-Hours: 7 of 10 done
+Hours: 9 of 10 done
 
 ## Cards
 
@@ -47,7 +47,7 @@ Hours: 7 of 10 done
 
 ## Group B
 
-Group B hours: 7 of 10 done (B1-B3 done 7h; B4-B5 safe 3h)
+Group B hours: 9 of 10 done (B1-B4 done 9h; B5 safe 1h)
 
 - [x] B1 App list, search and sort tests (3h)
   Extract the pure project list, palette and status logic in `src/main.rs` into testable functions and cover the view filters, fuzzy search, sort modes, frecency order and status lines.
@@ -64,7 +64,7 @@ Group B hours: 7 of 10 done (B1-B3 done 7h; B4-B5 safe 3h)
   files: projmap-win/src/projects.rs
   done when: tests cover relative path against the map root, `add_existing_named` preferred name, `create_project` bad name leaving no folder/entry, skipped directories not discovered, and broken main map with no backup starting clean; tests pass and fmt check is clean.
 
-- [ ] B4 Stats formatting and health edge tests (2h)
+- [x] B4 Stats formatting and health edge tests (2h)
   Cover formatting helpers, fun lines, rank boundaries, health caps, TODO progress, streaks, binary line skipping and multi-project scans.
   files: projmap-win/src/stats.rs
   done when: tests cover `human_bytes`, `human_count`, `fun_line` branches, `rank_for` boundaries, `health_score` partial TODO and cap, `best_streak`/`language_total`, binary files skipped, nested skip dirs, and `project_stats_many`; tests pass and fmt check is clean.
