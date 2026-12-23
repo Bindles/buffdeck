@@ -17,7 +17,8 @@ param(
     [string]$Message = "",
     [switch]$SkipBuild,
     [switch]$SkipFmt,
-    [switch]$NoNotify
+    [switch]$NoNotify,
+    [switch]$NoPush
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -144,7 +145,8 @@ function Start-ReleaseApp([string]$exePath, [string]$workDir) {
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git not found" 2 }
 $branch = (& git rev-parse --abbrev-ref HEAD 2>$null)
 if ($LASTEXITCODE -ne 0) { Fail "not a git repository" 2 }
-if ($branch.Trim() -ne "main") { Fail ("not on main (current: " + $branch.Trim() + "); switch to main first") 2 }
+if (-not $NoPush -and $branch.Trim() -ne "main") { Fail ("not on main (current: " + $branch.Trim() + "); switch to main first") 2 }
+if ($NoPush) { Write-Output ("hotpush: -NoPush local build on branch " + $branch.Trim() + " (no push, no notify)") }
 
 if (-not $SkipFmt) {
     & cargo fmt --check
@@ -173,6 +175,13 @@ if ($dirty) {
     if ($LASTEXITCODE -ne 0) { Fail "git add failed" 1 }
     & git commit -m $Message
     if ($LASTEXITCODE -ne 0) { Fail "git commit failed" 1 }
+}
+
+if ($NoPush) {
+    $sha = (& git rev-parse --short HEAD).Trim()
+    $subject = (& git log -1 --format=%s).Trim()
+    Write-Output ("hotpush: -NoPush done at " + $sha + " (" + $subject + "), nothing pushed")
+    exit 0
 }
 
 $env:GIT_TERMINAL_PROMPT = "0"
