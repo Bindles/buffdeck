@@ -13,6 +13,7 @@ impl AppView {
     fn buffy_facts(&self) -> Facts {
         let (layout, screen) = if self.settings.one_ui {
             let screen = match self.one.screen {
+                OneScreen::NeedsYou => "needs",
                 OneScreen::Home => "home",
                 OneScreen::Board => "board",
                 OneScreen::Team => "team",
@@ -123,6 +124,15 @@ impl AppView {
     ) -> Result<(), String> {
         match &p.command {
             Command::Refresh => Ok(()),
+            Command::Needs => {
+                let stats = self.needs_task_stats;
+                self.needs_write_files(&stats, crate::util::now_ms());
+                Ok(())
+            }
+            Command::Answer { id, choice } => {
+                let now_ms = crate::util::now_ms();
+                self.needs_answer_by_id(id, choice, now_ms).map(|_| ())
+            }
             Command::Unknown(raw) => {
                 buffy_ctl::record_unsorted(dir, now, raw)?;
                 Err("unknown command".to_string())
@@ -295,6 +305,7 @@ impl AppView {
                     "board" => OneScreen::Board,
                     "team" => OneScreen::Team,
                     "settings" => OneScreen::Settings,
+                    "needs" | "needs-you" | "needs you" => OneScreen::NeedsYou,
                     "old" => {
                         self.settings.one_ui = false;
                         self.nav = Nav::Workbench;
@@ -309,7 +320,7 @@ impl AppView {
                     }
                     other => {
                         return Err(format!(
-                            "unknown screen: {} (home, board, team, settings, old, one)",
+                            "unknown screen: {} (home, board, team, settings, needs, old, one)",
                             other
                         ));
                     }

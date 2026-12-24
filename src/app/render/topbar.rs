@@ -253,37 +253,104 @@ impl AppView {
 
         // Flexible middle slot: the toast lives here and shrinks or clips so
         // it never pushes COMMAND, NIGHT, bell, or the clock off the bar.
-        let toast_el: Option<Div> = match &self.toast {
-            Some((msg, color, ts)) if now - ts < 7000 => Some(
+        // A new NEEDS YOU item wins the slot: source name, one line of the
+        // question, and an OPEN button that jumps to that item.
+        let needs_toast = self
+            .needs_toasts
+            .front()
+            .filter(|(_, shown)| now - *shown < 7000)
+            .map(|(t, _)| t.clone());
+        let toast_el: Option<Div> = if let Some(t) = needs_toast {
+            let item_id = t.item_id.clone();
+            Some(
                 div()
                     .max_w(px(if tiny {
-                        120.
+                        160.
                     } else if compact {
-                        200.
+                        280.
                     } else {
-                        460.
+                        820.
                     }))
                     .min_w_0()
-                    .overflow_hidden()
                     .h(px(30.))
-                    .px(px(12.))
+                    .px(px(10.))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
-                    .bg(hxa(*color, 0.1))
+                    .gap_1()
+                    .bg(hxa(p.rose, 0.14))
                     .border_1()
-                    .border_color(hxa(*color, 0.4))
+                    .border_color(hxa(p.rose, 0.7))
                     .child(
                         div()
                             .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
                             .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
-                            .text_color(hx(*color))
+                            .text_color(hx(p.rose))
                             .truncate()
-                            .child(msg.clone()),
+                            .child(t.text()),
+                    )
+                    .child(
+                        div()
+                            .id("needs-toast-open")
+                            .flex_none()
+                            .h(px(22.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(hxa(p.rose, 0.28))
+                            .border_1()
+                            .border_color(hxa(p.rose, 0.8))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(9.))
+                            .text_color(hx(p.rose))
+                            .hover(|s| s.bg(hxa(p.rose, 0.4)))
+                            .child("OPEN")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_needs_you_item(&item_id, window, cx);
+                            })),
                     ),
-            ),
-            _ => None,
+            )
+        } else {
+            match &self.toast {
+                Some((msg, color, ts)) if now - ts < 7000 => Some(
+                    div()
+                        .max_w(px(if tiny {
+                            120.
+                        } else if compact {
+                            200.
+                        } else {
+                            460.
+                        }))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .bg(hxa(*color, 0.1))
+                        .border_1()
+                        .border_color(hxa(*color, 0.4))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.5))
+                                .text_color(hx(*color))
+                                .truncate()
+                                .child(msg.clone()),
+                        ),
+                ),
+                _ => None,
+            }
         };
         let mut toast_slot = div()
             .flex_1()

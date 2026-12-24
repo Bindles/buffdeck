@@ -51,6 +51,7 @@ mod mailbox;
 mod mcp;
 mod memory;
 mod msg_cli;
+mod needs_you;
 mod night;
 mod notify;
 mod onboarding;

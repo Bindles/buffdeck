@@ -392,6 +392,7 @@ impl AppView {
             "new-project" => self.open_newproj_dialog(window, cx),
             "open-projmap" => self.open_projmap_action(cx),
             "send-to-pc" => self.send_to_pc_action(cx),
+            "open-needs-you" => self.open_needs_you(window, cx),
             "open-palette" => self.open_palette(window, cx),
             "show-shortcuts" => self.open_shortcuts(window, cx),
             id if id.starts_with("flow-") => {

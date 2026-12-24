@@ -23,6 +23,17 @@ impl Render for AppView {
 impl AppView {
     fn render_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.record_window_bounds(window);
+        // NEEDS YOU attention: blink the window title until the view is read,
+        // and ask the OS for attention once for each new item.
+        let want_title = self.needs.window_title();
+        if want_title != self.window_title_last {
+            window.set_window_title(&want_title);
+            self.window_title_last = want_title;
+        }
+        if self.needs_attention_pending {
+            self.needs_attention_pending = false;
+            window.request_attention();
+        }
         let p = pal();
         let vp = window.viewport_size();
         let vw = f32::from(vp.width);

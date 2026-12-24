@@ -61,6 +61,8 @@ pub const COMMANDS_V2: &[&str] = &[
     "ask <text>",
     "note <text>",
     "park <text>",
+    "needs",
+    "answer <id> <choice>",
 ];
 
 const STATE_HEADER: &str =
@@ -144,6 +146,13 @@ pub enum Command {
     Show(String),
     /// `select <card>`: select a ticket on the open board.
     Select(String),
+    /// `needs`: list the waiting NEEDS YOU items.
+    Needs,
+    /// `answer <id> <choice>`: answer one waiting NEEDS YOU item.
+    Answer {
+        id: String,
+        choice: String,
+    },
     Unknown(String),
 }
 
@@ -162,6 +171,8 @@ impl Command {
             Command::Queue(_) => "queue",
             Command::Show(_) => "show",
             Command::Select(_) => "select",
+            Command::Needs => "needs",
+            Command::Answer { .. } => "answer",
             Command::Unknown(_) => "unknown",
         }
     }
@@ -190,6 +201,9 @@ pub fn parse_command(text: &str) -> Command {
     }
     if lower == "stop" {
         return Command::Stop;
+    }
+    if lower == "needs" || lower == "needs you" {
+        return Command::Needs;
     }
     if t.split_whitespace().count() == 2 {
         let mut words = t.split_whitespace();
@@ -233,6 +247,13 @@ pub fn parse_command(text: &str) -> Command {
             }
         }
         "queue" => Command::Queue(rest.to_string()),
+        "answer" => {
+            let (id, choice) = match rest.find(char::is_whitespace) {
+                Some(i) => (rest[..i].trim().to_string(), rest[i..].trim().to_string()),
+                None => (rest.trim().to_string(), String::new()),
+            };
+            Command::Answer { id, choice }
+        }
         _ => Command::Unknown(t.to_string()),
     }
 }
@@ -802,7 +823,7 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             verify_state(dir, &format!("project: {}", path.display()))
         }
         Command::Show(which) => match which.as_str() {
-            "home" | "board" | "team" | "settings" | "one" | "old" => {
+            "home" | "board" | "team" | "settings" | "needs" | "one" | "old" => {
                 Err(format!("{} needs BuffDeck running", which))
             }
             other => Err(format!(
@@ -817,6 +838,8 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 Err("select needs BuffDeck running".to_string())
             }
         }
+        Command::Needs => Err("needs needs BuffDeck running".to_string()),
+        Command::Answer { .. } => Err("answer needs BuffDeck running".to_string()),
     }
 }
 
@@ -1760,7 +1783,83 @@ pub fn submit_and_wait_http(
 }
 
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | one | old | select <card> | ask <text> | note <text> | park <text>";
+commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>";
+
+/// Plain list of waiting items from `needs.json`, one line per item.
+pub fn needs_text(v: &Value) -> String {
+    let items = v
+        .get("items")
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if items.is_empty() {
+        return "needs: nothing waiting\n".to_string();
+    }
+    let mut out = format!("needs: {} waiting\n", items.len());
+    for it in &items {
+        let id = it.get("id").and_then(|x| x.as_str()).unwrap_or("-");
+        let kind = it.get("kind").and_then(|x| x.as_str()).unwrap_or("-");
+        let src = it.get("source").cloned().unwrap_or(Value::Null);
+        let label: Vec<&str> = ["project", "chat", "pc"]
+            .iter()
+            .filter_map(|k| {
+                src.get(*k)
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .collect();
+        let question = it.get("question").and_then(|x| x.as_str()).unwrap_or("-");
+        let options: Vec<String> = it
+            .get("options")
+            .and_then(|o| o.as_array())
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| o.as_str().map(|s| format!("{}) {}", i + 1, s)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let time = it.get("time").and_then(|x| x.as_str()).unwrap_or("-");
+        out.push_str(&format!(
+            "- {} | {} | {} | {} | options: {} | {}\n",
+            id,
+            kind,
+            label.join(" · "),
+            question,
+            options.join(" "),
+            time
+        ));
+    }
+    out
+}
+
+/// One plain stats line from `stats.json` values; unknown stays `unknown`.
+pub fn needs_stats_line(stats: &Value) -> String {
+    let show = |key: &str| -> String {
+        stats
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    format!(
+        "stats: running {} · waiting {} · done today {}\n",
+        show("running"),
+        show("waiting"),
+        show("done_today")
+    )
+}
+
+/// Change line printed after `ctl answer` succeeds.
+pub fn answer_change_line(id: &str, choice: &str, waiting: Option<usize>) -> String {
+    let waiting = waiting
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!(
+        "changed: {} answered \"{}\" · {} item(s) still waiting",
+        id, choice, waiting
+    )
+}
 
 /// `buffdeck ctl state [--json]` prints `state.md` or the JSON snapshot;
 /// `buffdeck ctl info [--json]` prints a summary or JSON; `buffdeck ctl
@@ -1802,6 +1901,47 @@ pub fn cli(args: &[String]) -> i32 {
             let v = info_for_cli(&dir);
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             0
+        }
+        Some("needs") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
+            let json_mode = args.len() == 2;
+            match crate::needs_you::read_needs(&dir) {
+                Ok(v) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    } else {
+                        print!("{}", needs_text(&v));
+                        print!("{}", needs_stats_line(&crate::needs_you::read_stats(&dir)));
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck ctl: {}", e);
+                    1
+                }
+            }
+        }
+        Some("answer") if args.len() >= 3 => {
+            let id = args[1].trim();
+            let choice = args[2..].join(" ");
+            let text = format!("answer {} {}", id, choice);
+            match submit_and_wait(&dir, &text, Duration::from_millis(15000)) {
+                Ok(line) => {
+                    println!("{}", line);
+                    if result_ok(&line) {
+                        let waiting = crate::needs_you::read_needs(&dir).ok().and_then(|v| {
+                            v.get("items").and_then(|i| i.as_array()).map(|a| a.len())
+                        });
+                        println!("{}", answer_change_line(id, choice.trim(), waiting));
+                        0
+                    } else {
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck ctl: {}", e);
+                    1
+                }
+            }
         }
         Some("info") => {
             if let Err(e) = ensure_files(&dir) {
@@ -2362,7 +2502,9 @@ mod tests {
             parse_command("queue fix the login bug"),
             Command::Queue("fix the login bug".into())
         );
-        assert_eq!(COMMANDS_V2.len(), 16);
+        assert_eq!(COMMANDS_V2.len(), 18);
+        assert!(COMMANDS_V2.contains(&"needs"));
+        assert!(COMMANDS_V2.contains(&"answer <id> <choice>"));
 
         let dir = temp_loop("v2");
         ensure_files(&dir).unwrap();
@@ -2524,6 +2666,105 @@ mod tests {
         drop(held);
         let again = lock_loop(&dir).expect("lock after drop");
         drop(again);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn ctl_needs_and_answer_parse_with_show_needs() {
+        assert_eq!(parse_command("needs"), Command::Needs);
+        assert_eq!(parse_command("NEEDS"), Command::Needs);
+        assert_eq!(parse_command("show needs"), Command::Show("needs".into()));
+        assert_eq!(
+            parse_command("answer chat-m-1 Done"),
+            Command::Answer {
+                id: "chat-m-1".into(),
+                choice: "Done".into()
+            }
+        );
+        assert_eq!(
+            parse_command("answer approval-r-1 Approve"),
+            Command::Answer {
+                id: "approval-r-1".into(),
+                choice: "Approve".into()
+            }
+        );
+        assert_eq!(
+            parse_command("answer job-t-1 Remove"),
+            Command::Answer {
+                id: "job-t-1".into(),
+                choice: "Remove".into()
+            }
+        );
+        assert_eq!(Command::Needs.name(), "needs");
+        assert_eq!(
+            Command::Answer {
+                id: "x".into(),
+                choice: "y".into()
+            }
+            .name(),
+            "answer"
+        );
+    }
+
+    #[test]
+    fn ctl_needs_lists_waiting_items_or_says_nothing_waiting() {
+        let empty = serde_json::json!({"items": []});
+        assert_eq!(needs_text(&empty), "needs: nothing waiting\n");
+        let v = serde_json::json!({
+            "items": [{
+                "id": "chat-m-1",
+                "kind": "chat",
+                "source": {"project": "demo-app", "chat": "Check in", "pc": "ASUS"},
+                "question": "buffy-1 asks: Can you read the shared folder?",
+                "options": ["On it", "Done"],
+                "time": "2026-12-24 02:00:00"
+            }]
+        });
+        let text = needs_text(&v);
+        assert!(text.starts_with("needs: 1 waiting\n"), "{}", text);
+        assert!(
+            text.contains("chat-m-1 | chat | demo-app · Check in · ASUS"),
+            "{}",
+            text
+        );
+        assert!(text.contains("options: 1) On it 2) Done"), "{}", text);
+        assert!(text.contains("2026-12-24 02:00:00"), "{}", text);
+        let stats = serde_json::json!({"running": 2, "waiting": 1, "done_today": null});
+        let line = needs_stats_line(&stats);
+        assert_eq!(line, "stats: running 2 · waiting 1 · done today unknown\n");
+        assert!(needs_stats_line(&serde_json::json!({})).contains("running unknown"));
+    }
+
+    #[test]
+    fn ctl_answer_change_line_names_item_choice_and_waiting_count() {
+        assert_eq!(
+            answer_change_line("chat-m-1", "Done", Some(0)),
+            "changed: chat-m-1 answered \"Done\" · 0 item(s) still waiting"
+        );
+        assert!(
+            answer_change_line("job-t-1", "Retry", Some(2)).contains("2 item(s) still waiting")
+        );
+        assert!(answer_change_line("x", "On it", None).contains("unknown"));
+    }
+
+    #[test]
+    fn ctl_answer_offline_is_refused_with_a_plain_reason() {
+        let dir = temp_loop("answer-closed");
+        let line =
+            submit_and_wait(&dir, "answer chat-m-1 Done", Duration::from_millis(300)).unwrap();
+        assert!(
+            line.ends_with("| fail: answer needs BuffDeck running"),
+            "{}",
+            line
+        );
+        assert!(!result_ok(&line));
+        // A bad id while closed is still a plain refusal, not ok.
+        let bad = submit_and_wait(&dir, "answer nope On it", Duration::from_millis(300)).unwrap();
+        assert!(
+            bad.contains("fail: answer needs BuffDeck running"),
+            "{}",
+            bad
+        );
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 }

@@ -1,4 +1,4 @@
-//! ONE layout: 4 rail buttons (HOME, BOARD, TEAM, SETTINGS), the folder-first
+//! ONE layout: 5 rail buttons (NEEDS YOU, HOME, BOARD, TEAM, SETTINGS), the folder-first
 //! BOARD, the start box, the factory list, the Assistant panel and the full
 //! TEAM and SETTINGS screens. The old screens stay one click away and are the
 //! default layout (v6 correction, 2026-12-22).
@@ -19,6 +19,7 @@ use style::{
 };
 pub mod factories;
 pub mod fallback;
+pub mod needs_you;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,17 +34,19 @@ use crate::uptime::{EngineAction, EngineState};
 
 use crate::widgets::*;
 
-/// The 4 destinations of the ONE layout.
+/// The 5 destinations of the ONE layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OneScreen {
+    NeedsYou,
     Home,
     Board,
     Team,
     Settings,
 }
 
-/// Rail items, in order. Exactly 4.
-pub const ONE_NAV: [(OneScreen, &str, IconName); 4] = [
+/// Rail items, in order. Exactly 5: NEEDS YOU first, then the four home screens.
+pub const ONE_NAV: [(OneScreen, &str, IconName); 5] = [
+    (OneScreen::NeedsYou, "NEEDS YOU", IconName::BellDot),
     (OneScreen::Home, "HOME", IconName::Sparkles),
     (OneScreen::Board, "BOARD", IconName::FileText),
     (OneScreen::Team, "TEAM", IconName::Network),
@@ -920,10 +923,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// The 4-button rail for the ONE layout.
+    /// The 5-button rail for the ONE layout, with a count badge on NEEDS YOU.
     pub fn render_one_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let cur = self.one.screen;
+        let waiting = self.needs.items.len();
         div()
             .w(px(84.))
             .flex_none()
@@ -939,9 +943,22 @@ impl AppView {
             .children(ONE_NAV.iter().map(|(screen, label, icon_name)| {
                 let screen = *screen;
                 let active = header::active(cur, screen);
-                let accent = p.accent;
+                let accent = if screen == OneScreen::NeedsYou && waiting > 0 {
+                    p.bad
+                } else {
+                    p.accent
+                };
+                let badge = if screen == OneScreen::NeedsYou {
+                    needs_you::rail_badge(waiting)
+                } else {
+                    String::new()
+                };
                 div()
-                    .id(format!("one-rail-{}", label.to_ascii_lowercase()))
+                    .id(format!(
+                        "one-rail-{}",
+                        label.to_ascii_lowercase().replace(' ', "-")
+                    ))
+                    .relative()
                     .w(px(72.))
                     .h(px(54.))
                     .border_1()
@@ -960,8 +977,12 @@ impl AppView {
                             .border_color(hxa(accent, 0.65))
                     })
                     .when(!active, |el| el.hover(|s| s.bg(hx(p.hover))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.one.screen = screen;
+                        if screen == OneScreen::NeedsYou {
+                            this.needs.mark_read();
+                            window.focus(&this.focus_root, cx);
+                        }
                         cx.notify();
                     }))
                     .child(icon(*icon_name, if active { accent } else { p.dim }, 20.))
@@ -970,16 +991,39 @@ impl AppView {
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(MONO))
+                            .whitespace_nowrap()
                             .text_color(hx(if active { accent } else { p.dim }))
                             .child(*label),
                     )
+                    .when(!badge.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .min_w(px(15.))
+                                .h(px(15.))
+                                .px(px(3.))
+                                .rounded(px(999.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(hx(p.bad))
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(10.))
+                                .text_color(hx(p.inset))
+                                .child(badge),
+                        )
+                    })
             }))
             .into_any_element()
     }
 
-    /// ONE slice content: dispatch to the 4 screens.
+    /// ONE slice content: dispatch to the 5 screens.
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.one.screen {
+            OneScreen::NeedsYou => self.render_one_needs_you(cx),
             OneScreen::Home => self.render_one_home(window, cx),
             OneScreen::Board => self.render_one_board(window, cx),
             OneScreen::Team => self.render_one_team(window, cx),
@@ -3095,10 +3139,14 @@ mod tests {
     }
 
     #[test]
-    fn one_nav_has_exactly_four_destinations() {
-        assert_eq!(ONE_NAV.len(), 4);
+    fn one_nav_has_exactly_five_destinations_with_needs_you_first() {
+        assert_eq!(ONE_NAV.len(), 5);
         let labels: Vec<&str> = ONE_NAV.iter().map(|(_, l, _)| *l).collect();
-        assert_eq!(labels, ["HOME", "BOARD", "TEAM", "SETTINGS"]);
+        assert_eq!(labels, ["NEEDS YOU", "HOME", "BOARD", "TEAM", "SETTINGS"]);
+        assert_eq!(ONE_NAV[0].0, OneScreen::NeedsYou);
+        assert_eq!(crate::views_one::needs_you::rail_badge(0), "");
+        assert_eq!(crate::views_one::needs_you::rail_badge(1), "1");
+        assert_eq!(crate::views_one::needs_you::rail_badge(120), "99");
     }
 
     #[test]
