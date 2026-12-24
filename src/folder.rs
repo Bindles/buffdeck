@@ -777,11 +777,15 @@ fn ticket_paths(root: &Path) -> Vec<PathBuf> {
 
 /// Parse `docs/tickets/*.md`, sorted by file name. Bad tickets are skipped, never panic.
 pub fn read_tickets(root: &Path) -> Vec<TicketFile> {
-    ticket_paths(root)
-        .iter()
-        .filter_map(|p| fs::read_to_string(p).ok())
-        .filter_map(|text| parse_ticket(&text))
-        .collect()
+    ticket_files(root).map(|(_, ticket)| ticket).collect()
+}
+
+/// Keep the matching path for views showing a ticket's last edit.
+pub(crate) fn ticket_files(root: &Path) -> impl Iterator<Item = (PathBuf, TicketFile)> {
+    ticket_paths(root).into_iter().filter_map(|path| {
+        let ticket = parse_ticket(&fs::read_to_string(&path).ok()?)?;
+        Some((path, ticket))
+    })
 }
 
 fn one_line(text: &str) -> String {

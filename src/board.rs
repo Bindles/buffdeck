@@ -85,7 +85,10 @@ pub fn needs_you(t: &TicketFile) -> bool {
 
 /// Rebuild the board from `docs/tickets/*.md` under `root`.
 pub fn board_from_folder(root: &Path) -> Board {
-    let tickets = crate::folder::read_tickets(root);
+    from_tickets(crate::folder::read_tickets(root))
+}
+
+pub(crate) fn from_tickets(tickets: Vec<TicketFile>) -> Board {
     let mut columns: [Vec<usize>; 7] = std::array::from_fn(|_| Vec::new());
     let mut needs = Vec::new();
     for (i, t) in tickets.iter().enumerate() {

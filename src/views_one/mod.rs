@@ -6,6 +6,7 @@
 //! Project truth lives in the folder's files; the UI keeps only selection state
 //! (`OneUi`).
 
+mod board;
 pub(crate) mod header;
 mod style;
 use style::{
@@ -1614,12 +1615,19 @@ impl AppView {
         let name = folder::directory_of(&root)
             .map(|d| d.name)
             .unwrap_or_else(|_| root.display().to_string());
-        let exists = root.is_dir();
-        let board: Board = if exists {
-            crate::board::board_from_folder(&root)
-        } else {
-            Board::default()
-        };
+
+        let (tickets, ages): (Vec<_>, Vec<_>) = folder::ticket_files(&root)
+            .map(|(path, ticket)| {
+                let age = path
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs());
+                (ticket, board::edited(age))
+            })
+            .unzip();
+        let board = crate::board::from_tickets(tickets);
         let root_key = root.display().to_string();
         let archived = self
             .settings
@@ -1807,10 +1815,6 @@ impl AppView {
             .gap(px(SM))
             .w_full()
             .child(ribbon_row)
-            .child(help_line(&format!(
-                "DIR  {}  ·  the one source of truth: tickets, specs, notes and evidence live in this folder",
-                root.display()
-            )))
             .child(help_line(&plan.line()))
             .when(
                 self.one
@@ -1848,20 +1852,22 @@ impl AppView {
                 Some(header_right),
             ))
             .child(unix_card(
-                "FLOW",
-                "one simple loop · one main action · the directory is the truth",
+                "Workflow",
+                "Project steps",
                 p.accent,
                 flow_body.into_any_element(),
             ))
             .child(unix_card(
-                "WALK TEST",
-                "does a cold reader know where to start?",
+                "Project check",
+                "Folder and tickets",
                 p.ok,
                 top.into_any_element(),
             ));
 
         // 7 columns read straight from the folder; no drag, no editing in the slice.
+        let (_, width) = board::layout(window.viewport_size().width.into());
         let mut cols = div()
+            .flex_none()
             .flex()
             .gap(px(SM))
             .w_full()
@@ -1869,9 +1875,9 @@ impl AppView {
             .flex_wrap()
             .pb(px(SM));
         for (ci, stage) in COLUMNS.iter().enumerate() {
-            let mut column = div()
+            let column = div()
                 .id(format!("one-col-{}", ci))
-                .w(px(190.))
+                .w(px(width))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -1885,12 +1891,29 @@ impl AppView {
                     format!("{} · {}", stage.label(), board.columns[ci].len()),
                     p.dim,
                 ));
+            let mut cards = div()
+                .id(format!("tickets-{ci}"))
+                .max_h(px(256.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(SM));
             for &ti in &board.columns[ci] {
                 if let Some(t) = board.tickets.get(ti) {
                     let selected = self.one.selected_ticket.as_deref() == Some(t.id.as_str());
                     let tid = t.id.clone();
                     let needs = board.needs_you.contains(&ti);
+                    let (title, state, age, meta) =
+                        board::parts(&t.title, *stage, &ages[ti], &t.id);
+                    let tone = match stage {
+                        TicketStage::Done => p.ok,
+                        TicketStage::Review => p.warn,
+                        TicketStage::Building => p.accent,
+                        _ => p.dim,
+                    };
                     let mut ticket = div()
+                        .flex_none()
+                        .min_w_0()
                         .id(format!("one-ticket-{}", t.id))
                         .w_full()
                         .flex()
@@ -1922,33 +1945,35 @@ impl AppView {
                                 .text_size(px(SMALL))
                                 .text_color(hx(p.text))
                                 .whitespace_normal()
-                                .child(t.title.clone()),
+                                .child(title.to_owned()),
                         )
+                        .child(div().flex().child(pill(state, tone, 0.1, tone)))
                         .child(
                             div()
-                                .font_family(FONT_MONO)
+                                .flex()
+                                .gap(px(XS))
                                 .text_size(px(MONO))
                                 .text_color(hx(p.dim))
-                                .child(format!("#{}", t.id)),
+                                .child(age.to_owned())
+                                .child(div().flex_1().min_w_0().truncate().child(meta)),
                         );
                     if needs {
                         ticket = ticket.child(pill("NEEDS YOU", p.warn, 0.12, p.warn));
                     }
-                    column = column.child(ticket);
+                    cards = cards.child(ticket);
                 }
             }
             if board.columns[ci].is_empty() {
-                column = column.child(
+                cards = cards.child(
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(MONO))
                         .text_color(hx(p.dim))
-                        .child("—"),
+                        .child(board::EMPTY),
                 );
             }
-            cols = cols.child(column);
+            cols = cols.child(column.child(cards));
         }
-        page = page.child(cols);
 
         if let Some(sel) = self.one.selected_ticket.clone()
             && let Some(t) = board.tickets.iter().find(|t| t.id == sel)
@@ -1963,7 +1988,11 @@ impl AppView {
                     format!("#{} {}", t.id, t.title),
                     p.secondary,
                 ))
-                .child(key_value("STAGE", t.stage.label(), p.accent))
+                .child(
+                    div()
+                        .flex()
+                        .child(pill(t.stage.label(), p.accent, 0.1, p.accent)),
+                )
                 .child(key_value(
                     "SPEC",
                     t.spec.clone().unwrap_or_else(|| "—".into()),
@@ -2009,7 +2038,7 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .child(page)
+            .child(page.child(cols))
             .into_any_element()
     }
 
