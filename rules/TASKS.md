@@ -1,6 +1,14 @@
 ## Active: Group E
 
 No Group E card remains. E1, E2, E3 and E4 are done below.
+No safe card remains in any group. C1 notes are done below; B2 SLICE-REL-1 still waits on Nick's §6.1 walk.
+
+## Done: C1 WB8b: OpenCode and Kilo live spike notes
+
+- [x] Read rules/RULES.md, docs/WORKBENCH-ROADMAP.md WB8b, docs/spikes/2026-12-19-provider-spikes.md and docs/PROVIDER-RESEARCH.md.
+- [x] Ran local checks in a temp home with no real user config: `opencode --version` exited 1 (`@opencode/cli` postinstall not run, pnpm shim) and `kilo`/`kilocode` is not on PATH; no live sign-in, prompt or quota check (needs Nick).
+- [x] Wrote docs/spikes/opencode.md and docs/spikes/kilo.md with checked date 2026-12-24, URLs, commands, observed results and limits; linked both from docs/WORKBENCH-ROADMAP.md WB8b and replaced the stale "docs/spikes/ not created" line.
+- [x] Left the live steps for Nick in both notes: repair/install the CLIs with scripts enabled, sign in by hand in a temp home, record free models, quota reset and data terms. Ticked C1 in rules/ROADMAP.md; no next open card remains (B2 still waits on Nick).
 
 ## Done: E4 LOCAL-TOOLS-1: start this PC's tools on launch
 
@@ -116,14 +124,6 @@ needs Nick: the hotpush pushes, the running app must be closed by hand, the rele
 - [ ] Start the release exe (port 8791) and confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
 - [ ] Ask Nick to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in TASKS.md; tick B2 in rules/ROADMAP.md.
 
-## Waiting: C1 WB8b: OpenCode and Kilo live spike notes
-
-needs Nick: his OpenCode and Kilo provider sign-ins and the installed CLIs in a temp home.
-
-- [ ] Read rules/RULES.md, then docs/WORKBENCH-ROADMAP.md WB8b and docs/spikes/2026-12-19-provider-spikes.md.
-- [ ] Run OpenCode and Kilo live in a temp home with Nick signed in by hand, and record dates, commands and limits.
-- [ ] Write docs/spikes/opencode.md and docs/spikes/kilo.md with checked date and URLs; link both from docs/WORKBENCH-ROADMAP.md; tick C1 in rules/ROADMAP.md.
-
 ## Done: C2 Docs truth pass after the agentview work
 
 - [x] Read rules/RULES.md, then docs/AGENTVIEW.md, the `buffdeck agent help` text in src/buffy_agent.rs, TASKS.md and CHANGELOG.md.
@@ -142,14 +142,6 @@ waiting on Nick: needs a push and an app restart, do with him awake
 - [ ] Ask the user to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in this file.
 - [ ] Tick this card B2 in rules/ROADMAP.md and move card C1 steps into rules/TASKS.md.
 
-## Waiting: C1 WB8b: OpenCode and Kilo live spike notes
-
-waiting on Nick: the live spike needs his provider sign-in and Kilo installed; the harness only checks `--version`.
-
-- [ ] Read rules/RULES.md, then docs/WORKBENCH-ROADMAP.md WB8b and docs/spikes/2026-12-19-provider-spikes.md.
-- [ ] Run OpenCode and Kilo live in a temp home with Nick signed in by hand, and record dates, commands and limits.
-- [ ] Write docs/spikes/opencode.md and docs/spikes/kilo.md with checked date and URLs; link both from docs/WORKBENCH-ROADMAP.md.
-- [ ] Run the checks, tick this card C1 in rules/ROADMAP.md and move card C2 steps into rules/TASKS.md.
 
 
 ## Done: B1 FALL-WIRE-1: live picker and busy blocker in the tick

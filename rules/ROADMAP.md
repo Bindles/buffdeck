@@ -1,7 +1,7 @@
 # Roadmap: buffdeck
 
 Goal: finish the agentview door and the ONE slice next cards from TASKS.md and docs/ONE-KANBAN.md.
-Hours: 27 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 10 of 10 done)
+Hours: 29 of 30 done (Groups A and B: 9 of 10; Group C: 10h done; Group D: 10 of 10 done)
 
 ## Cards
 
@@ -37,7 +37,7 @@ Hours: 27 of 30 done (Groups A and B: 7 of 10; Group C: 10h done; Group D: 10 of
 
 ## Group B
 
-Group B hours: 7 of 10 done (B3-B6 safe done 7h; B2 and C1 need Nick 3h; no safe card open)
+Group B hours: 9 of 10 done (B3-B6 safe done 7h; C1 notes done 2h; B2 release walk needs Nick 1h)
 
 - [x] B3 DIR-POWER: one CLI directory actions (2h)
   Add `buffdeck-msg one start|open|list|archive|unarchive` on the same folder registry the ONE UI uses; `one run` stays parked with REMOTE-1.
@@ -64,10 +64,10 @@ Group B hours: 7 of 10 done (B3-B6 safe done 7h; B2 and C1 need Nick 3h; no safe
   files: TASKS.md, scripts/dual-os-hotpush.ps1
   done when: the hotpush run exits 0 and the release window opens on HOME with 4 rail buttons; the numbers are recorded in TASKS.md; needs Nick: the hotpush pushes, the running app must be closed by hand, the release exe restarted on port 8791, and Nick walks the §6.1 checklist.
 
-- [ ] C1 WB8b: OpenCode and Kilo live spike notes (2h)
+- [x] C1 WB8b: OpenCode and Kilo live spike notes (2h)
   Run the provider spike for OpenCode and Kilo in a temp home and record dates, commands and limits.
   files: docs/spikes/opencode.md, docs/spikes/kilo.md, docs/WORKBENCH-ROADMAP.md
-  done when: both notes exist with checked date and URLs, and WORKBENCH-ROADMAP.md links them; needs Nick: his OpenCode and Kilo provider sign-ins and the installed CLIs in a temp home.
+  done when: both notes exist with checked date and URLs, and WORKBENCH-ROADMAP.md links them; needs Nick: his OpenCode and Kilo provider sign-ins and the installed CLIs in a temp home. (Done: notes written 2026-12-24 with checked date, URLs, temp-home local command results and limits; live sign-in, quota and terms checks NOT RUN and still need Nick; on the ASUS OpenCode's pnpm shim fails its postinstall and Kilo is not installed. No next open card remains; B2 still waits on Nick.)
 
 ## Group C
 

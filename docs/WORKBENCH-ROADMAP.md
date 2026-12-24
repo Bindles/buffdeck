@@ -589,9 +589,15 @@ Rules for waves:
   saved machine name until routes sync). Evidence: `./scripts/e2e.sh all` =
   `e2e: all 30 suites passed in 317.6s` in WSL Ubuntu 24.04; screenshots
   `more-open.png`, `bell.png`, `brain-open.png`, `history-click.png` inspected.
-- **WB8b still open:** live CLI spikes (OpenCode, Kilo, Antigravity, Junie Lite,
-  Hermes ACP; `docs/spikes/` not created) and a live check of the hosted
-  endpoints (ignored `studio::tests::live_review`, temp home).
+- **WB8b partial (2026-12-24):** spike notes for OpenCode and Kilo added at
+  [spikes/opencode.md](spikes/opencode.md) and [spikes/kilo.md](spikes/kilo.md)
+  with checked date, URLs, temp-home local checks and limits. Live sign-in,
+  quota and terms checks were NOT RUN and still need Nick (on the ASUS the
+  OpenCode pnpm shim fails its postinstall and Kilo is not installed). Harness
+  report: [spikes/2026-12-19-provider-spikes.md](spikes/2026-12-19-provider-spikes.md).
+  Still open: live CLI spikes for Antigravity, Junie Lite and Hermes ACP, and a
+  live check of the hosted endpoints (ignored `studio::tests::live_review`, temp
+  home).
 - **Also not verified:** `cargo clippy --all-targets -- -D warnings` (component
   missing in the WSL toolchain); look of every refreshed screenshot by hand
   beyond the ones listed.
