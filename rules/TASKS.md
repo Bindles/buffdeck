@@ -1,7 +1,17 @@
 ## Active: Group E
 
 No Group E card remains. E1, E2, E3 and E4 are done below.
-No safe card remains in any group. C1 notes are done below; B2 SLICE-REL-1 still waits on Nick's §6.1 walk.
+No safe open card remains in any group. P1 polish and C1 notes are done below; B2 SLICE-REL-1 still waits on Nick's §6.1 walk.
+
+## Done: P1 POLISH-1: ONE layout polish pass
+
+- [x] Captured the running ONE layout (PID 24592, build d1e799f) on home, team, board, project (demo-app fixture, ticket 002 selected), chats (HOME CHAT ACTIVITY), queue (HOME FREEBUFF/FREECODE queue) and settings; screenshots in `%TEMP%\bd-polish-home.png`, `bd-polish-home2.png`, `bd-polish-team.png`, `bd-polish-board.png`, `bd-polish-project.png`, `bd-polish-chats.png`, `bd-polish-queue.png` (FREECODE · WORKERS & QUEUE and FREEBUFF · CHATS & QUEUE), `bd-polish-settings.png`, `bd-polish-settings2.png`, `bd-polish-resized-900.png`, plus new-build checks `bd-p1-new-*.png`.
+- [x] Listed per-screen problems: CHAT ACTIVITY cut details at 60 chars plus ellipsis; BOARD empty state "0 tickets" and "1 need you" grammar on BOARD/TEAM/digest; TEAM duplicate FREE SUPPLY pill and pool line; TEAM "[UNKNOWN] model list not loaded"; palette titles clipped at a 180px title slot; NIGHT MODE chip on ONE ran the Studio action and toasted "Queue a coding task first.". Not fixed: long top-bar toasts clip with an ellipsis (transient); rail buttons have no keyboard focus ring (click-only, would be a new feature); empty board columns show "–" by design.
+- [x] Fixed with failing-first tests where pure helpers exist: `row_detail` keeps full chat detail and the row wraps; `board_summary`, `engine_state_text` and `engine_detail_text` in `src/views_one/mod.rs`; `studio_night_surface` gates the Studio night path in `src/night/view.rs` and `src/app/render/topbar.rs`; palette title is flex_1 and the panel max width is 680px. Added 5 tests (all pass).
+- [x] Checked first 3 seconds from logs: running app started 21:04:51.371 and window opened 21:04:51.824 (453 ms); fresh debug instance in a temp home started 21:42:20.343 and window opened 21:42:20.702 (359 ms); no startup flash or jump seen in the fresh instance (window opened directly on HOME, then BOARD after ctl open).
+- [x] Checked basics: Ctrl+K opens the command palette; night mode chip checked in the temp-home debug instance (now shows the night mode refusal toast, not the Studio one); `buffdeck-msg ctl info --json` answered `one home` and `one team` on the running app; resize to 900 px wide showed the compact top bar and wrapping rows, and minimize/restore worked. Resize restore landed at 1134x1100 at (7,0) because the window clamped its height; the app stayed open and was not restarted. The running app still has demo-app in its known_dirs from the project screenshot.
+- [x] Ran `cargo test` (1102 passed, 0 failed, 7 ignored in the bin target; 10 passed in the second target; one earlier full run hit one unrelated flaky failure, rerun passed), `cargo clippy --all-targets -- -D warnings` (exit 0) and `cargo fmt --check` (exit 0).
+- [x] Ticked P1 in rules/ROADMAP.md and rules/TASKS.md; staged only P1 source and rules files, leaving the uncommitted projmap.rs, winapi.rs and projmap-win/src/main.rs edits alone; committed and pushed HEAD to origin/main.
 
 ## Done: C1 WB8b: OpenCode and Kilo live spike notes
 

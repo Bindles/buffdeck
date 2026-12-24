@@ -407,7 +407,8 @@ impl AppView {
             bar = bar.child(chip);
         }
 
-        let studio = self.nav == Nav::Workbench;
+        let studio =
+            crate::night::studio_night_surface(self.settings.one_ui, self.nav == Nav::Workbench);
         let night_on = if studio {
             self.wb_ui.studio.night
         } else {

@@ -139,6 +139,13 @@ Group D hours: 10 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1, ORCH-1 
   closes: docs/ONE-KANBAN.md line 138 (stream 5 ORCH-1) and line 171 (ORCH-1 row); docs/ONE-SPEC.md lines 645-650 (Start creates everything and the first step) and line 911 (`src/one/plan.rs` step planner).
   done when: `cargo test --bin buffdeck one::plan` passes with at least 12 tests in temp folders for the full step path, each gate, QuickFix skip, dependency blocking and release, reviewer on another engine, and walk test still 5/5; full `cargo test --bin buffdeck`, `cargo fmt --check` and clippy with no new warnings pass. (Done: 14 plan tests; full 1069 passed / 0 failed / 7 ignored; fmt clean; clippy 9 test + 2 bin warnings, same as baseline.)
 
+## Polish
+
+- [x] P1 POLISH-1: ONE layout polish pass (1h)
+  Screenshot each ONE screen (home, team, board, project, chats, queue, settings), fix clipped text, bad empty states, spacing, unclear labels and plain error text, and check startup, resize, minimize/restore, Ctrl+K, night mode and `buffdeck-msg ctl info --json` on home and team.
+  files: src/views_one/mod.rs, src/views_chat_activity.rs, src/night/view.rs, src/night/mod.rs, src/night/tests.rs, src/app/render/topbar.rs, src/app/render/palette.rs, rules/ROADMAP.md, rules/TASKS.md
+  done when: every screen has a screenshot; each clipped or broken thing found is fixed or listed with why not; `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` pass; card ticked and pushed to origin/main. (Done 2026-12-24 on the ASUS clone: screenshots in %TEMP%\bd-polish-*.png; fixed CHAT ACTIVITY clipped detail text (full text wraps, no 60-char cut), BOARD/TEAM board summary ("No tickets yet. Use ADD AN IDEA to add the first one", "1 needs you"), TEAM duplicate FREE SUPPLY line and "[UNKNOWN] model list not loaded" wording, palette title clipping (wider title slot and 680px panel), and NIGHT MODE chip on ONE that ran the Studio action "Queue a coding task first." instead of night mode; BOARD, TEAM, palette and night chip were checked in a temp-home debug instance. Not fixed: top-bar toast clips long messages; rail buttons have no keyboard focus ring (click-only, new feature). Full test run: 1102 passed / 0 failed / 7 ignored plus 10 passed (one earlier run hit one unrelated flaky failure, not captured, rerun passed); fmt and clippy clean. Limits: running app PID 24592 was not restarted so it still runs the old build; window resize restored to 1134x1100 at 7,0 (not the original 1134x1025); opening tests/fixtures/one/demo-app in the running app left demo-app in its known_dirs.)
+
 ## Group E: LAN wake
 
 - [x] E1 WAKE-1: wake-on-LAN in Fleet

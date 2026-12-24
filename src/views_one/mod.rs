@@ -39,6 +39,40 @@ pub const ONE_NAV: [(OneScreen, &str, IconName); 4] = [
     (OneScreen::Settings, "SETTINGS", IconName::Settings),
 ];
 
+/// Plain one-line board summary for BOARD and TEAM. The verb agrees with the
+/// number, and an empty board says what to do next in plain words.
+pub fn board_summary(tickets: usize, needs_you: usize) -> String {
+    if tickets == 0 {
+        return "No tickets yet. Use ADD AN IDEA to add the first one".to_string();
+    }
+    let mut s = format!("{} ticket{}", tickets, if tickets == 1 { "" } else { "s" });
+    if needs_you > 0 {
+        s.push_str(&format!(
+            " · {} {} you",
+            needs_you,
+            if needs_you == 1 { "needs" } else { "need" }
+        ));
+    }
+    s
+}
+
+/// Plain pill text for an engine state on ONE TEAM.
+pub fn engine_state_text(state: EngineState) -> String {
+    match state {
+        EngineState::Unknown => "NOT CHECKED".to_string(),
+        other => other.label().to_uppercase(),
+    }
+}
+
+/// Plain detail wording for ONE TEAM engine rows.
+pub fn engine_detail_text(detail: &str) -> String {
+    if detail == "model list not loaded" {
+        "Model list not loaded yet.".to_string()
+    } else {
+        detail.to_string()
+    }
+}
+
 struct HomeRowView {
     root: String,
     name: String,
@@ -833,10 +867,8 @@ impl AppView {
                     let board = crate::board::board_from_folder(&root);
                     let (act, _) = next_action(&board);
                     let mut line = format!(
-                        "{} ticket{}, {} need you. Next step: {}.",
-                        board.tickets.len(),
-                        if board.tickets.len() == 1 { "" } else { "s" },
-                        board.needs_you.len(),
+                        "{}. Next step: {}.",
+                        board_summary(board.tickets.len(), board.needs_you.len()),
                         act
                     );
                     let takeover = root.join(".buffdeck/takeover.md");
@@ -1651,14 +1683,7 @@ impl AppView {
             )
             .into_any_element();
 
-        let mut summary = format!(
-            "{} ticket{}",
-            board.tickets.len(),
-            if board.tickets.len() == 1 { "" } else { "s" }
-        );
-        if !board.needs_you.is_empty() {
-            summary.push_str(&format!(" · {} need you", board.needs_you.len()));
-        }
+        let summary = board_summary(board.tickets.len(), board.needs_you.len());
         let mut top = div().flex().flex_col().gap_2().w_full().child(
             div()
                 .font_family(FONT_MONO)
@@ -1958,7 +1983,7 @@ impl AppView {
         let statuses = self.wb_ui.up_statuses.clone();
         let pool = crate::engine::pool_from_statuses(&statuses, &self.settings);
         let ready = crate::engine::free_pool(&pool).len();
-        let pool_line = crate::engine::pool_line(&pool);
+        let engines = crate::engine::distinct_engines(&pool);
         let picked = crate::uptime::pick_next_engine(&statuses).cloned();
 
         // One live line: what Buffy sees right now.
@@ -1966,13 +1991,14 @@ impl AppView {
             Some(root) if root.is_dir() => {
                 let board = crate::board::board_from_folder(&root);
                 let (act, _) = next_action(&board);
+                let state = if board.tickets.is_empty() {
+                    "no tickets yet".to_string()
+                } else {
+                    board_summary(board.tickets.len(), board.needs_you.len())
+                };
                 format!(
-                    "Buffy: {} ticket{}, {} need you, next step: {}. Free sources ready: {}.",
-                    board.tickets.len(),
-                    if board.tickets.len() == 1 { "" } else { "s" },
-                    board.needs_you.len(),
-                    act,
-                    ready
+                    "Buffy: {}, next step: {}. Free sources ready: {}.",
+                    state, act, ready
                 )
             }
             _ => format!("Buffy: no project open yet. Free sources ready: {}.", ready),
@@ -2208,7 +2234,11 @@ impl AppView {
                         .font_family(FONT_MONO)
                         .text_size(px(9.5))
                         .text_color(hx(p.muted))
-                        .child("never picks a paid plan"),
+                        .child(format!(
+                            "on {} engine{} · never picks a paid plan",
+                            engines,
+                            if engines == 1 { "" } else { "s" }
+                        )),
                 )
                 .child(div().flex_1())
                 .child(
@@ -2233,7 +2263,6 @@ impl AppView {
                     })),
                 ),
         );
-        crew = crew.child(help_line(&pool_line));
         if statuses.is_empty() {
             crew = crew.child(help_line("Checking engines…"));
         }
@@ -2260,7 +2289,7 @@ impl AppView {
                         .text_color(hx(p.text))
                         .child(s.label),
                 )
-                .child(pill(s.state.label().to_uppercase(), color, 0.1, color))
+                .child(pill(engine_state_text(s.state), color, 0.1, color))
                 .child(
                     div()
                         .flex_1()
@@ -2269,7 +2298,7 @@ impl AppView {
                         .text_size(px(9.))
                         .text_color(hx(p.muted))
                         .whitespace_normal()
-                        .child(s.detail.clone()),
+                        .child(engine_detail_text(&s.detail)),
                 );
             if s.id == "freebuff-cli" {
                 let on = self
@@ -2885,8 +2914,8 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssistantIntent, ONE_NAV, OneScreen, OneUi, assistant_intent, explain_step, next_action,
-        ribbon_step, team_plan,
+        AssistantIntent, ONE_NAV, OneScreen, OneUi, assistant_intent, board_summary,
+        engine_detail_text, engine_state_text, explain_step, next_action, ribbon_step, team_plan,
     };
     use crate::board::{Board, TicketStage};
     use crate::folder::TicketFile;
@@ -3106,5 +3135,31 @@ mod tests {
         assert_eq!(plan.companion, "Freebuff CLI");
         assert_eq!(plan.fallbacks, vec!["Use this PC".to_string()]);
         assert!(plan.line().contains("1 more fallback ready"));
+    }
+
+    #[test]
+    fn board_summary_uses_plain_words_and_agrees_with_the_number() {
+        assert_eq!(
+            board_summary(0, 0),
+            "No tickets yet. Use ADD AN IDEA to add the first one"
+        );
+        assert_eq!(board_summary(1, 0), "1 ticket");
+        assert_eq!(board_summary(4, 0), "4 tickets");
+        assert_eq!(board_summary(4, 1), "4 tickets · 1 needs you");
+        assert_eq!(board_summary(4, 2), "4 tickets · 2 need you");
+    }
+
+    #[test]
+    fn engine_texts_use_plain_words() {
+        assert_eq!(engine_state_text(EngineState::Unknown), "NOT CHECKED");
+        assert_eq!(engine_state_text(EngineState::Ready), "READY");
+        assert_eq!(
+            engine_detail_text("model list not loaded"),
+            "Model list not loaded yet."
+        );
+        assert_eq!(
+            engine_detail_text("signed in · you start each tab"),
+            "signed in · you start each tab"
+        );
     }
 }
