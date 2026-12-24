@@ -1855,7 +1855,8 @@ impl AppView {
                     .child(format!("[{}]", label)),
             );
         }
-        let (action_label, action_ticket) = next_action(&board);
+        let agent_stats = crate::agent_stats::scan(crate::util::now_ms());
+        let (action_label, action_ticket) = crate::agent_stats::next_action(&board, &agent_stats);
         let action_ticket_click = action_ticket.clone();
         let ribbon_row = div()
             .flex()
@@ -1898,6 +1899,11 @@ impl AppView {
             .w_full()
             .child(ribbon_row)
             .child(help_line(&plan.line()))
+            .child(help_line(&format!(
+                "AGENTS  {} · {}",
+                agent_stats.totals_line(),
+                agent_stats.lanes_line()
+            )))
             .when(
                 self.one
                     .factory_menu_root
@@ -2043,6 +2049,19 @@ impl AppView {
                     if needs {
                         ticket = ticket.child(pill("NEEDS YOU", p.warn, 0.12, p.warn));
                     }
+                    if let Some(lane) = agent_stats.lane_for(t) {
+                        let agent_tone = if lane.state == "running" {
+                            p.accent
+                        } else {
+                            p.warn
+                        };
+                        ticket = ticket.child(pill(
+                            format!("AGENT · {} · {}", lane.name.to_uppercase(), lane.pill()),
+                            agent_tone,
+                            0.1,
+                            agent_tone,
+                        ));
+                    }
                     cards = cards.child(ticket);
                 }
             }
@@ -2128,6 +2147,7 @@ impl AppView {
     fn render_one_team(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let statuses = self.wb_ui.up_statuses.clone();
+        let agent_stats = crate::agent_stats::scan(crate::util::now_ms());
         let pool = crate::engine::pool_from_statuses(&statuses, &self.settings);
         let ready = crate::engine::free_pool(&pool).len();
         let engines = crate::engine::distinct_engines(&pool);
@@ -2137,18 +2157,25 @@ impl AppView {
         let live_line = match self.one_dir() {
             Some(root) if root.is_dir() => {
                 let board = crate::board::board_from_folder(&root);
-                let (act, _) = next_action(&board);
+                let (act, _) = crate::agent_stats::next_action(&board, &agent_stats);
                 let state = if board.tickets.is_empty() {
                     "no tickets yet".to_string()
                 } else {
                     board_summary(board.tickets.len(), board.needs_you.len())
                 };
                 format!(
-                    "Buffy: {}, next step: {}. Free sources ready: {}.",
-                    state, act, ready
+                    "Buffy: {}, next step: {}. Agents: {}. Free sources ready: {}.",
+                    state,
+                    act,
+                    agent_stats.totals_line(),
+                    ready
                 )
             }
-            _ => format!("Buffy: no project open yet. Free sources ready: {}.", ready),
+            _ => format!(
+                "Buffy: no project open yet. Agents: {}. Free sources ready: {}.",
+                agent_stats.totals_line(),
+                ready
+            ),
         };
 
         let model_row = |name: &str, role: &str, active: &str, options: Vec<AnyElement>| -> Div {
@@ -2284,7 +2311,10 @@ impl AppView {
         };
         let next_job = match self.one_dir() {
             Some(root) if root.is_dir() => {
-                let (act, _) = next_action(&crate::board::board_from_folder(&root));
+                let (act, _) = crate::agent_stats::next_action(
+                    &crate::board::board_from_folder(&root),
+                    &agent_stats,
+                );
                 format!("next: {}", act)
             }
             _ => "start a project on HOME".to_string(),
@@ -2310,6 +2340,20 @@ impl AppView {
                 &assistant_model,
                 p.highlight,
             ));
+        for lane in &agent_stats.lanes {
+            let color = match lane.state {
+                "running" => p.accent,
+                "waiting" => p.warn,
+                "idle" => p.ok,
+                _ => p.dim,
+            };
+            plan_col = plan_col.child(plan_row(
+                lane.name,
+                &lane.counts_line(crate::util::now_ms()),
+                lane.pill(),
+                color,
+            ));
+        }
         if plan.lead.is_empty() {
             plan_col = plan_col.child(plan_row(
                 "Crew",

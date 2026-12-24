@@ -776,7 +776,7 @@ pub fn read_results(dir: &Path) -> (Vec<Value>, Vec<Value>) {
         let id = parts[0];
         let time = parts[1];
         let status = parts[2..].join(" | ");
-        let ok = status == "ok";
+        let ok = crate::buffy_ctl::status_ok(&status);
         recent.push(json!({
             "id": id,
             "time": time,
@@ -2914,7 +2914,7 @@ pub fn run_do_with_voice(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    if status != "ok" {
+    if !crate::buffy_ctl::status_ok(&status) {
         let error = status
             .strip_prefix("fail:")
             .unwrap_or(&status)
@@ -5818,6 +5818,9 @@ mod tests {
 
     #[test]
     fn wait_times_out_with_exit_3() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, voice, info) = sample_dir("waittimeout");
         let gate = Gate::default();
         write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
@@ -5946,7 +5949,7 @@ mod tests {
         assert_eq!(req.did, "open alpha");
         let res = run_do(&dir, &req, Duration::from_secs(3));
         let (out, seq) = tick.join().unwrap();
-        assert_eq!(out[0].1, "ok");
+        assert!(out[0].1.starts_with("ok: opened alpha"), "{:?}", out);
         assert_eq!(seq, 2);
         assert_eq!(res["ok"], true, "{}", res);
         let id = res["id"].as_str().unwrap();
@@ -6162,7 +6165,8 @@ mod tests {
         ]))
         .unwrap();
         let first = run_do(&dir, &req, Duration::from_secs(3));
-        assert_eq!(tick.join().unwrap()[0].1, "ok");
+        let out = tick.join().unwrap();
+        assert!(out[0].1.starts_with("ok: opened alpha"), "{:?}", out);
         assert_eq!(first["ok"], true, "{}", first);
         let id = first["id"].as_str().unwrap().to_string();
         assert_eq!(first["proof"]["project"], "alpha");
@@ -6195,6 +6199,9 @@ mod tests {
 
     #[test]
     fn ledger_records_timeout_and_refusal_and_log_prints_short_text() {
+        let _env = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = temp_loop("do_ledger");
         add_project(&dir, "alpha", Some(("001", "grilling")));
         crate::buffy_ctl::ensure_files(&dir).unwrap();
@@ -6669,7 +6676,8 @@ mod tests {
         let req =
             parse_do_request(&args(&["stop", "--confirm", &token, "--key", "stop-1"])).unwrap();
         let res = run_do(&dir, &req, Duration::from_secs(3));
-        assert_eq!(tick.join().unwrap()[0].1, "ok");
+        let out = tick.join().unwrap();
+        assert!(out[0].1.starts_with("ok: "), "{:?}", out);
         assert_eq!(res["ok"], true, "{}", res);
         let id = res["id"].as_str().unwrap().to_string();
         assert!(id.starts_with("act-"), "{}", res);
@@ -8539,6 +8547,7 @@ mod tests {
             task_board_sync_ms: std::sync::atomic::AtomicI64::new(0),
             claims_replayed: std::sync::atomic::AtomicBool::new(false),
             threads_cache: std::sync::Mutex::new(None),
+            live: crate::control::LiveDoor::new(),
         })
     }
 

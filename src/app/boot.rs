@@ -618,6 +618,32 @@ impl AppView {
             }
         })
         .detach();
+        // Live command door: one foreground task waits for HTTP commands and
+        // runs each one on the UI thread at once (no polling, no 15 s loop).
+        let live = app.control.live.clone();
+        live.set_active(true);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (text, reply) = live.next().await;
+                let out = this.update(cx, |this, cx| this.live_command(&text, cx));
+                match out {
+                    Ok(reply_out) => {
+                        let _ = reply.send(reply_out);
+                    }
+                    Err(_) => {
+                        live.set_active(false);
+                        let _ = reply.send(crate::control::LiveReply {
+                            ok: false,
+                            line: String::new(),
+                            answer: None,
+                            error: Some("BuffDeck is closing".to_string()),
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
         app
     }
 }

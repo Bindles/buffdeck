@@ -237,6 +237,39 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
                 );
                 return true;
             }
+            if ctl.live.active() {
+                // Live door: the app UI thread runs the command at once and
+                // wakes this thread with the result. No loop-file polling.
+                let started = std::time::Instant::now();
+                match ctl.live.request(cmd, std::time::Duration::from_millis(900)) {
+                    Ok(reply) => {
+                        if let Some(e) = reply.error {
+                            write_http(stream, 503, "application/json", &err_json(&e).to_string());
+                            return true;
+                        }
+                        let ms = started.elapsed().as_millis();
+                        let out = json!({
+                            "ok": reply.ok,
+                            "result": reply.line,
+                            "answer": reply.answer,
+                            "ms": ms,
+                            "live": true,
+                        });
+                        write_http(
+                            stream,
+                            if reply.ok { 200 } else { 400 },
+                            "application/json",
+                            &out.to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        write_http(stream, 503, "application/json", &err_json(&e).to_string());
+                    }
+                }
+                return true;
+            }
+            // No live app handler yet (headless control or early boot): keep
+            // the loop-folder path.
             let dir = crate::buffy_ctl::loop_dir();
             match crate::buffy_ctl::submit_and_wait_http(
                 &dir,

@@ -24,10 +24,70 @@ impl AppView {
         } else {
             ("old", self.nav.key().to_string())
         };
+        let stats = crate::agent_stats::scan(crate::util::now_ms());
+        // Same next step the open window shows (agent stats drive the board).
+        let next = {
+            let cwd = self.settings.last_cwd.trim();
+            let path = PathBuf::from(cwd);
+            if cwd.is_empty() || !path.is_dir() {
+                None
+            } else {
+                let board = crate::board::board_from_folder(&path);
+                if board.tickets.is_empty() {
+                    None
+                } else {
+                    let (label, tid) = crate::agent_stats::next_action(&board, &stats);
+                    Some(match tid {
+                        Some(id) => format!("{} (card {})", label, id),
+                        None => label.to_string(),
+                    })
+                }
+            }
+        };
         Facts {
             layout: Some(layout.to_string()),
             screen: Some(screen),
             selected: self.one.selected_ticket.clone(),
+            running_now: Some(stats.running_line()),
+            needs_you: Some(self.buffy_needs_line()),
+            next,
+        }
+    }
+
+    /// One plain line for `state.md`: what needs Alexandra right now.
+    fn buffy_needs_line(&self) -> String {
+        let n = self.needs.items.len();
+        if n == 0 {
+            return "nothing waiting".to_string();
+        }
+        let ids: Vec<&str> = self
+            .needs
+            .items
+            .iter()
+            .take(3)
+            .map(|i| i.id.as_str())
+            .collect();
+        let more = if n > 3 {
+            format!(" +{} more", n - 3)
+        } else {
+            String::new()
+        };
+        format!("{} waiting: {}{}", n, ids.join(", "), more)
+    }
+
+    /// Plain name of the view the app is showing now.
+    fn buffy_screen_label(&self) -> String {
+        if self.settings.one_ui {
+            match self.one.screen {
+                OneScreen::NeedsYou => "NEEDS YOU".to_string(),
+                OneScreen::Home => "HOME".to_string(),
+                OneScreen::Board => "BOARD".to_string(),
+                OneScreen::Team => "TEAM".to_string(),
+                OneScreen::Workers => "WORKERS".to_string(),
+                OneScreen::Settings => "SETTINGS".to_string(),
+            }
+        } else {
+            format!("old layout ({})", self.nav.key())
         }
     }
 
@@ -84,6 +144,50 @@ impl AppView {
         buffy_ctl::write_state_facts(dir, st, now, &self.buffy_facts())
     }
 
+    /// Keep the loop snapshot's current project in step with the open folder.
+    fn buffy_sync_cwd(&self, st: &mut buffy_ctl::LoopState) {
+        let cwd = self.settings.last_cwd.trim().to_string();
+        if !cwd.is_empty() {
+            let path = PathBuf::from(&cwd);
+            if path.is_dir() {
+                let same = st
+                    .project
+                    .as_ref()
+                    .is_some_and(|q| crate::folder::same_root(&q.display().to_string(), &cwd));
+                if !same {
+                    st.current = crate::folder::directory_of(&path)
+                        .ok()
+                        .map(|d| d.name)
+                        .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_string()));
+                    st.project = Some(path);
+                }
+            }
+        }
+    }
+
+    /// Write `info.json` and `agent/view.json` from the current view.
+    fn buffy_write_snapshot_files(&self, dir: &Path, st: &buffy_ctl::LoopState, now: &str) {
+        let info = buffy_ctl::info_json(dir, st, now, &self.buffy_view());
+        if let Err(e) = buffy_ctl::write_info_json(dir, &info) {
+            bd_log!(info, "buffy", "cannot write info.json: {}", e);
+        }
+        // agentview: the same state for Buffy, in one compact JSON file.
+        let gate = crate::buffy_agent::Gate {
+            plan_mode: false,
+            freebuff_ack: self.settings.freebuff_ack,
+            freebuff_auto_ack: self.settings.freebuff_automation_ack,
+        };
+        if let Err(e) = crate::buffy_agent::write_view(
+            dir,
+            &info,
+            now,
+            &gate,
+            &crate::chat_activity::voice_dir(),
+        ) {
+            bd_log!(info, "buffy", "cannot write agent/view.json: {}", e);
+        }
+    }
+
     /// One short live line for `ask` answers (crew state only, no secrets).
     fn buffy_extra_line(&self) -> String {
         let statuses = &self.wb_ui.up_statuses;
@@ -115,6 +219,8 @@ impl AppView {
         format!("{} · free sources ready: {}", line, ready)
     }
 
+    /// Run one command and return plain words for what changed. Commands that
+    /// were already true say so; nothing reports `ok` without a visible effect.
     fn apply_buffy_command(
         &mut self,
         p: &ParsedLine,
@@ -122,17 +228,31 @@ impl AppView {
         st: &mut buffy_ctl::LoopState,
         now: &str,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         match &p.command {
-            Command::Refresh => Ok(()),
+            Command::Refresh => {
+                self.toast("Refreshed.".to_string(), pal().cyan);
+                self.buffy_write_now(dir, st, now)?;
+                buffy_ctl::verify_state(dir, &format!("updated: {}", now))?;
+                Ok(format!(
+                    "refreshed the view and state.md ({})",
+                    self.buffy_screen_label()
+                ))
+            }
             Command::Needs => {
                 let stats = self.needs_task_stats;
                 self.needs_write_files(&stats, crate::util::now_ms());
-                Ok(())
+                Ok(format!(
+                    "wrote needs.json and stats.json ({} waiting)",
+                    self.needs.items.len()
+                ))
             }
             Command::Answer { id, choice } => {
                 let now_ms = crate::util::now_ms();
-                self.needs_answer_by_id(id, choice, now_ms).map(|_| ())
+                match self.needs_answer_by_id(id, choice, now_ms) {
+                    Ok(msg) => Ok(format!("answered {} — {}", id, msg)),
+                    Err(e) => Err(e),
+                }
             }
             Command::Unknown(raw) => {
                 buffy_ctl::record_unsorted(dir, now, raw)?;
@@ -150,6 +270,12 @@ impl AppView {
                 )
                 .ok_or_else(|| format!("project not found: {}", name))?;
                 let root = path.to_string_lossy().to_string();
+                let was = (
+                    self.settings.one_ui,
+                    self.one.screen,
+                    self.settings.last_cwd.clone(),
+                    self.one.selected_ticket.clone(),
+                );
                 self.settings.one_ui = true;
                 self.settings.last_cwd = crate::config::clean_cwd(&root);
                 crate::folder::touch_known_dir(
@@ -172,7 +298,19 @@ impl AppView {
                 self.toast(format!("Opened {}.", display), pal().lime);
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, &format!("current: {}", display))?;
-                buffy_ctl::verify_state(dir, &format!("project: {}", path.display()))
+                buffy_ctl::verify_state(dir, &format!("project: {}", path.display()))?;
+                let same = was.0
+                    && was.1 == OneScreen::Board
+                    && crate::folder::same_root(&was.2, &self.settings.last_cwd)
+                    && was.3.is_none();
+                if same {
+                    Ok(format!(
+                        "already on BOARD with {} (nothing changed)",
+                        display
+                    ))
+                } else {
+                    Ok(format!("opened {} · view BOARD", display))
+                }
             }
             Command::StartProject(idea) => {
                 let idea = buffy_ctl::clean_text(idea);
@@ -193,7 +331,13 @@ impl AppView {
                 );
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, &format!("current: {}", started.name))?;
-                buffy_ctl::verify_state(dir, "screen: board")
+                buffy_ctl::verify_state(dir, "screen: board")?;
+                Ok(format!(
+                    "started {} · card #{} in {} · view BOARD",
+                    started.name,
+                    started.ticket.id,
+                    started.ticket.stage.label()
+                ))
             }
             Command::StartNext => {
                 let path = st
@@ -208,7 +352,8 @@ impl AppView {
                         st.current.as_deref().unwrap_or("project")
                     ));
                 }
-                let (label, tid) = crate::views_one::next_action(&board);
+                let stats = crate::agent_stats::scan(crate::util::now_ms());
+                let (label, tid) = crate::agent_stats::next_action(&board, &stats);
                 if label == "ALL DONE" {
                     return Err("all cards are done".to_string());
                 }
@@ -219,6 +364,11 @@ impl AppView {
                     Some(id) => format!("next: {} (card {})", label, id),
                     None => format!("next: {}", label),
                 };
+                let was = (
+                    st.running,
+                    self.settings.one_ui && self.one.screen == OneScreen::Board,
+                    self.one.selected_ticket.clone(),
+                );
                 st.running = true;
                 self.settings.one_ui = true;
                 self.one.screen = OneScreen::Board;
@@ -230,15 +380,29 @@ impl AppView {
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, "running: yes")?;
                 buffy_ctl::verify_state(dir, &expected)?;
-                if let Some(id) = tid {
+                if let Some(id) = &tid {
                     buffy_ctl::verify_state(dir, &format!("selected: {}", id))?;
                 }
-                Ok(())
+                let same_card = match &tid {
+                    Some(id) => was.2.as_deref() == Some(id.as_str()),
+                    None => was.2.is_none(),
+                };
+                if was.0 && was.1 && same_card {
+                    Ok(format!("already running · {} (nothing changed)", expected))
+                } else {
+                    Ok(format!("loop running · {}", expected))
+                }
             }
             Command::Stop => {
+                let was_running = st.running;
                 st.running = false;
                 self.buffy_write_now(dir, st, now)?;
-                buffy_ctl::verify_state(dir, "running: no")
+                buffy_ctl::verify_state(dir, "running: no")?;
+                if was_running {
+                    Ok("loop stopped (running: yes -> no)".to_string())
+                } else {
+                    Ok("already stopped (nothing changed)".to_string())
+                }
             }
             Command::Queue(item) => {
                 let item = buffy_ctl::clean_text(item);
@@ -255,7 +419,11 @@ impl AppView {
                 self.toast(format!("Queued card #{} in INBOX.", ticket.id), pal().cyan);
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, &format!("board: {} cards", cards))?;
-                buffy_ctl::verify_state(dir, &format!("project: {}", path.display()))
+                buffy_ctl::verify_state(dir, &format!("project: {}", path.display()))?;
+                Ok(format!(
+                    "queued card #{} in INBOX ({} cards on board)",
+                    ticket.id, cards
+                ))
             }
             Command::Note(text) => {
                 let text = buffy_ctl::clean_text(text);
@@ -273,16 +441,29 @@ impl AppView {
                 let entry = format!("{} | {}", now, text);
                 st.notes.push(entry.clone());
                 self.buffy_write_now(dir, st, now)?;
-                buffy_ctl::verify_state(dir, &entry)
+                buffy_ctl::verify_state(dir, &entry)?;
+                if st.project.clone().filter(|p| p.is_dir()).is_some() {
+                    Ok("note added to state.md and context.md".to_string())
+                } else {
+                    Ok("note added to state.md (no project open)".to_string())
+                }
             }
             Command::Park(text) => {
                 let text = buffy_ctl::clean_text(text);
                 if text.is_empty() {
                     return Err("park needs text".to_string());
                 }
-                st.park.push(text.clone());
+                let already = st.park.iter().any(|p| p == &text);
+                if !already {
+                    st.park.push(text.clone());
+                }
                 self.buffy_write_now(dir, st, now)?;
-                buffy_ctl::verify_state(dir, &text)
+                buffy_ctl::verify_state(dir, &text)?;
+                if already {
+                    Ok(format!("already parked: {} (nothing changed)", text))
+                } else {
+                    Ok(format!("parked: {}", text))
+                }
             }
             Command::Ask(text) => {
                 let text = buffy_ctl::clean_text(text);
@@ -296,11 +477,21 @@ impl AppView {
                 buffy_ctl::push_answer(st, &p.id, &text, &answer);
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, &format!("{} | {} => ", p.id, text))?;
-                self.one.assistant_reply = answer;
-                Ok(())
+                self.one.assistant_reply = answer.clone();
+                let first = answer
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                let preview: String = first.chars().take(72).collect();
+                Ok(format!(
+                    "answered in assistant panel · saved to state.md: {}",
+                    preview
+                ))
             }
             Command::Show(which) => {
                 let which = which.trim().to_ascii_lowercase();
+                let was_label = self.buffy_screen_label();
                 let target = match which.as_str() {
                     "home" | "one" => OneScreen::Home,
                     "board" => OneScreen::Board,
@@ -309,6 +500,7 @@ impl AppView {
                     "settings" => OneScreen::Settings,
                     "needs" | "needs-you" | "needs you" => OneScreen::NeedsYou,
                     "old" => {
+                        let was_old = !self.settings.one_ui && matches!(self.nav, Nav::Workbench);
                         self.settings.one_ui = false;
                         self.nav = Nav::Workbench;
                         self.save_settings();
@@ -318,7 +510,12 @@ impl AppView {
                         );
                         self.buffy_write_now(dir, st, now)?;
                         buffy_ctl::verify_state(dir, "layout: old")?;
-                        return buffy_ctl::verify_state(dir, "screen: workbench");
+                        buffy_ctl::verify_state(dir, "screen: workbench")?;
+                        return Ok(if was_old {
+                            "already on the old layout (nothing changed)".to_string()
+                        } else {
+                            format!("layout changed: {} -> old workbench", was_label)
+                        });
                     }
                     other => {
                         return Err(format!(
@@ -336,7 +533,13 @@ impl AppView {
                 buffy_ctl::verify_state(
                     dir,
                     &format!("screen: {}", self.buffy_facts().screen.unwrap_or_default()),
-                )
+                )?;
+                let next_label = self.buffy_screen_label();
+                if next_label == was_label {
+                    Ok(format!("already on {} (nothing changed)", next_label))
+                } else {
+                    Ok(format!("view changed: {} -> {}", was_label, next_label))
+                }
             }
             Command::Select(id) => {
                 let path = st
@@ -361,14 +564,95 @@ impl AppView {
                     })
                     .cloned()
                     .ok_or_else(|| format!("card not found: {}", want))?;
+                let was_selected = self.settings.one_ui
+                    && self.one.screen == OneScreen::Board
+                    && self.one.selected_ticket.as_deref() == Some(found.id.as_str());
                 self.settings.one_ui = true;
                 self.one.screen = OneScreen::Board;
                 self.one.selected_ticket = Some(found.id.clone());
                 self.save_settings();
                 self.toast(format!("Selected card #{}.", found.id), pal().cyan);
                 self.buffy_write_now(dir, st, now)?;
-                buffy_ctl::verify_state(dir, &format!("selected: {}", found.id))
+                buffy_ctl::verify_state(dir, &format!("selected: {}", found.id))?;
+                if was_selected {
+                    Ok(format!(
+                        "already selected card #{} on BOARD (nothing changed)",
+                        found.id
+                    ))
+                } else {
+                    Ok(format!("selected card #{} on BOARD", found.id))
+                }
             }
+        }
+    }
+
+    /// Run one command from the live control door now, on the UI thread.
+    /// Returns the reply for the HTTP caller; `state.md`, `info.json` and
+    /// `agent/view.json` are written before the reply goes out.
+    pub(crate) fn live_command(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> crate::control::LiveReply {
+        let dir = buffy_ctl::loop_dir();
+        let fail = |e: String| crate::control::LiveReply {
+            ok: false,
+            line: String::new(),
+            answer: None,
+            error: Some(e),
+        };
+        let Some(_lock) = buffy_ctl::lock_loop(&dir) else {
+            return fail("BuffDeck is busy right now; try again".to_string());
+        };
+        let now = buffy_ctl::now_stamp();
+        let id = match buffy_ctl::append_command(&dir, text, &now) {
+            Ok(id) => id,
+            Err(e) => return fail(e),
+        };
+        let mut st = buffy_ctl::read_state(&dir);
+        self.buffy_sync_cwd(&mut st);
+        let parsed = ParsedLine {
+            id: id.clone(),
+            time: now.clone(),
+            text: buffy_ctl::clean_text(text),
+            command: buffy_ctl::parse_command(text),
+        };
+        let applied = self.apply_buffy_command(&parsed, &dir, &mut st, &now, cx);
+        let (ok, status) = match &applied {
+            Ok(change) => (true, format!("ok: {}", change)),
+            Err(e) => (false, format!("fail: {}", e)),
+        };
+        if let Err(e) = buffy_ctl::record_result(&dir, &id, &now, &status) {
+            bd_log!(info, "buffy", "cannot write result for {}: {}", id, e);
+        }
+        bd_log!(
+            info,
+            "buffy",
+            "live ctl {} -> {}",
+            parsed.command.name(),
+            status
+        );
+        if ok {
+            self.buffy_write_ms = crate::util::now_ms();
+            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
+                bd_log!(info, "buffy", "cannot write state.md: {}", e);
+            }
+            self.buffy_write_snapshot_files(&dir, &st, &now);
+        }
+        let answer = if ok {
+            buffy_ctl::find_answer(&dir, &id)
+        } else {
+            None
+        };
+        // Repaint now so the reply matches what is on screen.
+        cx.notify();
+        let line = buffy_ctl::find_result(&dir, &id)
+            .unwrap_or_else(|| format!("- {} | {} | {}", id, now, status));
+        crate::control::LiveReply {
+            ok,
+            line,
+            answer,
+            error: None,
         }
     }
 
@@ -450,7 +734,10 @@ impl AppView {
         true
     }
 
-    /// Poll the Buffy loop inbox and keep `state.md` + `info.json` fresh.
+    /// Poll the Buffy loop inbox and keep `state.md`, `info.json` and
+    /// `agent/view.json` fresh. `state.md` is rewritten on every tick so it
+    /// always shows the same facts as the screen: view open, what is running,
+    /// what needs Alexandra, and the time it was written.
     pub(super) fn tick_buffy(
         &mut self,
         now_ms: i64,
@@ -472,71 +759,46 @@ impl AppView {
         let now = buffy_ctl::now_stamp();
         let mut st = buffy_ctl::read_state(&dir);
         // The open folder in the app is the truth; keep the snapshot in step.
-        let cwd = self.settings.last_cwd.trim().to_string();
-        if !cwd.is_empty() {
-            let path = PathBuf::from(&cwd);
-            if path.is_dir() {
-                let same = st
-                    .project
-                    .as_ref()
-                    .is_some_and(|q| crate::folder::same_root(&q.display().to_string(), &cwd));
-                if !same {
-                    st.current = crate::folder::directory_of(&path)
-                        .ok()
-                        .map(|d| d.name)
-                        .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_string()));
-                    st.project = Some(path);
-                }
-            }
-        }
+        self.buffy_sync_cwd(&mut st);
         let mut acted = false;
         if poll_due {
             for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
                 let applied = self.apply_buffy_command(&p, &dir, &mut st, &now, cx);
-                let status = match applied {
-                    Ok(()) => "ok".to_string(),
-                    Err(e) => format!("fail: {}", e),
+                let (ok, status) = match applied {
+                    Ok(change) => (true, format!("ok: {}", change)),
+                    Err(e) => (false, format!("fail: {}", e)),
                 };
                 if let Err(e) = buffy_ctl::record_result(&dir, &p.id, &now, &status) {
                     bd_log!(info, "buffy", "cannot write result for {}: {}", p.id, e);
                 }
-                if status == "ok" {
+                if ok {
                     acted = true;
                     dirty = true;
-                    bd_log!(info, "buffy", "ctl {} -> ok", p.command.name());
-                } else {
-                    bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
                 }
+                bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
             }
         }
         if poll_due && self.deliver_agent_outbox(&dir, &now, now_ms) {
             acted = true;
             dirty = true;
         }
-        if acted || write_due {
-            self.buffy_write_ms = now_ms;
+        let mut wrote_state = false;
+        if poll_due {
+            // state.md every tick: view open, what is running, what needs her, time.
             if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
+            } else {
+                wrote_state = true;
             }
-            let info = buffy_ctl::info_json(&dir, &st, &now, &self.buffy_view());
-            if let Err(e) = buffy_ctl::write_info_json(&dir, &info) {
-                bd_log!(info, "buffy", "cannot write info.json: {}", e);
+        }
+        if acted || write_due {
+            self.buffy_write_ms = now_ms;
+            if !wrote_state
+                && let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts())
+            {
+                bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
-            // agentview: the same state for Buffy, in one compact JSON file.
-            let gate = crate::buffy_agent::Gate {
-                plan_mode: false,
-                freebuff_ack: self.settings.freebuff_ack,
-                freebuff_auto_ack: self.settings.freebuff_automation_ack,
-            };
-            if let Err(e) = crate::buffy_agent::write_view(
-                &dir,
-                &info,
-                &now,
-                &gate,
-                &crate::chat_activity::voice_dir(),
-            ) {
-                bd_log!(info, "buffy", "cannot write agent/view.json: {}", e);
-            }
+            self.buffy_write_snapshot_files(&dir, &st, &now);
         }
         dirty
     }

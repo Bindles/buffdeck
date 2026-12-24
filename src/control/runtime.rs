@@ -43,6 +43,7 @@ impl Control {
             task_board_sync_ms: AtomicI64::new(0),
             claims_replayed: AtomicBool::new(false),
             threads_cache: Mutex::new(None),
+            live: LiveDoor::new(),
         });
         {
             let ctl = ctl.clone();

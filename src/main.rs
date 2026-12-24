@@ -2,6 +2,7 @@ mod a2a;
 mod account_limits;
 mod actions;
 mod agent_mesh;
+mod agent_stats;
 mod app;
 mod attachments;
 mod autonomy;
