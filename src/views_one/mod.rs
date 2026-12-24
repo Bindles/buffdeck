@@ -6,6 +6,7 @@
 //! Project truth lives in the folder's files; the UI keeps only selection state
 //! (`OneUi`).
 
+pub(crate) mod header;
 mod style;
 use style::{
     BODY, CARD, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
@@ -907,7 +908,7 @@ impl AppView {
         let p = pal();
         let cur = self.one.screen;
         div()
-            .w(px(62.))
+            .w(px(84.))
             .flex_none()
             .h_full()
             .flex()
@@ -920,12 +921,17 @@ impl AppView {
             .border_color(hx(p.border))
             .children(ONE_NAV.iter().map(|(screen, label, icon_name)| {
                 let screen = *screen;
-                let active = cur == screen;
+                let active = header::active(cur, screen);
                 let accent = p.accent;
                 div()
                     .id(format!("one-rail-{}", label.to_ascii_lowercase()))
-                    .w(px(48.))
-                    .h(px(50.))
+                    .w(px(72.))
+                    .h(px(54.))
+                    .focusable()
+                    .tab_stop(true)
+                    .border_1()
+                    .border_color(hx(p.inset))
+                    .focus_visible(|s| s.border_color(hx(p.warn)).bg(hx(p.hover)))
                     .rounded(px(CARD))
                     .flex()
                     .flex_col()
@@ -936,14 +942,14 @@ impl AppView {
                     .when(active, |el| {
                         el.bg(hxa(accent, 0.13))
                             .border_1()
-                            .border_color(hxa(accent, 0.4))
+                            .border_color(hxa(accent, 0.65))
                     })
                     .when(!active, |el| el.hover(|s| s.bg(hx(p.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.one.screen = screen;
                         cx.notify();
                     }))
-                    .child(icon(*icon_name, if active { accent } else { p.dim }, 18.))
+                    .child(icon(*icon_name, if active { accent } else { p.dim }, 20.))
                     .child(
                         div()
                             .font_family(FONT_MONO)

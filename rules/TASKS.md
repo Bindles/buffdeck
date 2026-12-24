@@ -203,3 +203,5 @@ Met by commit 639fe05 before this card; no code change needed. `agent stats` has
 - [x] Tick this card A1 in rules/ROADMAP.md and move card A2 steps into rules/TASKS.md.
 
 - [x] F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.
+
+- [x] F2 VIS-HEADER · ONE gives the wordmark, layout switch, machine, live status, command menu, night control, bell and clock a shared baseline. Hover over a shortened PC name for its full text. The wider rail marks keyboard focus in amber.

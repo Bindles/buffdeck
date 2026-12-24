@@ -11,6 +11,7 @@ impl AppView {
         let p = pal();
         let now = now_ms();
         let vw = f32::from(window.viewport_size().width);
+        let one_on = self.settings.one_ui;
         let compact = vw < 900.0;
         let tiny = vw < 480.0;
         let machine = if self.settings.machine_name.trim().is_empty() {
@@ -29,7 +30,9 @@ impl AppView {
         } else {
             p.muted
         };
-        let status_text = if self.wb_ui.studio.busy {
+        let status_text = if one_on && !self.wb_ui.studio.busy && working + live > 0 {
+            format!("{} running", working.max(live))
+        } else if self.wb_ui.studio.busy {
             "AGENT WORKING".to_string()
         } else if working > 0 {
             format!("{} WORKING", working)
@@ -46,7 +49,7 @@ impl AppView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(if compact { px(8.) } else { px(12.) })
+            .gap(if compact || one_on { px(8.) } else { px(12.) })
             .px(if compact { px(10.) } else { px(16.) })
             .bg(hx(p.bg_deep))
             .border_b_1()
@@ -92,7 +95,6 @@ impl AppView {
 
         // ONE layout button: always visible, one click from any old screen to
         // the new HOME, BOARD, TEAM and SETTINGS (v6: new core features up front).
-        let one_on = self.settings.one_ui;
         bar = bar.child(
             div()
                 .id("top-one")
@@ -117,7 +119,7 @@ impl AppView {
                 .text_color(hx(p.lime))
                 .child(icon(IconName::Sparkles, p.lime, 13.))
                 .child("ONE")
-                .when(!compact, |el| {
+                .when(!compact && !one_on, |el| {
                     el.child(pill("EASY PATH", p.lime, 0.10, p.lime))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -149,7 +151,7 @@ impl AppView {
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(10.5))
                     .text_color(hx(p.amber))
-                    .child("OLD UI")
+                    .child("CLASSIC")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.one_ui = false;
                         this.nav = Nav::Workbench;
@@ -184,7 +186,16 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(11.5))
                             .text_color(hx(p.text))
-                            .child(machine),
+                            .child(if one_on {
+                                crate::views_one::header::machine_label(&machine)
+                            } else {
+                                machine.clone()
+                            })
+                            .id("machine-name")
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| crate::views_one::header::MachineTip(machine.clone()))
+                                    .into()
+                            }),
                     ),
             );
             bar = bar.child(
@@ -210,7 +221,7 @@ impl AppView {
             );
         }
 
-        if peers_online > 0 && !compact {
+        if peers_online > 0 && !compact && (!one_on || vw >= 1220.) {
             bar = bar.child(
                 div()
                     .flex()
@@ -474,13 +485,15 @@ impl AppView {
                                 .text_color(hx(p.text))
                                 .child(fmt_clock(now)),
                         )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(p.muted))
-                                .child(short_date(now)),
-                        ),
+                        .when(!one_on, |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.))
+                                    .text_color(hx(p.muted))
+                                    .child(short_date(now)),
+                            )
+                        }),
                 ),
             );
         }

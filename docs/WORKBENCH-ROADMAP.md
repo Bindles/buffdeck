@@ -1287,3 +1287,5 @@ when/whether to enable paid ChatGPT later; Hermes trial outcome from WB6.7.
 - Archived old task list: [archive/TASKS-0.2.md](archive/TASKS-0.2.md)
 
 - F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.
+
+- F2 VIS-HEADER · ONE gives the wordmark, layout switch, machine, live status, command menu, night control, bell and clock a shared baseline. Hover over a shortened PC name for its full text. The wider rail marks keyboard focus in amber.
