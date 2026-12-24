@@ -442,7 +442,7 @@ mod tests {
         }];
         let strip = home_strip(
             &known,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[],
             &[],
             &overrides,
@@ -459,7 +459,7 @@ mod tests {
         // Same factory on its home PC: this PC, not read-only.
         let home = home_strip(
             &known,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             &[],
             &[],
             &overrides,

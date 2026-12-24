@@ -483,6 +483,15 @@ impl AppView {
 }
 
 #[cfg(test)]
+trait Pipe: Sized {
+    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
+        f(self)
+    }
+}
+#[cfg(test)]
+impl<T> Pipe for T {}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::TicketStage;
@@ -827,9 +836,11 @@ mod tests {
         let s = Settings::default();
         assert!(!s.takeover_when_away);
         assert_eq!(s.away_after_mins, 10);
-        let mut on = Settings::default();
-        on.takeover_when_away = true;
-        on.away_after_mins = 30;
+        let on = Settings {
+            takeover_when_away: true,
+            away_after_mins: 30,
+            ..Settings::default()
+        };
         let text = serde_json::to_string(&on).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert!(back.takeover_when_away);
@@ -839,10 +850,3 @@ mod tests {
         assert_eq!(old.away_after_mins, 10);
     }
 }
-
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}

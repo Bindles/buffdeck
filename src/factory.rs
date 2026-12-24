@@ -673,7 +673,8 @@ mod tests {
             serde_json::to_string(&row(&ar, "c2", 25_000, NOW - 2 * HOUR)).unwrap()
         );
         fs::write(&path, jsonl).unwrap();
-        let hot = hot_projects_from_roots(&[ar.clone(), cr.clone()], &[cr.clone()], NOW);
+        let hot =
+            hot_projects_from_roots(&[ar.clone(), cr.clone()], std::slice::from_ref(&cr), NOW);
         let names: Vec<&str> = hot.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["app", "cold"]);
         assert!(hot[0].hot);

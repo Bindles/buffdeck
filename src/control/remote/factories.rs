@@ -503,7 +503,7 @@ mod tests {
             home_pc_for_root(&settings, &root, "PC-A", &uses, &peers),
             "PC-C"
         );
-        assert_eq!(this_pc(&Settings::default()).is_empty(), false);
+        assert!(!this_pc(&Settings::default()).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -809,18 +809,20 @@ mod factory_action_tests {
                 }
                 let _ = tx.send((req, extra));
             });
-            let mut routes = Routes::default();
-            routes.pc_name = "PC-A".into();
-            routes.local_ip = "127.0.0.1".into();
-            routes.fleet_port = 1;
-            routes.sharing = true;
-            routes.peers = vec![RoutePeer {
-                addr,
-                name: "PC-B".into(),
-                hostname: "PC-B".into(),
-                ok: true,
-                accounts: Vec::new(),
-            }];
+            let routes = Routes {
+                pc_name: "PC-A".into(),
+                local_ip: "127.0.0.1".into(),
+                fleet_port: 1,
+                sharing: true,
+                peers: vec![RoutePeer {
+                    addr,
+                    name: "PC-B".into(),
+                    hostname: "PC-B".into(),
+                    ok: true,
+                    accounts: Vec::new(),
+                }],
+                ..Routes::default()
+            };
             ctl.set_routes(routes);
             let out = ctl.send_factory_action("PC-B", &root, "run");
             assert_eq!(out["ok"], json!(true), "{out}");
