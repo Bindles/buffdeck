@@ -20,6 +20,7 @@ use style::{
 pub mod factories;
 pub mod fallback;
 pub mod needs_you;
+pub mod workers;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,22 +35,25 @@ use crate::uptime::{EngineAction, EngineState};
 
 use crate::widgets::*;
 
-/// The 5 destinations of the ONE layout.
+/// The 6 destinations of the ONE layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OneScreen {
     NeedsYou,
     Home,
     Board,
     Team,
+    Workers,
     Settings,
 }
 
-/// Rail items, in order. Exactly 5: NEEDS YOU first, then the four home screens.
-pub const ONE_NAV: [(OneScreen, &str, IconName); 5] = [
+/// Rail items, in order. Exactly 6: NEEDS YOU first, then HOME, BOARD, TEAM,
+/// WORKERS and SETTINGS.
+pub const ONE_NAV: [(OneScreen, &str, IconName); 6] = [
     (OneScreen::NeedsYou, "NEEDS YOU", IconName::BellDot),
     (OneScreen::Home, "HOME", IconName::Sparkles),
     (OneScreen::Board, "BOARD", IconName::FileText),
     (OneScreen::Team, "TEAM", IconName::Network),
+    (OneScreen::Workers, "WORKERS", IconName::Cpu),
     (OneScreen::Settings, "SETTINGS", IconName::Settings),
 ];
 
@@ -1020,13 +1024,14 @@ impl AppView {
             .into_any_element()
     }
 
-    /// ONE slice content: dispatch to the 5 screens.
+    /// ONE slice content: dispatch to the 6 screens.
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.one.screen {
             OneScreen::NeedsYou => self.render_one_needs_you(cx),
             OneScreen::Home => self.render_one_home(window, cx),
             OneScreen::Board => self.render_one_board(window, cx),
             OneScreen::Team => self.render_one_team(window, cx),
+            OneScreen::Workers => self.render_one_workers(cx),
             OneScreen::Settings => self.render_one_settings(cx),
         }
     }
@@ -3139,10 +3144,14 @@ mod tests {
     }
 
     #[test]
-    fn one_nav_has_exactly_five_destinations_with_needs_you_first() {
-        assert_eq!(ONE_NAV.len(), 5);
+    fn one_nav_has_exactly_six_destinations_with_needs_you_first() {
+        assert_eq!(ONE_NAV.len(), 6);
         let labels: Vec<&str> = ONE_NAV.iter().map(|(_, l, _)| *l).collect();
-        assert_eq!(labels, ["NEEDS YOU", "HOME", "BOARD", "TEAM", "SETTINGS"]);
+        assert_eq!(
+            labels,
+            ["NEEDS YOU", "HOME", "BOARD", "TEAM", "WORKERS", "SETTINGS"]
+        );
+        assert_eq!(ONE_NAV[4].0, OneScreen::Workers);
         assert_eq!(ONE_NAV[0].0, OneScreen::NeedsYou);
         assert_eq!(crate::views_one::needs_you::rail_badge(0), "");
         assert_eq!(crate::views_one::needs_you::rail_badge(1), "1");

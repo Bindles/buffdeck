@@ -823,11 +823,11 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             verify_state(dir, &format!("project: {}", path.display()))
         }
         Command::Show(which) => match which.as_str() {
-            "home" | "board" | "team" | "settings" | "needs" | "one" | "old" => {
+            "home" | "board" | "team" | "settings" | "needs" | "workers" | "one" | "old" => {
                 Err(format!("{} needs BuffDeck running", which))
             }
             other => Err(format!(
-                "unknown screen: {} (home, board, team, settings, old, one)",
+                "unknown screen: {} (home, board, team, workers, settings, needs, old, one)",
                 other
             )),
         },
@@ -1782,8 +1782,41 @@ pub fn submit_and_wait_http(
     Err(format!("no result yet for {}", id))
 }
 
+fn ctl_workers(args: &[String]) -> i32 {
+    let fleet = crate::workers::fleet_dir();
+    match args.first().map(String::as_str) {
+        Some("list") if args.len() == 1 => {
+            let snap = crate::workers::scan(crate::util::now_ms());
+            print!("{}", snap.list_text());
+            0
+        }
+        Some("send") if args.len() == 3 => {
+            let slot = args[1].trim();
+            let job = std::path::Path::new(args[2].trim());
+            let snap = crate::workers::scan(crate::util::now_ms());
+            match crate::workers::send_job_in(&fleet, &snap, slot, job, crate::util::now_ms()) {
+                Ok(res) => {
+                    println!("{}", res.text());
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: buffdeck ctl workers list | buffdeck ctl workers send <slot> <job file>"
+            );
+            2
+        }
+    }
+}
+
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>";
+commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>\n\
+workers: workers list | workers send <slot> <job file> | get_work_queue | get_night_work_queue";
 
 /// Plain list of waiting items from `needs.json`, one line per item.
 pub fn needs_text(v: &Value) -> String {
@@ -1939,6 +1972,31 @@ pub fn cli(args: &[String]) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("buffdeck ctl: {}", e);
+                    1
+                }
+            }
+        }
+        Some("workers") => ctl_workers(&args[1..]),
+        Some("get_work_queue") if args.len() == 1 => {
+            match crate::workers::work_queue_text(&crate::workers::fleet_dir()) {
+                Ok(text) => {
+                    print!("{}", text);
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
+                    1
+                }
+            }
+        }
+        Some("get_night_work_queue") if args.len() == 1 => {
+            match crate::workers::night_work_queue_text(&crate::workers::fleet_dir()) {
+                Ok(text) => {
+                    print!("{}", text);
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
                     1
                 }
             }
@@ -2511,6 +2569,7 @@ mod tests {
         push_line(&dir, "v1", "2026-12-22 20:00:00", "home");
         push_line(&dir, "v2", "2026-12-22 20:00:01", "select 001");
         push_line(&dir, "v3", "2026-12-22 20:00:02", "show moon");
+        push_line(&dir, "v4", "2026-12-22 20:00:02", "show workers");
         let out = process_pending(&dir, "2026-12-22 20:00:03").unwrap();
         let status = |id: &str| {
             out.iter()
@@ -2522,8 +2581,15 @@ mod tests {
         assert_eq!(status("v2"), "fail: select needs BuffDeck running");
         assert_eq!(
             status("v3"),
-            "fail: unknown screen: moon (home, board, team, settings, old, one)"
+            "fail: unknown screen: moon (home, board, team, workers, settings, needs, old, one)"
         );
+        assert_eq!(
+            parse_command("show workers"),
+            Command::Show("workers".into())
+        );
+        assert_eq!(status("v4"), "fail: workers needs BuffDeck running");
+        assert!(USAGE.contains("workers list"));
+        assert!(USAGE.contains("get_night_work_queue"));
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 

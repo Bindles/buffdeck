@@ -205,6 +205,8 @@ pub struct AppView {
     pub(crate) needs_last_scan_ms: i64,
     pub(crate) needs_sig: String,
     pub(crate) needs_attention_pending: bool,
+    /// Last WORKERS view refresh (ms since epoch).
+    pub(crate) workers_refresh_ms: i64,
     pub(crate) window_title_last: String,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,

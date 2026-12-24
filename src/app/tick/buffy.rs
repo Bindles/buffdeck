@@ -17,6 +17,7 @@ impl AppView {
                 OneScreen::Home => "home",
                 OneScreen::Board => "board",
                 OneScreen::Team => "team",
+                OneScreen::Workers => "workers",
                 OneScreen::Settings => "settings",
             };
             ("one", screen.to_string())
@@ -304,6 +305,7 @@ impl AppView {
                     "home" | "one" => OneScreen::Home,
                     "board" => OneScreen::Board,
                     "team" => OneScreen::Team,
+                    "workers" => OneScreen::Workers,
                     "settings" => OneScreen::Settings,
                     "needs" | "needs-you" | "needs you" => OneScreen::NeedsYou,
                     "old" => {
@@ -320,7 +322,7 @@ impl AppView {
                     }
                     other => {
                         return Err(format!(
-                            "unknown screen: {} (home, board, team, settings, needs, old, one)",
+                            "unknown screen: {} (home, board, team, workers, settings, needs, old, one)",
                             other
                         ));
                     }
