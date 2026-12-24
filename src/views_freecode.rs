@@ -35,6 +35,7 @@ pub struct FreecodeRow {
 pub struct FreecodeView {
     pub slots_line: String,
     pub summary_line: String,
+    pub queue_summary: String,
     pub rows: Vec<FreecodeRow>,
     pub hidden_rows: usize,
     pub notes: Vec<String>,
@@ -136,11 +137,14 @@ pub fn build_view(data: &FreecodeQueueData) -> FreecodeView {
         .filter(|q| q.state == ItemState::Done && failed(&q.raw_state))
         .count();
     let summary_line = format!(
-        "{} running · {} waiting · {} done · {} idle · {failures} failed · {} queued ({} waiting, {} done, {failed_items} failed)",
+        "{} running · {} waiting · {} done · {} idle · {failures} failed",
         data.count(WorkerState::Running),
         data.count(WorkerState::Waiting),
         data.count(WorkerState::Done) - failures,
-        data.count(WorkerState::Idle),
+        data.count(WorkerState::Idle)
+    );
+    let queue_summary = format!(
+        "{} queued ({} waiting, {} done, {failed_items} failed)",
         data.workers.iter().map(|w| w.queue.len()).sum::<usize>(),
         data.queue_count(ItemState::Waiting),
         data.queue_count(ItemState::Done) - failed_items,
@@ -157,6 +161,7 @@ pub fn build_view(data: &FreecodeQueueData) -> FreecodeView {
     FreecodeView {
         slots_line: slots_line(data),
         summary_line,
+        queue_summary,
         rows,
         hidden_rows,
         notes: data.notes.clone(),
@@ -181,23 +186,33 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
     let view = build_view(data);
     let mut col = div().flex().flex_col().gap_2().w_full();
 
-    col = col.child(
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .flex_wrap()
-            .child(pill(view.slots_line.clone(), p.cyan, 0.1, p.cyan))
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(11.))
-                    .text_color(hx(p.text_soft))
-                    .whitespace_normal()
-                    .child(view.summary_line.clone()),
-            ),
-    );
+    col = col
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .child(pill(view.slots_line.clone(), p.cyan, 0.1, p.cyan))
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.))
+                        .text_color(hx(p.text_soft))
+                        .whitespace_normal()
+                        .child(view.summary_line),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .font_family(FONT_MONO)
+                .text_size(px(11.))
+                .text_color(hx(p.muted))
+                .child(view.queue_summary),
+        );
 
     if !view.empty_line.is_empty() {
         col = col.child(

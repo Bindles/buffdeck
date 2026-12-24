@@ -105,6 +105,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .bg(if one_on {
                     hxa(p.lime, 0.18)
@@ -143,6 +144,7 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
+                    .when(one_on, crate::views_one::style::control)
                     .border_1()
                     .bg(hxa(p.amber, 0.06))
                     .border_color(hxa(p.amber, 0.4))
@@ -306,6 +308,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .border_color(hx(p.border))
                 .bg(hx(p.bg_deep))
@@ -379,6 +382,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .bg(if off {
                     hx(p.bg_deep)
@@ -448,6 +452,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .when(night_on, |el| {
                     el.bg(hxa(p.amber, 0.16)).border_color(hxa(p.amber, 0.55))

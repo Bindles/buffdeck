@@ -133,7 +133,27 @@ pub fn set_theme(name: &str) {
     }
 }
 
+thread_local! {
+static NIGHT_FRAME:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+}
+
+/// A single ONE frame can use Midnight without changing the saved theme,
+/// another window, or a worker reading the application palette.
+pub(crate) fn with_night_frame<T>(night: bool, render: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NIGHT_FRAME.set(self.0);
+        }
+    }
+    let _restore = Restore(NIGHT_FRAME.replace(night));
+    render()
+}
+
 pub fn pal() -> Palette {
+    if NIGHT_FRAME.get() {
+        return MIDNIGHT;
+    }
     cell().read().map(|g| *g).unwrap_or(NEON)
 }
 

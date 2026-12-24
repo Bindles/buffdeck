@@ -48,12 +48,21 @@ pub const XL: f32 = 24.;
 pub const TITLE: f32 = 20.;
 pub const SECTION: f32 = 14.;
 pub const BODY: f32 = 13.;
-pub const SMALL: f32 = 11.;
-pub const MONO: f32 = 10.;
+pub const SMALL: f32 = 12.;
+pub const MONO: f32 = 11.;
 pub const CONTROL: f32 = 4.;
 pub const CARD: f32 = 8.;
 pub const LINE: f32 = 18.;
 pub const HEADING: f32 = 28.;
+
+pub(crate) fn control(el: gpui_kit::Stateful<gpui_kit::Div>) -> gpui_kit::Stateful<gpui_kit::Div> {
+    use gpui_kit::*;
+    let p = pal();
+    el.focusable()
+        .tab_stop(true)
+        .focus_visible(|s| s.border_color(crate::theme::hx(p.warn)).border_2())
+        .active(|s| s.border_color(crate::theme::hx(p.accent)).opacity(0.8))
+}
 
 #[cfg(test)]
 mod tests {
@@ -63,9 +72,50 @@ mod tests {
         assert_eq!([XS, SM, MD, LG, XL], [4., 8., 12., 16., 24.]);
         assert_eq!(
             [MONO, SMALL, BODY, SECTION, TITLE],
-            [10., 11., 13., 14., 20.]
+            [11., 12., 13., 14., 20.]
         );
         assert_eq!([LINE, HEADING], [18., 28.]);
+    }
+    #[test]
+    fn contrast() {
+        fn lum(c: u32) -> f64 {
+            let channel = |n: u32| {
+                let v = f64::from((c >> n) & 255) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        for p in [
+            crate::theme::DAYLIGHT,
+            crate::theme::UNIX,
+            crate::theme::MIDNIGHT,
+            crate::theme::NEON,
+        ]
+        .map(Colors::from)
+        {
+            for surface in [p.background, p.panel, p.inset, p.hover] {
+                for (color, min) in [(p.text, 4.5), (p.dim, 3.), (p.warn, 3.)] {
+                    let (a, b) = (lum(color), lum(surface));
+                    assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= min);
+                }
+            }
+        }
+    }
+    #[test]
+    fn night_frame_and_reduced_motion() {
+        crate::theme::with_night_frame(true, || {
+            assert_eq!(pal().background, crate::theme::MIDNIGHT.bg);
+            assert_eq!(pal().warn, crate::theme::MIDNIGHT.amber);
+        });
+        assert!(crate::scale::caret_visible(750, true));
+        assert_eq!(
+            crate::scale::pulse_alpha(50, true),
+            crate::scale::pulse_alpha(900, true)
+        );
     }
     #[test]
     fn palettes() {

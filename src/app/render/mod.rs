@@ -15,6 +15,13 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::with_night_frame(self.settings.one_ui && self.night_on, || {
+            self.render_frame(window, cx)
+        })
+    }
+}
+impl AppView {
+    fn render_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.record_window_bounds(window);
         let p = pal();
         let vp = window.viewport_size();
@@ -46,6 +53,22 @@ impl Render for AppView {
             .id("buffdeck-root")
             .track_focus(&self.focus_root)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.settings.one_ui
+                    && ev.keystroke.key == "tab"
+                    && !this.palette_open
+                    && !this.shortcuts_open
+                    && !this.brain_open
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.alt
+                {
+                    if ev.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 this.on_root_key(ev, window, cx);
             }))
             .size_full()

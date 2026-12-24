@@ -13,7 +13,7 @@ fn supply_reset(reset: Option<i64>) -> String {
         .unwrap_or_else(|| "Reset unknown".into())
 }
 pub(crate) mod header;
-mod style;
+pub(crate) mod style;
 use style::{
     BODY, CARD, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
 };
@@ -313,8 +313,8 @@ fn state_color(state: EngineState) -> u32 {
     }
 }
 
-/// 1970s Unix tag: `[READY]` in mono, square, no rounded pill.
-fn pill(text: impl Into<SharedString>, fg: u32, _bg_alpha: f32, _bg_color: u32) -> Div {
+/// A short status label with a tinted background.
+fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32) -> Div {
     let text: SharedString = text.into();
     div()
         .flex()
@@ -325,10 +325,14 @@ fn pill(text: impl Into<SharedString>, fg: u32, _bg_alpha: f32, _bg_color: u32) 
         .text_size(px(MONO))
         .text_color(hx(fg))
         .whitespace_nowrap()
-        .child(format!("[{}]", text))
+        .px(px(SM))
+        .py(px(XS))
+        .rounded(px(CONTROL))
+        .bg(hxa(bg_color, bg_alpha))
+        .child(text)
 }
 
-/// 1970s Unix button: square, flat, mono, inverse video when filled.
+/// Flat mono controls use inverse video for primary actions.
 fn one_btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -347,6 +351,7 @@ fn one_btn(
         .px(px(MD))
         .rounded(px(CONTROL))
         .cursor_pointer()
+        .map(style::control)
         .font_family(FONT_MONO)
         .font_weight(FontWeight::BOLD)
         .text_size(px(SMALL))
@@ -431,6 +436,13 @@ fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div 
                 .px(px(MD))
                 .py(px(XS))
                 .bg(hxa(accent, 0.055))
+                .child(
+                    div()
+                        .w(px(XS))
+                        .h(px(LINE))
+                        .rounded(px(CONTROL))
+                        .bg(hx(accent)),
+                )
                 .border_b_1()
                 .border_color(hx(p.border))
                 .child(
@@ -466,8 +478,8 @@ fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div 
         )
 }
 
-/// 1970s Unix page header: `HOME$` prompt, one plain line, square panel.
-fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyElement>) -> Div {
+/// A page heading with optional project controls.
+fn unix_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
     let p = pal();
     let mut row = div()
         .flex()
@@ -476,11 +488,9 @@ fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyEleme
         .gap(px(MD))
         .w_full()
         .min_h(px(52.))
-        .px(px(LG))
-        .py(px(MD))
-        .rounded(px(CONTROL))
         .bg(hx(p.background))
-        .border_1()
+        .py(px(XS))
+        .border_b_1()
         .border_color(hx(p.border))
         .child(
             div()
@@ -498,7 +508,8 @@ fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyEleme
                         .text_color(hx(p.text))
                         .whitespace_nowrap()
                         .truncate()
-                        .child(format!("{}$", title.to_uppercase())),
+                        .text_color(hx(accent))
+                        .child(title.to_string()),
                 )
                 .child(
                     div()
@@ -933,11 +944,8 @@ impl AppView {
                     .id(format!("one-rail-{}", label.to_ascii_lowercase()))
                     .w(px(72.))
                     .h(px(54.))
-                    .focusable()
-                    .tab_stop(true)
                     .border_1()
                     .border_color(hx(p.inset))
-                    .focus_visible(|s| s.border_color(hx(p.warn)).bg(hx(p.hover)))
                     .rounded(px(CARD))
                     .flex()
                     .flex_col()
@@ -945,6 +953,7 @@ impl AppView {
                     .justify_center()
                     .gap(px(XS))
                     .cursor_pointer()
+                    .map(style::control)
                     .when(active, |el| {
                         el.bg(hxa(accent, 0.13))
                             .border_1()
@@ -1046,6 +1055,7 @@ impl AppView {
             .py(px(XS))
             .rounded(px(CONTROL))
             .cursor_pointer()
+            .map(style::control)
             .border_1()
             .border_color(hxa(if pinned { p.ok } else { p.border_hi }, 0.6))
             .bg(hxa(if pinned { p.ok } else { p.text }, 0.08))
@@ -1095,6 +1105,7 @@ impl AppView {
             .p(px(MD))
             .rounded(px(CARD))
             .cursor_pointer()
+            .map(style::control)
             .bg(if row.current {
                 hxa(p.accent, 0.10)
             } else {
@@ -1109,7 +1120,24 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap(px(SM))
-                    .child(icon(IconName::FileText, accent, 16.))
+                    .child(
+                        div()
+                            .size(px(HEADING))
+                            .rounded(px(CARD))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(hxa(accent, 0.12))
+                            .child(icon(
+                                if pinned {
+                                    IconName::Pin
+                                } else {
+                                    IconName::FolderOpen
+                                },
+                                accent,
+                                17.,
+                            )),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -1927,6 +1955,7 @@ impl AppView {
                         .p(px(SM))
                         .rounded(px(CONTROL))
                         .cursor_pointer()
+                        .map(style::control)
                         .bg(if selected {
                             hxa(p.accent, 0.16)
                         } else {
