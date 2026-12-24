@@ -2996,6 +2996,13 @@ fn autonomy_commands_validate_and_normalize() {
     assert!(autonomy_command_from_json(&body).is_err());
 }
 
+fn same_path(a: &str, b: &str) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 #[test]
 fn goal_project_creates_folder_map_build_and_plan_task() {
     let _guard = lock_env();
@@ -3023,17 +3030,23 @@ fn goal_project_creates_folder_map_build_and_plan_task() {
     let bid = out["build"]["id"].as_str().unwrap().to_string();
     let tid = out["task"]["id"].as_str().unwrap().to_string();
     assert_eq!(out["build"]["phase"], "plan");
-    assert_eq!(out["build"]["folder"], folder.as_str());
+    assert!(same_path(
+        out["build"]["folder"].as_str().unwrap(),
+        folder.as_str()
+    ));
     assert_eq!(out["build"]["project"], "goal-demo");
     assert_eq!(out["task"]["stage"], "plan");
     assert_eq!(out["task"]["status"], "pending");
     assert_eq!(out["task"]["build_id"], bid.as_str());
-    assert_eq!(out["task"]["folder"], folder.as_str());
+    assert!(same_path(
+        out["task"]["folder"].as_str().unwrap(),
+        folder.as_str()
+    ));
     let builds = crate::build::list(None);
     assert!(
         builds
             .iter()
-            .any(|b| b.id == bid && b.folder == folder && b.phase == "plan"),
+            .any(|b| b.id == bid && same_path(&b.folder, &folder) && b.phase == "plan"),
         "{builds:?}"
     );
     let tasks = crate::autopilot::list(None, None);
@@ -3042,7 +3055,7 @@ fn goal_project_creates_folder_map_build_and_plan_task() {
             && t.stage == "plan"
             && t.status == "pending"
             && t.build_id == bid
-            && t.folder == folder),
+            && same_path(&t.folder, &folder)),
         "{tasks:?}"
     );
 
@@ -3206,7 +3219,10 @@ fn goal_templates_save_list_build_and_apply() {
     assert_eq!(out["path"], folder.as_str());
     assert_eq!(out["build"]["phase"], "plan");
     assert_eq!(out["build"]["project"], "tpl-demo");
-    assert_eq!(out["build"]["folder"], folder.as_str());
+    assert!(same_path(
+        out["build"]["folder"].as_str().unwrap(),
+        folder.as_str()
+    ));
     assert!(
         out["build"]["goal"]
             .as_str()
@@ -3226,7 +3242,7 @@ fn goal_templates_save_list_build_and_apply() {
         assert_eq!(task.title.as_str(), want);
         assert_eq!(task.status, "pending");
         assert_eq!(task.project, "tpl-demo");
-        assert_eq!(task.folder, folder);
+        assert!(same_path(&task.folder, &folder));
         assert!(
             task.source.starts_with("goal-template:notes-app:"),
             "{task:?}"
