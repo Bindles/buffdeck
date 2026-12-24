@@ -2,6 +2,9 @@
 
 use super::super::*;
 
+/// Longest path a toast shows before the middle is folded into `…`.
+const TOAST_PATH_CHARS: usize = 30;
+
 impl AppView {
     pub(super) fn render_topbar(
         &mut self,
@@ -331,8 +334,9 @@ impl AppView {
                         }))
                         .min_w_0()
                         .overflow_hidden()
-                        .h(px(30.))
+                        .min_h(px(30.))
                         .px(px(12.))
+                        .py(px(4.))
                         .rounded(px(8.))
                         .flex()
                         .items_center()
@@ -344,9 +348,11 @@ impl AppView {
                                 .min_w_0()
                                 .font_family(FONT_MONO)
                                 .text_size(px(10.5))
+                                .line_height(px(18.))
                                 .text_color(hx(*color))
-                                .truncate()
-                                .child(msg.clone()),
+                                .whitespace_normal()
+                                .line_clamp(2)
+                                .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS)),
                         ),
                 ),
                 _ => None,

@@ -106,6 +106,107 @@ pub fn one_line(s: &str, max_chars: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// Shorten long absolute paths inside one line of text for a narrow slot.
+/// A path token longer than `max_path_chars` keeps its root (`C:\`, `~\`,
+/// `\\server\` or `/`) and as many trailing names as fit, joined by `…`:
+/// `C:\Users\me\.config\buffdeck\brain\MORNING.md` with 30 gives
+/// `C:\…\buffdeck\brain\MORNING.md`. Other tokens stay as they are.
+pub fn shorten_paths(text: &str, max_path_chars: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for (j, tok) in line.split(' ').enumerate() {
+            if j > 0 {
+                out.push(' ');
+            }
+            out.push_str(&shorten_path_token(tok, max_path_chars));
+        }
+    }
+    out
+}
+
+fn shorten_path_token(tok: &str, max_chars: usize) -> String {
+    // Quotes and brackets around the path, and punctuation, spaces or line
+    // ends after it, stay where they are.
+    let lead_end = tok
+        .char_indices()
+        .find(|&(_, c)| !matches!(c, '"' | '\'' | '(' | '[' | '{' | '<'))
+        .map(|(i, _)| i)
+        .unwrap_or(tok.len());
+    let (lead, rest) = tok.split_at(lead_end);
+    let tail_start = rest
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| {
+            !(c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | ')' | ']' | '}' | '>' | '.' | ',' | ';' | ':' | '!' | '?'
+                ))
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let (core, tail) = rest.split_at(tail_start);
+    let Some((root, sep)) = path_root(core) else {
+        return tok.to_string();
+    };
+    let total = core.chars().count();
+    if total <= max_chars {
+        return tok.to_string();
+    }
+    let comps: Vec<&str> = core[root.len()..]
+        .split(['\\', '/'])
+        .filter(|c| !c.is_empty())
+        .collect();
+    let sep = sep.to_string();
+    let mut short = None;
+    for k in (1..=comps.len()).rev() {
+        let joined = comps[comps.len() - k..].join(&sep);
+        let cand = format!("{}…{}{}", root, sep, joined);
+        if cand.chars().count() <= max_chars {
+            short = Some(cand);
+            break;
+        }
+    }
+    let short = short.unwrap_or_else(|| format!("{}…", root));
+    if short.chars().count() >= total {
+        return tok.to_string();
+    }
+    format!("{}{}{}", lead, short, tail)
+}
+
+/// Root of an absolute path, including its last separator, and that separator.
+fn path_root(core: &str) -> Option<(&str, char)> {
+    let b = core.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+        return Some((&core[..3], b[2] as char));
+    }
+    if b.len() >= 2 && (b[0] == b'\\' || b[0] == b'/') && b[1] == b[0] {
+        // UNC root: \\server\
+        let rest = &core[2..];
+        let sep = b[0] as char;
+        if let Some(i) = rest.find(sep)
+            && i > 0
+        {
+            return Some((&core[..2 + i + 1], sep));
+        }
+        return Some((&core[..2], sep));
+    }
+    if b.len() >= 2 && b[0] == b'~' && (b[1] == b'\\' || b[1] == b'/') {
+        return Some((&core[..2], b[1] as char));
+    }
+    if b[0] == b'/' {
+        return Some((&core[..1], '/'));
+    }
+    None
+}
+
 /// Case-insensitive substring check for an already-lowercased ASCII needle.
 /// ASCII text avoids allocating a lowercased copy on every field check.
 pub fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
@@ -435,6 +536,55 @@ mod text_cache_tests {
         assert!(!super::contains_ci("The Widget uses a cache", "gadget"));
         assert!(super::contains_ci("Die \u{dc}BERZEUGUNG", "\u{fc}ber"));
         assert!(!super::contains_ci("short", "longer needle"));
+    }
+
+    #[test]
+    fn shorten_paths_keeps_root_and_tail() {
+        // The night-off toast at the normal window width.
+        let msg = "Night mode off. Morning report: C:\\Users\\B1NDL\\.config\\buffdeck\\brain\\MORNING.md";
+        assert_eq!(
+            super::shorten_paths(msg, 30),
+            "Night mode off. Morning report: C:\\…\\buffdeck\\brain\\MORNING.md"
+        );
+        assert_eq!(
+            super::shorten_paths(
+                "Night mode off. Report: ~\\.config\\buffdeck\\brain\\MORNING.md",
+                30
+            ),
+            "Night mode off. Report: ~\\…\\buffdeck\\brain\\MORNING.md"
+        );
+        // Short paths, plain words and spacing stay as they are.
+        assert_eq!(
+            super::shorten_paths("Open C:\\tmp\\a.txt now", 30),
+            "Open C:\\tmp\\a.txt now"
+        );
+        assert_eq!(
+            super::shorten_paths("hello world   two  spaces", 8),
+            "hello world   two  spaces"
+        );
+        // Quotes and punctuation around a path are kept.
+        assert_eq!(
+            super::shorten_paths("saved (\"C:\\a\\b\\c\\d\\e.txt\").", 14),
+            "saved (\"C:\\…\\c\\d\\e.txt\")."
+        );
+        assert_eq!(
+            super::shorten_paths("/home/user/projects/app/log.txt", 18),
+            "/…/app/log.txt"
+        );
+        assert_eq!(
+            super::shorten_paths("see \\\\srv\\share\\team\\reports\\2026-12.md", 22),
+            "see \\\\srv\\…\\2026-12.md"
+        );
+        // A path after a line break is shortened too.
+        assert_eq!(
+            super::shorten_paths("first line\nC:\\x\\y\\z.txt", 10),
+            "first line\nC:\\…\\z.txt"
+        );
+        // No room for a name: only the root stays.
+        assert_eq!(
+            super::shorten_paths("C:\\a\\verylongfilename.txt", 10),
+            "C:\\…"
+        );
     }
 
     #[test]

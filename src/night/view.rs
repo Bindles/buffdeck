@@ -184,7 +184,10 @@ impl AppView {
             );
             self.toast(
                 if report_ready {
-                    format!("Night mode off. Morning report: {}", report.display())
+                    format!(
+                        "Night mode off. Morning report:\n{}",
+                        crate::stats::shorten_path(&report.display().to_string())
+                    )
                 } else {
                     "Night mode off. Away mode is off; the brain keeps its chat.".to_string()
                 },
@@ -278,8 +281,8 @@ impl AppView {
                 self.toast(
                     if report_ready {
                         format!(
-                            "Night mode ended after 6 hours. Morning report: {}",
-                            report.display()
+                            "Night mode ended (6h limit). Report: {}",
+                            crate::stats::shorten_path(&report.display().to_string())
                         )
                     } else {
                         "Night mode ended after 6 hours.".to_string()
