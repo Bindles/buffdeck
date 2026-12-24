@@ -203,7 +203,7 @@ impl AppView {
             .pb(px(PAGE_PAD_Y))
             .child(page_header(
                 "FLEET",
-                "every PC, account and the Freebuff desktop app in one place: live status, last prompt, context; PCs wake a saved IP or MAC (enable wake-on-LAN in the target PC BIOS and Windows)",
+                "every PC, account and the Freebuff desktop app in one place · live status and last prompt",
                 p.violet,
                 Some(header_right.into_any_element()),
             ))

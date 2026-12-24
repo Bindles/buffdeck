@@ -22,6 +22,34 @@ pub fn row_id(index: usize, slot: &WorkerSlot) -> String {
     )
 }
 
+/// Middle-truncate a worker line so both ends stay visible in the slot
+/// column (the look guide asks for both ends of long worker titles).
+pub fn middle_title(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{}…{}", start.trim_end(), end.trim_start())
+}
+
+/// Worker row subline: keep the kind prefix ("FREECODE LANE · ") and
+/// middle-truncate only the job title, so both ends of the title stay visible.
+pub fn slot_line(text: &str, max_chars: usize) -> String {
+    if let Some((kind, title)) = text.split_once(" · ") {
+        let prefix = kind.chars().count() + 3;
+        let room = max_chars.saturating_sub(prefix);
+        if room >= 10 && title.chars().count() > room {
+            return format!("{kind} · {}", middle_title(title, room));
+        }
+    }
+    middle_title(text, max_chars)
+}
+
 /// Toast text after a row click.
 pub fn opened_message(path: &str, result: &Result<(), String>) -> String {
     match result {
@@ -115,7 +143,7 @@ impl AppView {
                                     .text_size(px(10.))
                                     .text_color(hx(p.dim))
                                     .truncate()
-                                    .child(subline),
+                                    .child(slot_line(&subline, 38)),
                             ),
                     )
                     .child(pill(slot.state.pill(), color, 0.12, color))
@@ -212,7 +240,7 @@ pub fn state_color(state: crate::workers::SlotState) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{opened_message, row_id};
+    use super::{middle_title, opened_message, row_id, slot_line};
     use crate::workers::{SlotKind, SlotState, WorkerSlot};
 
     fn slot(id: &str) -> WorkerSlot {
@@ -247,6 +275,28 @@ mod tests {
             row_id(3, &slot("freebuff:c2")),
             "one-workers-row-3-freebuff_c2"
         );
+    }
+
+    #[test]
+    fn long_worker_titles_keep_both_ends() {
+        let title = "Research: 5 game ideas for a cozy crafting game about trains";
+        let short = middle_title(title, 34);
+        assert!(short.chars().count() <= 34, "{short}");
+        assert!(short.starts_with("Research:"), "{short}");
+        assert!(short.ends_with("trains"), "{short}");
+        assert!(short.contains('…'), "{short}");
+        assert_eq!(middle_title("Short title", 34), "Short title");
+    }
+
+    #[test]
+    fn worker_subline_keeps_kind_and_both_ends_of_long_title() {
+        let title = "FREECODE LANE · Research: 5 game ideas for a cozy crafting game about trains";
+        let line = slot_line(title, 38);
+        assert!(line.chars().count() <= 38, "{line}");
+        assert!(line.starts_with("FREECODE LANE · Research:"), "{line}");
+        assert!(line.ends_with("trains"), "{line}");
+        assert!(line.contains('…'), "{line}");
+        assert_eq!(slot_line("LOCAL CLI · claude", 38), "LOCAL CLI · claude");
     }
 
     #[test]

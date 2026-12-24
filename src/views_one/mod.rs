@@ -2055,12 +2055,23 @@ impl AppView {
                         } else {
                             p.warn
                         };
-                        ticket = ticket.child(pill(
-                            format!("AGENT · {} · {}", lane.name.to_uppercase(), lane.pill()),
-                            agent_tone,
-                            0.1,
-                            agent_tone,
-                        ));
+                        // Full badge text wraps inside the narrow ticket card so
+                        // the lane and state stay readable at every column width.
+                        ticket = ticket.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(MONO))
+                                .text_color(hx(agent_tone))
+                                .whitespace_normal()
+                                .px(px(SM))
+                                .py(px(XS))
+                                .rounded(px(CONTROL))
+                                .bg(hxa(agent_tone, 0.1))
+                                .child(board::agent_badge(lane.name, lane.pill())),
+                        );
                     }
                     cards = cards.child(ticket);
                 }

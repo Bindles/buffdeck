@@ -24,6 +24,11 @@ pub(super) fn parts<'a>(
 ) -> (&'a str, &'static str, &'a str, String) {
     (title, state.label(), age, format!("#{id}"))
 }
+/// Agent badge text shown on a ticket card. It wraps inside the card, so each
+/// word must fit one line of the narrowest column.
+pub(super) fn agent_badge(lane: &str, state: &str) -> String {
+    format!("AGENT · {} · {}", lane.to_uppercase(), state)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +55,20 @@ mod tests {
                 "INBOX", "GRILLING", "SPEC", "TICKETS", "BUILDING", "REVIEW", "DONE"
             ]
         );
+    }
+    #[test]
+    fn agent_badge_wraps_inside_narrow_card() {
+        let text = agent_badge("Freecode lanes", "RUNNING");
+        assert_eq!(text, "AGENT · FREECODE LANES · RUNNING");
+        let (n, w) = layout(1118.);
+        assert_eq!(n, 7);
+        // MONO 11px bold is about 7px per character; card padding is 16px.
+        let longest_word = text.split(' ').map(|s| s.chars().count()).max().unwrap();
+        assert!(
+            (longest_word * 7 + 16) as f32 <= w - 16.0,
+            "word wider than card"
+        );
+        // One long line would clip at this width, so the badge must wrap.
+        assert!((text.chars().count() * 7 + 16) as f32 > w - 16.0);
     }
 }
