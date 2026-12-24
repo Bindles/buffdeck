@@ -201,3 +201,5 @@ Met by commit 639fe05 before this card; no code change needed. `agent stats` has
 - [x] Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
 - [x] Update docs/AGENTVIEW.md with the two new verbs and the next step number.
 - [x] Tick this card A1 in rules/ROADMAP.md and move card A2 steps into rules/TASKS.md.
+
+- [x] F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.

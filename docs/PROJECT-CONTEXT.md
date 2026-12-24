@@ -1475,3 +1475,5 @@ wave `src/msg_cli/`, `src/views_deck/`, `src/views_settings/`,
    outbox, and 420x800 narrow hover cards; there is still no embedded webview.
    DP-B5 goal templates, AM-B1,
    AM-B2–AM-B4, DP6, DP7, AM9, and AM10 are DONE.
+
+- F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.

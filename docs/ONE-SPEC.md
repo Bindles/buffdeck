@@ -1188,3 +1188,5 @@ card `SPIKE-EFFORT` first measures cost per solved ticket on our own logs and
 success drop does `EFFORT-1` ship (a pure `effort_for` + one switch,
 `Settings.adaptive_reasoning`, default OFF). Otherwise the answer is "not
 worth the cost" and nothing is built.
+
+- F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.

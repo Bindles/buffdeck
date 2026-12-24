@@ -1285,3 +1285,5 @@ when/whether to enable paid ChatGPT later; Hermes trial outcome from WB6.7.
 - Desktop parity board: [DESKTOP-PARITY.md](DESKTOP-PARITY.md)
 - Autonomy board: [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md)
 - Archived old task list: [archive/TASKS-0.2.md](archive/TASKS-0.2.md)
+
+- F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.

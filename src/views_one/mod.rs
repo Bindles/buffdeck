@@ -6,6 +6,10 @@
 //! Project truth lives in the folder's files; the UI keeps only selection state
 //! (`OneUi`).
 
+mod style;
+use style::{
+    BODY, CARD, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
+};
 pub mod factories;
 pub mod fallback;
 
@@ -16,10 +20,10 @@ use gpui_kit::*;
 use crate::app::{AppView, Nav};
 use crate::board::{Board, COLUMNS, TicketStage};
 use crate::folder::{self, WalkTest};
-use crate::theme::{hx, hxa, mix, pal};
+use crate::theme::{hx, hxa, mix};
 use crate::uptime::EngineStatus;
 use crate::uptime::{EngineAction, EngineState};
-use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
+
 use crate::widgets::*;
 
 /// The 4 destinations of the ONE layout.
@@ -294,11 +298,11 @@ pub fn next_action(board: &Board) -> (&'static str, Option<String>) {
 fn state_color(state: EngineState) -> u32 {
     let p = pal();
     match state {
-        EngineState::Ready => p.lime,
-        EngineState::Working => p.cyan,
-        EngineState::Cooling => p.amber,
-        EngineState::Limit => p.rose,
-        EngineState::Unknown => p.muted,
+        EngineState::Ready => p.ok,
+        EngineState::Working => p.accent,
+        EngineState::Cooling => p.warn,
+        EngineState::Limit => p.bad,
+        EngineState::Unknown => p.dim,
     }
 }
 
@@ -311,7 +315,7 @@ fn pill(text: impl Into<SharedString>, fg: u32, _bg_alpha: f32, _bg_color: u32) 
         .flex_none()
         .font_family(FONT_MONO)
         .font_weight(FontWeight::BOLD)
-        .text_size(px(9.5))
+        .text_size(px(MONO))
         .text_color(hx(fg))
         .whitespace_nowrap()
         .child(format!("[{}]", text))
@@ -331,26 +335,26 @@ fn one_btn(
         .flex()
         .items_center()
         .justify_center()
-        .gap_1()
-        .h(px(28.))
-        .px(px(12.))
-        .rounded(px(0.))
+        .gap(px(XS))
+        .h(px(HEADING))
+        .px(px(MD))
+        .rounded(px(CONTROL))
         .cursor_pointer()
         .font_family(FONT_MONO)
         .font_weight(FontWeight::BOLD)
-        .text_size(px(10.5))
+        .text_size(px(SMALL))
         .whitespace_nowrap()
         .border_1()
-        .bg(if filled { hx(accent) } else { hx(p.bg_deep) })
-        .text_color(hx(if filled { p.bg_deep } else { accent }))
+        .bg(if filled { hx(accent) } else { hx(p.inset) })
+        .text_color(hx(if filled { p.inset } else { accent }))
         .border_color(hx(accent))
         .hover(move |s| {
             s.bg(if filled {
-                hx(mix(accent, 0x000000, 0.18))
+                hx(mix(accent, p.inset, 0.18))
             } else {
                 hxa(accent, 0.18)
             })
-            .text_color(hx(if filled { p.bg_deep } else { accent }))
+            .text_color(hx(if filled { p.inset } else { accent }))
         })
         .child(label)
 }
@@ -370,11 +374,11 @@ fn factory_menu_view(
     let mut menu = div()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(XS))
         .w_full()
-        .p(px(8.))
-        .rounded(px(0.))
-        .bg(hx(p.bg_deep))
+        .p(px(SM))
+        .rounded(px(CONTROL))
+        .bg(hx(p.inset))
         .border_1()
         .border_color(hx(p.border_hi));
     for (i, line) in lines.into_iter().enumerate() {
@@ -384,7 +388,7 @@ fn factory_menu_view(
             one_btn(
                 format!("one-pc-menu-{}-{}", slug, i),
                 line.text,
-                p.cyan,
+                p.accent,
                 false,
             )
             .w_full()
@@ -406,7 +410,7 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
         .flex_none()
         .flex_col()
         .w_full()
-        .rounded(px(0.))
+        .rounded(px(CONTROL))
         .bg(hx(p.panel))
         .border_1()
         .border_color(hx(p.border))
@@ -415,18 +419,18 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(SM))
                 .w_full()
-                .px(px(12.))
-                .py(px(5.))
-                .bg(hx(p.bg_deep))
+                .px(px(MD))
+                .py(px(XS))
+                .bg(hx(p.inset))
                 .border_b_1()
                 .border_color(hx(p.border))
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(10.5))
+                        .text_size(px(SECTION))
                         .text_color(hx(p.text))
                         .child(format!("-- {} --", title.to_uppercase())),
                 )
@@ -435,8 +439,8 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
                     el.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
-                            .text_color(hx(p.muted))
+                            .text_size(px(MONO))
+                            .text_color(hx(p.dim))
                             .whitespace_nowrap()
                             .truncate()
                             .child(subtitle.to_string()),
@@ -447,8 +451,8 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p(px(12.))
+                .gap(px(SM))
+                .p(px(MD))
                 .min_w_0()
                 .w_full()
                 .child(body),
@@ -462,27 +466,28 @@ fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyEleme
         .flex()
         .flex_none()
         .items_center()
-        .gap_3()
+        .gap(px(MD))
         .w_full()
         .min_h(px(52.))
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(0.))
-        .bg(hx(p.panel))
+        .px(px(LG))
+        .py(px(MD))
+        .rounded(px(CONTROL))
+        .bg(hx(p.background))
         .border_1()
         .border_color(hx(p.border))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(px(XS))
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(20.))
+                        .text_size(px(TITLE))
+                        .line_height(px(HEADING))
                         .text_color(hx(p.text))
                         .whitespace_nowrap()
                         .truncate()
@@ -491,15 +496,15 @@ fn unix_header(title: &str, subtitle: &str, _accent: u32, right: Option<AnyEleme
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .whitespace_nowrap()
                         .truncate()
                         .child(subtitle.to_string()),
                 ),
         );
     if let Some(r) = right {
-        row = row.child(div().flex().items_center().gap_2().flex_none().child(r));
+        row = row.child(div().flex().items_center().gap(px(SM)).flex_none().child(r));
     }
     row
 }
@@ -580,9 +585,10 @@ pub fn team_plan(statuses: &[EngineStatus], manager_builtin: bool) -> TeamPlan {
 fn help_line(text: &str) -> Div {
     let p = pal();
     div()
+        .line_height(px(LINE))
         .font_family(FONT_MONO)
-        .text_size(px(10.5))
-        .text_color(hx(p.text_soft))
+        .text_size(px(SMALL))
+        .text_color(hx(p.secondary))
         .whitespace_normal()
         .child(text.to_string())
 }
@@ -590,8 +596,8 @@ fn help_line(text: &str) -> Div {
 fn walk_report_view(w: &WalkTest) -> Div {
     let p = pal();
     let passed = w.checks.iter().filter(|c| c.1).count();
-    let color = if w.ok { p.lime } else { p.amber };
-    let mut col = div().flex().flex_col().gap_1().w_full().child(pill(
+    let color = if w.ok { p.ok } else { p.warn };
+    let mut col = div().flex().flex_col().gap(px(XS)).w_full().child(pill(
         format!("{} of {} checks passed", passed, w.checks.len()),
         color,
         0.12,
@@ -601,8 +607,8 @@ fn walk_report_view(w: &WalkTest) -> Div {
         col = col.child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(10.))
-                .text_color(hx(if *ok { p.text_soft } else { p.amber }))
+                .text_size(px(MONO))
+                .text_color(hx(if *ok { p.secondary } else { p.warn }))
                 .whitespace_normal()
                 .child(format!("{} {}", if *ok { "[ok]" } else { "[--]" }, label)),
         );
@@ -632,13 +638,13 @@ impl AppView {
     pub(crate) fn one_open_dir(&mut self, raw: &str, cx: &mut Context<Self>) {
         let raw = raw.trim();
         if raw.is_empty() {
-            self.toast("Type a project folder first", pal().amber);
+            self.toast("Type a project folder first", pal().warn);
             cx.notify();
             return;
         }
         let dir = std::path::PathBuf::from(raw);
         if !dir.is_dir() {
-            self.toast("Folder not found", pal().amber);
+            self.toast("Folder not found", pal().warn);
             cx.notify();
             return;
         }
@@ -695,7 +701,7 @@ impl AppView {
     pub(crate) fn one_start_project(&mut self, cx: &mut Context<Self>) {
         let idea = self.input_text("oneidea").trim().to_string();
         if idea.is_empty() {
-            self.toast("Type what you want to build first.", pal().amber);
+            self.toast("Type what you want to build first.", pal().warn);
             cx.notify();
             return;
         }
@@ -708,10 +714,10 @@ impl AppView {
                         started.name,
                         started.ticket.stage.label()
                     ),
-                    pal().lime,
+                    pal().ok,
                 );
             }
-            Err(e) => self.toast(e, pal().rose),
+            Err(e) => self.toast(e, pal().bad),
         }
         cx.notify();
     }
@@ -727,7 +733,7 @@ impl AppView {
         if let Some(root) = first {
             self.one_open_dir(&root, cx);
         } else {
-            self.toast("No project matches that name.", pal().amber);
+            self.toast("No project matches that name.", pal().warn);
             cx.notify();
         }
     }
@@ -737,13 +743,13 @@ impl AppView {
         match crate::folder::toggle_pin(&mut self.settings.factory_pins, root) {
             Ok(true) => {
                 self.save_settings();
-                self.toast("Factory pinned.", pal().lime);
+                self.toast("Factory pinned.", pal().ok);
             }
             Ok(false) => {
                 self.save_settings();
-                self.toast("Factory unpinned.", pal().cyan);
+                self.toast("Factory unpinned.", pal().accent);
             }
-            Err(e) => self.toast(e, pal().amber),
+            Err(e) => self.toast(e, pal().warn),
         }
         cx.notify();
     }
@@ -751,7 +757,7 @@ impl AppView {
     /// Archive or unarchive the open project. Archive never deletes the folder.
     fn one_archive_toggle(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.one_dir() else {
-            self.toast("Open a project folder first.", pal().amber);
+            self.toast("Open a project folder first.", pal().warn);
             cx.notify();
             return;
         };
@@ -778,7 +784,7 @@ impl AppView {
             } else {
                 "Unarchived — the project is back in the lists."
             },
-            pal().cyan,
+            pal().accent,
         );
         cx.notify();
     }
@@ -787,21 +793,21 @@ impl AppView {
     pub(crate) fn one_note_submit(&mut self, cx: &mut Context<Self>) {
         let text = self.input_text("onecompose").trim().to_string();
         if text.is_empty() {
-            self.toast("Type a note or change first.", pal().amber);
+            self.toast("Type a note or change first.", pal().warn);
             cx.notify();
             return;
         }
         let Some(root) = self.one_dir() else {
-            self.toast("Open a project folder first.", pal().amber);
+            self.toast("Open a project folder first.", pal().warn);
             cx.notify();
             return;
         };
         match crate::folder::add_note(&root, &text) {
             Ok(()) => {
                 self.clear_input("onecompose");
-                self.toast("Note saved to context.md", pal().lime);
+                self.toast("Note saved to context.md", pal().ok);
             }
-            Err(e) => self.toast(e, pal().rose),
+            Err(e) => self.toast(e, pal().bad),
         }
         cx.notify();
     }
@@ -815,7 +821,7 @@ impl AppView {
             .unwrap_or(0);
         let (id, label) = themes[(idx + 1) % themes.len()];
         self.apply_theme(id, cx);
-        self.toast(format!("Theme: {}", label), pal().cyan);
+        self.toast(format!("Theme: {}", label), pal().accent);
     }
 
     /// Leave the ONE layout for an old screen.
@@ -830,7 +836,7 @@ impl AppView {
     pub(crate) fn one_assistant_submit(&mut self, cx: &mut Context<Self>) {
         let raw = self.input_text("oneask").trim().to_string();
         if raw.is_empty() {
-            self.toast("Type a question for the Assistant.", pal().amber);
+            self.toast("Type a question for the Assistant.", pal().warn);
             cx.notify();
             return;
         }
@@ -843,9 +849,9 @@ impl AppView {
                         started.name,
                         started.ticket.stage.label()
                     ),
-                    pal().lime,
+                    pal().ok,
                 ),
-                Err(e) => (e, pal().rose),
+                Err(e) => (e, pal().bad),
             },
             AssistantIntent::Open(name) => {
                 let rows = crate::folder::home_known(&self.settings.known_dirs, &name, 1).0;
@@ -854,11 +860,11 @@ impl AppView {
                         .map(|d| d.name)
                         .unwrap_or_else(|_| root.clone());
                     self.one_open_dir(&root, cx);
-                    (format!("Opened {}.", label), pal().lime)
+                    (format!("Opened {}.", label), pal().ok)
                 } else {
                     (
                         format!("I found no project matching {}.", name),
-                        pal().amber,
+                        pal().warn,
                     )
                 }
             }
@@ -877,17 +883,17 @@ impl AppView {
                     {
                         line.push_str(&format!(" Digest: {}", first));
                     }
-                    (line, pal().lime)
+                    (line, pal().ok)
                 }
                 None => (
                     "No project is open yet. Type an idea in the Start box above.".to_string(),
-                    pal().amber,
+                    pal().warn,
                 ),
             },
-            AssistantIntent::Explain(q) => (explain_step(&q), pal().cyan),
+            AssistantIntent::Explain(q) => (explain_step(&q), pal().accent),
             AssistantIntent::Help => (
                 "I can start a project (start a todo app), open one (open my app), explain a step (explain grilling), or tell you what happened (digest).".to_string(),
-                pal().cyan,
+                pal().accent,
             ),
         };
         self.clear_input("oneask");
@@ -907,43 +913,43 @@ impl AppView {
             .flex()
             .flex_col()
             .items_center()
-            .py(px(12.))
-            .gap(px(5.))
-            .bg(hx(p.bg_deep))
+            .py(px(MD))
+            .gap(px(XS))
+            .bg(hx(p.inset))
             .border_r_1()
             .border_color(hx(p.border))
             .children(ONE_NAV.iter().map(|(screen, label, icon_name)| {
                 let screen = *screen;
                 let active = cur == screen;
-                let accent = p.cyan;
+                let accent = p.accent;
                 div()
                     .id(format!("one-rail-{}", label.to_ascii_lowercase()))
                     .w(px(48.))
                     .h(px(50.))
-                    .rounded(px(12.))
+                    .rounded(px(CARD))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_0p5()
+                    .gap(px(XS))
                     .cursor_pointer()
                     .when(active, |el| {
                         el.bg(hxa(accent, 0.13))
                             .border_1()
                             .border_color(hxa(accent, 0.4))
                     })
-                    .when(!active, |el| el.hover(|s| s.bg(hxa(p.text, 0.06))))
+                    .when(!active, |el| el.hover(|s| s.bg(hx(p.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.one.screen = screen;
                         cx.notify();
                     }))
-                    .child(icon(*icon_name, if active { accent } else { p.muted }, 18.))
+                    .child(icon(*icon_name, if active { accent } else { p.dim }, 18.))
                     .child(
                         div()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(8.5))
-                            .text_color(hx(if active { accent } else { p.muted }))
+                            .text_size(px(MONO))
+                            .text_color(hx(if active { accent } else { p.dim }))
                             .child(*label),
                     )
             }))
@@ -1023,18 +1029,18 @@ impl AppView {
         let pin_el = div()
             .id(format!("one-pin-{}", name))
             .flex_none()
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(px(0.))
+            .px(px(SM))
+            .py(px(XS))
+            .rounded(px(CONTROL))
             .cursor_pointer()
             .border_1()
-            .border_color(hxa(if pinned { p.lime } else { p.border_hi }, 0.6))
-            .bg(hxa(if pinned { p.lime } else { p.text }, 0.08))
+            .border_color(hxa(if pinned { p.ok } else { p.border_hi }, 0.6))
+            .bg(hxa(if pinned { p.ok } else { p.text }, 0.08))
             .font_family(FONT_MONO)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(8.5))
-            .text_color(hx(if pinned { p.lime } else { p.muted }))
-            .hover(|s| s.border_color(hxa(p.lime, 0.8)))
+            .text_size(px(MONO))
+            .text_color(hx(if pinned { p.ok } else { p.dim }))
+            .hover(|s| s.border_color(hxa(p.ok, 0.8)))
             .child(if pinned { "UNPIN" } else { "PIN" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -1044,7 +1050,7 @@ impl AppView {
         let chip_el = one_btn(
             format!("one-home-pc-{}", name),
             pc_label,
-            if read_only { p.amber } else { p.cyan },
+            if read_only { p.warn } else { p.accent },
             false,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1064,23 +1070,23 @@ impl AppView {
             .w_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(0.))
+            .gap(px(MD))
+            .px(px(MD))
+            .py(px(SM))
+            .rounded(px(CONTROL))
             .cursor_pointer()
             .bg(if row.current {
-                hxa(p.cyan, 0.12)
+                hxa(p.accent, 0.12)
             } else {
-                hx(p.bg_deep)
+                hx(p.inset)
             })
             .border_1()
             .border_color(if row.current {
-                hxa(p.cyan, 0.5)
+                hxa(p.accent, 0.5)
             } else {
                 hx(p.border)
             })
-            .hover(|s| s.border_color(hxa(p.cyan, 0.55)))
+            .hover(|s| s.border_color(hxa(p.accent, 0.55)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let root = root_click.clone();
                 this.one_open_dir(&root, cx);
@@ -1089,30 +1095,30 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(px(XS))
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(SM))
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(11.5))
+                                    .text_size(px(BODY))
                                     .text_color(hx(p.text))
                                     .truncate()
                                     .child(name),
                             )
-                            .when(pinned, |el| el.child(pill("PINNED", p.lime, 0.12, p.lime))),
+                            .when(pinned, |el| el.child(pill("PINNED", p.ok, 0.12, p.ok))),
                     )
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(9.))
-                            .text_color(hx(p.muted))
+                            .text_size(px(MONO))
+                            .text_color(hx(p.dim))
                             .truncate()
                             .child(row.root.clone()),
                     ),
@@ -1120,16 +1126,16 @@ impl AppView {
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(if row.archived { p.muted } else { p.text_soft }))
+                    .text_size(px(MONO))
+                    .text_color(hx(if row.archived { p.dim } else { p.secondary }))
                     .flex_none()
                     .child(row.state.clone()),
             )
             .when(row.archived, |el| {
-                el.child(pill("ARCHIVED", p.muted, 0.12, p.muted))
+                el.child(pill("ARCHIVED", p.dim, 0.12, p.dim))
             })
             .when(row.current, |el| {
-                el.child(pill("OPEN", p.cyan, 0.12, p.cyan))
+                el.child(pill("OPEN", p.accent, 0.12, p.accent))
             })
             .child(chip_el)
             .child(pin_el);
@@ -1158,21 +1164,21 @@ impl AppView {
             Ok(canon) => {
                 self.save_settings();
                 if target.eq_ignore_ascii_case(&this_pc) {
-                    self.toast("Factory runs on this PC.", pal().lime);
+                    self.toast("Factory runs on this PC.", pal().ok);
                 } else {
                     let reply = self.control.send_factory_action(target, &canon, "lease");
                     let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
                     if ok {
-                        self.toast(format!("Runs on {}.", target), pal().lime);
+                        self.toast(format!("Runs on {}.", target), pal().ok);
                     } else {
                         let err = reply.get("error").and_then(|v| v.as_str()).unwrap_or(
                             "That PC is offline; the factory waits there, no silent move.",
                         );
-                        self.toast(err.to_string(), pal().amber);
+                        self.toast(err.to_string(), pal().warn);
                     }
                 }
             }
-            Err(e) => self.toast(e, pal().amber),
+            Err(e) => self.toast(e, pal().warn),
         }
         cx.notify();
     }
@@ -1198,13 +1204,13 @@ impl AppView {
                 }
                 let reply = self.control.send_factory_action(&pc, root, "open");
                 if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                    self.toast(format!("Opening on {}.", pc), pal().lime);
+                    self.toast(format!("Opening on {}.", pc), pal().ok);
                 } else {
                     let err = reply
                         .get("error")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Could not open on that PC.");
-                    self.toast(err.to_string(), pal().amber);
+                    self.toast(err.to_string(), pal().warn);
                 }
             }
             factories::ChipAction::Stop => {
@@ -1216,17 +1222,17 @@ impl AppView {
                     self.factory_tick
                         .leased
                         .retain(|r| !folder::same_root(r, root));
-                    self.toast("Factory stopped.", pal().cyan);
+                    self.toast("Factory stopped.", pal().accent);
                 } else {
                     let reply = self.control.send_factory_action(&home, root, "stop");
                     if reply.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        self.toast(format!("Factory stopped on {}.", home), pal().cyan);
+                        self.toast(format!("Factory stopped on {}.", home), pal().accent);
                     } else {
                         let err = reply
                             .get("error")
                             .and_then(|v| v.as_str())
                             .unwrap_or("That PC is offline; the factory waits there.");
-                        self.toast(err.to_string(), pal().amber);
+                        self.toast(err.to_string(), pal().warn);
                     }
                 }
             }
@@ -1243,9 +1249,9 @@ impl AppView {
                         if !old.is_empty() && !old.eq_ignore_ascii_case(&this_pc) {
                             let _ = self.control.send_factory_action(&old, &canon, "stop");
                         }
-                        self.toast("Factory runs on this PC.", pal().lime);
+                        self.toast("Factory runs on this PC.", pal().ok);
                     }
-                    Err(e) => self.toast(e, pal().amber),
+                    Err(e) => self.toast(e, pal().warn),
                 }
             }
         }
@@ -1259,17 +1265,17 @@ impl AppView {
         let start_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(self.input_box("oneidea", "$ what do you want to build?", window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(MD))
                     .w_full()
                     .child(
-                        one_btn("one-start", "START", p.lime, true).on_click(cx.listener(
+                        one_btn("one-start", "START", p.ok, true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.one_start_project(cx);
                             },
@@ -1294,7 +1300,7 @@ impl AppView {
         let pins = self.settings.factory_pins.clone();
         let (this_pc, pcs, peer_uses) = self.one_peer_ui();
         let mut count_line = String::new();
-        let mut list = div().flex().flex_col().gap_1().w_full();
+        let mut list = div().flex().flex_col().gap(px(XS)).w_full();
         if searching {
             let (rows, total) = crate::folder::home_factories(
                 &self.settings.known_dirs,
@@ -1374,7 +1380,7 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(SM))
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onefind",
@@ -1386,8 +1392,8 @@ impl AppView {
                         el.child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.5))
-                                .text_color(hx(p.muted))
+                                .text_size(px(MONO))
+                                .text_color(hx(p.dim))
                                 .flex_none()
                                 .child(count_line),
                         )
@@ -1397,9 +1403,9 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(SM))
                     .w_full()
-                    .pt(px(2.))
+                    .pt(px(XS))
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onedir",
                         "$ open folder <path>",
@@ -1407,7 +1413,7 @@ impl AppView {
                         cx,
                     )))
                     .child(
-                        one_btn("one-open-folder", "OPEN FOLDER", p.cyan, false).on_click(
+                        one_btn("one-open-folder", "OPEN FOLDER", p.accent, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_open_dir_from_input(cx);
                             }),
@@ -1416,21 +1422,21 @@ impl AppView {
             );
 
         // Block 3: the Assistant panel — plain words, whitelisted actions.
-        let mut assistant_body = div().flex().flex_col().gap_2().w_full();
+        let mut assistant_body = div().flex().flex_col().gap(px(SM)).w_full();
         if !self.one.assistant_reply.is_empty() {
             assistant_body = assistant_body.child(
                 div()
                     .w_full()
-                    .p(px(9.))
-                    .rounded(px(0.))
-                    .bg(hx(p.bg_deep))
+                    .p(px(SM))
+                    .rounded(px(CONTROL))
+                    .bg(hx(p.inset))
                     .border_1()
                     .border_color(hx(p.border))
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.text_soft))
+                            .text_size(px(MONO))
+                            .text_color(hx(p.secondary))
                             .whitespace_normal()
                             .child(self.one.assistant_reply.clone()),
                     ),
@@ -1441,7 +1447,7 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(SM))
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "oneask",
@@ -1450,7 +1456,7 @@ impl AppView {
                         cx,
                     )))
                     .child(
-                        one_btn("one-assistant", "ASK", p.violet, false).on_click(
+                        one_btn("one-assistant", "ASK", p.highlight, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_assistant_submit(cx);
                             }),
@@ -1469,27 +1475,27 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
-            .px(px(PAGE_PAD_X))
-            .pt(px(PAGE_PAD_Y))
-            .pb(px(22.))
+            .gap(px(MD))
+            .px(px(LG))
+            .pt(px(MD))
+            .pb(px(XL))
             .child(unix_header(
                 "HOME",
                 "start · factories · assistant · the directory is the one source of truth",
-                p.lime,
+                p.ok,
                 None,
             ))
             .child(unix_card(
                 "START A PROJECT",
                 "what do you want to build?",
-                p.cyan,
+                p.accent,
                 start_body,
             ))
             .child(
                 unix_card(
                     "FACTORIES",
                     "up to 4 in view · pin any project · one search line · archive hides, never deletes",
-                    p.lime,
+                    p.ok,
                     projects_body.into_any_element(),
                 )
                 .id("one-factories"),
@@ -1497,28 +1503,28 @@ impl AppView {
             .child(unix_card(
                 "FREEBUFF · CHATS & QUEUE",
                 "read-only · Desktop + CLI · local state only, no API or model calls",
-                p.amber,
+                p.warn,
                 crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
                     .into_any_element(),
             ))
             .child(unix_card(
                 "FREECODE · WORKERS & QUEUE",
                 "read-only · CLI + Desktop · local state only, no API or model calls",
-                p.cyan,
+                p.accent,
                 crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
                     .into_any_element(),
             ))
             .child(unix_card(
                 "CHAT ACTIVITY",
                 "live · buffy-voice speaker · newest first · refreshes every 2s",
-                p.lime,
+                p.ok,
                 crate::views_chat_activity::activity_body(&self.wb_ui.activity)
                     .into_any_element(),
             ))
             .child(unix_card(
                 "ASSISTANT",
                 "your helper · plain words",
-                p.violet,
+                p.highlight,
                 assistant_body.into_any_element(),
             ));
 
@@ -1537,20 +1543,20 @@ impl AppView {
         let body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(11.))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(SMALL))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child(
                         "No project folder is open yet. Type what you want to build on HOME and press START.",
                     ),
             )
             .child(
-                one_btn("one-go-home", "GO TO HOME", p.cyan, true).on_click(cx.listener(
+                one_btn("one-go-home", "GO TO HOME", p.accent, true).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.one.screen = OneScreen::Home;
                         cx.notify();
@@ -1560,12 +1566,12 @@ impl AppView {
         div()
             .flex_1()
             .w_full()
-            .px(px(PAGE_PAD_X))
-            .pt(px(PAGE_PAD_Y))
+            .px(px(LG))
+            .pt(px(MD))
             .child(unix_card(
                 "BOARD",
                 "the folder is the source of truth",
-                p.cyan,
+                p.accent,
                 body.into_any_element(),
             ))
             .into_any_element()
@@ -1615,12 +1621,12 @@ impl AppView {
         let header_right = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .child(
                 one_btn(
                     "one-board-pin",
                     if hdr_pinned { "UNPIN" } else { "PIN" },
-                    p.lime,
+                    p.ok,
                     false,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1633,9 +1639,9 @@ impl AppView {
                     "one-board-pc",
                     hdr_chip,
                     if hdr_home.eq_ignore_ascii_case(&hdr_this_pc) {
-                        p.cyan
+                        p.accent
                     } else {
-                        p.amber
+                        p.warn
                     },
                     false,
                 )
@@ -1655,7 +1661,7 @@ impl AppView {
                 one_btn(
                     "one-archive",
                     if archived { "UNARCHIVE" } else { "ARCHIVE" },
-                    p.amber,
+                    p.warn,
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1663,14 +1669,14 @@ impl AppView {
                 })),
             )
             .child(
-                one_btn("one-old-board", "OPEN OLD WORKBENCH", p.violet, false).on_click(
+                one_btn("one-old-board", "OPEN OLD WORKBENCH", p.highlight, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Workbench, cx);
                     }),
                 ),
             )
             .child(
-                one_btn("one-lint", "LINT FOLDER", p.cyan, false).on_click(cx.listener(
+                one_btn("one-lint", "LINT FOLDER", p.accent, false).on_click(cx.listener(
                     |this, _, _, cx| {
                         let raw = this.settings.last_cwd.trim().to_string();
                         let root = std::path::PathBuf::from(raw);
@@ -1684,11 +1690,11 @@ impl AppView {
             .into_any_element();
 
         let summary = board_summary(board.tickets.len(), board.needs_you.len());
-        let mut top = div().flex().flex_col().gap_2().w_full().child(
+        let mut top = div().flex().flex_col().gap(px(SM)).w_full().child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(11.))
-                .text_color(hx(p.text_soft))
+                .text_size(px(SMALL))
+                .text_color(hx(p.secondary))
                 .child(summary),
         );
         if let Some(w) = &walk {
@@ -1699,34 +1705,34 @@ impl AppView {
         // bracketed steps, `->` arrows, inverse video on the current step).
         let step = ribbon_step(&board);
         let ribbon_labels = ["1 IDEA", "2 PLAN", "3 BUILD", "4 REVIEW", "DONE"];
-        let mut ribbon = div().flex().items_center().gap_1().flex_wrap();
+        let mut ribbon = div().flex().items_center().gap(px(XS)).flex_wrap();
         for (i, label) in ribbon_labels.iter().enumerate() {
             let lit = i == step;
             if i > 0 {
                 ribbon = ribbon.child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .child("->"),
                 );
             }
             ribbon = ribbon.child(
                 div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(0.))
+                    .px(px(SM))
+                    .py(px(XS))
+                    .rounded(px(CONTROL))
                     .border_1()
-                    .border_color(if lit { hx(p.cyan) } else { hx(p.border) })
-                    .bg(if lit { hx(p.cyan) } else { hx(p.bg_deep) })
+                    .border_color(if lit { hx(p.accent) } else { hx(p.border) })
+                    .bg(if lit { hx(p.accent) } else { hx(p.inset) })
                     .font_family(FONT_MONO)
                     .font_weight(if lit {
                         FontWeight::BOLD
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_size(px(9.5))
-                    .text_color(hx(if lit { p.bg_deep } else { p.muted }))
+                    .text_size(px(MONO))
+                    .text_color(hx(if lit { p.inset } else { p.dim }))
                     .child(format!("[{}]", label)),
             );
         }
@@ -1735,27 +1741,27 @@ impl AppView {
         let ribbon_row = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .flex_wrap()
             .child(ribbon)
             .child(div().flex_1())
             .child(
-                one_btn("one-next", action_label, p.lime, true).on_click(cx.listener(
+                one_btn("one-next", action_label, p.ok, true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         let id = action_ticket_click.clone();
                         match id {
                             Some(tid) => {
                                 this.one.selected_ticket = Some(tid.clone());
-                                this.toast(format!("Selected card #{}.", tid), pal().cyan);
+                                this.toast(format!("Selected card #{}.", tid), pal().accent);
                             }
                             None => {
                                 if action_label == "ALL DONE" {
-                                    this.toast("All cards are done.", pal().lime);
+                                    this.toast("All cards are done.", pal().ok);
                                 } else {
                                     this.toast(
                                         "No cards yet. Type a note below to add one, or start with the Start box on HOME.",
-                                        pal().amber,
+                                        pal().warn,
                                     );
                                 }
                             }
@@ -1769,7 +1775,7 @@ impl AppView {
         let flow_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(ribbon_row)
             .child(help_line(&format!(
@@ -1802,37 +1808,37 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
-            .px(px(PAGE_PAD_X))
-            .pt(px(PAGE_PAD_Y))
-            .pb(px(22.))
+            .gap(px(MD))
+            .px(px(LG))
+            .pt(px(MD))
+            .pb(px(XL))
             .child(unix_header(
                 &name.to_uppercase(),
                 &root.display().to_string(),
-                p.cyan,
+                p.accent,
                 Some(header_right),
             ))
             .child(unix_card(
                 "FLOW",
                 "one simple loop · one main action · the directory is the truth",
-                p.cyan,
+                p.accent,
                 flow_body.into_any_element(),
             ))
             .child(unix_card(
                 "WALK TEST",
                 "does a cold reader know where to start?",
-                p.lime,
+                p.ok,
                 top.into_any_element(),
             ));
 
         // 7 columns read straight from the folder; no drag, no editing in the slice.
         let mut cols = div()
             .flex()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .items_start()
             .flex_wrap()
-            .pb(px(8.));
+            .pb(px(SM));
         for (ci, stage) in COLUMNS.iter().enumerate() {
             let mut column = div()
                 .id(format!("one-col-{}", ci))
@@ -1840,15 +1846,15 @@ impl AppView {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p(px(8.))
-                .rounded(px(0.))
-                .bg(hx(p.bg_deep))
+                .gap(px(SM))
+                .p(px(SM))
+                .rounded(px(CONTROL))
+                .bg(hx(p.inset))
                 .border_1()
                 .border_color(hx(p.border))
                 .child(section_label(
                     format!("{} · {}", stage.label(), board.columns[ci].len()),
-                    p.muted,
+                    p.dim,
                 ));
             for &ti in &board.columns[ci] {
                 if let Some(t) = board.tickets.get(ti) {
@@ -1860,22 +1866,22 @@ impl AppView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .p(px(8.))
-                        .rounded(px(0.))
+                        .gap(px(XS))
+                        .p(px(SM))
+                        .rounded(px(CONTROL))
                         .cursor_pointer()
                         .bg(if selected {
-                            hxa(p.cyan, 0.16)
+                            hxa(p.accent, 0.16)
                         } else {
                             hx(p.panel)
                         })
                         .border_1()
                         .border_color(if selected {
-                            hxa(p.cyan, 0.7)
+                            hxa(p.accent, 0.7)
                         } else {
                             hx(p.border)
                         })
-                        .hover(|s| s.border_color(hxa(p.cyan, 0.5)))
+                        .hover(|s| s.border_color(hxa(p.accent, 0.5)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.one.selected_ticket = Some(tid.clone());
                             cx.notify();
@@ -1884,7 +1890,7 @@ impl AppView {
                             div()
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(10.5))
+                                .text_size(px(SMALL))
                                 .text_color(hx(p.text))
                                 .whitespace_normal()
                                 .child(t.title.clone()),
@@ -1892,12 +1898,12 @@ impl AppView {
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(p.muted))
+                                .text_size(px(MONO))
+                                .text_color(hx(p.dim))
                                 .child(format!("#{}", t.id)),
                         );
                     if needs {
-                        ticket = ticket.child(pill("NEEDS YOU", p.amber, 0.12, p.amber));
+                        ticket = ticket.child(pill("NEEDS YOU", p.warn, 0.12, p.warn));
                     }
                     column = column.child(ticket);
                 }
@@ -1906,8 +1912,8 @@ impl AppView {
                 column = column.child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.))
-                        .text_color(hx(p.faint))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .child("—"),
                 );
             }
@@ -1921,40 +1927,40 @@ impl AppView {
             let detail = div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(XS))
                 .w_full()
                 .child(key_value(
                     "TICKET",
                     format!("#{} {}", t.id, t.title),
-                    p.text_soft,
+                    p.secondary,
                 ))
-                .child(key_value("STAGE", t.stage.label(), p.cyan))
+                .child(key_value("STAGE", t.stage.label(), p.accent))
                 .child(key_value(
                     "SPEC",
                     t.spec.clone().unwrap_or_else(|| "—".into()),
-                    p.text_soft,
+                    p.secondary,
                 ))
                 .child(key_value(
                     "ENGINE",
                     t.engine
                         .clone()
                         .unwrap_or_else(|| "Buffy picks one on TEAM".into()),
-                    p.text_soft,
+                    p.secondary,
                 ))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(SM))
                         .w_full()
-                        .pt(px(4.))
+                        .pt(px(XS))
                         .child(div().flex_1().min_w_0().child(self.input_box(
                             "onecompose",
                             "$ what do you want to change? (saved to context.md)",
                             window,
                             cx,
                         )))
-                        .child(one_btn("one-note", "SAVE NOTE", p.cyan, false).on_click(
+                        .child(one_btn("one-note", "SAVE NOTE", p.accent, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_note_submit(cx);
                             }),
@@ -1963,7 +1969,7 @@ impl AppView {
             page = page.child(unix_card(
                 "SELECTED TICKET",
                 "read from the folder · notes go into context.md",
-                p.violet,
+                p.highlight,
                 detail.into_any_element(),
             ));
         }
@@ -2008,17 +2014,17 @@ impl AppView {
             let mut row = div()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap(px(MD))
                 .w_full()
                 .flex_wrap()
-                .py(px(4.))
+                .py(px(XS))
                 .child(
                     div()
                         .w(px(90.))
                         .flex_none()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(11.))
+                        .text_size(px(SMALL))
                         .text_color(hx(p.text))
                         .child(name.to_string()),
                 )
@@ -2027,12 +2033,12 @@ impl AppView {
                         .flex_1()
                         .min_w(px(180.))
                         .font_family(FONT_MONO)
-                        .text_size(px(10.))
-                        .text_color(hx(p.text_soft))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.secondary))
                         .whitespace_normal()
                         .child(role.to_string()),
                 )
-                .child(pill(active, p.cyan, 0.1, p.cyan));
+                .child(pill(active, p.accent, 0.1, p.accent));
             for opt in options {
                 row = row.child(opt);
             }
@@ -2041,19 +2047,19 @@ impl AppView {
 
         let mgr_builtin = self.settings.team_manager_model == "builtin";
         let buffy_opts = vec![
-            one_btn("one-buffy-auto", "AUTO — FREE FIRST", p.lime, !mgr_builtin)
+            one_btn("one-buffy-auto", "AUTO — FREE FIRST", p.ok, !mgr_builtin)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_manager_model = "auto".into();
                     this.save_settings();
-                    this.toast("Buffy uses Auto — free first.", pal().lime);
+                    this.toast("Buffy uses Auto — free first.", pal().ok);
                     cx.notify();
                 }))
                 .into_any_element(),
-            one_btn("one-buffy-rules", "BUILT-IN RULES", p.cyan, mgr_builtin)
+            one_btn("one-buffy-rules", "BUILT-IN RULES", p.accent, mgr_builtin)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_manager_model = "builtin".into();
                     this.save_settings();
-                    this.toast("Buffy uses built-in rules (no model).", pal().cyan);
+                    this.toast("Buffy uses built-in rules (no model).", pal().accent);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -2064,11 +2070,11 @@ impl AppView {
             self.settings.team_assistant_model.clone()
         };
         let assistant_opts = vec![
-            one_btn("one-assistant-auto", "AUTO — FREE FIRST", p.lime, true)
+            one_btn("one-assistant-auto", "AUTO — FREE FIRST", p.ok, true)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.team_assistant_model = "auto".into();
                     this.save_settings();
-                    this.toast("The Assistant uses Auto — free first.", pal().lime);
+                    this.toast("The Assistant uses Auto — free first.", pal().ok);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -2076,13 +2082,13 @@ impl AppView {
         let team_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child(live_line),
             )
@@ -2109,16 +2115,16 @@ impl AppView {
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(SM))
                 .w_full()
-                .py(px(2.))
+                .py(px(XS))
                 .child(
                     div()
                         .w(px(150.))
                         .flex_none()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.5))
+                        .text_size(px(SMALL))
                         .text_color(hx(p.text))
                         .truncate()
                         .child(worker.to_string()),
@@ -2128,8 +2134,8 @@ impl AppView {
                         .flex_1()
                         .min_w_0()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .whitespace_normal()
                         .child(role.to_string()),
                 )
@@ -2145,7 +2151,7 @@ impl AppView {
         let mut plan_col = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(XS))
             .w_full()
             .child(plan_row(
                 "Buffy · manager",
@@ -2155,34 +2161,34 @@ impl AppView {
                 } else {
                     "Auto — free first"
                 },
-                p.violet,
+                p.highlight,
             ))
             .child(plan_row(
                 "Assistant · helper",
                 "answers on HOME · starts and opens projects · explains steps",
                 &assistant_model,
-                p.violet,
+                p.highlight,
             ));
         if plan.lead.is_empty() {
             plan_col = plan_col.child(plan_row(
                 "Crew",
                 "no free engine ready right now · Buffy keeps the loop with built-in rules",
                 "Waiting",
-                p.amber,
+                p.warn,
             ));
         } else {
             plan_col = plan_col.child(plan_row(
                 &format!("{} · lead", plan.lead),
                 "builds the next ready card",
                 "Ready",
-                p.lime,
+                p.ok,
             ));
             if !plan.companion.is_empty() {
                 plan_col = plan_col.child(plan_row(
                     &format!("{} · companion", plan.companion),
                     "reviews the work and takes over the moment the lead stalls",
                     "Ready",
-                    p.lime,
+                    p.ok,
                 ));
             }
             for fb in &plan.fallbacks {
@@ -2190,7 +2196,7 @@ impl AppView {
                     &format!("{} · fallback", fb),
                     "next free source when the lead and companion are out",
                     "Ready",
-                    p.lime,
+                    p.ok,
                 ));
             }
         }
@@ -2199,24 +2205,24 @@ impl AppView {
                 &format!("{} · working", w),
                 "busy on a card right now",
                 "Working",
-                p.cyan,
+                p.accent,
             ));
         }
 
         // Crew rows from real local uptime facts.
-        let mut crew = div().flex().flex_col().gap_2().w_full();
+        let mut crew = div().flex().flex_col().gap(px(SM)).w_full();
         let supply_color = if ready >= 3 {
-            p.lime
+            p.ok
         } else if ready > 0 {
-            p.cyan
+            p.accent
         } else {
-            p.amber
+            p.warn
         };
         crew = crew.child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(SM))
                 .w_full()
                 .flex_wrap()
                 .child(pill(
@@ -2232,8 +2238,8 @@ impl AppView {
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .child(format!(
                             "on {} engine{} · never picks a paid plan",
                             engines,
@@ -2242,7 +2248,7 @@ impl AppView {
                 )
                 .child(div().flex_1())
                 .child(
-                    one_btn("one-up-refresh", "REFRESH", p.cyan, false).on_click(cx.listener(
+                    one_btn("one-up-refresh", "REFRESH", p.accent, false).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.wb_uptime_refresh_now(cx);
                         },
@@ -2255,7 +2261,7 @@ impl AppView {
                             Some(e) => format!("START NEXT · {}", e.label.to_uppercase()),
                             None => "NO READY ENGINE".to_string(),
                         },
-                        if picked.is_some() { p.lime } else { p.muted },
+                        if picked.is_some() { p.ok } else { p.dim },
                         picked.is_some(),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2271,12 +2277,12 @@ impl AppView {
             let mut row = div()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap(px(MD))
                 .w_full()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(0.))
-                .bg(hx(p.bg_deep))
+                .px(px(MD))
+                .py(px(SM))
+                .rounded(px(CONTROL))
+                .bg(hx(p.inset))
                 .border_1()
                 .border_color(hxa(color, 0.3))
                 .child(
@@ -2285,7 +2291,7 @@ impl AppView {
                         .flex_none()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.5))
+                        .text_size(px(SMALL))
                         .text_color(hx(p.text))
                         .child(s.label),
                 )
@@ -2295,8 +2301,8 @@ impl AppView {
                         .flex_1()
                         .min_w_0()
                         .font_family(FONT_MONO)
-                        .text_size(px(9.))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .whitespace_normal()
                         .child(engine_detail_text(&s.detail)),
                 );
@@ -2310,7 +2316,7 @@ impl AppView {
                     one_btn(
                         "one-fb-toggle",
                         if on { "ON" } else { "OFF" },
-                        if on { p.lime } else { p.muted },
+                        if on { p.ok } else { p.dim },
                         on,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2325,14 +2331,14 @@ impl AppView {
                                 } else {
                                     "Freebuff CLI slot is off."
                                 },
-                                if on { pal().lime } else { pal().cyan },
+                                if on { pal().ok } else { pal().accent },
                             );
                         }
                         cx.notify();
                     })),
                 );
             } else {
-                row = row.child(pill("AUTO", p.muted, 0.08, p.muted));
+                row = row.child(pill("AUTO", p.dim, 0.08, p.dim));
             }
             crew = crew.child(row);
         }
@@ -2344,15 +2350,15 @@ impl AppView {
         let motion_line = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child("Keep 4 factories in motion. Projects used recently or pinned stay active; gates and acks never change."),
             )
@@ -2360,7 +2366,7 @@ impl AppView {
                 one_btn(
                     "one-motion-toggle",
                     if motion_on { "ON" } else { "OFF" },
-                    if motion_on { p.lime } else { p.muted },
+                    if motion_on { p.ok } else { p.dim },
                     motion_on,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2373,7 +2379,7 @@ impl AppView {
                         } else {
                             "Factories in motion: OFF (board only)"
                         },
-                        pal().cyan,
+                        pal().accent,
                     );
                     cx.notify();
                 })),
@@ -2381,15 +2387,15 @@ impl AppView {
         let fallback_line = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child("Auto model fallback: let Buffy pick the next free row on a limit. Freebuff keys still need both fair-use acks and the slot switch; a Paid plan row is never picked."),
             )
@@ -2397,7 +2403,7 @@ impl AppView {
                 one_btn(
                     "one-auto-fallback",
                     if fallback_on { "ON" } else { "OFF" },
-                    if fallback_on { p.lime } else { p.muted },
+                    if fallback_on { p.ok } else { p.dim },
                     fallback_on,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2406,7 +2412,7 @@ impl AppView {
                     {
                         this.toast(
                             "Turn on both Freebuff fair-use acks in CONFIG → ACCOUNTS first.",
-                            pal().amber,
+                            pal().warn,
                         );
                         cx.notify();
                         return;
@@ -2420,7 +2426,7 @@ impl AppView {
                         } else {
                             "Auto model fallback: OFF"
                         },
-                        pal().cyan,
+                        pal().accent,
                     );
                     cx.notify();
                 })),
@@ -2428,15 +2434,15 @@ impl AppView {
         let training_line = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child("Allow free models that show a training notice when no clean free row is left. Consent is saved once and can be turned off here."),
             )
@@ -2444,7 +2450,7 @@ impl AppView {
                 one_btn(
                     "one-training-toggle",
                     if training_on { "ON" } else { "OFF" },
-                    if training_on { p.lime } else { p.muted },
+                    if training_on { p.ok } else { p.dim },
                     training_on,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2458,7 +2464,7 @@ impl AppView {
                         } else {
                             "Training-notice free models: need consent again"
                         },
-                        pal().cyan,
+                        pal().accent,
                     );
                     cx.notify();
                 })),
@@ -2470,15 +2476,15 @@ impl AppView {
         let takeover_line = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .whitespace_normal()
                     .child("Takeover when I'm away. OFF: motion stops starting new runs while you are away. ON: Buffy keeps the same 4 slots moving while away."),
             )
@@ -2486,7 +2492,7 @@ impl AppView {
                 one_btn(
                     "one-away-after",
                     format!("AWAY AFTER {} MIN", away_mins),
-                    p.cyan,
+                    p.accent,
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2497,7 +2503,7 @@ impl AppView {
                     };
                     this.settings.away_after_mins = next;
                     this.save_settings();
-                    this.toast(format!("Away after {} min", next), pal().cyan);
+                    this.toast(format!("Away after {} min", next), pal().accent);
                     cx.notify();
                 })),
             )
@@ -2505,7 +2511,7 @@ impl AppView {
                 one_btn(
                     "one-takeover-toggle",
                     if takeover_on { "ON" } else { "OFF" },
-                    if takeover_on { p.lime } else { p.muted },
+                    if takeover_on { p.ok } else { p.dim },
                     takeover_on,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2518,7 +2524,7 @@ impl AppView {
                         } else {
                             "Takeover when I'm away: OFF"
                         },
-                        pal().cyan,
+                        pal().accent,
                     );
                     cx.notify();
                 })),
@@ -2565,7 +2571,7 @@ impl AppView {
         let crew_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(crew)
             .child(motion_line)
@@ -2585,38 +2591,38 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
-            .px(px(PAGE_PAD_X))
-            .pt(px(PAGE_PAD_Y))
-            .pb(px(22.))
+            .gap(px(MD))
+            .px(px(LG))
+            .pt(px(MD))
+            .pb(px(XL))
             .child(unix_header(
                 "TEAM",
                 "who is on your team · the one place for models and fallbacks",
-                p.violet,
+                p.highlight,
                 None,
             ))
             .child(unix_card(
                 "ONE TEAM · ONE LOOP",
                 "every worker works together: manager, helper, lead, companion, fallbacks",
-                p.violet,
+                p.highlight,
                 plan_col.into_any_element(),
             ))
             .child(unix_card(
                 "BUFFY · ASSISTANT",
                 "model picks · free first, always a spare",
-                p.violet,
+                p.highlight,
                 team_body.into_any_element(),
             ))
             .child(unix_card(
                 "CREW & FACTORIES",
                 "who builds · live engine state · free supply",
-                p.cyan,
+                p.accent,
                 crew_body.into_any_element(),
             ))
             .child(unix_card(
                 "FREECODE · WORKERS & QUEUE",
                 "freecode workers and queued items · real local data only",
-                p.cyan,
+                p.accent,
                 crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
                     .into_any_element(),
             ))
@@ -2629,22 +2635,22 @@ impl AppView {
             div()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(px(XS))
                 .w_full()
-                .py(px(3.))
+                .py(px(XS))
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(11.))
+                        .text_size(px(SMALL))
                         .text_color(hx(p.text))
                         .child(title.to_string()),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.))
-                        .text_color(hx(p.muted))
+                        .text_size(px(MONO))
+                        .text_color(hx(p.dim))
                         .whitespace_normal()
                         .child(line.to_string()),
                 )
@@ -2653,7 +2659,7 @@ impl AppView {
 
         // Accounts: real slots from this PC.
         let accounts = self.profiles.iter().filter(|x| x.logged_in).count();
-        let mut account_rows = div().flex().flex_col().gap_1().w_full();
+        let mut account_rows = div().flex().flex_col().gap(px(XS)).w_full();
         for prof in &self.profiles {
             let name = if prof.name.trim().is_empty() {
                 format!("Account {}", prof.slot + 1)
@@ -2668,23 +2674,23 @@ impl AppView {
                 "Off"
             };
             let color = if prof.logged_in {
-                p.lime
+                p.ok
             } else if prof.held {
-                p.amber
+                p.warn
             } else {
-                p.muted
+                p.dim
             };
             account_rows = account_rows.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(SM))
                     .w_full()
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.text_soft))
+                            .text_size(px(MONO))
+                            .text_color(hx(p.secondary))
                             .child(name),
                     )
                     .child(div().flex_1())
@@ -2694,20 +2700,20 @@ impl AppView {
         let accounts_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.secondary))
                     .child(format!(
                         "{accounts} signed in · 1–2 accounts per PC; switch on CLI + Desktop at once"
                     )),
             )
             .child(account_rows)
             .child(
-                one_btn("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.cyan, false).on_click(
+                one_btn("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.accent, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Settings, cx);
                     }),
@@ -2718,7 +2724,7 @@ impl AppView {
         let privacy_body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(row(
                 "Freebuff fair-use acknowledgement",
@@ -2745,7 +2751,7 @@ impl AppView {
                 },
             ))
             .child(
-                one_btn("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.cyan, false).on_click(
+                one_btn("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.accent, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Settings, cx);
                     }),
@@ -2762,7 +2768,7 @@ impl AppView {
         let appearance_body = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .flex_wrap()
             .child(
@@ -2770,8 +2776,8 @@ impl AppView {
                     .flex_1()
                     .min_w(px(200.))
                     .font_family(FONT_MONO)
-                    .text_size(px(10.))
-                    .text_color(hx(p.muted))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.dim))
                     .whitespace_normal()
                     .child(format!(
                         "Theme: {}. Reduce motion: {}.",
@@ -2783,7 +2789,7 @@ impl AppView {
                 one_btn(
                     "one-theme",
                     format!("THEME: {}", theme_label),
-                    p.cyan,
+                    p.accent,
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2798,7 +2804,7 @@ impl AppView {
                     } else {
                         "MOTION: FULL"
                     },
-                    if motion_off { p.lime } else { p.muted },
+                    if motion_off { p.ok } else { p.dim },
                     motion_off,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2811,7 +2817,7 @@ impl AppView {
                         } else {
                             "Reduce motion: OFF"
                         },
-                        pal().cyan,
+                        pal().accent,
                     );
                     cx.notify();
                 })),
@@ -2821,20 +2827,20 @@ impl AppView {
         let advanced_body = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.muted))
+                    .text_size(px(MONO))
+                    .text_color(hx(p.dim))
                     .whitespace_normal()
                     .flex_1()
                     .min_w_0()
                     .child("The old screens stay here: WORKBENCH, DECK, CODE, FLEET, HISTORY, CONFIG and MORE. The ONE layout is one click away from the top bar."),
             )
             .child(
-                one_btn("one-old-layout", "OPEN OLD SCREENS", p.amber, false).on_click(
+                one_btn("one-old-layout", "OPEN OLD SCREENS", p.warn, false).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.one_open_old(Nav::Workbench, cx);
                     }),
@@ -2845,22 +2851,26 @@ impl AppView {
         let models = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(SM))
             .w_full()
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.5))
-                    .text_color(hx(p.text_soft))
+                    .text_size(px(SMALL))
+                    .text_color(hx(p.secondary))
                     .child("Model and agent choices live on TEAM only."),
             )
             .child(
-                one_btn("one-open-team-from-settings", "OPEN TEAM", p.violet, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.one.screen = OneScreen::Team;
-                        cx.notify();
-                    }),
-                ),
+                one_btn(
+                    "one-open-team-from-settings",
+                    "OPEN TEAM",
+                    p.highlight,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.one.screen = OneScreen::Team;
+                    cx.notify();
+                })),
             )
             .into_any_element();
 
@@ -2872,41 +2882,41 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
-            .px(px(PAGE_PAD_X))
-            .pt(px(PAGE_PAD_Y))
-            .pb(px(22.))
+            .gap(px(MD))
+            .px(px(LG))
+            .pt(px(MD))
+            .pb(px(XL))
             .child(unix_header(
                 "SETTINGS",
                 "accounts and the few things you own",
-                p.lime,
+                p.ok,
                 None,
             ))
             .child(unix_card(
                 "ACCOUNTS",
                 "1–2 accounts per PC · active on both platforms or held",
-                p.lime,
+                p.ok,
                 accounts_body,
             ))
             .child(unix_card(
                 "PRIVACY & CONSENT",
                 "what is allowed, and what stays manual",
-                p.violet,
+                p.highlight,
                 privacy_body,
             ))
             .child(unix_card(
                 "APPEARANCE",
                 "theme and motion",
-                p.cyan,
+                p.accent,
                 appearance_body,
             ))
             .child(unix_card(
                 "ADVANCED",
                 "old screens, for a while",
-                p.amber,
+                p.warn,
                 advanced_body,
             ))
-            .child(unix_card("MODELS", "one place", p.violet, models))
+            .child(unix_card("MODELS", "one place", p.highlight, models))
             .into_any_element()
     }
 }

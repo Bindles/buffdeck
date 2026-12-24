@@ -1675,3 +1675,5 @@ files, command, exit code, what was not verified).
 
 Status values: **DONE**, **READY**, **NEXT**, **IN PROGRESS**, **BLOCKED**,
 **BACKLOG**, **DROPPED**. Evidence beats reports.
+
+- F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.
