@@ -494,3 +494,42 @@ mod tests {
         assert!(menu.iter().any(|m| m.text == "Take over here"));
     }
 }
+
+/// Build rows in reading order. A partial last row keeps the same column width.
+pub(super) fn grid_columns(width: f32) -> usize {
+    if width >= 980. {
+        4
+    } else if width >= 600. {
+        2
+    } else {
+        1
+    }
+}
+pub(super) const EMPTY: &str = "No projects yet. Start one below.";
+pub(super) fn short_title(name: &str) -> String {
+    if name.chars().count() > 22 {
+        format!("{}...", name.chars().take(19).collect::<String>())
+    } else {
+        name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{EMPTY, grid_columns, short_title};
+    #[test]
+    fn home_titles_and_empty_state() {
+        assert_eq!(short_title("Field notes"), "Field notes");
+        assert_eq!(
+            short_title("abcdefghijklmnopqrstuvw"),
+            "abcdefghijklmnopqrs..."
+        );
+        assert_eq!(EMPTY, "No projects yet. Start one below.");
+    }
+    #[test]
+    fn rows_keep_reading_order() {
+        assert_eq!(grid_columns(1280.), 4);
+        assert_eq!(grid_columns(840.), 2);
+        assert_eq!(grid_columns(480.), 1);
+    }
+}

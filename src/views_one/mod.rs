@@ -404,14 +404,14 @@ fn factory_menu_view(
 }
 
 /// 1970s Unix panel: square, flat, one border, a `-- TITLE --` mono bar.
-fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div {
+fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
     let p = pal();
     div()
         .flex()
         .flex_none()
         .flex_col()
         .w_full()
-        .rounded(px(CONTROL))
+        .rounded(px(CARD))
         .bg(hx(p.panel))
         .border_1()
         .border_color(hx(p.border))
@@ -424,7 +424,7 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
                 .w_full()
                 .px(px(MD))
                 .py(px(XS))
-                .bg(hx(p.inset))
+                .bg(hxa(accent, 0.055))
                 .border_b_1()
                 .border_color(hx(p.border))
                 .child(
@@ -432,8 +432,8 @@ fn unix_card(title: &str, subtitle: &str, _accent: u32, body: AnyElement) -> Div
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(SECTION))
-                        .text_color(hx(p.text))
-                        .child(format!("-- {} --", title.to_uppercase())),
+                        .text_color(hx(accent))
+                        .child(title.to_owned()),
                 )
                 .child(div().flex_1())
                 .when(!subtitle.is_empty(), |el| {
@@ -588,7 +588,7 @@ fn help_line(text: &str) -> Div {
     div()
         .line_height(px(LINE))
         .font_family(FONT_MONO)
-        .text_size(px(SMALL))
+        .text_size(px(BODY))
         .text_color(hx(p.secondary))
         .whitespace_normal()
         .child(text.to_string())
@@ -1028,6 +1028,7 @@ impl AppView {
         let root_click = row.root.clone();
         let root_pin = row.root.clone();
         let root_chip = row.root.clone();
+        let tip = row.root.clone();
         let pinned = row.pinned;
         let chip_root = row.root.clone();
         let pc_label = row.pc_label.clone();
@@ -1071,80 +1072,69 @@ impl AppView {
             this.one.factory_menu_root = if open { None } else { Some(root) };
             cx.notify();
         }));
+        let accent = if row.current {
+            p.accent
+        } else if pinned {
+            p.warn
+        } else {
+            p.dim
+        };
         let row_el = div()
-            .id(format!("one-proj-{}", name))
-            .w_full()
+            .id(format!("one-proj-{}", row.root))
             .flex()
-            .items_center()
-            .gap(px(MD))
-            .px(px(MD))
-            .py(px(SM))
-            .rounded(px(CONTROL))
+            .flex_col()
+            .gap(px(SM))
+            .w_full()
+            .min_w_0()
+            .p(px(MD))
+            .rounded(px(CARD))
             .cursor_pointer()
             .bg(if row.current {
-                hxa(p.accent, 0.12)
+                hxa(p.accent, 0.10)
             } else {
-                hx(p.inset)
+                hx(p.panel)
             })
             .border_1()
-            .border_color(if row.current {
-                hxa(p.accent, 0.5)
-            } else {
-                hx(p.border)
-            })
-            .hover(|s| s.border_color(hxa(p.accent, 0.55)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let root = root_click.clone();
-                this.one_open_dir(&root, cx);
-            }))
+            .border_color(hx(if row.current { p.accent } else { p.border }))
+            .hover(|s| s.border_color(hx(p.accent)).bg(hx(p.hover)))
+            .on_click(cx.listener(move |this, _, _, cx| this.one_open_dir(&root_click, cx)))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(XS))
-                    .flex_1()
-                    .min_w_0()
+                    .items_center()
+                    .gap(px(SM))
+                    .child(icon(IconName::FileText, accent, 16.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(SM))
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(BODY))
-                                    .text_color(hx(p.text))
-                                    .truncate()
-                                    .child(name),
-                            )
-                            .when(pinned, |el| el.child(pill("PINNED", p.ok, 0.12, p.ok))),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(MONO))
-                            .text_color(hx(p.dim))
+                            .min_w_0()
+                            .flex_1()
                             .truncate()
-                            .child(row.root.clone()),
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(SECTION))
+                            .child(factories::short_title(&name)),
                     ),
             )
             .child(
                 div()
+                    .truncate()
                     .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(if row.archived { p.dim } else { p.secondary }))
-                    .flex_none()
-                    .child(row.state.clone()),
+                    .text_size(px(SMALL))
+                    .text_color(hx(accent))
+                    .child(if row.archived {
+                        "Archived".into()
+                    } else {
+                        row.state
+                    }),
             )
-            .when(row.archived, |el| {
-                el.child(pill("ARCHIVED", p.dim, 0.12, p.dim))
-            })
-            .when(row.current, |el| {
-                el.child(pill("OPEN", p.accent, 0.12, p.accent))
-            })
-            .child(chip_el)
-            .child(pin_el);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(XS))
+                    .child(div().min_w_0().flex_1().overflow_hidden().child(chip_el))
+                    .child(pin_el),
+            )
+            .tooltip(move |_, cx| cx.new(|_| header::MachineTip(tip.clone())).into());
         let menu_open = self
             .one
             .factory_menu_root
@@ -1273,7 +1263,7 @@ impl AppView {
             .flex_col()
             .gap(px(SM))
             .w_full()
-            .child(self.input_box("oneidea", "$ what do you want to build?", window, cx))
+            .child(self.input_box("oneidea", "What do you want to build?", window, cx))
             .child(
                 div()
                     .flex()
@@ -1291,9 +1281,7 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(help_line(
-                                "Press START. BuffDeck makes the folder, the brain files and the first card (the first step). Enter works too.",
-                            )),
+                            .child(help_line("Create the folder and first ticket.")),
                     ),
             )
             .into_any_element();
@@ -1306,7 +1294,9 @@ impl AppView {
         let pins = self.settings.factory_pins.clone();
         let (this_pc, pcs, peer_uses) = self.one_peer_ui();
         let mut count_line = String::new();
-        let mut list = div().flex().flex_col().gap(px(XS)).w_full();
+        let width = f32::from(window.viewport_size().width);
+        let mut tiles = Vec::new();
+        let mut list = div().flex().flex_col().gap(px(MD)).w_full();
         if searching {
             let (rows, total) = crate::folder::home_factories(
                 &self.settings.known_dirs,
@@ -1344,7 +1334,13 @@ impl AppView {
                     root: kd.root.clone(),
                     name,
                 };
-                list = self.one_home_factory_row(list, row, &this_pc, &pcs, cx);
+                tiles.push(self.one_home_factory_row(
+                    div().flex().flex_col().flex_1().min_w_0(),
+                    row,
+                    &this_pc,
+                    &pcs,
+                    cx,
+                ));
             }
         } else {
             let strip = factories::home_strip(
@@ -1359,12 +1355,10 @@ impl AppView {
                 &cur,
             );
             if !strip.line.is_empty() {
-                count_line = format!("{} · search to find any project", strip.line);
+                count_line = strip.line;
             }
             if strip.rows.is_empty() {
-                list = list.child(help_line(
-                    "No projects yet. Type an idea above and press START.",
-                ));
+                list = list.child(help_line(factories::EMPTY));
             }
             for r in strip.rows {
                 let row = HomeRowView {
@@ -1378,8 +1372,23 @@ impl AppView {
                     pc_label: r.pc_label,
                     read_only: r.read_only,
                 };
-                list = self.one_home_factory_row(list, row, &this_pc, &pcs, cx);
+                tiles.push(self.one_home_factory_row(
+                    div().flex().flex_col().flex_1().min_w_0(),
+                    row,
+                    &this_pc,
+                    &pcs,
+                    cx,
+                ));
             }
+        }
+        let cols = factories::grid_columns(width);
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let mut row = div().flex().gap(px(SM)).w_full().flex_none();
+            for _ in 0..cols {
+                row = row.child(tiles.next().unwrap_or_else(|| div().flex_1().min_w_0()));
+            }
+            list = list.child(row);
         }
         let projects_body = list
             .child(
@@ -1390,7 +1399,7 @@ impl AppView {
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onefind",
-                        "$ find a project by folder name",
+                        "Find a project",
                         window,
                         cx,
                     )))
@@ -1414,7 +1423,7 @@ impl AppView {
                     .pt(px(XS))
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onedir",
-                        "$ open folder <path>",
+                        "Folder path",
                         window,
                         cx,
                     )))
@@ -1457,22 +1466,40 @@ impl AppView {
                     .w_full()
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "oneask",
-                        "$ ask the assistant — start, open, explain, digest",
+                        "Ask about a project or a step",
                         window,
                         cx,
                     )))
                     .child(
-                        one_btn("one-assistant", "ASK", p.highlight, false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        one_btn("one-assistant", "ASK", p.highlight, false).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.one_assistant_submit(cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             .child(help_line(
-                "Your helper. It can start or open a project, explain a step, and tell you what happened. It cannot edit code or change a spec.",
+                "Start or open a project, explain a step, or catch up.",
             ));
 
+        let pair = |left: Div, right: Div| {
+            let wrap = |v| {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .when(width >= 840., |e| e.flex_1())
+                    .child(v)
+            };
+            div()
+                .flex()
+                .flex_none()
+                .w_full()
+                .gap(px(MD))
+                .when(width < 840., |e| e.flex_col())
+                .child(wrap(left))
+                .child(wrap(right))
+        };
+        let running = self.wb_ui.running_count() + self.live_count();
         let body = div()
             .id("one-home-scroll")
             .flex_1()
@@ -1481,57 +1508,53 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(MD))
-            .px(px(LG))
-            .pt(px(MD))
-            .pb(px(XL))
-            .child(unix_header(
-                "HOME",
-                "start · factories · assistant · the directory is the one source of truth",
-                p.ok,
-                None,
-            ))
-            .child(unix_card(
-                "START A PROJECT",
-                "what do you want to build?",
-                p.accent,
-                start_body,
-            ))
+            .gap(px(LG))
+            .p(px(LG))
             .child(
-                unix_card(
-                    "FACTORIES",
-                    "up to 4 in view · pin any project · one search line · archive hides, never deletes",
-                    p.ok,
-                    projects_body.into_any_element(),
-                )
-                .id("one-factories"),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(MD))
+                    .child(
+                        div()
+                            .text_size(px(TITLE))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Projects"),
+                    )
+                    .child(div().flex_1().h(px(1.)).bg(hx(p.border)))
+                    .child(pill(format!("{running} running"), p.accent, 0.1, p.accent)),
             )
-            .child(unix_card(
-                "FREEBUFF · CHATS & QUEUE",
-                "read-only · Desktop + CLI · local state only, no API or model calls",
-                p.warn,
-                crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
-                    .into_any_element(),
+            .child(projects_body.id("one-factories").flex_none())
+            .child(pair(
+                unix_card("Start a project", "", p.ok, start_body),
+                unix_card(
+                    "Assistant",
+                    "",
+                    p.highlight,
+                    assistant_body.into_any_element(),
+                ),
+            ))
+            .child(pair(
+                unix_card(
+                    "Freebuff",
+                    "Chats",
+                    p.warn,
+                    crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
+                        .into_any_element(),
+                ),
+                unix_card(
+                    "Freecode",
+                    "Workers",
+                    p.accent,
+                    crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
+                        .into_any_element(),
+                ),
             ))
             .child(unix_card(
-                "FREECODE · WORKERS & QUEUE",
-                "read-only · CLI + Desktop · local state only, no API or model calls",
-                p.accent,
-                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
-                    .into_any_element(),
-            ))
-            .child(unix_card(
-                "CHAT ACTIVITY",
-                "live · buffy-voice speaker · newest first · refreshes every 2s",
+                "Chat activity",
+                "Newest first",
                 p.ok,
-                crate::views_chat_activity::activity_body(&self.wb_ui.activity)
-                    .into_any_element(),
-            ))
-            .child(unix_card(
-                "ASSISTANT",
-                "your helper · plain words",
-                p.highlight,
-                assistant_body.into_any_element(),
+                crate::views_chat_activity::activity_body(&self.wb_ui.activity).into_any_element(),
             ));
 
         div()
