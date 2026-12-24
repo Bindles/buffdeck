@@ -44,19 +44,48 @@ pub struct FreecodeView {
 /// Plain sentence for the PR slot line.
 pub fn slots_line(data: &FreecodeQueueData) -> String {
     format!(
-        "PR SLOTS · {} OF {} IN USE",
+        "{} of {} in use",
         data.slots.in_use.min(data.slots.goal),
         data.slots.goal
     )
 }
 
+fn middle(text: &str) -> String {
+    if text.chars().count() <= 42 {
+        return text.to_string();
+    }
+    format!(
+        "{}...{}",
+        text.chars().take(23).collect::<String>(),
+        text.chars()
+            .skip(text.chars().count() - 16)
+            .collect::<String>()
+    )
+}
+fn failed(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "failed" | "error" | "failure"
+    )
+}
+fn worker_failed(w: &FreecodeWorker) -> bool {
+    w.state == WorkerState::Done && failed(&w.detail)
+}
 fn queue_line(q: &crate::freecode_queue::FreecodeWorkItem) -> String {
     let text = if q.text.trim().is_empty() {
         "(empty item)".to_string()
     } else {
         q.text.clone()
     };
-    format!("{} · {}", q.state.label(), text)
+    format!(
+        "{} · {}",
+        if failed(&q.raw_state) {
+            "FAILED"
+        } else {
+            q.state.label()
+        },
+        middle(&text)
+    )
 }
 
 fn row_for(worker: &FreecodeWorker) -> FreecodeRow {
@@ -68,10 +97,25 @@ fn row_for(worker: &FreecodeWorker) -> FreecodeRow {
         .collect();
     let hidden_queue = worker.queue.len().saturating_sub(MAX_QUEUE_LINES);
     FreecodeRow {
-        state: worker.state.label(),
+        state: if worker_failed(worker) {
+            "FAILED"
+        } else {
+            worker.state.label()
+        },
         project: worker.project.clone(),
         title: worker.title.clone(),
-        detail: worker.detail.clone(),
+        detail: if worker_failed(worker) {
+            worker
+                .queue
+                .iter()
+                .rev()
+                .find(|i| failed(&i.raw_state))
+                .map(|i| i.text.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "No error details available".into())
+        } else {
+            worker.detail.clone()
+        },
         model: worker.model.clone(),
         pr_url: worker.pr_url.clone(),
         queue_lines: shown,
@@ -84,15 +128,22 @@ fn row_for(worker: &FreecodeWorker) -> FreecodeRow {
 pub fn build_view(data: &FreecodeQueueData) -> FreecodeView {
     let rows: Vec<FreecodeRow> = data.workers.iter().take(MAX_ROWS).map(row_for).collect();
     let hidden_rows = data.workers.len().saturating_sub(rows.len());
+    let failures = data.workers.iter().filter(|w| worker_failed(w)).count();
+    let failed_items = data
+        .workers
+        .iter()
+        .flat_map(|w| &w.queue)
+        .filter(|q| q.state == ItemState::Done && failed(&q.raw_state))
+        .count();
     let summary_line = format!(
-        "{} running · {} waiting · {} done · {} idle · {} queued ({} waiting, {} done)",
+        "{} running · {} waiting · {} done · {} idle · {failures} failed · {} queued ({} waiting, {} done, {failed_items} failed)",
         data.count(WorkerState::Running),
         data.count(WorkerState::Waiting),
-        data.count(WorkerState::Done),
+        data.count(WorkerState::Done) - failures,
         data.count(WorkerState::Idle),
         data.workers.iter().map(|w| w.queue.len()).sum::<usize>(),
         data.queue_count(ItemState::Waiting),
-        data.queue_count(ItemState::Done),
+        data.queue_count(ItemState::Done) - failed_items,
     );
     let empty_line = if data.workers.is_empty() {
         if data.notes.iter().any(|n| n == EMPTY_NOTE) {
@@ -119,6 +170,7 @@ fn state_color(state: &str) -> u32 {
         "RUNNING" => p.lime,
         "WAITING" => p.amber,
         "DONE" => p.cyan,
+        "FAILED" => p.rose,
         _ => p.muted,
     }
 }
@@ -129,46 +181,23 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
     let view = build_view(data);
     let mut col = div().flex().flex_col().gap_2().w_full();
 
-    let head = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .w_full()
-        .flex_wrap()
-        .child(pill(
-            view.slots_line.clone(),
-            if data.slots.in_use > 0 {
-                p.lime
-            } else {
-                p.muted
-            },
-            0.12,
-            if data.slots.in_use > 0 {
-                p.lime
-            } else {
-                p.muted
-            },
-        ))
-        .child(pill(
-            format!("RUNNING · {}", data.count(WorkerState::Running)),
-            p.lime,
-            0.1,
-            p.lime,
-        ))
-        .child(pill(
-            format!("WAITING · {}", data.count(WorkerState::Waiting)),
-            p.amber,
-            0.1,
-            p.amber,
-        ))
-        .child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .child(view.summary_line.clone()),
-        );
-    col = col.child(head);
+    col = col.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .flex_wrap()
+            .child(pill(view.slots_line.clone(), p.cyan, 0.1, p.cyan))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.))
+                    .text_color(hx(p.text_soft))
+                    .whitespace_normal()
+                    .child(view.summary_line.clone()),
+            ),
+    );
 
     if !view.empty_line.is_empty() {
         col = col.child(
@@ -201,16 +230,19 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
             .gap_2()
             .w_full()
             .flex_wrap()
-            .child(pill("FREECODE", p.cyan, 0.1, p.cyan))
             .child(pill(row.state, sc, 0.12, sc))
             .child(
                 div()
                     .font_family(FONT_MONO)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(10.5))
-                    .text_color(hx(p.text))
+                    .text_color(hx(if row.state == "FAILED" {
+                        p.muted
+                    } else {
+                        p.text
+                    }))
                     .truncate()
-                    .child(format!("{} — {}", row.project, row.title)),
+                    .child(middle(&format!("{} — {}", row.project, row.title))),
             );
         if !row.model.is_empty() {
             line = line.child(pill(row.model.clone(), p.muted, 0.08, p.muted));
@@ -237,15 +269,8 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
         }
         r = r.child(line);
         for qline in &row.queue_lines {
-            let done = qline.starts_with("DONE");
-            let running = qline.starts_with("RUNNING");
-            let qc = if running {
-                p.lime
-            } else if done {
-                p.muted
-            } else {
-                p.amber
-            };
+            let (state, body) = qline.split_once(" · ").unwrap_or(("WAITING", qline));
+            let qc = state_color(state);
             r = r.child(
                 div()
                     .flex()
@@ -253,14 +278,14 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
                     .gap_2()
                     .w_full()
                     .pl(px(6.))
-                    .child(div().w(px(2.)).h(px(10.)).rounded(px(0.)).bg(hxa(qc, 0.8)))
+                    .child(pill(state.to_string(), qc, 0.1, qc))
                     .child(
                         div()
                             .font_family(FONT_MONO)
                             .text_size(px(9.5))
-                            .text_color(hx(qc))
+                            .text_color(hx(p.muted))
                             .truncate()
-                            .child(qline.clone()),
+                            .child(body.to_string()),
                     ),
             );
         }
@@ -303,6 +328,7 @@ pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{MAX_QUEUE_LINES, MAX_ROWS, build_view, slots_line};
+    use super::{middle, pal, row_for, state_color};
     use crate::freecode_queue::{
         FreecodeQueueData, FreecodeSlots, FreecodeWorkItem, FreecodeWorker, ItemState, WorkerState,
     };
@@ -339,6 +365,22 @@ mod tests {
     }
 
     #[test]
+    fn failure_reason_and_middle_title() {
+        let mut q = item("Build timed out", ItemState::Done);
+        q.raw_state = "failed".into();
+        let mut w = worker("x", WorkerState::Done, vec![q]);
+        w.detail = "failed".into();
+        let row = row_for(&w);
+        assert_eq!(row.state, "FAILED");
+        assert_eq!(row.detail, "Build timed out");
+        assert_eq!(row.queue_lines[0], "FAILED · Build timed out");
+        for state in ["RUNNING", "WAITING", "DONE", "FAILED"] {
+            assert_ne!(state_color(state), pal().muted);
+        }
+        let title = middle("Field notes for a very long journey on the northern coast");
+        assert!(title.starts_with("Field") && title.contains("...") && title.ends_with("coast"));
+    }
+    #[test]
     fn slots_line_shows_goal_and_use() {
         let data = FreecodeQueueData {
             slots: FreecodeSlots {
@@ -349,7 +391,7 @@ mod tests {
             },
             ..Default::default()
         };
-        assert_eq!(slots_line(&data), "PR SLOTS · 2 OF 3 IN USE");
+        assert_eq!(slots_line(&data), "2 of 3 in use");
     }
 
     #[test]
@@ -382,7 +424,7 @@ mod tests {
         let view = build_view(&data);
         assert_eq!(view.rows.len(), 3);
         assert_eq!(view.hidden_rows, 0);
-        assert_eq!(view.slots_line, "PR SLOTS · 1 OF 3 IN USE");
+        assert_eq!(view.slots_line, "1 of 3 in use");
         assert!(
             view.summary_line
                 .contains("1 running · 1 waiting · 1 done · 0 idle"),

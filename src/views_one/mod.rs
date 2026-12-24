@@ -7,6 +7,11 @@
 //! (`OneUi`).
 
 mod board;
+fn supply_reset(reset: Option<i64>) -> String {
+    reset
+        .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
+        .unwrap_or_else(|| "Reset unknown".into())
+}
 pub(crate) mod header;
 mod style;
 use style::{
@@ -2285,7 +2290,7 @@ impl AppView {
                 .flex_wrap()
                 .child(pill(
                     format!(
-                        "FREE SUPPLY · {} READY SOURCE{}",
+                        "{} ready source{}",
                         ready,
                         if ready == 1 { "" } else { "S" }
                     ),
@@ -2626,19 +2631,45 @@ impl AppView {
             )
         };
 
+        let mut sources = div().flex().flex_col().gap(px(SM));
+        for source in &pool {
+            let color = match source.state {
+                crate::engine::SupplyState::Ready => p.ok,
+                crate::engine::SupplyState::Working => p.accent,
+                crate::engine::SupplyState::Limit | crate::engine::SupplyState::Cooling => p.warn,
+                _ => p.dim,
+            };
+            sources = sources.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(MD))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(source.name.clone()),
+                    )
+                    .child(pill(source.state.label(), color, 0.1, color))
+                    .child(help_line(&supply_reset(source.reset_at))),
+            );
+        }
+        if pool.is_empty() {
+            sources = sources.child(help_line("No free sources available."));
+        }
         let crew_body = div()
             .flex()
             .flex_col()
             .gap(px(SM))
             .w_full()
-            .child(crew)
             .child(motion_line)
             .child(takeover_line)
             .child(fallback_line)
             .child(training_line)
             .child(help_line(&pcs_line))
             .child(help_line(
-                "States come from real local data only: live tabs, the quota guard, the Desktop scan, the freecode reader and the Use this PC model list. START NEXT opens the first ready engine with a start action; Freebuff tabs stay human-started.",
+                "Start next opens a ready engine. You start Freebuff tabs yourself.",
             ));
 
         div()
@@ -2655,34 +2686,46 @@ impl AppView {
             .pb(px(XL))
             .child(unix_header(
                 "TEAM",
-                "who is on your team · the one place for models and fallbacks",
+                "Workers, models and availability",
                 p.highlight,
                 None,
             ))
             .child(unix_card(
-                "ONE TEAM · ONE LOOP",
-                "every worker works together: manager, helper, lead, companion, fallbacks",
+                "Crew",
+                "Live engines",
+                p.accent,
+                crew.into_any_element(),
+            ))
+            .child(unix_card(
+                "Freecode",
+                "Workers and queue",
+                p.accent,
+                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
+                    .into_any_element(),
+            ))
+            .child(unix_card(
+                "Free sources",
+                "Local time",
+                p.ok,
+                sources.into_any_element(),
+            ))
+            .child(unix_card(
+                "Roles",
+                "Current assignments",
                 p.highlight,
                 plan_col.into_any_element(),
             ))
             .child(unix_card(
-                "BUFFY · ASSISTANT",
-                "model picks · free first, always a spare",
+                "Models",
+                "Buffy and Assistant",
                 p.highlight,
                 team_body.into_any_element(),
             ))
             .child(unix_card(
-                "CREW & FACTORIES",
-                "who builds · live engine state · free supply",
+                "Project settings",
+                "Automation and consent",
                 p.accent,
                 crew_body.into_any_element(),
-            ))
-            .child(unix_card(
-                "FREECODE · WORKERS & QUEUE",
-                "freecode workers and queued items · real local data only",
-                p.accent,
-                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
-                    .into_any_element(),
             ))
             .into_any_element()
     }
@@ -3217,6 +3260,14 @@ mod tests {
         assert_eq!(board_summary(4, 2), "4 tickets · 2 need you");
     }
 
+    #[test]
+    fn supply_time() {
+        assert_eq!(super::supply_reset(None), "Reset unknown");
+        assert_eq!(
+            super::supply_reset(Some(65000)),
+            format!("Resets at {}", crate::util::fmt_clock(65000))
+        );
+    }
     #[test]
     fn engine_texts_use_plain_words() {
         assert_eq!(engine_state_text(EngineState::Unknown), "NOT CHECKED");
