@@ -6704,7 +6704,7 @@ code_mcp_confirm_rm() { # <repo>: click CONFIRM REMOVE, then poll for up to abou
 }
 
 code_term_click_round() { # <log>: click the TERMINAL tab, then wait for the shell start line
-  click_at 485 250
+  click_at 500 250
   retry_until 15 0.2 log_has "$1" "shell tab 1 started"
 }
 
