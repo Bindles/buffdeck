@@ -939,6 +939,49 @@ pub fn set_stage(root: &Path, id: &str, stage: TicketStage) -> Result<(), String
     write_ticket(root, ticket)
 }
 
+/// Queue one item as a new INBOX card in the open project (`queue <text>`).
+/// The new id is the next three-digit number after the highest numeric id.
+/// Returns the card only after it reads back from `docs/tickets/`.
+pub fn queue_ticket(root: &Path, title: &str) -> Result<TicketFile, String> {
+    if !root.is_dir() {
+        return Err(format!("not a folder: {}", root.display()));
+    }
+    let title = one_line(title);
+    if title.is_empty() {
+        return Err("queue needs an item".to_string());
+    }
+    let title: String = title.chars().take(120).collect();
+    let tickets = read_tickets(root);
+    let max = tickets
+        .iter()
+        .filter_map(|t| t.id.trim().parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    let mut n = max + 1;
+    let mut id = format!("{:03}", n);
+    while tickets.iter().any(|t| t.id == id) {
+        n += 1;
+        id = format!("{:03}", n);
+    }
+    let ticket = TicketFile {
+        id: id.clone(),
+        title: title.clone(),
+        stage: TicketStage::Inbox,
+        spec: None,
+        depends_on: Vec::new(),
+        engine: None,
+        run: None,
+        attempts: 0,
+        needs_human: false,
+    };
+    write_ticket(root, &ticket)?;
+    let saved = read_tickets(root)
+        .into_iter()
+        .find(|t| t.id == id && t.title == title && t.stage == TicketStage::Inbox)
+        .ok_or_else(|| "queued card is not readable in docs/tickets".to_string())?;
+    Ok(saved)
+}
+
 /// Lines in `AGENTS.md` (0 when missing). Must stay <= 60.
 pub fn agents_map_lines(root: &Path) -> usize {
     fs::read_to_string(root.join("AGENTS.md"))
@@ -1552,6 +1595,36 @@ mod known_tests {
         let err = toggle_pin(&mut pins, &roots[4]).unwrap_err();
         assert!(err.contains("4 factories max"), "{err}");
         assert_eq!(pins.len(), 4);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn queue_ticket_numbers_and_writes_inbox_cards() {
+        let base = temp_dir("queue");
+        let root = base.join("app");
+        ensure_layout(&root).unwrap();
+        let first = queue_ticket(&root, "first idea").unwrap();
+        assert_eq!(first.id, "001");
+        assert_eq!(first.stage, TicketStage::Inbox);
+        assert_eq!(first.title, "first idea");
+        let existing = TicketFile {
+            id: "004".to_string(),
+            title: "Later card".to_string(),
+            stage: TicketStage::Spec,
+            spec: None,
+            depends_on: Vec::new(),
+            engine: None,
+            run: None,
+            attempts: 0,
+            needs_human: false,
+        };
+        write_ticket(&root, &existing).unwrap();
+        let next = queue_ticket(&root, "  second idea  ").unwrap();
+        assert_eq!(next.id, "005");
+        assert_eq!(next.title, "second idea");
+        assert_eq!(next.stage, TicketStage::Inbox);
+        assert!(read_tickets(&root).iter().any(|t| t.id == "005"));
+        assert!(queue_ticket(&root, "   ").is_err());
         let _ = fs::remove_dir_all(&base);
     }
 

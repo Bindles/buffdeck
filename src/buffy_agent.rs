@@ -5240,6 +5240,7 @@ mod tests {
                 archived: false,
             }],
             pins: vec![alpha.display().to_string()],
+            freecode: Vec::new(),
         };
         let info = info_json(dir, &st, "2026-12-23 01:10:02", &view);
         let _ = voice;
@@ -5932,6 +5933,7 @@ mod tests {
                 activity: Vec::new(),
                 known: Vec::new(),
                 pins: Vec::new(),
+                freecode: Vec::new(),
             };
             let _ = alpha;
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
@@ -6145,6 +6147,7 @@ mod tests {
                 activity: Vec::new(),
                 known: Vec::new(),
                 pins: Vec::new(),
+                freecode: Vec::new(),
             };
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
             write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
@@ -6657,6 +6660,7 @@ mod tests {
                 activity: Vec::new(),
                 known: Vec::new(),
                 pins: Vec::new(),
+                freecode: Vec::new(),
             };
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
             write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();

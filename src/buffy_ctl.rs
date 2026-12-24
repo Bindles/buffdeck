@@ -11,8 +11,8 @@
 //!
 //! Commands v1: `refresh`, `open <project>`, `ask <text>`, `start next`,
 //! `stop`, `note <text>`, `park <text>`.
-//! Commands v2 (drive the real app): `start <idea>`, `home`, `board`, `team`,
-//! `settings`, `one`, `old`, `select <card>`.
+//! Commands v2 (drive the real app): `start <idea>`, `queue <item>`, `home`,
+//! `board`, `team`, `settings`, `one`, `old`, `select <card>`.
 //! Local files only: zero network, zero paid calls, read-only on repos and chats.
 //! The only writes are inside the control folder (and a started project
 //! folder for `start` / the open project's `context.md` for `note`).
@@ -48,6 +48,7 @@ pub const COMMANDS_V2: &[&str] = &[
     "refresh",
     "open <project>",
     "start <idea>",
+    "queue <item>",
     "start next",
     "stop",
     "home",
@@ -137,6 +138,8 @@ pub enum Command {
     Park(String),
     /// `start <idea>`: make a project folder and show its board.
     StartProject(String),
+    /// `queue <item>`: add an INBOX card to the open project.
+    Queue(String),
     /// `home` | `board` | `team` | `settings` | `one` | `old` (or `show <view>`).
     Show(String),
     /// `select <card>`: select a ticket on the open board.
@@ -156,6 +159,7 @@ impl Command {
             Command::Note(_) => "note",
             Command::Park(_) => "park",
             Command::StartProject(_) => "start",
+            Command::Queue(_) => "queue",
             Command::Show(_) => "show",
             Command::Select(_) => "select",
             Command::Unknown(_) => "unknown",
@@ -228,6 +232,7 @@ pub fn parse_command(text: &str) -> Command {
                 Command::StartProject(rest.to_string())
             }
         }
+        "queue" => Command::Queue(rest.to_string()),
         _ => Command::Unknown(t.to_string()),
     }
 }
@@ -780,6 +785,22 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             verify_state(dir, &format!("current: {}", started.name))?;
             verify_state(dir, &format!("project: {}", started.root.display()))
         }
+        Command::Queue(item) => {
+            let item = clean_text(item);
+            if item.is_empty() {
+                return Err("queue needs an item".to_string());
+            }
+            let path = read_state(dir)
+                .project
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| "no project open".to_string())?;
+            crate::folder::queue_ticket(&path, &item)?;
+            let cards = crate::board::board_from_folder(&path).tickets.len();
+            let st = read_state(dir);
+            write_state(dir, &st, now)?;
+            verify_state(dir, &format!("board: {} cards", cards))?;
+            verify_state(dir, &format!("project: {}", path.display()))
+        }
         Command::Show(which) => match which.as_str() {
             "home" | "board" | "team" | "settings" | "one" | "old" => {
                 Err(format!("{} needs BuffDeck running", which))
@@ -1169,6 +1190,45 @@ pub struct ActivityRow {
     pub detail: String,
 }
 
+/// One freecode worker row in the info snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct FreecodeRowInfo {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub state: String,
+    pub detail: String,
+    pub pr_url: String,
+    pub queued_waiting: usize,
+    pub queued_running: usize,
+}
+
+/// Read freecode worker rows from real local data (`freecode_queue::scan`).
+pub fn freecode_rows() -> Vec<FreecodeRowInfo> {
+    let data = crate::freecode_queue::scan();
+    data.workers
+        .iter()
+        .map(|w| FreecodeRowInfo {
+            id: w.id.clone(),
+            title: w.title.clone(),
+            project: w.project.clone(),
+            state: w.state.label().to_string(),
+            detail: w.detail.clone(),
+            pr_url: w.pr_url.clone(),
+            queued_waiting: w
+                .queue
+                .iter()
+                .filter(|q| q.state == crate::freecode_queue::ItemState::Waiting)
+                .count(),
+            queued_running: w
+                .queue
+                .iter()
+                .filter(|q| q.state == crate::freecode_queue::ItemState::Running)
+                .count(),
+        })
+        .collect()
+}
+
 /// Live view facts for the machine-readable `info.json` snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct ViewInfo {
@@ -1183,6 +1243,7 @@ pub struct ViewInfo {
     pub activity: Vec<ActivityRow>,
     pub known: Vec<KnownDir>,
     pub pins: Vec<String>,
+    pub freecode: Vec<FreecodeRowInfo>,
 }
 
 /// Path of the machine-readable snapshot.
@@ -1309,6 +1370,25 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
         "asks": st.asks,
         "answers": st.answers,
         "commands": COMMANDS_V2,
+        "freecode": {
+            "slots": {
+                "goal": crate::freecode_queue::PR_SLOTS_GOAL,
+                "in_use": view.freecode.iter().filter(|r| r.state.eq_ignore_ascii_case("running")).count(),
+                "available": crate::freecode_queue::PR_SLOTS_GOAL.saturating_sub(
+                    view.freecode.iter().filter(|r| r.state.eq_ignore_ascii_case("running")).count()
+                ),
+            },
+            "rows": view.freecode.iter().map(|r| json!({
+                "id": r.id,
+                "title": r.title,
+                "project": r.project,
+                "state": r.state,
+                "detail": r.detail,
+                "pr_url": r.pr_url,
+                "queued_waiting": r.queued_waiting,
+                "queued_running": r.queued_running,
+            })).collect::<Vec<_>>(),
+        },
     });
     if let Some(team) = out
         .as_object_mut()
@@ -1420,6 +1500,7 @@ pub fn info_for_cli(dir: &Path) -> Value {
         activity,
         known: settings.known_dirs.clone(),
         pins: settings.factory_pins.clone(),
+        freecode: freecode_rows(),
     };
     info_json(dir, &st, &now, &view)
 }
@@ -1528,6 +1609,22 @@ pub fn info_text(v: &Value) -> String {
             })
             .collect();
         out.push_str(&format!("projects: {}\n", names.join(" · ")));
+    }
+    if let Some(fc) = v.pointer("/freecode/rows").and_then(Value::as_array)
+        && !fc.is_empty()
+    {
+        let rows: Vec<String> = fc
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} [{}]",
+                    r.get("project").and_then(Value::as_str).unwrap_or("?"),
+                    r.get("title").and_then(Value::as_str).unwrap_or("?"),
+                    r.get("state").and_then(Value::as_str).unwrap_or("?")
+                )
+            })
+            .collect();
+        out.push_str(&format!("freecode: {}\n", rows.join(" · ")));
     }
     if let Some(engines) = v.pointer("/team/engines").and_then(Value::as_array)
         && !engines.is_empty()
@@ -1663,7 +1760,7 @@ pub fn submit_and_wait_http(
 }
 
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | start <idea> | start next | stop | home | board | team | settings | one | old | select <card> | ask <text> | note <text> | park <text>";
+commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | one | old | select <card> | ask <text> | note <text> | park <text>";
 
 /// `buffdeck ctl state [--json]` prints `state.md` or the JSON snapshot;
 /// `buffdeck ctl info [--json]` prints a summary or JSON; `buffdeck ctl
@@ -2261,7 +2358,11 @@ mod tests {
         assert_eq!(parse_command("select 002"), Command::Select("002".into()));
         assert_eq!(parse_command("card 001"), Command::Select("001".into()));
         assert_eq!(parse_command("show moon"), Command::Show("moon".into()));
-        assert_eq!(COMMANDS_V2.len(), 15);
+        assert_eq!(
+            parse_command("queue fix the login bug"),
+            Command::Queue("fix the login bug".into())
+        );
+        assert_eq!(COMMANDS_V2.len(), 16);
 
         let dir = temp_loop("v2");
         ensure_files(&dir).unwrap();
@@ -2353,6 +2454,16 @@ mod tests {
                 archived: false,
             }],
             pins: vec![alpha.display().to_string()],
+            freecode: vec![FreecodeRowInfo {
+                id: "s-1".into(),
+                title: "Worker one".into(),
+                project: "alpha".into(),
+                state: "running".into(),
+                detail: "working".into(),
+                pr_url: String::new(),
+                queued_waiting: 1,
+                queued_running: 0,
+            }],
         };
         let info = info_json(&dir, &st, "2026-12-22 20:00:04", &view);
         assert_eq!(info["app"], "closed");
@@ -2366,10 +2477,41 @@ mod tests {
         assert_eq!(info["projects"][0]["pinned"], true);
         assert_eq!(info["team"]["engines"][0]["state"], "ready");
         assert_eq!(info["activity"][0]["what"], "chat opened");
+        assert_eq!(info["freecode"]["rows"][0]["state"], "running");
+        assert_eq!(info["freecode"]["slots"]["in_use"], 1);
         assert!(!info["commands"].as_array().unwrap().is_empty());
         let text = info_text(&info);
         assert!(text.contains("app: closed"), "{}", text);
         assert!(text.contains("alpha (1 cards, open, pinned)"), "{}", text);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn queue_adds_an_inbox_card_only_after_state_shows_it() {
+        let dir = temp_loop("queue");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        ensure_files(&dir).unwrap();
+        // No open project: clear error, no card.
+        let line = submit_and_wait(&dir, "queue orphan item", Duration::from_millis(300)).unwrap();
+        assert!(line.ends_with("| fail: no project open"), "{}", line);
+        // Empty item: clear error.
+        let line = submit_and_wait(&dir, "queue", Duration::from_millis(300)).unwrap();
+        assert!(line.ends_with("| fail: queue needs an item"), "{}", line);
+        // Open alpha, then queue one item.
+        let open = submit_and_wait(&dir, "open alpha", Duration::from_millis(300)).unwrap();
+        assert!(result_ok(&open), "{}", open);
+        let line =
+            submit_and_wait(&dir, "queue fix the login bug", Duration::from_millis(300)).unwrap();
+        assert!(line.ends_with("| ok"), "{}", line);
+        let state = fs::read_to_string(state_path(&dir)).unwrap();
+        assert!(state.contains("board: 2 cards"), "{}", state);
+        let tickets = crate::folder::read_tickets(&work_root(&dir).join("alpha"));
+        let added = tickets
+            .iter()
+            .find(|t| t.id == "002")
+            .expect("card 002 queued");
+        assert_eq!(added.title, "fix the login bug");
+        assert_eq!(added.stage, crate::board::TicketStage::Inbox);
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 

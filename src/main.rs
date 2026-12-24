@@ -100,6 +100,7 @@ mod views_common;
 mod views_deck;
 mod views_fleet;
 mod views_freebuff;
+mod views_freecode;
 mod views_history;
 mod views_messages;
 mod views_one;

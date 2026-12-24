@@ -140,7 +140,7 @@ pub fn projmap_bin() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let path_var = std::env::var("PATH").ok();
     projmap_bin_in_dirs(
-        env.as_deref(),
+        env,
         &home,
         path_var.as_deref(),
         exe_dir.as_deref(),

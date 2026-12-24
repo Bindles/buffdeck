@@ -645,8 +645,10 @@ mod tests {
 
     #[test]
     fn disabled_providers_do_not_join_the_pool() {
-        let mut s = Settings::default();
-        s.freebuff_ack = false;
+        let s = Settings {
+            freebuff_ack: false,
+            ..Settings::default()
+        };
         let statuses = vec![status(
             "freecode",
             "freecode",

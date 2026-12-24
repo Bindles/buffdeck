@@ -1470,6 +1470,13 @@ impl AppView {
                     .into_any_element(),
             ))
             .child(unix_card(
+                "FREECODE · WORKERS & QUEUE",
+                "read-only · CLI + Desktop · local state only, no API or model calls",
+                p.cyan,
+                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
+                    .into_any_element(),
+            ))
+            .child(unix_card(
                 "CHAT ACTIVITY",
                 "live · buffy-voice speaker · newest first · refreshes every 2s",
                 p.lime,
@@ -2576,6 +2583,13 @@ impl AppView {
                 "who builds · live engine state · free supply",
                 p.cyan,
                 crew_body.into_any_element(),
+            ))
+            .child(unix_card(
+                "FREECODE · WORKERS & QUEUE",
+                "freecode workers and queued items · real local data only",
+                p.cyan,
+                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
+                    .into_any_element(),
             ))
             .into_any_element()
     }

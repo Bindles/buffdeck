@@ -69,6 +69,7 @@ impl AppView {
             activity,
             known: self.settings.known_dirs.clone(),
             pins: self.settings.factory_pins.clone(),
+            freecode: buffy_ctl::freecode_rows(),
         }
     }
 
@@ -227,6 +228,23 @@ impl AppView {
                 st.running = false;
                 self.buffy_write_now(dir, st, now)?;
                 buffy_ctl::verify_state(dir, "running: no")
+            }
+            Command::Queue(item) => {
+                let item = buffy_ctl::clean_text(item);
+                if item.is_empty() {
+                    return Err("queue needs an item".to_string());
+                }
+                let path = st
+                    .project
+                    .clone()
+                    .filter(|p| p.is_dir())
+                    .ok_or_else(|| "no project open".to_string())?;
+                let ticket = crate::folder::queue_ticket(&path, &item)?;
+                let cards = crate::board::board_from_folder(&path).tickets.len();
+                self.toast(format!("Queued card #{} in INBOX.", ticket.id), pal().cyan);
+                self.buffy_write_now(dir, st, now)?;
+                buffy_ctl::verify_state(dir, &format!("board: {} cards", cards))?;
+                buffy_ctl::verify_state(dir, &format!("project: {}", path.display()))
             }
             Command::Note(text) => {
                 let text = buffy_ctl::clean_text(text);
