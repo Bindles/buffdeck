@@ -504,6 +504,8 @@ mod tests {
             active: None,
             reserve: false,
             order: 0,
+            pc: String::new(),
+            pc_label: String::new(),
         }
     }
 

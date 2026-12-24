@@ -207,6 +207,9 @@ pub struct AppView {
     pub(crate) needs_attention_pending: bool,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
+    /// WORKERS send bar: armed slot id (None = closed) and the typed job text.
+    pub workers_send_to: Option<String>,
+    pub workers_draft: String,
     pub(crate) window_title_last: String,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,

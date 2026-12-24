@@ -282,6 +282,8 @@ impl AppView {
             needs_sig: String::new(),
             needs_attention_pending: false,
             workers_refresh_ms: 0,
+            workers_send_to: None,
+            workers_draft: String::new(),
             window_title_last: String::new(),
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),

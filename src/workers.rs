@@ -8,11 +8,14 @@
 //!   job files in `<fleet>/logs/freecode-lanes/lanes`
 //! - local CLIs: PATH lookup for the binary and the running process list
 //!   (`tasklist` on Windows, `ps -eo comm` on Unix)
+//! - PC agents: the flock folder (`BUFFDECK_FLOCK_DIR`, else `FLOCK_ROOT`, else
+//!   `<home>/flock`): heartbeat `pcs/<pc>.txt`, status `status/<agent>.json`,
+//!   running job in `jobs/<pc>/cur/` and waiting jobs in `jobs/<pc>/new/`
 //! - work queues: `<fleet>/jobs.json` plus night mode in `NIGHT.md`/`STATE.json`
 //!
 //! `send` only writes files: the lane job file (+ lane list line + queued
-//! state) or `<fleet>/logs/workers/<slot>.json` for a CLI. It never starts a
-//! process.
+//! state), `<fleet>/logs/workers/<slot>.json` for a CLI, or a flock job in
+//! `<flock>/jobs/<pc>/new/` for a PC. It never starts a process.
 
 use crate::freebuff_queue::{ChatState, FreebuffQueueData};
 use serde_json::{Value, json};
@@ -75,9 +78,45 @@ pub const CLI_DEFS: [CliDef; 5] = [
     },
 ];
 
+/// The three PC agents that report through the flock folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcDef {
+    pub agent: &'static str,
+    pub pc: &'static str,
+    pub label: &'static str,
+    pub host: &'static str,
+}
+
+pub const PC_DEFS: [PcDef; 3] = [
+    PcDef {
+        agent: "buffy-0",
+        pc: "asus",
+        label: "ASUS",
+        host: "ASUS-TUF-Z790",
+    },
+    PcDef {
+        agent: "buffy-legion",
+        pc: "legion",
+        label: "Legion PC",
+        host: "LegionPC",
+    },
+    PcDef {
+        agent: "buffy-linux",
+        pc: "chicken",
+        label: "AW",
+        host: "aurora13",
+    },
+];
+
+/// A PC heartbeat older than this no longer counts.
+pub const PC_HEARTBEAT_FRESH_MS: i64 = 20 * 60 * 1000;
+/// A PC status file older than this no longer counts.
+pub const PC_STATUS_FRESH_MS: i64 = 60 * 60 * 1000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotKind {
     Freebuff,
+    Pc,
     Lane,
     Cli,
 }
@@ -139,6 +178,10 @@ pub struct WorkerSlot {
     pub active: Option<bool>,
     pub reserve: bool,
     pub order: usize,
+    /// PC agent key (`asus`, `legion`, `chicken`); empty for other kinds.
+    pub pc: String,
+    /// PC display label (`ASUS`, `Legion PC`, `AW`); empty for other kinds.
+    pub pc_label: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -193,11 +236,44 @@ pub struct ChatInput {
     pub updated_ms: i64,
 }
 
+/// One fresh-able heartbeat line from `pcs/<pc>.txt`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PcHeartbeat {
+    pub time_ms: i64,
+    pub listener_up: bool,
+    pub job: String,
+}
+
+/// One status file from `status/<agent>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PcStatus {
+    pub time_ms: i64,
+    pub state: String,
+    pub card: String,
+}
+
+/// All flock data for one PC agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PcInput {
+    pub def: PcDef,
+    pub heartbeat: Option<PcHeartbeat>,
+    pub status: Option<PcStatus>,
+    pub job_file: String,
+    pub pending_new: usize,
+}
+
+impl Default for PcDef {
+    fn default() -> Self {
+        PC_DEFS[0]
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SourceInput {
     pub chats: Vec<ChatInput>,
     pub lanes: Vec<LaneInput>,
     pub clis: Vec<CliInput>,
+    pub pcs: Vec<PcInput>,
     /// Running process names (lowercase, no extension); None when unreadable.
     pub proc_names: Option<BTreeSet<String>>,
     pub notes: Vec<String>,
@@ -240,9 +316,14 @@ pub struct SendResult {
 
 impl SendResult {
     pub fn text(&self) -> String {
+        let src = if self.job_file.trim().is_empty() {
+            "text".to_string()
+        } else {
+            self.job_file.clone()
+        };
         format!(
             "sent: {} <- {} · \"{}\" · {}",
-            self.slot, self.job_file, self.title, self.message
+            self.slot, src, self.title, self.message
         )
     }
 }
@@ -263,6 +344,20 @@ pub fn fleet_dir() -> PathBuf {
 }
 
 /// Folder where bare project names live (`BUFFDECK_PROJECTS_ROOT` or `C:\Project`).
+/// Flock folder shared by the PC agents: `BUFFDECK_FLOCK_DIR`, else
+/// `FLOCK_ROOT`, else `<home>/flock`.
+pub fn flock_dir() -> PathBuf {
+    for key in ["BUFFDECK_FLOCK_DIR", "FLOCK_ROOT"] {
+        if let Ok(v) = std::env::var(key) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return PathBuf::from(t);
+            }
+        }
+    }
+    crate::config::home_dir().join("flock")
+}
+
 pub fn projects_root() -> PathBuf {
     if let Ok(v) = std::env::var("BUFFDECK_PROJECTS_ROOT") {
         let t = v.trim();
@@ -369,6 +464,7 @@ impl WorkerSlot {
     pub fn kind_tag(&self) -> &'static str {
         match self.kind {
             SlotKind::Freebuff => "FREEBUFF CHAT",
+            SlotKind::Pc => "PC AGENT",
             SlotKind::Lane => "FREECODE LANE",
             SlotKind::Cli => "LOCAL CLI",
         }
@@ -399,6 +495,7 @@ pub fn slot_subline(slot: &WorkerSlot) -> String {
                 &slot.title
             }
         ),
+        SlotKind::Pc => format!("{} · {} · {}", slot.kind_tag(), slot.pc, slot.pc_label),
         SlotKind::Cli => format!("{} · {}", slot.kind_tag(), slot.id),
     }
 }
@@ -467,6 +564,11 @@ pub fn slot_detail(slot: &WorkerSlot) -> String {
                 }
             }
         }
+        SlotKind::Pc => {
+            if !slot.detail.is_empty() {
+                parts.push(slot.detail.clone());
+            }
+        }
     }
     if slot.reserve {
         parts.push("reserve, kept idle".into());
@@ -527,6 +629,13 @@ pub fn slot_list_line(slot: &WorkerSlot) -> String {
                 slot_detail(slot)
             ),
         },
+        SlotKind::Pc => format!(
+            "- pc {} [{}] | {} | {}",
+            slot.name,
+            slot.pc,
+            slot.state.word(),
+            slot_detail(slot)
+        ),
         SlotKind::Cli => {
             let mut extra = String::new();
             if slot.reserve {
@@ -852,6 +961,134 @@ pub fn read_lane_inputs(fleet: &Path, jobs: &[JobRow]) -> (Vec<LaneInput>, Vec<S
     (lanes, notes)
 }
 
+/// Parse one heartbeat line: `<RFC3339 UTC> listener=<up|down> job=<job|idle>`.
+pub fn parse_pc_heartbeat(text: &str) -> Option<PcHeartbeat> {
+    let first = text.trim_start_matches('\u{feff}').lines().next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let mut parts = first.split_whitespace();
+    let time_ms = parse_iso_ms(parts.next()?)?;
+    let mut listener: Option<bool> = None;
+    let mut job = String::new();
+    for tok in parts {
+        if let Some(v) = tok.strip_prefix("listener=") {
+            listener = Some(v.eq_ignore_ascii_case("up"));
+        } else if let Some(v) = tok.strip_prefix("job=") {
+            job = v.to_string();
+        }
+    }
+    let listener_up = listener?;
+    if job.is_empty() {
+        job = "idle".into();
+    }
+    Some(PcHeartbeat {
+        time_ms,
+        listener_up,
+        job,
+    })
+}
+
+/// Parse one status object: `{"name", "time": "YYYYMMDDTHHMMSSZ", "state", "card"}`.
+pub fn parse_pc_status(v: &Value) -> Option<PcStatus> {
+    let obj = v.as_object()?;
+    let s = |k: &str| {
+        obj.get(k)
+            .and_then(|x| x.as_str())
+            .map(|x| x.trim().to_string())
+            .unwrap_or_default()
+    };
+    let time_ms = chrono::NaiveDateTime::parse_from_str(&s("time"), "%Y%m%dT%H%M%SZ")
+        .ok()
+        .map(|d| {
+            use chrono::TimeZone;
+            chrono::Utc.from_utc_datetime(&d).timestamp_millis()
+        })
+        .unwrap_or(0);
+    let state = s("state").to_ascii_lowercase();
+    if state.is_empty() && time_ms == 0 {
+        return None;
+    }
+    Some(PcStatus {
+        time_ms,
+        state,
+        card: s("card"),
+    })
+}
+
+fn newest_md(dir: &Path) -> String {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let is_md = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if !is_md || !path.is_file() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let name = path.to_string_lossy().to_string();
+        let better = match &best {
+            None => true,
+            Some((t, n)) => mtime > *t || (mtime == *t && name > *n),
+        };
+        if better {
+            best = Some((mtime, name));
+        }
+    }
+    best.map(|(_, n)| n).unwrap_or_default()
+}
+
+fn count_md(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let p = e.path();
+            p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+        })
+        .count()
+}
+
+/// Read the flock folder for the three PC agents. A missing flock folder gives
+/// no PC slots and one note (a PC without data reads unknown, never free).
+pub fn read_pc_inputs(flock: &Path) -> (Vec<PcInput>, Vec<String>) {
+    if !flock.is_dir() {
+        return (
+            Vec::new(),
+            vec![format!("flock folder not found at {}", flock.display())],
+        );
+    }
+    let mut out = Vec::new();
+    for def in PC_DEFS {
+        let heartbeat = fs::read_to_string(flock.join("pcs").join(format!("{}.txt", def.pc)))
+            .ok()
+            .and_then(|t| parse_pc_heartbeat(&t));
+        let status = read_json(&flock.join("status").join(format!("{}.json", def.agent)))
+            .and_then(|v| parse_pc_status(&v));
+        let job_dir = flock.join("jobs").join(def.pc);
+        out.push(PcInput {
+            def,
+            heartbeat,
+            status,
+            job_file: newest_md(&job_dir.join("cur")),
+            pending_new: count_md(&job_dir.join("new")),
+        });
+    }
+    (out, Vec::new())
+}
+
 pub fn read_sent_job(fleet: &Path, id: &str) -> Option<SentJob> {
     let path = fleet.join(WORKER_DIR).join(format!("{}.json", id));
     let v = read_json(&path)?;
@@ -1022,6 +1259,174 @@ pub fn running_processes() -> ProcScan {
 /// Pure snapshot builder: turns collected source data into sorted slots.
 pub fn build_snapshot(inputs: &SourceInput, now_ms: i64) -> WorkersSnapshot {
     let mut slots: Vec<WorkerSlot> = Vec::new();
+    // PC agents from the flock folder: Busy > Waiting > Unknown > Free.
+    for (idx, pc) in inputs.pcs.iter().enumerate() {
+        let hb = pc
+            .heartbeat
+            .as_ref()
+            .filter(|h| h.time_ms > 0 && now_ms - h.time_ms <= PC_HEARTBEAT_FRESH_MS);
+        let st = pc
+            .status
+            .as_ref()
+            .filter(|s| s.time_ms > 0 && now_ms - s.time_ms <= PC_STATUS_FRESH_MS);
+        // (rank, state, detail, message, title, sort_ms)
+        let mut best: Option<(u8, SlotState, String, String, String, i64)> = None;
+        let mut consider = |rank: u8,
+                            state: SlotState,
+                            detail: String,
+                            message: String,
+                            title: String,
+                            sort_ms: i64| {
+            let better = match &best {
+                None => true,
+                Some(b) => rank > b.0 || (rank == b.0 && sort_ms > b.5),
+            };
+            if better {
+                best = Some((rank, state, detail, message, title, sort_ms));
+            }
+        };
+        if let Some(h) = hb {
+            let age = fmt_age(now_ms - h.time_ms);
+            let job = h.job.trim();
+            if !h.listener_up {
+                consider(
+                    1,
+                    SlotState::Unknown,
+                    format!("listener down · report {} ago", age),
+                    "listener down".into(),
+                    String::new(),
+                    h.time_ms,
+                );
+            } else if !job.is_empty() && !job.eq_ignore_ascii_case("idle") {
+                consider(
+                    3,
+                    SlotState::Busy,
+                    format!("job {} · report {} ago", job, age),
+                    format!("job {}", job),
+                    job.to_string(),
+                    h.time_ms,
+                );
+            } else {
+                consider(
+                    0,
+                    SlotState::Free,
+                    format!("listener up · job idle · report {} ago", age),
+                    String::new(),
+                    String::new(),
+                    h.time_ms,
+                );
+            }
+        }
+        if let Some(s) = st {
+            let age = fmt_age(now_ms - s.time_ms);
+            let card = s.card.trim();
+            let with_card = |name: &str| {
+                if card.is_empty() {
+                    format!("{} · report {} ago", name, age)
+                } else {
+                    format!("{}: {} · report {} ago", name, card, age)
+                }
+            };
+            match s.state.as_str() {
+                "working" => consider(
+                    3,
+                    SlotState::Busy,
+                    with_card("working"),
+                    with_card("working"),
+                    card.to_string(),
+                    s.time_ms,
+                ),
+                "blocked" => consider(
+                    2,
+                    SlotState::Waiting,
+                    with_card("blocked"),
+                    with_card("blocked"),
+                    card.to_string(),
+                    s.time_ms,
+                ),
+                "idle" => consider(
+                    0,
+                    SlotState::Free,
+                    format!("idle · report {} ago", age),
+                    String::new(),
+                    String::new(),
+                    s.time_ms,
+                ),
+                other => consider(
+                    1,
+                    SlotState::Unknown,
+                    format!("status '{}' · report {} ago", other, age),
+                    String::new(),
+                    String::new(),
+                    s.time_ms,
+                ),
+            }
+        }
+        let (state, mut detail, message, title, sort_ms) = match best {
+            Some((_, state, detail, message, title, sort_ms)) => {
+                (state, detail, message, title, sort_ms)
+            }
+            None => {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(h) = &pc.heartbeat {
+                    parts.push(format!(
+                        "last heartbeat {} ago",
+                        fmt_age(now_ms - h.time_ms)
+                    ));
+                }
+                if let Some(s) = &pc.status {
+                    parts.push(format!("last status {} ago", fmt_age(now_ms - s.time_ms)));
+                }
+                if parts.is_empty() {
+                    parts.push("no heartbeat or status".into());
+                }
+                (
+                    SlotState::Unknown,
+                    format!("not reporting · {}", parts.join(" · ")),
+                    "not reporting".into(),
+                    String::new(),
+                    0,
+                )
+            }
+        };
+        if pc.pending_new > 0 {
+            detail.push_str(&format!(" · {} job(s) in new/", pc.pending_new));
+        }
+        let def = &pc.def;
+        let mut aliases = vec![
+            def.agent.to_string(),
+            def.pc.to_string(),
+            def.label.to_string(),
+            def.host.to_string(),
+        ];
+        aliases.sort();
+        aliases.dedup();
+        slots.push(WorkerSlot {
+            id: format!("pc:{}", def.pc),
+            kind: SlotKind::Pc,
+            name: def.agent.to_string(),
+            title,
+            state,
+            attempt: None,
+            project: String::new(),
+            folder: String::new(),
+            detail,
+            message,
+            age_ms: None,
+            sort_ms,
+            job_file: pc.job_file.clone(),
+            sent_title: String::new(),
+            lane_name: String::new(),
+            aliases,
+            installed: None,
+            active: None,
+            reserve: false,
+            order: idx,
+            pc: def.pc.to_string(),
+            pc_label: def.label.to_string(),
+        });
+    }
+    let lane_base = PC_DEFS.len();
     for (idx, lane) in inputs.lanes.iter().enumerate() {
         let short = lane_short_id(&lane.name);
         let (state, attempt, message, detail, age_ms, sort_ms) = match &lane.state {
@@ -1108,10 +1513,12 @@ pub fn build_snapshot(inputs: &SourceInput, now_ms: i64) -> WorkersSnapshot {
             installed: None,
             active: None,
             reserve: false,
-            order: idx,
+            order: lane_base + idx,
+            pc: String::new(),
+            pc_label: String::new(),
         });
     }
-    let cli_base = inputs.lanes.len();
+    let cli_base = lane_base + inputs.lanes.len();
     for (idx, cli) in inputs.clis.iter().enumerate() {
         let active = inputs
             .proc_names
@@ -1168,6 +1575,8 @@ pub fn build_snapshot(inputs: &SourceInput, now_ms: i64) -> WorkersSnapshot {
             active,
             reserve: false,
             order: cli_base + idx,
+            pc: String::new(),
+            pc_label: String::new(),
         });
     }
     let chat_base = 10_000;
@@ -1195,16 +1604,19 @@ pub fn build_snapshot(inputs: &SourceInput, now_ms: i64) -> WorkersSnapshot {
             active: None,
             reserve: false,
             order: chat_base + idx,
+            pc: String::new(),
+            pc_label: String::new(),
         });
     }
     // Reserve: the last free slot in fixed order (lanes, then CLIs).
+    // PC agents are never the reserve.
     let mut by_order: Vec<usize> = (0..slots.len()).collect();
     by_order.sort_by_key(|&i| slots[i].order);
     let mut reserve = None;
     if let Some(&i) = by_order
         .iter()
         .rev()
-        .find(|&&i| slots[i].state == SlotState::Free)
+        .find(|&&i| slots[i].state == SlotState::Free && slots[i].kind != SlotKind::Pc)
     {
         slots[i].reserve = true;
         reserve = Some(slots[i].name.clone());
@@ -1233,6 +1645,7 @@ pub fn build_snapshot(inputs: &SourceInput, now_ms: i64) -> WorkersSnapshot {
 #[allow(clippy::too_many_arguments)]
 pub fn snapshot_from(
     fleet: &Path,
+    flock: &Path,
     fb: &FreebuffQueueData,
     path_dirs: &[PathBuf],
     exts: &[String],
@@ -1248,12 +1661,15 @@ pub fn snapshot_from(
             procs.error
         ));
     }
+    let (pcs, pc_notes) = read_pc_inputs(flock);
+    notes.extend(pc_notes);
     let clis = collect_cli_inputs(fleet, path_dirs, exts, exists);
     build_snapshot(
         &SourceInput {
             chats: chat_inputs(fb),
             lanes,
             clis,
+            pcs,
             proc_names: procs.ok.then(|| procs.names.clone()),
             notes,
         },
@@ -1265,9 +1681,11 @@ pub fn snapshot_from(
 pub fn scan(now_ms: i64) -> WorkersSnapshot {
     static CACHE: OnceLock<Mutex<(Instant, String, WorkersSnapshot)>> = OnceLock::new();
     let fleet = fleet_dir();
+    let flock = flock_dir();
     let key = format!(
-        "{}|{}",
+        "{}|{}|{}",
         fleet.display(),
+        flock.display(),
         std::env::var("PATH").unwrap_or_default()
     );
     let cell = CACHE.get_or_init(|| {
@@ -1291,6 +1709,7 @@ pub fn scan(now_ms: i64) -> WorkersSnapshot {
     let procs = running_processes();
     let snap = snapshot_from(
         &fleet,
+        &flock,
         &fb,
         &path_dirs,
         &exts,
@@ -1461,18 +1880,110 @@ fn busy_reason(slot: &WorkerSlot) -> String {
                 "active run".into()
             }
         }
+        SlotKind::Pc => {
+            if slot.message.is_empty() {
+                "busy".into()
+            } else {
+                slot.message.clone()
+            }
+        }
     }
 }
 
-/// Send a job file to one free, non-reserve slot. Writes files only; never
-/// starts a process.
-pub fn send_job_in(
-    fleet: &Path,
-    snap: &WorkersSnapshot,
-    slot_query: &str,
-    job_path: &Path,
+/// First line of job text is the title; the whole trimmed text is the prompt.
+pub fn job_from_text(text: &str) -> Result<JobFile, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("job text is empty".into());
+    }
+    let title = first_line_title(trimmed).unwrap_or_else(|| cut(trimmed, 120));
+    Ok(JobFile {
+        path: String::new(),
+        title,
+        project: String::new(),
+        folder: String::new(),
+        prompt: trimmed.to_string(),
+        kind: String::new(),
+    })
+}
+
+/// One-line flock subject: whitespace collapsed, at most 120 characters.
+fn flock_subject(title: &str) -> String {
+    let one = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut(&one, 120)
+}
+
+fn flock_stamp(now_ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms)
+        .map(|d| d.format("%Y%m%dT%H%M%SZ").to_string())
+        .unwrap_or_else(|| "00000000T000000Z".into())
+}
+
+fn rand_hex4(salt: u32) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_i64(crate::util::now_ms());
+    h.write_u32(std::process::id());
+    h.write_u32(salt);
+    format!("{:04x}", (h.finish() & 0xffff) as u16)
+}
+
+/// Write one flock job for a PC: `<flock>/jobs/<pc>/tmp/<name>`, then rename
+/// to `<flock>/jobs/<pc>/new/<name>`. Creates only `tmp` and `new`.
+/// Name: `<UTC %Y%m%dT%H%M%SZ>-<4 hex>.md`. Never starts a process.
+pub fn write_flock_job(
+    flock: &Path,
+    pc: &str,
+    title: &str,
+    prompt: &str,
     now_ms: i64,
-) -> Result<SendResult, String> {
+) -> Result<PathBuf, String> {
+    let pc_key = lane_safe(pc.trim().to_ascii_lowercase().as_str());
+    if pc_key.is_empty() {
+        return Err("flock job needs a pc name".into());
+    }
+    let base = flock.join("jobs").join(&pc_key);
+    let tmp_dir = base.join("tmp");
+    let new_dir = base.join("new");
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("cannot create {}: {}", tmp_dir.display(), e))?;
+    fs::create_dir_all(&new_dir)
+        .map_err(|e| format!("cannot create {}: {}", new_dir.display(), e))?;
+    let body = format!(
+        "---\nfrom: buffdeck\nto: {}\nsubject: {}\n---\n\n{}\n",
+        pc_key,
+        flock_subject(title),
+        prompt.trim_end()
+    );
+    let stamp = flock_stamp(now_ms);
+    for attempt in 0..8u32 {
+        let name = format!("{}-{}.md", stamp, rand_hex4(attempt));
+        let dest = new_dir.join(&name);
+        if dest.exists() {
+            continue;
+        }
+        let tmp = tmp_dir.join(&name);
+        fs::write(&tmp, body.as_bytes())
+            .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            let _ = fs::remove_file(&tmp);
+            if dest.exists() {
+                continue;
+            }
+            return Err(format!("cannot move job to {}: {}", dest.display(), e));
+        }
+        return Ok(dest);
+    }
+    Err(format!(
+        "cannot pick a free job name in {}",
+        new_dir.display()
+    ))
+}
+
+fn check_sendable<'a>(
+    snap: &'a WorkersSnapshot,
+    slot_query: &str,
+) -> Result<&'a WorkerSlot, String> {
     let q = slot_query.trim();
     if q.is_empty() {
         return Err("workers send needs a slot name".into());
@@ -1540,7 +2051,46 @@ pub fn send_job_in(
             slot.name
         ));
     }
+    Ok(slot)
+}
+
+/// Send a job file to one free, non-reserve slot. Writes files only; never
+/// starts a process. A PC slot gets a flock job in `<flock>/jobs/<pc>/new/`.
+pub fn send_job_in(
+    fleet: &Path,
+    flock: &Path,
+    snap: &WorkersSnapshot,
+    slot_query: &str,
+    job_path: &Path,
+    now_ms: i64,
+) -> Result<SendResult, String> {
+    let slot = check_sendable(snap, slot_query)?;
     let job = parse_job_file(job_path)?;
+    send_to_slot(fleet, flock, slot, job, now_ms)
+}
+
+/// Send plain job text (first line is the title) to one free, non-reserve
+/// slot. Needs no file path.
+pub fn send_job_text(
+    fleet: &Path,
+    flock: &Path,
+    snap: &WorkersSnapshot,
+    slot_query: &str,
+    text: &str,
+    now_ms: i64,
+) -> Result<SendResult, String> {
+    let slot = check_sendable(snap, slot_query)?;
+    let job = job_from_text(text)?;
+    send_to_slot(fleet, flock, slot, job, now_ms)
+}
+
+fn send_to_slot(
+    fleet: &Path,
+    flock: &Path,
+    slot: &WorkerSlot,
+    job: JobFile,
+    now_ms: i64,
+) -> Result<SendResult, String> {
     let folder = resolve_folder(&job, fleet, &slot.folder);
     let sent = rfc3339(now_ms);
     match slot.kind {
@@ -1667,6 +2217,15 @@ pub fn send_job_in(
                     record_path.display(),
                     start_hint
                 ),
+            })
+        }
+        SlotKind::Pc => {
+            let path = write_flock_job(flock, &slot.pc, &job.title, &job.prompt, now_ms)?;
+            Ok(SendResult {
+                slot: slot.name.clone(),
+                job_file: path.to_string_lossy().to_string(),
+                title: job.title.clone(),
+                message: "flock job written · no run started".into(),
             })
         }
         SlotKind::Freebuff => unreachable!("handled above"),
@@ -2026,6 +2585,7 @@ mod tests {
         let procs = ok_procs(&[]);
         let snap = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &[],
             &[],
@@ -2105,6 +2665,7 @@ mod tests {
         let exists = |p: &Path| p.is_file();
         let snap = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &[],
             &[],
@@ -2163,7 +2724,16 @@ mod tests {
             ..Default::default()
         };
         let exists = |p: &Path| p.is_file();
-        let snap = snapshot_from(&fleet, &data, &[], &[], &exists, &ok_procs(&[]), NOW);
+        let snap = snapshot_from(
+            &fleet,
+            &fleet.join("flock"),
+            &data,
+            &[],
+            &[],
+            &exists,
+            &ok_procs(&[]),
+            NOW,
+        );
         let fb: Vec<&WorkerSlot> = snap
             .slots
             .iter()
@@ -2206,6 +2776,7 @@ mod tests {
         let procs = ok_procs(&["codex", "opencode"]);
         let snap = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &dirs,
             &exts,
@@ -2395,6 +2966,7 @@ mod tests {
         let exists = |p: &Path| p.is_file();
         let snap = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &[],
             &[],
@@ -2429,6 +3001,7 @@ mod tests {
         let exists = |p: &Path| p.is_file();
         let snap = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &dirs,
             &exts,
@@ -2445,38 +3018,94 @@ mod tests {
         let (fleet, snap, missing_job, _, _, _) = send_fixture("refusals");
         // Free: j-23, Claude Code, OpenCode -> reserve is OpenCode.
         assert_eq!(snap.reserve.as_deref(), Some("OpenCode"));
-        let err = send_job_in(&fleet, &snap, "j-21", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "j-21",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(err.contains("slot j-21 is busy"), "{}", err);
         assert!(err.contains("attempt 1"), "{}", err);
-        let err = send_job_in(&fleet, &snap, "j-22", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "j-22",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(err.contains("slot j-22 is busy"), "{}", err);
         assert!(err.contains("waiting, attempt 76"), "{}", err);
         assert!(err.contains("All runs are busy"), "{}", err);
-        let err = send_job_in(&fleet, &snap, "j-22-software-ideas", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "j-22-software-ideas",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(
             err.contains("slot j-22 is busy"),
             "full lane name works: {}",
             err
         );
-        let err = send_job_in(&fleet, &snap, "codex", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "codex",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(
             err.contains("slot Codex CLI is busy: active run (binary not on PATH)"),
             "{}",
             err
         );
-        let err = send_job_in(&fleet, &snap, "kilo", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "kilo",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(
             err.contains("slot Kilo is not installed on this PC"),
             "{}",
             err
         );
-        let err = send_job_in(&fleet, &snap, "opencode", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "opencode",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(
             err.contains("slot OpenCode is the reserve and stays idle; use j-23, Claude Code"),
             "{}",
             err
         );
-        let err = send_job_in(&fleet, &snap, "nope", &missing_job, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "nope",
+            &missing_job,
+            NOW,
+        )
+        .unwrap_err();
         assert!(err.contains("unknown slot 'nope'"), "{}", err);
         assert!(err.contains("j-21"), "{}", err);
     }
@@ -2486,7 +3115,7 @@ mod tests {
         let (fleet, snap, _, dirs, exts, procs) = send_fixture("send-lane");
         let job_path = fleet.join("jobs/ship-ideas.md");
         put(&job_path, "# Ship the game ideas\n\nWrite 5 game ideas.\n");
-        let res = send_job_in(&fleet, &snap, "j-23", &job_path, NOW).unwrap();
+        let res = send_job_in(&fleet, &fleet.join("flock"), &snap, "j-23", &job_path, NOW).unwrap();
         assert_eq!(res.slot, "j-23");
         assert_eq!(res.title, "Ship the game ideas");
         assert!(res.text().starts_with("sent: j-23 <-"), "{}", res.text());
@@ -2528,6 +3157,7 @@ mod tests {
         let exists = |p: &Path| p.is_file();
         let snap2 = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &dirs,
             &exts,
@@ -2550,7 +3180,15 @@ mod tests {
             snap2.summary_line(),
             "busy 4 · free 2 · reserve 1 (OpenCode)"
         );
-        let err = send_job_in(&fleet, &snap2, "j-23", &job_path, NOW + 2000).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap2,
+            "j-23",
+            &job_path,
+            NOW + 2000,
+        )
+        .unwrap_err();
         assert!(err.contains("slot j-23 is busy"), "{}", err);
         assert!(err.contains("waiting, attempt 0"), "{}", err);
     }
@@ -2563,7 +3201,15 @@ mod tests {
             &job_path,
             &json!({"title": "Night card", "folder": "C:\\work\\demo", "prompt": "Do the thing", "project": "demo", "kind": "night_project"}).to_string(),
         );
-        let res = send_job_in(&fleet, &snap, "claude", &job_path, NOW).unwrap();
+        let res = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "claude",
+            &job_path,
+            NOW,
+        )
+        .unwrap();
         assert_eq!(res.slot, "Claude Code");
         assert_eq!(res.title, "Night card");
         assert!(res.text().contains("no run started"), "{}", res.text());
@@ -2579,6 +3225,7 @@ mod tests {
         let exists = |p: &Path| p.is_file();
         let snap2 = snapshot_from(
             &fleet,
+            &fleet.join("flock"),
             &FreebuffQueueData::default(),
             &dirs,
             &exts,
@@ -2596,7 +3243,15 @@ mod tests {
             snap2.summary_line(),
             "busy 4 · free 2 · reserve 1 (OpenCode)"
         );
-        let err = send_job_in(&fleet, &snap2, "claude", &job_path, NOW + 2000).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap2,
+            "claude",
+            &job_path,
+            NOW + 2000,
+        )
+        .unwrap_err();
         assert!(
             err.contains("slot Claude Code is busy: job sent, not started: Night card"),
             "{}",
@@ -2626,19 +3281,36 @@ mod tests {
         assert_eq!(snap.reserve.as_deref(), Some("Claude Code"));
         let empty = fleet.join("empty.md");
         put(&empty, "  \n\n");
-        let err = send_job_in(&fleet, &snap, "j-21", &empty, NOW).unwrap_err();
+        let err =
+            send_job_in(&fleet, &fleet.join("flock"), &snap, "j-21", &empty, NOW).unwrap_err();
         assert!(err.contains("job file is empty"), "{}", err);
         let bad = fleet.join("bad.json");
         put(&bad, "{oops");
-        let err = send_job_in(&fleet, &snap, "j-21", &bad, NOW).unwrap_err();
+        let err = send_job_in(&fleet, &fleet.join("flock"), &snap, "j-21", &bad, NOW).unwrap_err();
         assert!(err.contains("not valid JSON"), "{}", err);
-        let err = send_job_in(&fleet, &snap, "j-21", &fleet.join("missing.md"), NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "j-21",
+            &fleet.join("missing.md"),
+            NOW,
+        )
+        .unwrap_err();
         assert!(err.contains("job file not found"), "{}", err);
         assert!(!fleet.join(LANE_DIR).join("lanes/j-21.json").exists());
         assert!(!fleet.join(LANE_DIR).join("j-21.state.json").exists());
         let empty_json = fleet.join("empty.json");
         put(&empty_json, "{}");
-        let err = send_job_in(&fleet, &snap, "j-21", &empty_json, NOW).unwrap_err();
+        let err = send_job_in(
+            &fleet,
+            &fleet.join("flock"),
+            &snap,
+            "j-21",
+            &empty_json,
+            NOW,
+        )
+        .unwrap_err();
         assert!(err.contains("no title or prompt"), "{}", err);
     }
 
@@ -2852,5 +3524,479 @@ mod tests {
         assert!(snap.find("nope").is_none());
         assert!(snap.find("  ").is_none());
         assert_eq!(snap.free_slots().len(), 3);
+    }
+
+    fn utc_compact(ms: i64) -> String {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+            .map(|d| d.format("%Y%m%dT%H%M%SZ").to_string())
+            .unwrap_or_default()
+    }
+
+    fn pc_status_text(name: &str, ms: i64, state: &str, card: &str) -> String {
+        json!({"name": name, "time": utc_compact(ms), "state": state, "card": card}).to_string()
+    }
+
+    fn pc_snap(fleet: &Path, flock: &Path, now_ms: i64) -> WorkersSnapshot {
+        let exists = |p: &Path| p.is_file();
+        snapshot_from(
+            fleet,
+            flock,
+            &FreebuffQueueData::default(),
+            &[],
+            &[],
+            &exists,
+            &ok_procs(&[]),
+            now_ms,
+        )
+    }
+
+    #[test]
+    fn pc_heartbeat_and_status_parsers_read_real_flock_samples() {
+        let hb = parse_pc_heartbeat("2026-12-24T17:16:03Z listener=up job=idle\r\n").unwrap();
+        assert!(hb.listener_up);
+        assert_eq!(hb.job, "idle");
+        assert_eq!(
+            hb.time_ms,
+            parse_iso_ms("2026-12-24T17:16:03Z").unwrap(),
+            "heartbeat time is UTC"
+        );
+        let hb = parse_pc_heartbeat("2026-12-24T17:16:03Z listener=down job=20261224T151625Z-246c")
+            .unwrap();
+        assert!(!hb.listener_up);
+        assert_eq!(hb.job, "20261224T151625Z-246c");
+        assert_eq!(parse_pc_heartbeat("garbage"), None);
+        assert_eq!(parse_pc_heartbeat("2026-12-24T17:16:03Z job=idle"), None);
+        let st = parse_pc_status(&json!({
+            "name": "buffy-0", "time": "20261224T050626Z",
+            "state": "working", "card": "flock wire"
+        }))
+        .unwrap();
+        assert_eq!(st.state, "working");
+        assert_eq!(st.card, "flock wire");
+        assert_eq!(
+            st.time_ms,
+            parse_iso_ms("2026-12-24T05:06:26Z").unwrap(),
+            "status time is UTC YYYYMMDDTHHMMSSZ"
+        );
+        assert_eq!(parse_pc_status(&json!("nope")), None);
+    }
+
+    #[test]
+    fn pc_slots_show_busy_free_waiting_and_unknown_from_temp_flock() {
+        let fleet = temp_fleet("pc-states-fleet");
+        put(
+            &fleet.join("freecode-lanes.txt"),
+            "j-23\tC:\\project\\games\tgame ideas\n",
+        );
+        put(
+            &fleet.join(LANE_DIR).join("j-23.state.json"),
+            &state_json("j-23", "running", "work", 1, NOW - 10 * 60 * 1000),
+        );
+        let bin = fleet.join("bin");
+        put(&bin.join("claude.exe"), "x");
+        let flock = temp_fleet("pc-states-flock");
+        // asus: fresh heartbeat idle and a stale working status -> free.
+        put(
+            &flock.join("pcs/asus.txt"),
+            &format!("{} listener=up job=idle\r\n", rfc3339(NOW - 60 * 1000)),
+        );
+        put(
+            &flock.join("status/buffy-0.json"),
+            &pc_status_text("buffy-0", NOW - 3 * 3600 * 1000, "working", "old card"),
+        );
+        // chicken: fresh blocked status -> waiting; no heartbeat.
+        put(
+            &flock.join("status/buffy-linux.json"),
+            &pc_status_text("buffy-linux", NOW - 5 * 60 * 1000, "blocked", "lan mouse"),
+        );
+        // legion: no heartbeat and no status -> unknown.
+        let dirs = vec![bin];
+        let exts = vec![".exe".to_string()];
+        let exists = |p: &Path| p.is_file();
+        let snap = snapshot_from(
+            &fleet,
+            &flock,
+            &FreebuffQueueData::default(),
+            &dirs,
+            &exts,
+            &exists,
+            &ok_procs(&[]),
+            NOW,
+        );
+        let pc = |agent: &str| {
+            snap.slots
+                .iter()
+                .find(|s| s.kind == SlotKind::Pc && s.name == agent)
+                .unwrap()
+                .clone()
+        };
+        let asus = pc("buffy-0");
+        assert_eq!(asus.state, SlotState::Free);
+        assert_eq!(asus.pc, "asus");
+        assert_eq!(asus.kind_tag(), "PC AGENT");
+        assert_eq!(slot_heading(&asus), "buffy-0");
+        assert_eq!(slot_subline(&asus), "PC AGENT · asus · ASUS");
+        assert_eq!(slot_detail(&asus), "listener up · job idle · report 1m ago");
+        let aw = pc("buffy-linux");
+        assert_eq!(aw.state, SlotState::Waiting);
+        assert_eq!(aw.message, "blocked: lan mouse · report 5m ago");
+        assert_eq!(aw.title, "lan mouse");
+        let legion = pc("buffy-legion");
+        assert_eq!(legion.state, SlotState::Unknown);
+        assert_eq!(legion.detail, "not reporting · no heartbeat or status");
+        assert_eq!(legion.pc_label, "Legion PC");
+        for (q, want) in [
+            ("buffy-0", "buffy-0"),
+            ("asus", "buffy-0"),
+            ("ASUS", "buffy-0"),
+            ("ASUS-TUF-Z790", "buffy-0"),
+            ("buffy-linux", "buffy-linux"),
+            ("chicken", "buffy-linux"),
+            ("AW", "buffy-linux"),
+            ("aurora13", "buffy-linux"),
+            ("buffy-legion", "buffy-legion"),
+            ("Legion PC", "buffy-legion"),
+            ("LegionPC", "buffy-legion"),
+        ] {
+            assert_eq!(snap.find(q).map(|s| s.name.as_str()), Some(want), "{}", q);
+        }
+        // A free PC slot is never the reserve: Claude Code is the last free
+        // non-PC slot in fixed order.
+        assert_eq!(snap.reserve.as_deref(), Some("Claude Code"));
+        assert!(!asus.reserve);
+        assert_eq!(snap.busy, 2, "running lane plus waiting AW");
+        assert_eq!(snap.free, 2);
+        assert_eq!(snap.unknown, 1);
+        assert_eq!(
+            snap.summary_line(),
+            "busy 2 · free 2 · reserve 1 (Claude Code) · unknown 1"
+        );
+        let list = snap.list_text();
+        assert!(
+            list.contains("- pc buffy-0 [asus] | free | listener up · job idle · report 1m ago"),
+            "{}",
+            list
+        );
+        assert!(
+            list.contains(
+                "- pc buffy-linux [chicken] | waiting | blocked: lan mouse · report 5m ago"
+            ),
+            "{}",
+            list
+        );
+        assert!(
+            list.contains(
+                "- pc buffy-legion [legion] | unknown | not reporting · no heartbeat or status"
+            ),
+            "{}",
+            list
+        );
+    }
+
+    #[test]
+    fn pc_heartbeat_job_is_busy_and_listener_down_or_stale_is_unknown() {
+        let input = SourceInput {
+            pcs: vec![
+                PcInput {
+                    def: PC_DEFS[0],
+                    heartbeat: Some(PcHeartbeat {
+                        time_ms: NOW - 30_000,
+                        listener_up: true,
+                        job: "20261224T151625Z-246c".into(),
+                    }),
+                    status: Some(PcStatus {
+                        time_ms: NOW - 1000,
+                        state: "idle".into(),
+                        card: String::new(),
+                    }),
+                    job_file: "C:\\flock\\jobs\\asus\\cur\\x.md".into(),
+                    pending_new: 2,
+                },
+                PcInput {
+                    def: PC_DEFS[1],
+                    heartbeat: Some(PcHeartbeat {
+                        time_ms: NOW - PC_HEARTBEAT_FRESH_MS - 1,
+                        listener_up: true,
+                        job: "idle".into(),
+                    }),
+                    ..Default::default()
+                },
+                PcInput {
+                    def: PC_DEFS[2],
+                    heartbeat: Some(PcHeartbeat {
+                        time_ms: NOW - 60_000,
+                        listener_up: false,
+                        job: "idle".into(),
+                    }),
+                    status: Some(PcStatus {
+                        time_ms: NOW - 60_000,
+                        state: "idle".into(),
+                        card: String::new(),
+                    }),
+                    ..Default::default()
+                },
+            ],
+            proc_names: Some(BTreeSet::new()),
+            ..Default::default()
+        };
+        let snap = build_snapshot(&input, NOW);
+        let asus = snap.find("asus").unwrap();
+        assert_eq!(
+            asus.state,
+            SlotState::Busy,
+            "heartbeat job beats idle status"
+        );
+        assert_eq!(asus.title, "20261224T151625Z-246c");
+        assert_eq!(
+            asus.detail,
+            "job 20261224T151625Z-246c · report under 1m ago · 2 job(s) in new/"
+        );
+        assert_eq!(asus.job_file, "C:\\flock\\jobs\\asus\\cur\\x.md");
+        let legion = snap.find("legion").unwrap();
+        assert_eq!(
+            legion.state,
+            SlotState::Unknown,
+            "stale heartbeat is never free"
+        );
+        assert_eq!(legion.detail, "not reporting · last heartbeat 20m ago");
+        let aw = snap.find("chicken").unwrap();
+        assert_eq!(
+            aw.state,
+            SlotState::Unknown,
+            "listener down is unknown even with an idle status"
+        );
+        assert!(
+            aw.detail.starts_with("listener down · report 1m ago"),
+            "{}",
+            aw.detail
+        );
+        // Fresh status: working -> busy, blocked -> waiting, other -> unknown.
+        let snap2 = build_snapshot(
+            &SourceInput {
+                pcs: vec![
+                    PcInput {
+                        def: PC_DEFS[0],
+                        status: Some(PcStatus {
+                            time_ms: NOW - 2 * 60_000,
+                            state: "working".into(),
+                            card: "flock wire".into(),
+                        }),
+                        ..Default::default()
+                    },
+                    PcInput {
+                        def: PC_DEFS[1],
+                        status: Some(PcStatus {
+                            time_ms: NOW - 2 * 60_000,
+                            state: "blocked".into(),
+                            card: "needs a key".into(),
+                        }),
+                        ..Default::default()
+                    },
+                    PcInput {
+                        def: PC_DEFS[2],
+                        status: Some(PcStatus {
+                            time_ms: NOW - 2 * 60_000,
+                            state: "sleeping".into(),
+                            card: String::new(),
+                        }),
+                        ..Default::default()
+                    },
+                ],
+                proc_names: Some(BTreeSet::new()),
+                ..Default::default()
+            },
+            NOW,
+        );
+        let asus = snap2.find("buffy-0").unwrap();
+        assert_eq!(asus.state, SlotState::Busy);
+        assert_eq!(asus.detail, "working: flock wire · report 2m ago");
+        let legion = snap2.find("buffy-legion").unwrap();
+        assert_eq!(legion.state, SlotState::Waiting);
+        assert_eq!(legion.detail, "blocked: needs a key · report 2m ago");
+        let aw = snap2.find("buffy-linux").unwrap();
+        assert_eq!(aw.state, SlotState::Unknown);
+        assert_eq!(aw.detail, "status 'sleeping' · report 2m ago");
+    }
+
+    #[test]
+    fn missing_flock_folder_gives_no_pc_slots_and_a_note() {
+        let fleet = temp_fleet("noflock");
+        let snap = pc_snap(&fleet, &fleet.join("no-such-flock"), NOW);
+        assert!(snap.slots.iter().all(|s| s.kind != SlotKind::Pc));
+        assert_eq!(snap.unknown, 0);
+        assert!(
+            snap.notes
+                .iter()
+                .any(|n| n.contains("flock folder not found at")),
+            "{:?}",
+            snap.notes
+        );
+    }
+
+    #[test]
+    fn send_text_to_free_pc_writes_a_flock_job_and_refuses_unknown_or_busy() {
+        let fleet = temp_fleet("pc-send-fleet");
+        let flock = temp_fleet("pc-send-flock");
+        put(
+            &flock.join("pcs/asus.txt"),
+            &format!("{} listener=up job=idle\n", rfc3339(NOW - 60_000)),
+        );
+        put(
+            &flock.join("status/buffy-linux.json"),
+            &pc_status_text("buffy-linux", NOW - 5 * 60_000, "blocked", "lan mouse"),
+        );
+        let snap = pc_snap(&fleet, &flock, NOW);
+        assert_eq!(snap.reserve, None, "PC slots are never the reserve");
+        let res = send_job_text(
+            &fleet,
+            &flock,
+            &snap,
+            "asus",
+            "Fix the workers card\n\nShow PC agents too.",
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(res.slot, "buffy-0");
+        assert_eq!(res.title, "Fix the workers card");
+        let new_dir = flock.join("jobs").join("asus").join("new");
+        assert!(
+            res.job_file
+                .starts_with(&new_dir.to_string_lossy().to_string()),
+            "{}",
+            res.job_file
+        );
+        let name = Path::new(&res.job_file)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name.starts_with(&flock_stamp(NOW)), "{}", name);
+        assert!(name.ends_with(".md") && name.len() == 24, "{}", name);
+        let body = fs::read_to_string(&res.job_file).unwrap();
+        assert_eq!(
+            body,
+            "---\nfrom: buffdeck\nto: asus\nsubject: Fix the workers card\n---\n\nFix the workers card\n\nShow PC agents too.\n"
+        );
+        assert!(
+            res.text().starts_with("sent: buffy-0 <- "),
+            "{}",
+            res.text()
+        );
+        assert!(
+            res.text().contains("flock job written · no run started"),
+            "{}",
+            res.text()
+        );
+        // Only tmp/ and new/ under jobs/asus are made; tmp stays empty.
+        assert!(flock.join("jobs/asus/tmp").is_dir());
+        assert_eq!(
+            fs::read_dir(flock.join("jobs/asus/tmp")).unwrap().count(),
+            0
+        );
+        assert!(!flock.join("jobs/legion").exists());
+        assert!(!flock.join("jobs/chicken").exists());
+        // Unknown and blocked PCs are refused with a plain reason and write nothing.
+        let err = send_job_text(&fleet, &flock, &snap, "buffy-legion", "Do it", NOW).unwrap_err();
+        assert_eq!(
+            err,
+            "slot buffy-legion is not free: state unknown (not reporting · no heartbeat or status)"
+        );
+        let err = send_job_text(&fleet, &flock, &snap, "chicken", "Do it", NOW).unwrap_err();
+        assert_eq!(
+            err,
+            "slot buffy-linux is busy: blocked: lan mouse · report 5m ago"
+        );
+        let err = send_job_text(&fleet, &flock, &snap, "asus", "   ", NOW).unwrap_err();
+        assert_eq!(err, "job text is empty");
+        assert!(!flock.join("jobs/legion").exists());
+        assert_eq!(fs::read_dir(&new_dir).unwrap().count(), 1);
+        let err = send_job_text(&fleet, &flock, &snap, "nope", "x", NOW).unwrap_err();
+        assert!(err.contains("buffy-0"), "{}", err);
+        assert!(err.contains("buffy-legion"), "{}", err);
+    }
+
+    #[test]
+    fn send_text_to_free_lane_and_cli_needs_no_path() {
+        let (fleet, snap, _, _, _, _) = send_fixture("text-lane-cli");
+        let flock = fleet.join("flock");
+        assert_eq!(snap.reserve.as_deref(), Some("OpenCode"));
+        let res = send_job_text(
+            &fleet,
+            &flock,
+            &snap,
+            "j-23",
+            "Ship the game ideas\n\nWrite 5 game ideas.",
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(res.slot, "j-23");
+        assert_eq!(res.title, "Ship the game ideas");
+        assert_eq!(res.job_file, "");
+        assert!(
+            res.text()
+                .starts_with("sent: j-23 <- text · \"Ship the game ideas\""),
+            "{}",
+            res.text()
+        );
+        assert!(
+            res.text().contains("state queued · no run started"),
+            "{}",
+            res.text()
+        );
+        let rec_path = fleet.join(LANE_DIR).join("lanes/j-23-game-ideas.json");
+        let rec: Value = serde_json::from_str(&fs::read_to_string(&rec_path).unwrap()).unwrap();
+        assert_eq!(rec["prompt"], "Ship the game ideas\n\nWrite 5 game ideas.");
+        assert_eq!(rec["title"], "Ship the game ideas");
+        assert_eq!(rec["job_file"], "");
+        let st_path = fleet.join(LANE_DIR).join("j-23-game-ideas.state.json");
+        let st: Value = serde_json::from_str(&fs::read_to_string(&st_path).unwrap()).unwrap();
+        assert_eq!(st["state"], "queued");
+        let res = send_job_text(
+            &fleet,
+            &flock,
+            &snap,
+            "claude",
+            "Night card\n\nDo the thing",
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(res.slot, "Claude Code");
+        let rec_path = fleet.join(WORKER_DIR).join("claude.json");
+        let rec: Value = serde_json::from_str(&fs::read_to_string(&rec_path).unwrap()).unwrap();
+        assert_eq!(rec["prompt"], "Night card\n\nDo the thing");
+        assert_eq!(rec["job_file"], "");
+        assert!(
+            rec["start_hint"].as_str().unwrap().contains("&& claude"),
+            "{}",
+            rec["start_hint"]
+        );
+        assert!(
+            !flock.exists(),
+            "lane and CLI sends never touch the flock folder"
+        );
+    }
+
+    #[test]
+    fn job_from_text_takes_first_line_title_and_collapses_flock_subjects() {
+        let job = job_from_text("  \n# Fix the queue\n\nStep one.\nStep two.  \n").unwrap();
+        assert_eq!(job.title, "Fix the queue");
+        assert_eq!(job.prompt, "# Fix the queue\n\nStep one.\nStep two.");
+        assert_eq!(job.path, "");
+        assert!(job.project.is_empty() && job.folder.is_empty());
+        assert_eq!(job_from_text("   \n\t\n").unwrap_err(), "job text is empty");
+        let long = "word ".repeat(60);
+        let job = job_from_text(&long).unwrap();
+        assert!(job.title.chars().count() <= 120, "{}", job.title);
+        assert_eq!(flock_subject("a\nb\tc   d"), "a b c d");
+        assert_eq!(flock_subject(&"x".repeat(200)).chars().count(), 120);
+        let flock = temp_fleet("flock-collide");
+        let p1 = write_flock_job(&flock, "asus", "one", "body", NOW).unwrap();
+        assert!(p1.is_file());
+        let p2 = write_flock_job(&flock, "asus", "two", "body", NOW).unwrap();
+        assert_ne!(p1, p2);
+        assert_eq!(
+            fs::read_dir(flock.join("jobs/asus/new")).unwrap().count(),
+            2
+        );
     }
 }

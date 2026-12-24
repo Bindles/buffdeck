@@ -1,5 +1,6 @@
-//! ONE WORKERS view: every worker slot on this PC from real sources, the
-//! reserve, and one click to open the job file a row is running.
+//! ONE WORKERS view: every worker slot on this PC and the flock PC agents,
+//! the reserve, one click to open the job file a row is running, and one
+//! click on a free row to send a job without typing a path.
 //!
 //! The slot model lives in `src/workers.rs`; this file renders it with the
 //! same style tokens and helpers as TEAM.
@@ -58,7 +59,147 @@ pub fn opened_message(path: &str, result: &Result<(), String>) -> String {
     }
 }
 
+/// True when a row can take a job with one click: the slot is free, it is not
+/// the reserve, and it has no job file of its own (rows with a job open it).
+pub fn is_send_target(slot: &WorkerSlot) -> bool {
+    slot.state == crate::workers::SlotState::Free
+        && !slot.reserve
+        && slot.job_file.trim().is_empty()
+        && slot.kind != crate::workers::SlotKind::Freebuff
+}
+
+/// What one key does in the WORKERS send bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftAction {
+    Ignore,
+    Changed,
+    Submit,
+    Cancel,
+}
+
+/// Pure key map for the WORKERS send bar: Enter sends, Esc cancels, printable
+/// keys and space edit, backspace edits only when the draft is not empty.
+pub fn workers_draft_key(draft: &str, key: &str, key_char: Option<&str>) -> DraftAction {
+    match key {
+        "escape" => DraftAction::Cancel,
+        "enter" => DraftAction::Submit,
+        "backspace" => {
+            if draft.is_empty() {
+                DraftAction::Ignore
+            } else {
+                DraftAction::Changed
+            }
+        }
+        "space" => DraftAction::Changed,
+        _ => match key_char {
+            Some(ch) if !ch.is_empty() && !ch.chars().any(|c| c.is_control()) => {
+                DraftAction::Changed
+            }
+            _ => DraftAction::Ignore,
+        },
+    }
+}
+
+/// Toast text after a send attempt: the change line, or a plain refusal.
+pub fn send_message(result: &Result<crate::workers::SendResult, String>) -> (String, bool) {
+    match result {
+        Ok(r) => (r.text(), true),
+        Err(e) => (format!("Not sent: {}", e), false),
+    }
+}
+
 impl AppView {
+    /// Arm the inline send bar for one free slot row.
+    pub fn workers_begin_send(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        self.workers_send_to = Some(slot_id.to_string());
+        self.workers_draft.clear();
+        cx.notify();
+    }
+
+    /// Close the send bar and drop the draft.
+    pub fn workers_cancel_send(&mut self, cx: &mut Context<Self>) {
+        self.workers_send_to = None;
+        self.workers_draft.clear();
+        cx.notify();
+    }
+
+    /// Send the typed job text to the armed slot. No file path is needed.
+    pub fn workers_send_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.workers_send_to.clone() else {
+            return;
+        };
+        let text = self.workers_draft.clone();
+        let now = crate::util::now_ms();
+        let fleet = crate::workers::fleet_dir();
+        let flock = crate::workers::flock_dir();
+        let snap = crate::workers::scan(now);
+        let slot = snap
+            .slots
+            .iter()
+            .find(|s| s.id == target || s.name == target)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| target.clone());
+        let result = crate::workers::send_job_text(&fleet, &flock, &snap, &slot, &text, now);
+        let (msg, ok) = send_message(&result);
+        let color = if ok { pal().ok } else { pal().bad };
+        if ok {
+            self.workers_send_to = None;
+            self.workers_draft.clear();
+        }
+        self.toast(msg, color);
+        cx.notify();
+    }
+
+    /// Keys while the WORKERS send bar is armed: type, Enter sends, Esc
+    /// cancels, Ctrl+V pastes the first clipboard line. Ctrl and Alt keys that
+    /// are not paste fall through to the global shortcut registry.
+    pub fn workers_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.workers_send_to.is_none() {
+            return false;
+        }
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        let alt = ks.modifiers.alt;
+        if ctrl && ks.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let line = text.lines().next().unwrap_or("").trim();
+                if !line.is_empty() && !line.chars().any(|c| c.is_control()) {
+                    self.workers_draft.push_str(line);
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        if ctrl || alt {
+            return false;
+        }
+        match workers_draft_key(&self.workers_draft, &ks.key, ks.key_char.as_deref()) {
+            DraftAction::Cancel => {
+                self.workers_send_to = None;
+                self.workers_draft.clear();
+                cx.notify();
+            }
+            DraftAction::Submit => self.workers_send_draft(cx),
+            DraftAction::Changed => {
+                match ks.key.as_str() {
+                    "backspace" => {
+                        self.workers_draft.pop();
+                    }
+                    "space" => self.workers_draft.push(' '),
+                    _ => {
+                        if let Some(ch) = ks.key_char.as_deref()
+                            && !ch.chars().any(|c| c.is_control())
+                        {
+                            self.workers_draft.push_str(ch);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            DraftAction::Ignore => {}
+        }
+        true
+    }
+
     /// Open the job file a slot row is running (default OS handler).
     pub fn workers_open_file(&mut self, path: &str, cx: &mut Context<Self>) {
         if path.trim().is_empty() {
@@ -80,6 +221,8 @@ impl AppView {
         let p = pal();
         let now = crate::util::now_ms();
         let snap = crate::workers::scan(now);
+        let send_to = self.workers_send_to.clone();
+        let draft = self.workers_draft.clone();
         let summary = snap.summary_line();
         let head_right = div()
             .font_family(FONT_MONO)
@@ -100,7 +243,19 @@ impl AppView {
                 let detail = crate::workers::slot_detail(slot);
                 let job_file = slot.job_file.clone();
                 let has_job = !job_file.is_empty();
+                let sendable = is_send_target(slot);
+                let slot_id = slot.id.clone();
+                let armed = send_to.as_deref() == Some(slot.id.as_str())
+                    || send_to.as_deref() == Some(slot.name.as_str());
                 let hover_bg = hx(p.hover);
+                let hover_bg_send = hx(p.hover);
+                let border_alpha = if armed {
+                    0.95
+                } else if slot.reserve {
+                    0.6
+                } else {
+                    0.28
+                };
                 div()
                     .id(row_id(idx, slot))
                     .w_full()
@@ -112,12 +267,19 @@ impl AppView {
                     .rounded(px(CONTROL))
                     .bg(hx(p.inset))
                     .border_1()
-                    .border_color(hxa(color, if slot.reserve { 0.6 } else { 0.28 }))
+                    .border_color(hxa(color, border_alpha))
                     .when(has_job, |el| {
                         el.cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.workers_open_file(&job_file, cx);
+                            }))
+                    })
+                    .when(sendable && !has_job, |el| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg_send))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.workers_begin_send(&slot_id, cx);
                             }))
                     })
                     .child(
@@ -169,26 +331,114 @@ impl AppView {
                                 .child("OPEN JOB"),
                         )
                     })
+                    .when(sendable && !has_job, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(10.))
+                                .text_color(hx(if armed { p.ok } else { p.accent }))
+                                .child(if armed { "TYPING…" } else { "SEND JOB" }),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
+
+        let armed_slot = send_to.as_ref().and_then(|t| {
+            snap.slots
+                .iter()
+                .find(|s| &s.id == t || &s.name == t)
+                .filter(|s| is_send_target(s))
+                .cloned()
+        });
+        let send_bar: Option<AnyElement> = armed_slot.map(|slot| {
+            let empty = draft.is_empty();
+            let input_text = if empty {
+                "Type the job. First line is the title. Enter sends, Esc cancels.".to_string()
+            } else {
+                draft.clone()
+            };
+            div()
+                .id("one-workers-send-bar")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(MD))
+                .px(px(MD))
+                .py(px(SM))
+                .rounded(px(CONTROL))
+                .bg(hx(p.inset))
+                .border_1()
+                .border_color(hxa(p.accent, 0.9))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(10.))
+                        .text_color(hx(p.accent))
+                        .child(format!("SEND TO {}", slot.name)),
+                )
+                .child(
+                    div()
+                        .id("one-workers-send-input")
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(SM))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .bg(hx(p.panel))
+                        .border_1()
+                        .border_color(hxa(p.accent, 0.35))
+                        .font_family(FONT_MONO)
+                        .text_size(px(MONO))
+                        .text_color(hx(if empty { p.dim } else { p.text }))
+                        .truncate()
+                        .child(input_text),
+                )
+                .child(
+                    div()
+                        .id("one-workers-send-go")
+                        .flex_none()
+                        .cursor_pointer()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(10.))
+                        .text_color(hx(p.ok))
+                        .child("SEND")
+                        .on_click(cx.listener(|this, _, _, cx| this.workers_send_draft(cx))),
+                )
+                .child(
+                    div()
+                        .id("one-workers-send-cancel")
+                        .flex_none()
+                        .cursor_pointer()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(10.))
+                        .text_color(hx(p.dim))
+                        .child("ESC CANCEL")
+                        .on_click(cx.listener(|this, _, _, cx| this.workers_cancel_send(cx))),
+                )
+                .into_any_element()
+        });
 
         let body: AnyElement = if rows.is_empty() {
             div()
                 .w_full()
                 .py(px(MD))
                 .child(help_line(
-                    "No worker slots found on this PC. Slots come from the Freebuff chat list, the freecode lane runner log, and running local CLI processes.",
+                    "No worker slots found. Slots come from the Freebuff chat list, the freecode lane runner log, the running local CLI processes and the flock PCs.",
                 ))
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(SM))
-                .w_full()
-                .children(rows)
-                .into_any_element()
+            let mut list = div().flex().flex_col().gap(px(SM)).w_full().children(rows);
+            if let Some(bar) = send_bar {
+                list = list.child(bar);
+            }
+            list.into_any_element()
         };
         let mut card = unix_card(
             "Slots",
@@ -214,13 +464,13 @@ impl AppView {
             .pb(px(XL))
             .child(unix_header(
                 "WORKERS",
-                "Worker slots on this PC · newest state first",
+                "Worker slots on this PC and the flock PCs · newest state first",
                 p.accent,
                 Some(head_right),
             ))
             .child(card)
             .child(help_line(
-                "A row with a job opens the job file it is running. Send a job with `buffdeck ctl workers send <slot> <job file>`. One free slot stays idle as the reserve; nothing starts by itself.",
+                "Click a free row (SEND JOB), type the job text and press Enter; Esc cancels. A row with a job opens that job file. From a shell: `buffdeck ctl workers send <slot> <job text|job file>`. PC agents come from the flock folder; one free lane or CLI stays idle as the reserve, and nothing starts by itself.",
             ))
             .into_any_element()
     }
@@ -240,8 +490,11 @@ pub fn state_color(state: crate::workers::SlotState) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{middle_title, opened_message, row_id, slot_line};
-    use crate::workers::{SlotKind, SlotState, WorkerSlot};
+    use super::{
+        DraftAction, is_send_target, middle_title, opened_message, row_id, send_message, slot_line,
+        workers_draft_key,
+    };
+    use crate::workers::{SendResult, SlotKind, SlotState, WorkerSlot};
 
     fn slot(id: &str) -> WorkerSlot {
         WorkerSlot {
@@ -265,6 +518,8 @@ mod tests {
             active: Some(false),
             reserve: false,
             order: 0,
+            pc: String::new(),
+            pc_label: String::new(),
         }
     }
 
@@ -309,6 +564,73 @@ mod tests {
         assert!(
             opened_message(path, &Err("cannot open".into()))
                 .starts_with("Could not open job file:")
+        );
+    }
+
+    #[test]
+    fn send_bar_keys_map_to_submit_cancel_and_edit() {
+        assert_eq!(workers_draft_key("", "enter", None), DraftAction::Submit);
+        assert_eq!(workers_draft_key("", "escape", None), DraftAction::Cancel);
+        assert_eq!(
+            workers_draft_key("", "backspace", None),
+            DraftAction::Ignore
+        );
+        assert_eq!(
+            workers_draft_key("abc", "backspace", None),
+            DraftAction::Changed
+        );
+        assert_eq!(
+            workers_draft_key("abc", "space", Some(" ")),
+            DraftAction::Changed
+        );
+        assert_eq!(
+            workers_draft_key("abc", "x", Some("x")),
+            DraftAction::Changed
+        );
+        assert_eq!(
+            workers_draft_key("abc", "x", Some("\u{7}")),
+            DraftAction::Ignore
+        );
+        assert_eq!(workers_draft_key("abc", "up", None), DraftAction::Ignore);
+    }
+
+    #[test]
+    fn free_non_reserve_rows_without_a_job_are_send_targets() {
+        let mut s = slot("claude");
+        assert!(is_send_target(&s), "a free non-reserve CLI row takes a job");
+        s.reserve = true;
+        assert!(!is_send_target(&s), "the reserve stays idle");
+        s.reserve = false;
+        s.state = SlotState::Busy;
+        assert!(!is_send_target(&s));
+        s.state = SlotState::Unknown;
+        assert!(!is_send_target(&s), "unknown is not a send target");
+        s.state = SlotState::Free;
+        s.job_file = "C:\\work\\job.md".into();
+        assert!(!is_send_target(&s), "a row with a job opens that file");
+        s.job_file.clear();
+        s.kind = SlotKind::Pc;
+        s.pc = "asus".into();
+        s.name = "buffy-0".into();
+        assert!(is_send_target(&s), "a free PC agent row takes a job");
+    }
+
+    #[test]
+    fn send_message_shows_the_change_line_or_a_plain_refusal() {
+        let ok = SendResult {
+            slot: "buffy-0".into(),
+            job_file: "C:\\flock\\jobs\\asus\\new\\x.md".into(),
+            title: "Fix".into(),
+            message: "flock job written · no run started".into(),
+        };
+        let (msg, good) = send_message(&Ok(ok));
+        assert!(good);
+        assert!(msg.starts_with("sent: buffy-0 <- "), "{}", msg);
+        let (msg, good) = send_message(&Err("slot buffy-legion is not free: state unknown".into()));
+        assert!(!good);
+        assert_eq!(
+            msg,
+            "Not sent: slot buffy-legion is not free: state unknown"
         );
     }
 }

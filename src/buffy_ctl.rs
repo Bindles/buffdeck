@@ -1904,17 +1904,28 @@ pub fn submit_and_wait_http(
 
 fn ctl_workers(args: &[String]) -> i32 {
     let fleet = crate::workers::fleet_dir();
+    let flock = crate::workers::flock_dir();
     match args.first().map(String::as_str) {
         Some("list") if args.len() == 1 => {
             let snap = crate::workers::scan(crate::util::now_ms());
             print!("{}", snap.list_text());
             0
         }
-        Some("send") if args.len() == 3 => {
+        Some("send") if args.len() >= 3 => {
             let slot = args[1].trim();
-            let job = std::path::Path::new(args[2].trim());
-            let snap = crate::workers::scan(crate::util::now_ms());
-            match crate::workers::send_job_in(&fleet, &snap, slot, job, crate::util::now_ms()) {
+            let text = args[2..].join(" ");
+            let trimmed = text.trim();
+            let path = std::path::Path::new(trimmed);
+            let now = crate::util::now_ms();
+            let snap = crate::workers::scan(now);
+            // An existing file path sends that job file; any other text is the
+            // job itself. No path is needed to send a job.
+            let result = if path.is_file() {
+                crate::workers::send_job_in(&fleet, &flock, &snap, slot, path, now)
+            } else {
+                crate::workers::send_job_text(&fleet, &flock, &snap, slot, trimmed, now)
+            };
+            match result {
                 Ok(res) => {
                     println!("{}", res.text());
                     0
@@ -1927,7 +1938,7 @@ fn ctl_workers(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "usage: buffdeck ctl workers list | buffdeck ctl workers send <slot> <job file>"
+                "usage: buffdeck ctl workers list | buffdeck ctl workers send <slot> <job text|job file>"
             );
             2
         }
@@ -1936,7 +1947,7 @@ fn ctl_workers(args: &[String]) -> i32 {
 
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
 commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>\n\
-workers: workers list | workers send <slot> <job file> | get_work_queue | get_night_work_queue";
+workers: workers list | workers send <slot> <job text|job file> | get_work_queue | get_night_work_queue";
 
 /// Plain list of waiting items from `needs.json`, one line per item.
 pub fn needs_text(v: &Value) -> String {
@@ -2742,6 +2753,7 @@ mod tests {
         );
         assert_eq!(status("v4"), "fail: workers needs BuffDeck running");
         assert!(USAGE.contains("workers list"));
+        assert!(USAGE.contains("workers send <slot> <job text|job file>"));
         assert!(USAGE.contains("get_night_work_queue"));
         let _ = fs::remove_dir_all(work_root(&dir));
     }

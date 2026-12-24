@@ -1026,6 +1026,10 @@ impl AppView {
 
     /// ONE slice content: dispatch to the 6 screens.
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.one.screen != OneScreen::Workers {
+            self.workers_send_to = None;
+            self.workers_draft.clear();
+        }
         match self.one.screen {
             OneScreen::NeedsYou => self.render_one_needs_you(cx),
             OneScreen::Home => self.render_one_home(window, cx),
