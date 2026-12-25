@@ -401,7 +401,10 @@ fn visible_projects_for(
                 return None;
             }
             let lower = p.name.to_lowercase();
-            if !q.is_empty() && !fuzzy_match_chars(&q, &lower) {
+            if !q.is_empty()
+                && !fuzzy_match_chars(&q, &lower)
+                && !fuzzy_match_chars(&q, &p.path.to_lowercase())
+            {
                 return None;
             }
             Some((p.clone(), lower))
@@ -4262,6 +4265,30 @@ mod tests {
         let by_path = palette_results_for(&projects, "work/beta", 10_000);
         assert_eq!(by_path.len(), 1);
         assert_eq!(by_path[0].name, "beta app");
+    }
+
+    #[test]
+    fn list_search_matches_windows_path_and_accented_folder() {
+        use crate::stats::ProjectStats;
+        use std::collections::HashMap;
+        let projects = vec![
+            project("demo", r"C:\work\My Projects\demo", 0, 0),
+            project("café app", r"C:\work\café (app) & co", 0, 0),
+        ];
+        let mut stats: HashMap<String, ProjectStats> = HashMap::new();
+        stats.insert(r"C:\work\My Projects\demo".into(), healthy(50, 1));
+        stats.insert(r"C:\work\café (app) & co".into(), healthy(60, 1));
+        let find = |q: &str| -> Vec<String> {
+            visible_projects_for(&projects, &stats, ViewKind::All, SortMode::Name, q, 10_000)
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(find(r"c:\work\my projects"), ["demo"]);
+        assert_eq!(find(r"café (app) &"), ["café app"]);
+        assert_eq!(find(r"work\demo"), ["demo"]);
+        assert_eq!(find("nomatch"), Vec::<String>::new());
+        assert_eq!(find("dem"), ["demo"]);
     }
 
     #[test]
