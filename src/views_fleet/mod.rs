@@ -1,6 +1,7 @@
 //! FLEET: provider machines and accounts, sharing, pairing, peer trust,
 //! remote actions, agent messages and the FLEET poll tick.
 
+mod flock;
 mod messages;
 mod pcs;
 mod prompt;

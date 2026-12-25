@@ -132,6 +132,9 @@ impl AppView {
         // Sharing strip.
         scroll = scroll.child(self.share_strip(cx));
 
+        // Flock system state from the shared flock folder (read-only).
+        scroll = scroll.child(self.flock_system_card());
+
         // Saved PCs on this LAN with wake-on-LAN rows and a typed box.
         scroll = scroll.child(self.fleet_pcs_card(window, cx));
 
