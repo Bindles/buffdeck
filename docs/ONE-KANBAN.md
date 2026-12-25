@@ -345,7 +345,7 @@ suite 807 passed / 0 failed / 7 ignored.
 
 | # | Step | Pass looks like |
 | --- | --- | --- |
-| 1 | Default layout | App opens in the ONE layout (`one_ui` ON by default): rail has exactly 4 buttons HOME, BOARD, TEAM, SETTINGS; HOME opens on the `What do you want to build?` box; no wizard, no provider question |
+| 1 | Default layout and ONE home | App opens on the default old screens layout: the left rail has 8 buttons WORK, DECK, CODE, FLEET, AGENTS, HISTORY, CONFIG, MORE, and the top bar has the ONE button. The ONE home is the opt-in layout switched on by the `one_ui` setting (top bar ONE, or CONFIG → ONE LAYOUT (4 rail buttons: HOME, BOARD, TEAM, SETTINGS)); when on, the rail has exactly 4 buttons HOME, BOARD, TEAM, SETTINGS and HOME opens on the `What do you want to build?` box, with no wizard and no provider question |
 | 2 | Start or open | HOME: type an idea → **START** → `~/Projects/<slug>` with brain files + card 001 in GRILLING, BOARD opens (no provider/model question). Or type `tests/fixtures/one/demo-app` in the Open folder line → OPEN FOLDER → BOARD opens; missing brain files added; existing files untouched |
 | 3 | BOARD | 4 tickets in the right columns read from `docs/tickets/`; NEEDS YOU marked on ticket 002; click a card → spec/engine detail |
 | 4 | Walk test | LINT FOLDER → `Walk test: 5 of 5 checks passed` + 5 lines (CLI `buffdeck-msg one walktest <dir>` same) |

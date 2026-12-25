@@ -367,8 +367,7 @@ impl AppView {
                                                 .text_size(px(11.5))
                                                 .text_color(hx(p.text))
                                                 .whitespace_normal()
-                                                .line_clamp(3)
-                                                .child(t),
+                                                .child(prompt_preview(&t)),
                                             None => div()
                                                 .text_size(px(11.))
                                                 .italic()
@@ -646,5 +645,26 @@ impl AppView {
                     .child(format!("· {} chats total", snap.total_chats)),
             )
             .into_any_element()
+    }
+}
+
+/// Short, clean preview of an account's last prompt. One collapsed line with
+/// an ellipsis at 120 characters wraps to at most three card lines, so no line
+/// is cut at the card edge.
+pub(crate) fn prompt_preview(text: &str) -> String {
+    crate::util::one_line(text, 120)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prompt_preview;
+    #[test]
+    fn last_prompt_preview_is_short_and_ends_cleanly() {
+        let short = "fix the build";
+        assert_eq!(prompt_preview(short), short);
+        let long = format!("{} turn", "a".repeat(140));
+        let out = prompt_preview(&long);
+        assert_eq!(out.chars().count(), 120);
+        assert!(out.ends_with('…'));
     }
 }

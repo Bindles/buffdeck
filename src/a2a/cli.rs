@@ -3,32 +3,44 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use super::hub::path_a2a_bin;
+use super::hub::{path_a2a_bin, windows_extensionless_error};
 use super::parse::preview;
 use super::types::DEFAULT_PRIORITY;
 
-fn find_program(hub: &Path) -> Option<(PathBuf, Vec<String>)> {
+fn find_program(hub: &Path) -> Result<Option<(PathBuf, Vec<String>)>, String> {
     if let Ok(raw) = std::env::var("A2A_BIN") {
         let p = PathBuf::from(raw.trim());
         if !raw.trim().is_empty() && p.is_file() {
-            return Some((p, Vec::new()));
+            return Ok(Some((p, Vec::new())));
         }
     }
-    if let Some(bin) = path_a2a_bin() {
-        return Some((bin, Vec::new()));
+    let mut path_error: Option<String> = None;
+    match path_a2a_bin() {
+        Ok(Some(bin)) => return Ok(Some((bin, Vec::new()))),
+        Ok(None) => {}
+        Err(err) => path_error = Some(err),
     }
     let script = hub.join("a2a");
     if script.is_file() {
-        return Some((
+        if cfg!(windows) {
+            if let Some(err) = windows_extensionless_error(&script) {
+                return Err(path_error.unwrap_or(err));
+            }
+            return Ok(Some((script, Vec::new())));
+        }
+        return Ok(Some((
             PathBuf::from("python3"),
             vec![script.to_string_lossy().to_string()],
-        ));
+        )));
     }
-    None
+    if let Some(err) = path_error {
+        return Err(err);
+    }
+    Ok(None)
 }
 
 fn run_a2a(hub: &Path, agent: &str, args: &[String]) -> Result<String, String> {
-    let Some((program, prefix)) = find_program(hub) else {
+    let Some((program, prefix)) = find_program(hub)? else {
         return Err("a2a command not found. Install the a2a script on PATH or set A2A_BIN.".into());
     };
     let output = Command::new(&program)

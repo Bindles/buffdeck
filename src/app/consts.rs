@@ -2,7 +2,7 @@ pub const TOPBAR_H: f32 = 54.0;
 pub const RAIL_W: f32 = 62.0;
 pub const TABBAR_H: f32 = 48.0;
 pub const OUTER_PAD: f32 = 14.0;
-pub const INPUT_IDS: [&str; 81] = [
+pub const INPUT_IDS: [&str; 82] = [
     "studio",
     "buildtitle",
     "buildfolder",
@@ -24,6 +24,7 @@ pub const INPUT_IDS: [&str; 81] = [
     "msg",
     "queue",
     "fleetprompt",
+    "fleetwake",
     "msgq",
     "msgwho",
     "msgreply",

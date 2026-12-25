@@ -26,3 +26,4 @@ pub use schedule::{
     NIGHT_MAX_MS, NIGHT_MAX_RESTARTS, NIGHT_RECHECK_MS, NightAction, ScheduledNight, fmt_hhmm,
     local_minutes, next_night_action, parse_hhmm, parse_schedule, scheduled_night_action,
 };
+pub(crate) use view::studio_night_surface;

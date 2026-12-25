@@ -172,6 +172,11 @@ impl AppView {
             } else {
                 hx(p.border)
             })
+            .when(self.settings.one_ui, |v| {
+                v.tab_stop(true)
+                    .hover(|s| s.border_color(hx(p.cyan)))
+                    .focus_visible(|s| s.border_color(hx(p.amber)).border_2())
+            })
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,

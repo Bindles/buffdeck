@@ -2,6 +2,9 @@
 
 use super::super::*;
 
+/// Longest path a toast shows before the middle is folded into `…`.
+const TOAST_PATH_CHARS: usize = 30;
+
 impl AppView {
     pub(super) fn render_topbar(
         &mut self,
@@ -11,6 +14,7 @@ impl AppView {
         let p = pal();
         let now = now_ms();
         let vw = f32::from(window.viewport_size().width);
+        let one_on = self.settings.one_ui;
         let compact = vw < 900.0;
         let tiny = vw < 480.0;
         let machine = if self.settings.machine_name.trim().is_empty() {
@@ -29,7 +33,9 @@ impl AppView {
         } else {
             p.muted
         };
-        let status_text = if self.wb_ui.studio.busy {
+        let status_text = if one_on && !self.wb_ui.studio.busy && working + live > 0 {
+            format!("{} running", working.max(live))
+        } else if self.wb_ui.studio.busy {
             "AGENT WORKING".to_string()
         } else if working > 0 {
             format!("{} WORKING", working)
@@ -46,7 +52,7 @@ impl AppView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(if compact { px(8.) } else { px(12.) })
+            .gap(if compact || one_on { px(8.) } else { px(12.) })
             .px(if compact { px(10.) } else { px(16.) })
             .bg(hx(p.bg_deep))
             .border_b_1()
@@ -92,7 +98,6 @@ impl AppView {
 
         // ONE layout button: always visible, one click from any old screen to
         // the new HOME, BOARD, TEAM and SETTINGS (v6: new core features up front).
-        let one_on = self.settings.one_ui;
         bar = bar.child(
             div()
                 .id("top-one")
@@ -103,6 +108,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .bg(if one_on {
                     hxa(p.lime, 0.18)
@@ -117,7 +123,7 @@ impl AppView {
                 .text_color(hx(p.lime))
                 .child(icon(IconName::Sparkles, p.lime, 13.))
                 .child("ONE")
-                .when(!compact, |el| {
+                .when(!compact && !one_on, |el| {
                     el.child(pill("EASY PATH", p.lime, 0.10, p.lime))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -141,6 +147,7 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
+                    .when(one_on, crate::views_one::style::control)
                     .border_1()
                     .bg(hxa(p.amber, 0.06))
                     .border_color(hxa(p.amber, 0.4))
@@ -149,7 +156,7 @@ impl AppView {
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(10.5))
                     .text_color(hx(p.amber))
-                    .child("OLD UI")
+                    .child("CLASSIC")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.one_ui = false;
                         this.nav = Nav::Workbench;
@@ -184,7 +191,16 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(11.5))
                             .text_color(hx(p.text))
-                            .child(machine),
+                            .child(if one_on {
+                                crate::views_one::header::machine_label(&machine)
+                            } else {
+                                machine.clone()
+                            })
+                            .id("machine-name")
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| crate::views_one::header::MachineTip(machine.clone()))
+                                    .into()
+                            }),
                     ),
             );
             bar = bar.child(
@@ -210,7 +226,7 @@ impl AppView {
             );
         }
 
-        if peers_online > 0 && !compact {
+        if peers_online > 0 && !compact && (!one_on || vw >= 1220.) {
             bar = bar.child(
                 div()
                     .flex()
@@ -240,37 +256,107 @@ impl AppView {
 
         // Flexible middle slot: the toast lives here and shrinks or clips so
         // it never pushes COMMAND, NIGHT, bell, or the clock off the bar.
-        let toast_el: Option<Div> = match &self.toast {
-            Some((msg, color, ts)) if now - ts < 7000 => Some(
+        // A new NEEDS YOU item wins the slot: source name, one line of the
+        // question, and an OPEN button that jumps to that item.
+        let needs_toast = self
+            .needs_toasts
+            .front()
+            .filter(|(_, shown)| now - *shown < 7000)
+            .map(|(t, _)| t.clone());
+        let toast_el: Option<Div> = if let Some(t) = needs_toast {
+            let item_id = t.item_id.clone();
+            Some(
                 div()
                     .max_w(px(if tiny {
-                        120.
+                        160.
                     } else if compact {
-                        200.
+                        280.
                     } else {
-                        460.
+                        820.
                     }))
                     .min_w_0()
-                    .overflow_hidden()
                     .h(px(30.))
-                    .px(px(12.))
+                    .px(px(10.))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
-                    .bg(hxa(*color, 0.1))
+                    .gap_1()
+                    .bg(hxa(p.rose, 0.14))
                     .border_1()
-                    .border_color(hxa(*color, 0.4))
+                    .border_color(hxa(p.rose, 0.7))
                     .child(
                         div()
                             .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
                             .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
-                            .text_color(hx(*color))
+                            .text_color(hx(p.rose))
                             .truncate()
-                            .child(msg.clone()),
+                            .child(t.text()),
+                    )
+                    .child(
+                        div()
+                            .id("needs-toast-open")
+                            .flex_none()
+                            .h(px(22.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(hxa(p.rose, 0.28))
+                            .border_1()
+                            .border_color(hxa(p.rose, 0.8))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(9.))
+                            .text_color(hx(p.rose))
+                            .hover(|s| s.bg(hxa(p.rose, 0.4)))
+                            .child("OPEN")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_needs_you_item(&item_id, window, cx);
+                            })),
                     ),
-            ),
-            _ => None,
+            )
+        } else {
+            match &self.toast {
+                Some((msg, color, ts)) if now - ts < 7000 => Some(
+                    div()
+                        .max_w(px(if tiny {
+                            120.
+                        } else if compact {
+                            200.
+                        } else {
+                            460.
+                        }))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .min_h(px(30.))
+                        .px(px(12.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .bg(hxa(*color, 0.1))
+                        .border_1()
+                        .border_color(hxa(*color, 0.4))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.5))
+                                .line_height(px(18.))
+                                .text_color(hx(*color))
+                                .whitespace_normal()
+                                .line_clamp(2)
+                                .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS)),
+                        ),
+                ),
+                _ => None,
+            }
         };
         let mut toast_slot = div()
             .flex_1()
@@ -295,6 +381,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .border_color(hx(p.border))
                 .bg(hx(p.bg_deep))
@@ -368,6 +455,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .bg(if off {
                     hx(p.bg_deep)
@@ -407,7 +495,8 @@ impl AppView {
             bar = bar.child(chip);
         }
 
-        let studio = self.nav == Nav::Workbench;
+        let studio =
+            crate::night::studio_night_surface(self.settings.one_ui, self.nav == Nav::Workbench);
         let night_on = if studio {
             self.wb_ui.studio.night
         } else {
@@ -436,6 +525,7 @@ impl AppView {
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
+                .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .when(night_on, |el| {
                     el.bg(hxa(p.amber, 0.16)).border_color(hxa(p.amber, 0.55))
@@ -473,13 +563,15 @@ impl AppView {
                                 .text_color(hx(p.text))
                                 .child(fmt_clock(now)),
                         )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(9.))
-                                .text_color(hx(p.muted))
-                                .child(short_date(now)),
-                        ),
+                        .when(!one_on, |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.))
+                                    .text_color(hx(p.muted))
+                                    .child(short_date(now)),
+                            )
+                        }),
                 ),
             );
         }

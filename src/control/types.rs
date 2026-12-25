@@ -633,4 +633,6 @@ pub(crate) struct Control {
     pub(crate) claims_replayed: AtomicBool,
     /// Grouped message threads, rebuilt only when the message revision moves.
     pub(crate) threads_cache: Mutex<Option<(u64, Arc<Vec<ThreadRow>>)>>,
+    /// Event-driven live command door: HTTP thread -> app UI thread.
+    pub(crate) live: LiveDoor,
 }

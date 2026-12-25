@@ -275,6 +275,16 @@ impl AppView {
             mail_unread: Vec::new(),
             last_mail_counts_ms: 0,
             toast: None,
+            needs: crate::needs_you::NeedsState::default(),
+            needs_toasts: VecDeque::new(),
+            needs_task_stats: crate::needs_you::TaskStats::default(),
+            needs_last_scan_ms: 0,
+            needs_sig: String::new(),
+            needs_attention_pending: false,
+            workers_refresh_ms: 0,
+            workers_send_to: None,
+            workers_draft: String::new(),
+            window_title_last: String::new(),
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),
             cli_seen_msg: None,
@@ -352,6 +362,8 @@ impl AppView {
         app.sync_fleet_server();
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
+        // Start this PC's listed tools once, inside the existing startup path.
+        crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to
         // one synchronous scan so history and desktop data still load.
         if !app.scan.is_alive() {
@@ -604,6 +616,32 @@ impl AppView {
                     .await;
                 if this.update(cx, |this, cx| this.tick(cx)).is_err() {
                     break;
+                }
+            }
+        })
+        .detach();
+        // Live command door: one foreground task waits for HTTP commands and
+        // runs each one on the UI thread at once (no polling, no 15 s loop).
+        let live = app.control.live.clone();
+        live.set_active(true);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (text, reply) = live.next().await;
+                let out = this.update(cx, |this, cx| this.live_command(&text, cx));
+                match out {
+                    Ok(reply_out) => {
+                        let _ = reply.send(reply_out);
+                    }
+                    Err(_) => {
+                        live.set_active(false);
+                        let _ = reply.send(crate::control::LiveReply {
+                            ok: false,
+                            line: String::new(),
+                            answer: None,
+                            error: Some("BuffDeck is closing".to_string()),
+                        });
+                        break;
+                    }
                 }
             }
         })

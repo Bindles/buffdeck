@@ -1,0 +1,334 @@
+//! ONE NEEDS YOU view: one list of decisions, one click or one key each.
+//!
+//! The queue model lives in `src/needs_you.rs`; this file renders it and
+//! routes keys and clicks to the existing answer paths.
+
+use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, SMALL, TITLE, pal};
+use super::{OneScreen, one_btn};
+use crate::app::AppView;
+use crate::needs_you::{NeedKind, NeedsItem};
+use crate::theme::{hx, hxa};
+use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
+use crate::widgets::{FONT_MONO, FONT_UI};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+impl AppView {
+    /// Show the ONE layout on NEEDS YOU and mark every waiting item read.
+    pub fn open_needs_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.one_ui = true;
+        self.one.screen = OneScreen::NeedsYou;
+        self.needs.mark_read();
+        self.save_settings();
+        window.focus(&self.focus_root, cx);
+        cx.notify();
+    }
+
+    /// Open NEEDS YOU on one item (toast button).
+    pub fn open_needs_you_item(
+        &mut self,
+        item_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pos) = self.needs.items.iter().position(|i| i.id == item_id) {
+            self.needs.select_index(pos);
+        }
+        self.open_needs_you(window, cx);
+    }
+
+    /// Keys on NEEDS YOU: 1..9 pick, Enter confirm, Esc dismiss, arrows change
+    /// the selected item. Ctrl and Alt keys belong to global shortcuts.
+    pub fn needs_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let handled = self.needs_apply_key(
+            &ks.key,
+            ks.modifiers.control,
+            ks.modifiers.alt,
+            crate::util::now_ms(),
+        );
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    /// The red NEEDS YOU panel: count, empty state, items, options, key help.
+    pub fn render_one_needs_you(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let now = crate::util::now_ms();
+        let waiting = self.needs.items.len();
+        let unread = self.needs.unread.len();
+        let done_today = self.needs.done_today(now);
+        let selected = self.needs.selected;
+        let chosen = self.needs.chosen;
+        let last = self.needs.last_result.clone();
+        let items: Vec<NeedsItem> = self.needs.items.clone();
+
+        let count_text = if waiting == 0 {
+            "0 WAITING".to_string()
+        } else {
+            format!(
+                "{} WAITING{}",
+                waiting,
+                if unread > 0 {
+                    format!(" · {} NEW", unread)
+                } else {
+                    String::new()
+                }
+            )
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(SM))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(TITLE))
+                    .text_color(hx(p.bad))
+                    .child("NEEDS YOU"),
+            )
+            .child(
+                div()
+                    .px(px(SM))
+                    .h(px(22.))
+                    .rounded(px(999.))
+                    .flex()
+                    .items_center()
+                    .bg(hxa(p.bad, if waiting > 0 { 0.2 } else { 0.08 }))
+                    .border_1()
+                    .border_color(hxa(p.bad, if waiting > 0 { 0.7 } else { 0.3 }))
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(10.))
+                    .text_color(hx(p.bad))
+                    .child(count_text),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(MONO))
+                    .text_color(hx(p.dim))
+                    .truncate()
+                    .child(format!(
+                        "One click or one key. Answers go back to the chat that asked. · {} answered today",
+                        done_today
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(FONT_MONO)
+                    .text_size(px(MONO))
+                    .text_color(hx(p.dim))
+                    .child("Ctrl+Shift+N"),
+            );
+
+        let panel = if items.is_empty() {
+            div()
+                .id("one-needs-empty")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .rounded(px(CARD))
+                .border_1()
+                .border_color(hxa(p.bad, 0.35))
+                .bg(hxa(p.bad, 0.04))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(SM))
+                .px(px(24.))
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(SECTION))
+                        .text_color(hx(p.text))
+                        .child("Nothing needs you."),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_center()
+                        .font_family(FONT_MONO)
+                        .text_size(px(SMALL))
+                        .text_color(hx(p.dim))
+                        .child(
+                            "When a chat asks a question, an approval waits, or a job is blocked, it shows here with the source, the question and its choices.",
+                        ),
+                )
+        } else {
+            let rows: Vec<AnyElement> = items
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let is_selected = idx == selected;
+                    let accent = p.bad;
+                    let kind_color = match item.kind {
+                        NeedKind::Chat => p.accent,
+                        NeedKind::Approval => p.bad,
+                        NeedKind::Job => p.warn,
+                    };
+                    let mut options: Vec<AnyElement> = Vec::new();
+                    for (oi, opt) in item.options.iter().enumerate() {
+                        let clicked_id = item.id.clone();
+                        let clicked_choice = opt.clone();
+                        let picked = is_selected && chosen == Some(oi);
+                        options.push(
+                            one_btn(
+                                format!("needs-opt-{}-{}", item.id, oi),
+                                format!("{}  {}", oi + 1, opt),
+                                if picked { accent } else { kind_color },
+                                picked,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let now = crate::util::now_ms();
+                                let _ = this.needs_answer_by_id(&clicked_id, &clicked_choice, now);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        );
+                    }
+                    let kind_label = item.kind.label();
+                    let source = item.source_label();
+                    let time = item.time.clone();
+                    let question = item.question.clone();
+                    div()
+                        .id(format!("needs-item-{}", item.id))
+                        .flex()
+                        .flex_col()
+                        .gap(px(SM))
+                        .p(px(MD))
+                        .rounded(px(CARD))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(hxa(accent, if is_selected { 0.75 } else { 0.28 }))
+                        .bg(hxa(accent, if is_selected { 0.10 } else { 0.035 }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.needs.select_index(idx);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(SM))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(SM))
+                                        .h(px(18.))
+                                        .rounded(px(CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .bg(hxa(kind_color, 0.14))
+                                        .border_1()
+                                        .border_color(hxa(kind_color, 0.55))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(10.))
+                                        .text_color(hx(kind_color))
+                                        .child(kind_label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(MONO))
+                                        .text_color(hx(if is_selected { p.text } else { p.dim }))
+                                        .truncate()
+                                        .child(source),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.))
+                                        .text_color(hx(p.dim))
+                                        .child(time),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_UI)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(BODY))
+                                .text_color(hx(p.text))
+                                .child(question),
+                        )
+                        .child(div().flex().items_center().gap(px(SM)).children(options))
+                        .into_any_element()
+                })
+                .collect();
+            div()
+                .id("one-needs-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .rounded(px(CARD))
+                .border_1()
+                .border_color(hxa(p.bad, 0.65))
+                .bg(hxa(p.bad, 0.055))
+                .p(px(MD))
+                .flex()
+                .flex_col()
+                .gap(px(SM))
+                .children(rows)
+        };
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(SM))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(MONO))
+                    .text_color(hx(p.dim))
+                    .child("1–9 pick an option · ENTER confirm · ESC dismiss · ↑ ↓ change item"),
+            )
+            .when(!last.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(460.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(MONO))
+                        .text_color(hx(p.warn))
+                        .truncate()
+                        .child(last),
+                )
+            });
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(SM))
+            .px(px(PAGE_PAD_X))
+            .py(px(PAGE_PAD_Y))
+            .child(header)
+            .child(panel)
+            .child(footer)
+            .into_any_element()
+    }
+}
+
+/// Plain rail badge text for NEEDS YOU: empty when nothing waits.
+pub fn rail_badge(waiting: usize) -> String {
+    if waiting == 0 {
+        String::new()
+    } else {
+        format!("{}", waiting.min(99))
+    }
+}

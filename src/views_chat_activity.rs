@@ -21,6 +21,12 @@ fn what_color(what: &str) -> u32 {
     }
 }
 
+/// One plain detail line: flatten line breaks and keep the full text. The row
+/// wraps instead of cutting words off with an ellipsis.
+pub fn row_detail(detail: &str) -> String {
+    detail.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Panel body: status line plus one mono row per event, newest first.
 pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     let p = pal();
@@ -53,14 +59,11 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     }
     for (i, ev) in feed.events.iter().enumerate() {
         let wc = what_color(&ev.what);
-        let mut detail = ev.detail.clone();
-        if detail.chars().count() > 60 {
-            detail = format!("{}…", detail.chars().take(60).collect::<String>());
-        }
+        let detail = row_detail(&ev.detail);
         let mut row = div()
             .id(format!("ca-row-{}", i))
             .flex()
-            .items_center()
+            .items_start()
             .gap_2()
             .w_full()
             .min_w_0()
@@ -85,6 +88,8 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
             .child(
                 div()
                     .flex_none()
+                    .max_w(px(150.))
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hx(p.text))
                     .child(ev.project.clone()),
@@ -92,6 +97,8 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
             .child(
                 div()
                     .flex_none()
+                    .max_w(px(140.))
+                    .truncate()
                     .text_color(hx(p.text_soft))
                     .child(format!("· {}", ev.chat)),
             )
@@ -108,7 +115,7 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
                     .flex_1()
                     .min_w_0()
                     .text_color(hx(p.muted))
-                    .truncate()
+                    .whitespace_normal()
                     .child(detail),
             );
         }
@@ -150,5 +157,27 @@ impl AppView {
                     .child(pill(count, p.lime, 0.10, p.lime)),
             )
             .child(activity_body(feed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_detail;
+
+    #[test]
+    fn row_detail_keeps_full_text_and_flattens_line_breaks() {
+        let long = format!("{} tail", "word ".repeat(20));
+        let got = row_detail(&format!("line one\n\tline two {}", long));
+        assert!(got.starts_with("line one line two word"), "{got}");
+        assert!(!got.contains('\n'));
+        assert!(!got.contains('\t'));
+        assert!(got.ends_with("tail"));
+        assert!(!got.contains('…'));
+        assert!(got.chars().count() > 60, "long text must stay whole: {got}");
+    }
+
+    #[test]
+    fn row_detail_is_empty_for_blank_text() {
+        assert_eq!(row_detail("  \n\t "), "");
     }
 }

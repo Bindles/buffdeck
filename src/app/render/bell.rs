@@ -21,6 +21,7 @@ impl AppView {
             .px(px(9.))
             .rounded(px(8.))
             .cursor_pointer()
+            .when(self.settings.one_ui, crate::views_one::style::control)
             .bg(if self.bell_open {
                 hxa(p.cyan, 0.16)
             } else {
@@ -105,6 +106,7 @@ impl AppView {
                     .p(px(8.))
                     .rounded(px(8.))
                     .cursor_pointer()
+                    .when(self.settings.one_ui, crate::views_one::style::control)
                     .hover(|s| s.bg(hxa(p.cyan, 0.08)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.activate_window();

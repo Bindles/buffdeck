@@ -589,9 +589,15 @@ Rules for waves:
   saved machine name until routes sync). Evidence: `./scripts/e2e.sh all` =
   `e2e: all 30 suites passed in 317.6s` in WSL Ubuntu 24.04; screenshots
   `more-open.png`, `bell.png`, `brain-open.png`, `history-click.png` inspected.
-- **WB8b still open:** live CLI spikes (OpenCode, Kilo, Antigravity, Junie Lite,
-  Hermes ACP; `docs/spikes/` not created) and a live check of the hosted
-  endpoints (ignored `studio::tests::live_review`, temp home).
+- **WB8b partial (2026-12-24):** spike notes for OpenCode and Kilo added at
+  [spikes/opencode.md](spikes/opencode.md) and [spikes/kilo.md](spikes/kilo.md)
+  with checked date, URLs, temp-home local checks and limits. Live sign-in,
+  quota and terms checks were NOT RUN and still need Nick (on the ASUS the
+  OpenCode pnpm shim fails its postinstall and Kilo is not installed). Harness
+  report: [spikes/2026-12-19-provider-spikes.md](spikes/2026-12-19-provider-spikes.md).
+  Still open: live CLI spikes for Antigravity, Junie Lite and Hermes ACP, and a
+  live check of the hosted endpoints (ignored `studio::tests::live_review`, temp
+  home).
 - **Also not verified:** `cargo clippy --all-targets -- -D warnings` (component
   missing in the WSL toolchain); look of every refreshed screenshot by hand
   beyond the ones listed.
@@ -1279,3 +1285,17 @@ when/whether to enable paid ChatGPT later; Hermes trial outcome from WB6.7.
 - Desktop parity board: [DESKTOP-PARITY.md](DESKTOP-PARITY.md)
 - Autonomy board: [AUTONOMY-ROADMAP.md](AUTONOMY-ROADMAP.md)
 - Archived old task list: [archive/TASKS-0.2.md](archive/TASKS-0.2.md)
+
+- F1 VIS-TOKENS · ONE now maps the active theme to named colors in `src/views_one/style.rs`. Spacing uses 4, 8, 12, 16 and 24 px. Type runs from 10 to 20 px with 18 and 28 px line heights. The Unix palette stays the default. Normalizing the old fractional sizes makes headings and labels larger.
+
+- F2 VIS-HEADER · ONE gives the wordmark, layout switch, machine, live status, command menu, night control, bell and clock a shared baseline. Hover over a shortened PC name for its full text. The wider rail marks keyboard focus in amber.
+
+- F3 VIS-HOME · Projects lead HOME. Four slots share a row at 980 px and above, two at 600–979 px and one below 600 px. Hover for the directory. Search, folder opening, Start, Assistant, both worker panels and chat activity follow in reading order.
+
+- F4 VIS-BOARD · Seven columns fit from 1024 px. The ticket list scrolls beneath its column heading. Each card shows title, stage, time since the file changed and ID. Select a ticket to see the project detail and note composer above the board.
+
+- F5 VIS-TEAM · Crew and Freecode come first. Worker and queue totals separate failures from completions. Failed jobs show the available error after redaction. Free sources list their state and local reset time, or “Reset unknown” when no time is available.
+
+- F6 VIS-POLISH · Tab and Shift+Tab move between ONE controls. Amber marks keyboard focus. Pressed and hover feedback is immediate, including with reduced motion. Night mode uses Midnight without changing the saved theme. Windows check with temporary data and window messages, 1280×720 to 1024×640, minimize, restore and back. TEAM retained the scrolled Roles and Models section. Daylight and Midnight HOME and TEAM captures checked. No live overnight jobs started.
+
+- F7 VIS-DOCS · [ONE look guide and six release captures](LOOK.md) at 1360×900 with sample folders and workers. Windows release build passed with two existing tray warnings. Clippy passed with warnings denied. Full tests passed 1,114 with 7 ignored. Repository formatting still flags the original call at src/project/projmap.rs line 139. Group F left that protected file alone.

@@ -223,6 +223,14 @@ fn next_night_action_wakes_after_brain_idle() {
 }
 
 #[test]
+fn night_chip_uses_studio_only_on_the_old_workbench() {
+    assert!(studio_night_surface(false, true));
+    assert!(!studio_night_surface(true, true));
+    assert!(!studio_night_surface(false, false));
+    assert!(!studio_night_surface(true, false));
+}
+
+#[test]
 fn next_night_action_keeps_going_by_default() {
     let start = 1_700_000_000_000i64;
     assert_eq!(

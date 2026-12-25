@@ -132,6 +132,9 @@ impl AppView {
         // Sharing strip.
         scroll = scroll.child(self.share_strip(cx));
 
+        // Saved PCs on this LAN with wake-on-LAN rows and a typed box.
+        scroll = scroll.child(self.fleet_pcs_card(window, cx));
+
         // Simple prompt box for any chat on any PC, and pairing when needed.
         scroll = scroll.child(self.fleet_prompt_card(window, cx));
         scroll = scroll.child(self.fleet_pair_card(window, cx));
@@ -200,7 +203,7 @@ impl AppView {
             .pb(px(PAGE_PAD_Y))
             .child(page_header(
                 "FLEET",
-                "every PC, account and the Freebuff desktop app in one place: live status, last prompt, context",
+                "every PC, account and the Freebuff desktop app in one place · live status and last prompt",
                 p.violet,
                 Some(header_right.into_any_element()),
             ))

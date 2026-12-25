@@ -92,7 +92,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 50] = [
+static ACTIONS: [Action; 51] = [
     Action {
         id: "go-workbench",
         title: "Go to Workbench (all agents, grouped projects, Chat/Code)",
@@ -342,7 +342,7 @@ static ACTIONS: [Action; 50] = [
         id: "new-project",
         title: "New project…",
         group: "Project",
-        key: Some("ctrl-shift-n"),
+        key: None,
         screen: None,
     },
     Action {
@@ -441,6 +441,13 @@ static ACTIONS: [Action; 50] = [
         title: "Show shortcuts",
         group: "Help",
         key: Some("f1"),
+        screen: None,
+    },
+    Action {
+        id: "open-needs-you",
+        title: "Open NEEDS YOU (decisions waiting for you)",
+        group: "Needs you",
+        key: Some("ctrl-shift-n"),
         screen: None,
     },
 ];
@@ -652,7 +659,11 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 50);
+        assert_eq!(actions().len(), 51);
+        let needs_you = find("open-needs-you");
+        assert_eq!(needs_you.key, Some("ctrl-shift-n"));
+        assert_eq!(needs_you.group, "Needs you");
+        assert_eq!(by_key("ctrl-shift-n").map(|a| a.id), Some("open-needs-you"));
         let brain = find("open-brain");
         assert_eq!(brain.key, Some("ctrl-shift-b"));
         assert_eq!(brain.group, "Brain");

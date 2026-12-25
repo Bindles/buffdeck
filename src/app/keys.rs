@@ -412,6 +412,30 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        // NEEDS YOU keys: 1..9 pick, Enter confirm, Esc dismiss, arrows move.
+        // Ctrl and Alt keys fall through to the global shortcut registry.
+        if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::NeedsYou
+            && !self.palette_open
+            && !self.shortcuts_open
+            && !self.bell_open
+            && self.needs_key(ks, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        // WORKERS send bar keys: type the job, Enter sends, Esc cancels.
+        // Ctrl and Alt keys fall through to the global shortcut registry.
+        if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::Workers
+            && !self.palette_open
+            && !self.shortcuts_open
+            && !self.bell_open
+            && self.workers_key(ks, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_shortcut(ks, window, cx) {
             cx.stop_propagation();
         }

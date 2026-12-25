@@ -588,6 +588,66 @@ impl AppView {
         .into_any_element()
     }
 
+    /// START MY TOOLS ON LAUNCH card: opt-in local tool start at app launch.
+    pub(super) fn start_tools_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let on = self.settings.start_tools_on_launch;
+        let toggle = if on {
+            button_base("start-tools-toggle", "ON", p.lime, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.settings.start_tools_on_launch = false;
+                    this.save_settings();
+                    cx.notify();
+                },
+            ))
+        } else {
+            button_base("start-tools-toggle", "OFF", p.muted, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.settings.start_tools_on_launch = true;
+                    this.save_settings();
+                    cx.notify();
+                },
+            ))
+        };
+        let body = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
+                            .text_color(hx(p.text))
+                            .child("START MY TOOLS ON LAUNCH"),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(9.5))
+                            .text_color(hx(p.muted))
+                            .whitespace_normal()
+                            .child("Off: start nothing. On: when BuffDeck opens, start this PC's tools from pcs.json once. Missing tools are skipped and logged only. No ssh, no remote run."),
+                    ),
+            )
+            .child(toggle);
+        card(
+            "START MY TOOLS ON LAUNCH",
+            "start this PC's listed tools once when BuffDeck opens",
+            p.cyan,
+            body.into_any_element(),
+        )
+        .into_any_element()
+    }
+
     /// ADVANCED toggle card: shows or hides templates, budgets, rules, backup,
     /// checkup and shortcut remapping.
     pub(super) fn advanced_card(&mut self, cx: &mut Context<Self>) -> AnyElement {

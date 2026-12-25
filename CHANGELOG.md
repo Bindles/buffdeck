@@ -7,7 +7,48 @@ release tags use semantic versioning (`vX.Y.Z`).
 
 ## [Unreleased]
 
+### Fixed
+- **Windows a2a lookup picks a real binary (E2 A2A-WIN-1, 2026-12-23):**
+  `src/a2a/hub.rs` and `src/a2a/cli.rs` now try `a2a.exe`, `a2a.cmd` and
+  `a2a.bat` in each `PATH` folder before an extensionless file. On Windows an
+  extensionless `a2a` must start with `MZ`; a `#!` shell script is skipped
+  with a clear error that names the path and says it cannot run on Windows.
+  Temp-folder tests cover `.exe` beating an earlier script, skipping a script
+  for a `.cmd` launcher, the script-only error and the `MZ` check.
+
 ### Added
+- **Start my tools on launch (E4 LOCAL-TOOLS-1, 2026-12-23):** Replaced the E3
+  ssh bring-up with local tool start. New offline-tested `src/tools.rs` reads
+  per-PC `tools` lists from `<buffdeck_home>/pcs.json` and starts the current
+  PC's tools once inside the existing startup path when the new off-by-default
+  CONFIG setting **START MY TOOLS ON LAUNCH** is on. No ssh, no remote run, no
+  watcher, timer or background thread. Each line is a path or command line;
+  missing tools are skipped and get one line in the app log only. Starter
+  `pcs.json` in `docs/LAUNCH-TOOLS.md` lists Freebuff Desktop and freecode for
+  ASUS, lan-mouse, Helium with freecode.sh and Freebuff Desktop for aurora13,
+  and Freebuff Desktop for the legion. Removed the E3 ssh bring-up code and
+  `scripts/bringup` scripts. Fleet wake stays as E1. 9 tools tests.
+- **Bring-up after wake (E3 BRINGUP-1, 2026-12-23):** Fleet wake now has an
+  optional bring-up step. After the magic packet, BuffDeck polls the target
+  (ping, then TCP 22 ssh) with a 180 s timeout and a plain progress line, then
+  runs the PC's bring-up command over ssh with the existing keys. Each step
+  shows one plain line. New `pcs.json` in the BuffDeck config folder sets
+  name, IP, MAC, OS, optional user and bring-up command; with no entry, wake
+  still works and bring-up is skipped with a clear line. New
+  `scripts/bringup/windows.ps1` starts BuffDeck, Freebuff Desktop and freecode
+  when installed; `scripts/bringup/linux.sh` imports the running Wayland
+  session env and starts buffdeck, lan-mouse, Helium with freecode.sh and
+  Freebuff Desktop when installed. 8 bring-up tests. Honest wake status: ASUS
+  is the only box with wake armed in Windows, aurora13 has BIOS wake enabled,
+  and the legion still needs its BIOS and Windows wake settings.
+- **Fleet wake-on-LAN (E1 WAKE-1, 2026-12-23):** `src/wake.rs` ports the
+  wake-on-LAN pure pieces: the 102-byte magic packet builder (accepts `:`,
+  `-` or bare MAC), an offline-testable UDP sender on port 9 with port 7
+  fallback, typed IP/MAC resolve and the saved MAC store under the BuffDeck
+  config folder (`network_macs.json`, never Bufferx data). The Fleet tab gets
+  a small PCs section with saved IP/MAC rows, WAKE per row, a typed IP or MAC
+  box and one plain result line. 9 tests. Enable wake-on-LAN in the target PC
+  BIOS and Windows.
 - **ONE folder plan step machine (D6 ORCH-1, 2026-12-23):** `src/one/plan.rs`
   adds the step machine (`Guide → Grill → Spec → Tickets → Implement → Checks
   → Review → Done`; QuickFix skips planning to Implement), `PlanGates` for

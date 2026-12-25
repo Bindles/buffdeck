@@ -909,7 +909,14 @@ fn read_db(
                 let kind = cell_text(r, 2);
                 let title = cell_text(r, 3);
                 let error = cell_text(r, 5);
-                let text_src = if !title.trim().is_empty() {
+                let raw_state = cell_text(r, 4);
+                let text_src = if matches!(
+                    raw_state.trim().to_ascii_lowercase().as_str(),
+                    "failed" | "error" | "failure"
+                ) && !error.trim().is_empty()
+                {
+                    crate::control::redact_secrets(&error)
+                } else if !title.trim().is_empty() {
                     title
                 } else if !error.trim().is_empty() {
                     error
@@ -918,7 +925,7 @@ fn read_db(
                 } else {
                     "job".to_string()
                 };
-                let raw_state = cell_text(r, 4);
+
                 let state = item_kind(&raw_state);
                 let list = items.entry(sid.clone()).or_default();
                 if list.len() < MAX_ITEMS_PER_WORKER {

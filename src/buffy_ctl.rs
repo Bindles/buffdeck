@@ -11,8 +11,8 @@
 //!
 //! Commands v1: `refresh`, `open <project>`, `ask <text>`, `start next`,
 //! `stop`, `note <text>`, `park <text>`.
-//! Commands v2 (drive the real app): `start <idea>`, `home`, `board`, `team`,
-//! `settings`, `one`, `old`, `select <card>`.
+//! Commands v2 (drive the real app): `start <idea>`, `queue <item>`, `home`,
+//! `board`, `team`, `settings`, `one`, `old`, `select <card>`.
 //! Local files only: zero network, zero paid calls, read-only on repos and chats.
 //! The only writes are inside the control folder (and a started project
 //! folder for `start` / the open project's `context.md` for `note`).
@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,7 @@ pub const COMMANDS_V2: &[&str] = &[
     "refresh",
     "open <project>",
     "start <idea>",
+    "queue <item>",
     "start next",
     "stop",
     "home",
@@ -60,6 +61,8 @@ pub const COMMANDS_V2: &[&str] = &[
     "ask <text>",
     "note <text>",
     "park <text>",
+    "needs",
+    "answer <id> <choice>",
 ];
 
 const STATE_HEADER: &str =
@@ -137,10 +140,19 @@ pub enum Command {
     Park(String),
     /// `start <idea>`: make a project folder and show its board.
     StartProject(String),
+    /// `queue <item>`: add an INBOX card to the open project.
+    Queue(String),
     /// `home` | `board` | `team` | `settings` | `one` | `old` (or `show <view>`).
     Show(String),
     /// `select <card>`: select a ticket on the open board.
     Select(String),
+    /// `needs`: list the waiting NEEDS YOU items.
+    Needs,
+    /// `answer <id> <choice>`: answer one waiting NEEDS YOU item.
+    Answer {
+        id: String,
+        choice: String,
+    },
     Unknown(String),
 }
 
@@ -156,8 +168,11 @@ impl Command {
             Command::Note(_) => "note",
             Command::Park(_) => "park",
             Command::StartProject(_) => "start",
+            Command::Queue(_) => "queue",
             Command::Show(_) => "show",
             Command::Select(_) => "select",
+            Command::Needs => "needs",
+            Command::Answer { .. } => "answer",
             Command::Unknown(_) => "unknown",
         }
     }
@@ -186,6 +201,9 @@ pub fn parse_command(text: &str) -> Command {
     }
     if lower == "stop" {
         return Command::Stop;
+    }
+    if lower == "needs" || lower == "needs you" {
+        return Command::Needs;
     }
     if t.split_whitespace().count() == 2 {
         let mut words = t.split_whitespace();
@@ -227,6 +245,14 @@ pub fn parse_command(text: &str) -> Command {
             } else {
                 Command::StartProject(rest.to_string())
             }
+        }
+        "queue" => Command::Queue(rest.to_string()),
+        "answer" => {
+            let (id, choice) = match rest.find(char::is_whitespace) {
+                Some(i) => (rest[..i].trim().to_string(), rest[i..].trim().to_string()),
+                None => (rest.trim().to_string(), String::new()),
+            };
+            Command::Answer { id, choice }
         }
         _ => Command::Unknown(t.to_string()),
     }
@@ -293,12 +319,15 @@ pub fn parse_command_line(line: &str, line_no: usize) -> Option<ParsedLine> {
     })
 }
 
-/// True when a result line carries the status `ok`.
+/// True when a result status carries success: `ok` or `ok: <what changed>`.
+pub fn status_ok(status: &str) -> bool {
+    let t = status.trim();
+    t == "ok" || t.starts_with("ok:")
+}
+
+/// True when a result line carries success (`ok` or `ok: <change>`).
 pub fn result_ok(line: &str) -> bool {
-    line.split('|')
-        .nth(2)
-        .map(|s| s.trim() == "ok")
-        .unwrap_or(false)
+    line.split('|').nth(2).map(status_ok).unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -438,6 +467,12 @@ pub struct Facts {
     pub screen: Option<String>,
     /// Selected ticket id on BOARD (if any).
     pub selected: Option<String>,
+    /// What is running right now, in plain words (agent lanes and counts).
+    pub running_now: Option<String>,
+    /// What needs Alexandra right now, in plain words.
+    pub needs_you: Option<String>,
+    /// Next step label and card the open view shows now, if any.
+    pub next: Option<String>,
 }
 
 /// Render `state.md` from the loop fields plus fresh facts from disk.
@@ -481,9 +516,15 @@ pub fn snapshot_with(dir: &Path, st: &LoopState, now: &str, facts: Option<&Facts
                 .filter(|s| !s.is_empty())
                 .unwrap_or("-")
         ));
+        if let Some(running) = &f.running_now {
+            out.push_str(&format!("running_now: {}\n", running));
+        }
+        if let Some(needs) = &f.needs_you {
+            out.push_str(&format!("needs_you: {}\n", needs));
+        }
     }
 
-    let (board_line, next_line) = match &st.project {
+    let (board_line, mut next_line) = match &st.project {
         Some(p) if p.is_dir() => {
             let board = board_from_folder(p);
             if board.tickets.is_empty() {
@@ -507,6 +548,10 @@ pub fn snapshot_with(dir: &Path, st: &LoopState, now: &str, facts: Option<&Facts
         }
         _ => ("none".to_string(), "-".to_string()),
     };
+    // The open window follows the agent stats; write the same next step here.
+    if let Some(next) = facts.and_then(|f| f.next.as_deref()) {
+        next_line = next.to_string();
+    }
     out.push_str(&format!("board: {}\n", board_line));
     out.push_str(&format!("next: {}\n", next_line));
 
@@ -579,6 +624,23 @@ pub(crate) fn clean_text(text: &str) -> String {
     text.replace(['\r', '\n'], " ").trim().to_string()
 }
 
+/// First non-empty line, cut to `max` characters for a one-line reply.
+fn preview_line(text: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if line.chars().count() <= max {
+        line.to_string()
+    } else {
+        format!(
+            "{}...",
+            line.chars().take(max.saturating_sub(3)).collect::<String>()
+        )
+    }
+}
+
 /// Find a project folder for `open <project>`: an existing path, or a folder
 /// by name (exact, then unique prefix; case-insensitive). Known folders win
 /// over work-root children with the same name.
@@ -646,9 +708,10 @@ pub fn verify_state(dir: &Path, needle: &str) -> Result<(), String> {
     }
 }
 
-/// Do the effect of one command. Returns `Ok(())` only after the effect is
-/// visible (checked by reading the file back).
-fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<(), String> {
+/// Do the effect of one command. Returns `Ok(change)` with plain words for
+/// what changed only after the effect is visible (checked by reading the file
+/// back). When the command was already true, the words say so.
+fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<String, String> {
     match &parsed.command {
         Command::Unknown(raw) => {
             // The raw bark goes to unsorted.md; the command line stays in commands.md.
@@ -665,7 +728,8 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
         Command::Refresh => {
             let st = read_state(dir);
             write_state(dir, &st, now)?;
-            verify_state(dir, &format!("updated: {}", now))
+            verify_state(dir, &format!("updated: {}", now))?;
+            Ok(format!("refreshed state.md (updated: {})", now))
         }
         Command::Open(name) => {
             let name = clean_text(name);
@@ -679,11 +743,22 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| name.clone());
             let mut st = read_state(dir);
+            let was_open = st.project.as_ref().is_some_and(|p| {
+                crate::folder::same_root(&p.display().to_string(), &path.display().to_string())
+            });
             st.current = Some(display_name.clone());
             st.project = Some(path.clone());
             write_state(dir, &st, now)?;
             verify_state(dir, &format!("current: {}", display_name))?;
-            verify_state(dir, &format!("project: {}", path.display()))
+            verify_state(dir, &format!("project: {}", path.display()))?;
+            if was_open {
+                Ok(format!("already open: {} (nothing changed)", display_name))
+            } else {
+                Ok(format!(
+                    "opened {} · current and project saved in state.md",
+                    display_name
+                ))
+            }
         }
         Command::Ask(text) => {
             let text = clean_text(text);
@@ -698,7 +773,8 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             write_state(dir, &st, now)?;
             verify_state(dir, "asks:")?;
             verify_state(dir, &entry)?;
-            verify_state(dir, &format!("{} | {} => ", parsed.id, text))
+            verify_state(dir, &format!("{} | {} => ", parsed.id, text))?;
+            Ok(format!("answered: {}", preview_line(&answer, 72)))
         }
         Command::StartNext => {
             let mut st = read_state(dir);
@@ -725,16 +801,31 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 Some(id) => format!("next: {} (card {})", label, id),
                 None => format!("next: {}", label),
             };
+            let was_running = st.running;
             st.running = true;
             write_state(dir, &st, now)?;
             verify_state(dir, "running: yes")?;
-            verify_state(dir, &expected)
+            verify_state(dir, &expected)?;
+            if was_running {
+                Ok(format!(
+                    "loop was already running · {} (nothing else changed)",
+                    expected
+                ))
+            } else {
+                Ok(format!("loop running · {}", expected))
+            }
         }
         Command::Stop => {
             let mut st = read_state(dir);
+            let was_running = st.running;
             st.running = false;
             write_state(dir, &st, now)?;
-            verify_state(dir, "running: no")
+            verify_state(dir, "running: no")?;
+            if was_running {
+                Ok("loop stopped (running: yes -> no)".to_string())
+            } else {
+                Ok("already stopped (nothing changed)".to_string())
+            }
         }
         Command::Note(text) => {
             let text = clean_text(text);
@@ -742,8 +833,9 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 return Err("note needs text".to_string());
             }
             let mut st = read_state(dir);
-            if let Some(project) = st.project.clone().filter(|p| p.is_dir()) {
-                crate::folder::add_note(&project, &text)?;
+            let project = st.project.clone().filter(|p| p.is_dir());
+            if let Some(project) = &project {
+                crate::folder::add_note(project, &text)?;
                 let context = fs::read_to_string(project.join("context.md")).unwrap_or_default();
                 if !context.contains(&text) {
                     return Err("context.md does not show the note".to_string());
@@ -753,7 +845,18 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             st.notes.push(entry.clone());
             write_state(dir, &st, now)?;
             verify_state(dir, "notes:")?;
-            verify_state(dir, &entry)
+            verify_state(dir, &entry)?;
+            if project.is_some() {
+                Ok(format!(
+                    "note added to state.md and context.md: {}",
+                    preview_line(&text, 60)
+                ))
+            } else {
+                Ok(format!(
+                    "note added to state.md (no project open): {}",
+                    preview_line(&text, 60)
+                ))
+            }
         }
         Command::Park(text) => {
             let text = clean_text(text);
@@ -761,10 +864,18 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 return Err("park needs text".to_string());
             }
             let mut st = read_state(dir);
-            st.park.push(text.clone());
+            let already = st.park.iter().any(|p| p == &text);
+            if !already {
+                st.park.push(text.clone());
+            }
             write_state(dir, &st, now)?;
             verify_state(dir, "park:")?;
-            verify_state(dir, &text)
+            verify_state(dir, &text)?;
+            if already {
+                Ok(format!("already parked: {} (nothing changed)", text))
+            } else {
+                Ok(format!("parked: {}", text))
+            }
         }
         Command::StartProject(idea) => {
             let idea = clean_text(idea);
@@ -778,14 +889,40 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
             st.project = Some(started.root.clone());
             write_state(dir, &st, now)?;
             verify_state(dir, &format!("current: {}", started.name))?;
-            verify_state(dir, &format!("project: {}", started.root.display()))
+            verify_state(dir, &format!("project: {}", started.root.display()))?;
+            Ok(format!(
+                "started {} · card #{} in {} · saved in state.md",
+                started.name,
+                started.ticket.id,
+                started.ticket.stage.label()
+            ))
+        }
+        Command::Queue(item) => {
+            let item = clean_text(item);
+            if item.is_empty() {
+                return Err("queue needs an item".to_string());
+            }
+            let path = read_state(dir)
+                .project
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| "no project open".to_string())?;
+            let ticket = crate::folder::queue_ticket(&path, &item)?;
+            let cards = crate::board::board_from_folder(&path).tickets.len();
+            let st = read_state(dir);
+            write_state(dir, &st, now)?;
+            verify_state(dir, &format!("board: {} cards", cards))?;
+            verify_state(dir, &format!("project: {}", path.display()))?;
+            Ok(format!(
+                "queued card #{} in INBOX ({} cards on board)",
+                ticket.id, cards
+            ))
         }
         Command::Show(which) => match which.as_str() {
-            "home" | "board" | "team" | "settings" | "one" | "old" => {
+            "home" | "board" | "team" | "settings" | "needs" | "workers" | "one" | "old" => {
                 Err(format!("{} needs BuffDeck running", which))
             }
             other => Err(format!(
-                "unknown screen: {} (home, board, team, settings, old, one)",
+                "unknown screen: {} (home, board, team, workers, settings, needs, old, one)",
                 other
             )),
         },
@@ -796,6 +933,8 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<()
                 Err("select needs BuffDeck running".to_string())
             }
         }
+        Command::Needs => Err("needs needs BuffDeck running".to_string()),
+        Command::Answer { .. } => Err("answer needs BuffDeck running".to_string()),
     }
 }
 
@@ -858,7 +997,7 @@ pub fn process_pending(dir: &Path, now: &str) -> Result<Vec<(String, String)>, S
     let mut fresh = Vec::new();
     for parsed in pending {
         let status = match execute(dir, &root, &parsed, now) {
-            Ok(()) => "ok".to_string(),
+            Ok(change) => format!("ok: {}", change),
             Err(reason) => format!("fail: {}", reason),
         };
         record_result(dir, &parsed.id, now, &status)?;
@@ -1169,6 +1308,45 @@ pub struct ActivityRow {
     pub detail: String,
 }
 
+/// One freecode worker row in the info snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct FreecodeRowInfo {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub state: String,
+    pub detail: String,
+    pub pr_url: String,
+    pub queued_waiting: usize,
+    pub queued_running: usize,
+}
+
+/// Read freecode worker rows from real local data (`freecode_queue::scan`).
+pub fn freecode_rows() -> Vec<FreecodeRowInfo> {
+    let data = crate::freecode_queue::scan();
+    data.workers
+        .iter()
+        .map(|w| FreecodeRowInfo {
+            id: w.id.clone(),
+            title: w.title.clone(),
+            project: w.project.clone(),
+            state: w.state.label().to_string(),
+            detail: w.detail.clone(),
+            pr_url: w.pr_url.clone(),
+            queued_waiting: w
+                .queue
+                .iter()
+                .filter(|q| q.state == crate::freecode_queue::ItemState::Waiting)
+                .count(),
+            queued_running: w
+                .queue
+                .iter()
+                .filter(|q| q.state == crate::freecode_queue::ItemState::Running)
+                .count(),
+        })
+        .collect()
+}
+
 /// Live view facts for the machine-readable `info.json` snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct ViewInfo {
@@ -1183,6 +1361,7 @@ pub struct ViewInfo {
     pub activity: Vec<ActivityRow>,
     pub known: Vec<KnownDir>,
     pub pins: Vec<String>,
+    pub freecode: Vec<FreecodeRowInfo>,
 }
 
 /// Path of the machine-readable snapshot.
@@ -1309,6 +1488,25 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
         "asks": st.asks,
         "answers": st.answers,
         "commands": COMMANDS_V2,
+        "freecode": {
+            "slots": {
+                "goal": crate::freecode_queue::PR_SLOTS_GOAL,
+                "in_use": view.freecode.iter().filter(|r| r.state.eq_ignore_ascii_case("running")).count(),
+                "available": crate::freecode_queue::PR_SLOTS_GOAL.saturating_sub(
+                    view.freecode.iter().filter(|r| r.state.eq_ignore_ascii_case("running")).count()
+                ),
+            },
+            "rows": view.freecode.iter().map(|r| json!({
+                "id": r.id,
+                "title": r.title,
+                "project": r.project,
+                "state": r.state,
+                "detail": r.detail,
+                "pr_url": r.pr_url,
+                "queued_waiting": r.queued_waiting,
+                "queued_running": r.queued_running,
+            })).collect::<Vec<_>>(),
+        },
     });
     if let Some(team) = out
         .as_object_mut()
@@ -1420,6 +1618,7 @@ pub fn info_for_cli(dir: &Path) -> Value {
         activity,
         known: settings.known_dirs.clone(),
         pins: settings.factory_pins.clone(),
+        freecode: freecode_rows(),
     };
     info_json(dir, &st, &now, &view)
 }
@@ -1529,6 +1728,22 @@ pub fn info_text(v: &Value) -> String {
             .collect();
         out.push_str(&format!("projects: {}\n", names.join(" · ")));
     }
+    if let Some(fc) = v.pointer("/freecode/rows").and_then(Value::as_array)
+        && !fc.is_empty()
+    {
+        let rows: Vec<String> = fc
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {} [{}]",
+                    r.get("project").and_then(Value::as_str).unwrap_or("?"),
+                    r.get("title").and_then(Value::as_str).unwrap_or("?"),
+                    r.get("state").and_then(Value::as_str).unwrap_or("?")
+                )
+            })
+            .collect();
+        out.push_str(&format!("freecode: {}\n", rows.join(" · ")));
+    }
     if let Some(engines) = v.pointer("/team/engines").and_then(Value::as_array)
         && !engines.is_empty()
     {
@@ -1587,55 +1802,80 @@ pub fn append_command(dir: &Path, text: &str, now: &str) -> Result<String, Strin
     Ok(id)
 }
 
-/// True when the control port in `ctl.env` accepts a local connection.
-fn app_running_now() -> bool {
-    let path = crate::config::buffdeck_home().join("ctl.env");
-    let Ok(text) = fs::read_to_string(&path) else {
-        return false;
-    };
+/// Send one command through the running app's live door (loopback control
+/// port). Returns `None` when the control port cannot be reached (app closed),
+/// so the caller can use the loop-folder path. `Some(Ok(line))` and
+/// `Some(Err(reason))` mean the running app owned the command.
+fn live_door_command(text: &str, wait: Duration) -> Option<Result<String, String>> {
+    let env = fs::read_to_string(crate::control::ctl_env_path()).ok()?;
     let mut port = 0u16;
-    for line in text.lines() {
+    let mut token = String::new();
+    for line in env.lines() {
         if let Some(v) = line.strip_prefix("BUFFDECK_CTL_PORT=") {
             port = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("BUFFDECK_CTL_TOKEN=") {
+            token = v.trim().to_string();
         }
     }
-    if port == 0 {
-        return false;
+    if port == 0 || token.is_empty() {
+        return None;
     }
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).ok()?;
+    let wait_ms = wait.as_millis().clamp(50, 5000) as u64;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(wait_ms + 250)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let body = json!({ "command": text }).to_string();
+    let req = format!(
+        "POST /ctl/buffy-command HTTP/1.1\r\nHost: 127.0.0.1\r\nX-BuffDeck-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        token,
+        body.len(),
+        body
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    if let Err(e) = stream.read_to_end(&mut raw) {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ) {
+            return Some(Err(format!("BuffDeck did not answer in {} ms", wait_ms)));
+        }
+        return None;
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let (_, b) = text.split_once("\r\n\r\n")?;
+    let v: Value = serde_json::from_str(b.trim()).ok()?;
+    if let Some(result) = v.get("result").and_then(|x| x.as_str()) {
+        let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
+        return Some(Ok(format!("{} · took {} ms (live)", result, ms)));
+    }
+    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+        return Some(Err(e.to_string()));
+    }
+    Some(Err(
+        "unexpected reply from the BuffDeck control port".to_string()
+    ))
 }
 
-/// Append one command, wait briefly for its result, and return the result
-/// line. When the running app owns the loop folder it does the work (so the
-/// real UI moves); otherwise the local processor runs the command.
+/// Run one command and return its result line. When the running app owns this
+/// loop folder, the command goes through the live door and comes back as soon
+/// as the app UI thread has run it. Otherwise the local processor runs the
+/// command at once from `commands.md`; there is no waiting loop.
 pub fn submit_and_wait(dir: &Path, text: &str, wait: Duration) -> Result<String, String> {
+    if dir == loop_dir()
+        && let Some(res) = live_door_command(text, wait)
+    {
+        return res;
+    }
     ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
     let now = now_stamp();
     let id = append_command(dir, text, &now)?;
-    let live_app = dir == loop_dir() && app_running_now();
-    let deadline = Instant::now() + wait;
-    loop {
-        if let Some(line) = find_result(dir, &id) {
-            return Ok(line);
-        }
-        if !live_app {
-            process_pending(dir, &now_stamp())?;
-            if let Some(line) = find_result(dir, &id) {
-                return Ok(line);
-            }
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // The app did not answer in time: run the local processor as a fallback.
     process_pending(dir, &now_stamp())?;
-    if let Some(line) = find_result(dir, &id) {
-        return Ok(line);
-    }
-    Err(format!("no result yet for {}", id))
+    find_result(dir, &id).ok_or_else(|| format!("no result yet for {}", id))
 }
 
 /// Append one command and wait for the running app tick to write its result.
@@ -1662,8 +1902,128 @@ pub fn submit_and_wait_http(
     Err(format!("no result yet for {}", id))
 }
 
+fn ctl_workers(args: &[String]) -> i32 {
+    let fleet = crate::workers::fleet_dir();
+    let flock = crate::workers::flock_dir();
+    match args.first().map(String::as_str) {
+        Some("list") if args.len() == 1 => {
+            let snap = crate::workers::scan(crate::util::now_ms());
+            print!("{}", snap.list_text());
+            0
+        }
+        Some("send") if args.len() >= 3 => {
+            let slot = args[1].trim();
+            let text = args[2..].join(" ");
+            let trimmed = text.trim();
+            let path = std::path::Path::new(trimmed);
+            let now = crate::util::now_ms();
+            let snap = crate::workers::scan(now);
+            // An existing file path sends that job file; any other text is the
+            // job itself. No path is needed to send a job.
+            let result = if path.is_file() {
+                crate::workers::send_job_in(&fleet, &flock, &snap, slot, path, now)
+            } else {
+                crate::workers::send_job_text(&fleet, &flock, &snap, slot, trimmed, now)
+            };
+            match result {
+                Ok(res) => {
+                    println!("{}", res.text());
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: buffdeck ctl workers list | buffdeck ctl workers send <slot> <job text|job file>"
+            );
+            2
+        }
+    }
+}
+
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | start <idea> | start next | stop | home | board | team | settings | one | old | select <card> | ask <text> | note <text> | park <text>";
+commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>\n\
+workers: workers list | workers send <slot> <job text|job file> | get_work_queue | get_night_work_queue";
+
+/// Plain list of waiting items from `needs.json`, one line per item.
+pub fn needs_text(v: &Value) -> String {
+    let items = v
+        .get("items")
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if items.is_empty() {
+        return "needs: nothing waiting\n".to_string();
+    }
+    let mut out = format!("needs: {} waiting\n", items.len());
+    for it in &items {
+        let id = it.get("id").and_then(|x| x.as_str()).unwrap_or("-");
+        let kind = it.get("kind").and_then(|x| x.as_str()).unwrap_or("-");
+        let src = it.get("source").cloned().unwrap_or(Value::Null);
+        let label: Vec<&str> = ["project", "chat", "pc"]
+            .iter()
+            .filter_map(|k| {
+                src.get(*k)
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .collect();
+        let question = it.get("question").and_then(|x| x.as_str()).unwrap_or("-");
+        let options: Vec<String> = it
+            .get("options")
+            .and_then(|o| o.as_array())
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| o.as_str().map(|s| format!("{}) {}", i + 1, s)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let time = it.get("time").and_then(|x| x.as_str()).unwrap_or("-");
+        out.push_str(&format!(
+            "- {} | {} | {} | {} | options: {} | {}\n",
+            id,
+            kind,
+            label.join(" · "),
+            question,
+            options.join(" "),
+            time
+        ));
+    }
+    out
+}
+
+/// One plain stats line from `stats.json` values; unknown stays `unknown`.
+pub fn needs_stats_line(stats: &Value) -> String {
+    let show = |key: &str| -> String {
+        stats
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    format!(
+        "stats: running {} · waiting {} · done today {}\n",
+        show("running"),
+        show("waiting"),
+        show("done_today")
+    )
+}
+
+/// Change line printed after `ctl answer` succeeds.
+pub fn answer_change_line(id: &str, choice: &str, waiting: Option<usize>) -> String {
+    let waiting = waiting
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!(
+        "changed: {} answered \"{}\" · {} item(s) still waiting",
+        id, choice, waiting
+    )
+}
 
 /// `buffdeck ctl state [--json]` prints `state.md` or the JSON snapshot;
 /// `buffdeck ctl info [--json]` prints a summary or JSON; `buffdeck ctl
@@ -1706,6 +2066,72 @@ pub fn cli(args: &[String]) -> i32 {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             0
         }
+        Some("needs") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
+            let json_mode = args.len() == 2;
+            match crate::needs_you::read_needs(&dir) {
+                Ok(v) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    } else {
+                        print!("{}", needs_text(&v));
+                        print!("{}", needs_stats_line(&crate::needs_you::read_stats(&dir)));
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("buffdeck ctl: {}", e);
+                    1
+                }
+            }
+        }
+        Some("answer") if args.len() >= 3 => {
+            let id = args[1].trim();
+            let choice = args[2..].join(" ");
+            let text = format!("answer {} {}", id, choice);
+            match submit_and_wait(&dir, &text, Duration::from_millis(900)) {
+                Ok(line) => {
+                    println!("{}", line);
+                    if result_ok(&line) {
+                        let waiting = crate::needs_you::read_needs(&dir).ok().and_then(|v| {
+                            v.get("items").and_then(|i| i.as_array()).map(|a| a.len())
+                        });
+                        println!("{}", answer_change_line(id, choice.trim(), waiting));
+                        0
+                    } else {
+                        1
+                    }
+                }
+                Err(e) => {
+                    eprintln!("buffdeck ctl: {}", e);
+                    1
+                }
+            }
+        }
+        Some("workers") => ctl_workers(&args[1..]),
+        Some("get_work_queue") if args.len() == 1 => {
+            match crate::workers::work_queue_text(&crate::workers::fleet_dir()) {
+                Ok(text) => {
+                    print!("{}", text);
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
+                    1
+                }
+            }
+        }
+        Some("get_night_work_queue") if args.len() == 1 => {
+            match crate::workers::night_work_queue_text(&crate::workers::fleet_dir()) {
+                Ok(text) => {
+                    print!("{}", text);
+                    0
+                }
+                Err(e) => {
+                    println!("fail: {}", e);
+                    1
+                }
+            }
+        }
         Some("info") => {
             if let Err(e) = ensure_files(&dir) {
                 eprintln!("buffdeck ctl: {}", e);
@@ -1725,7 +2151,7 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("{}", USAGE);
                 return 2;
             }
-            match submit_and_wait(&dir, &text, Duration::from_millis(1500)) {
+            match submit_and_wait(&dir, &text, Duration::from_millis(900)) {
                 Ok(line) => {
                     println!("{}", line);
                     let ok = result_ok(&line);
@@ -1782,6 +2208,10 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    fn ok_status(s: &str) -> bool {
+        s == "ok" || s.starts_with("ok:")
     }
 
     fn push_line(dir: &Path, id: &str, now: &str, text: &str) {
@@ -1863,7 +2293,15 @@ mod tests {
         // refresh: rewrites state.md with fresh facts.
         push_line(&dir, "c1", "2026-12-22 20:00:00", "refresh");
         let out = process_pending(&dir, "2026-12-22 20:01:00").unwrap();
-        assert_eq!(out, vec![("c1".into(), "ok".into())]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "c1");
+        assert!(
+            out[0]
+                .1
+                .starts_with("ok: refreshed state.md (updated: 2026-12-22 20:01:00)"),
+            "{:?}",
+            out
+        );
         let state = fs::read_to_string(state_path(&dir)).unwrap();
         assert!(state.contains("updated: 2026-12-22 20:01:00"), "{}", state);
         assert!(state.contains("running: no"), "{}", state);
@@ -1874,10 +2312,8 @@ mod tests {
 
         // open alpha: the current project shows in state.md with its board.
         push_line(&dir, "c2", "2026-12-22 20:02:00", "open alpha");
-        assert_eq!(
-            process_pending(&dir, "2026-12-22 20:02:00").unwrap()[0].1,
-            "ok"
-        );
+        let out = process_pending(&dir, "2026-12-22 20:02:00").unwrap();
+        assert!(out[0].1.starts_with("ok: opened alpha"), "{:?}", out);
         let state = fs::read_to_string(state_path(&dir)).unwrap();
         assert!(state.contains("current: alpha"), "{}", state);
         assert!(state.contains("project: "), "{}", state);
@@ -1894,9 +2330,13 @@ mod tests {
 
         // start next: the loop runs and names the next card.
         push_line(&dir, "c3", "2026-12-22 20:03:00", "start next");
-        assert_eq!(
-            process_pending(&dir, "2026-12-22 20:03:00").unwrap()[0].1,
-            "ok"
+        let out = process_pending(&dir, "2026-12-22 20:03:00").unwrap();
+        assert!(
+            out[0]
+                .1
+                .starts_with("ok: loop running · next: ANSWER QUESTIONS (card 001)"),
+            "{:?}",
+            out
         );
         assert!(
             fs::read_to_string(state_path(&dir))
@@ -1915,7 +2355,20 @@ mod tests {
         push_line(&dir, "c6", "2026-12-22 20:06:00", "ask what is next?");
         let out = process_pending(&dir, "2026-12-22 20:07:00").unwrap();
         assert_eq!(out.len(), 3);
-        assert!(out.iter().all(|(_, s)| s == "ok"), "{:?}", out);
+        assert!(out.iter().all(|(_, s)| ok_status(s)), "{:?}", out);
+        assert!(
+            out[0]
+                .1
+                .starts_with("ok: note added to state.md and context.md"),
+            "{:?}",
+            out
+        );
+        assert!(
+            out[1].1.starts_with("ok: parked: try the kanban later"),
+            "{:?}",
+            out
+        );
+        assert!(out[2].1.starts_with("ok: answered: "), "{:?}", out);
         let state = fs::read_to_string(state_path(&dir)).unwrap();
         assert!(
             state.contains("2026-12-22 20:07:00 | keep one loop"),
@@ -1932,10 +2385,10 @@ mod tests {
         // stop: the loop stops, a second stop is still ok.
         push_line(&dir, "c7", "2026-12-22 20:08:00", "stop");
         push_line(&dir, "c8", "2026-12-22 20:08:01", "stop");
-        assert_eq!(
-            process_pending(&dir, "2026-12-22 20:08:00").unwrap().len(),
-            2
-        );
+        let out = process_pending(&dir, "2026-12-22 20:08:00").unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].1, "ok: loop stopped (running: yes -> no)");
+        assert_eq!(out[1].1, "ok: already stopped (nothing changed)");
         assert!(
             fs::read_to_string(state_path(&dir))
                 .unwrap()
@@ -2004,7 +2457,11 @@ mod tests {
 
         // Submit through the CLI path: appends id | time | command, waits, returns the result line.
         let line = submit_and_wait(&dir, "open alpha", Duration::from_millis(300)).unwrap();
-        assert!(line.ends_with("| ok"), "{}", line);
+        assert!(
+            line.contains("| ok: opened alpha · current and project saved in state.md"),
+            "{}",
+            line
+        );
         assert!(result_ok(&line));
         let id = line
             .trim_start_matches("- ")
@@ -2140,7 +2597,7 @@ mod tests {
             process_pending(&dir, "2026-12-22 20:00:05")
                 .unwrap()
                 .iter()
-                .all(|(_, s)| s == "ok")
+                .all(|(_, s)| ok_status(s))
         );
         let first = fs::read_to_string(state_path(&dir)).unwrap();
         assert!(first.contains("updated: 2026-12-22 20:00:05"), "{}", first);
@@ -2159,7 +2616,9 @@ mod tests {
         // Rewrite through refresh.
         push_line(&dir, "r6", "2026-12-22 21:00:00", "refresh");
         let out = process_pending(&dir, "2026-12-22 21:00:01").unwrap();
-        assert_eq!(out, vec![("r6".into(), "ok".into())]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "r6");
+        assert!(out[0].1.starts_with("ok: refreshed state.md"), "{:?}", out);
         let second = fs::read_to_string(state_path(&dir)).unwrap();
         assert!(
             second.contains("updated: 2026-12-22 21:00:01"),
@@ -2261,13 +2720,20 @@ mod tests {
         assert_eq!(parse_command("select 002"), Command::Select("002".into()));
         assert_eq!(parse_command("card 001"), Command::Select("001".into()));
         assert_eq!(parse_command("show moon"), Command::Show("moon".into()));
-        assert_eq!(COMMANDS_V2.len(), 15);
+        assert_eq!(
+            parse_command("queue fix the login bug"),
+            Command::Queue("fix the login bug".into())
+        );
+        assert_eq!(COMMANDS_V2.len(), 18);
+        assert!(COMMANDS_V2.contains(&"needs"));
+        assert!(COMMANDS_V2.contains(&"answer <id> <choice>"));
 
         let dir = temp_loop("v2");
         ensure_files(&dir).unwrap();
         push_line(&dir, "v1", "2026-12-22 20:00:00", "home");
         push_line(&dir, "v2", "2026-12-22 20:00:01", "select 001");
         push_line(&dir, "v3", "2026-12-22 20:00:02", "show moon");
+        push_line(&dir, "v4", "2026-12-22 20:00:02", "show workers");
         let out = process_pending(&dir, "2026-12-22 20:00:03").unwrap();
         let status = |id: &str| {
             out.iter()
@@ -2279,8 +2745,16 @@ mod tests {
         assert_eq!(status("v2"), "fail: select needs BuffDeck running");
         assert_eq!(
             status("v3"),
-            "fail: unknown screen: moon (home, board, team, settings, old, one)"
+            "fail: unknown screen: moon (home, board, team, workers, settings, needs, old, one)"
         );
+        assert_eq!(
+            parse_command("show workers"),
+            Command::Show("workers".into())
+        );
+        assert_eq!(status("v4"), "fail: workers needs BuffDeck running");
+        assert!(USAGE.contains("workers list"));
+        assert!(USAGE.contains("workers send <slot> <job text|job file>"));
+        assert!(USAGE.contains("get_night_work_queue"));
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 
@@ -2298,7 +2772,7 @@ mod tests {
         );
         push_line(&dir, "n3", "2026-12-22 20:00:02", "ask what is next?");
         let out = process_pending(&dir, "2026-12-22 20:00:03").unwrap();
-        assert!(out.iter().all(|(_, s)| s == "ok"), "{:?}", out);
+        assert!(out.iter().all(|(_, s)| ok_status(s)), "{:?}", out);
         let context = fs::read_to_string(work_root(&dir).join("alpha").join("context.md")).unwrap();
         assert!(context.contains("keep the loop small"), "{}", context);
         let answer = find_answer(&dir, "n3").expect("answer saved");
@@ -2353,6 +2827,16 @@ mod tests {
                 archived: false,
             }],
             pins: vec![alpha.display().to_string()],
+            freecode: vec![FreecodeRowInfo {
+                id: "s-1".into(),
+                title: "Worker one".into(),
+                project: "alpha".into(),
+                state: "running".into(),
+                detail: "working".into(),
+                pr_url: String::new(),
+                queued_waiting: 1,
+                queued_running: 0,
+            }],
         };
         let info = info_json(&dir, &st, "2026-12-22 20:00:04", &view);
         assert_eq!(info["app"], "closed");
@@ -2366,10 +2850,45 @@ mod tests {
         assert_eq!(info["projects"][0]["pinned"], true);
         assert_eq!(info["team"]["engines"][0]["state"], "ready");
         assert_eq!(info["activity"][0]["what"], "chat opened");
+        assert_eq!(info["freecode"]["rows"][0]["state"], "running");
+        assert_eq!(info["freecode"]["slots"]["in_use"], 1);
         assert!(!info["commands"].as_array().unwrap().is_empty());
         let text = info_text(&info);
         assert!(text.contains("app: closed"), "{}", text);
         assert!(text.contains("alpha (1 cards, open, pinned)"), "{}", text);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn queue_adds_an_inbox_card_only_after_state_shows_it() {
+        let dir = temp_loop("queue");
+        add_project(&dir, "alpha", Some(("001", "grilling")));
+        ensure_files(&dir).unwrap();
+        // No open project: clear error, no card.
+        let line = submit_and_wait(&dir, "queue orphan item", Duration::from_millis(300)).unwrap();
+        assert!(line.ends_with("| fail: no project open"), "{}", line);
+        // Empty item: clear error.
+        let line = submit_and_wait(&dir, "queue", Duration::from_millis(300)).unwrap();
+        assert!(line.ends_with("| fail: queue needs an item"), "{}", line);
+        // Open alpha, then queue one item.
+        let open = submit_and_wait(&dir, "open alpha", Duration::from_millis(300)).unwrap();
+        assert!(result_ok(&open), "{}", open);
+        let line =
+            submit_and_wait(&dir, "queue fix the login bug", Duration::from_millis(300)).unwrap();
+        assert!(
+            line.contains("| ok: queued card #002 in INBOX (2 cards on board)"),
+            "{}",
+            line
+        );
+        let state = fs::read_to_string(state_path(&dir)).unwrap();
+        assert!(state.contains("board: 2 cards"), "{}", state);
+        let tickets = crate::folder::read_tickets(&work_root(&dir).join("alpha"));
+        let added = tickets
+            .iter()
+            .find(|t| t.id == "002")
+            .expect("card 002 queued");
+        assert_eq!(added.title, "fix the login bug");
+        assert_eq!(added.stage, crate::board::TicketStage::Inbox);
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 
@@ -2383,5 +2902,372 @@ mod tests {
         let again = lock_loop(&dir).expect("lock after drop");
         drop(again);
         let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn ctl_needs_and_answer_parse_with_show_needs() {
+        assert_eq!(parse_command("needs"), Command::Needs);
+        assert_eq!(parse_command("NEEDS"), Command::Needs);
+        assert_eq!(parse_command("show needs"), Command::Show("needs".into()));
+        assert_eq!(
+            parse_command("answer chat-m-1 Done"),
+            Command::Answer {
+                id: "chat-m-1".into(),
+                choice: "Done".into()
+            }
+        );
+        assert_eq!(
+            parse_command("answer approval-r-1 Approve"),
+            Command::Answer {
+                id: "approval-r-1".into(),
+                choice: "Approve".into()
+            }
+        );
+        assert_eq!(
+            parse_command("answer job-t-1 Remove"),
+            Command::Answer {
+                id: "job-t-1".into(),
+                choice: "Remove".into()
+            }
+        );
+        assert_eq!(Command::Needs.name(), "needs");
+        assert_eq!(
+            Command::Answer {
+                id: "x".into(),
+                choice: "y".into()
+            }
+            .name(),
+            "answer"
+        );
+    }
+
+    #[test]
+    fn ctl_needs_lists_waiting_items_or_says_nothing_waiting() {
+        let empty = serde_json::json!({"items": []});
+        assert_eq!(needs_text(&empty), "needs: nothing waiting\n");
+        let v = serde_json::json!({
+            "items": [{
+                "id": "chat-m-1",
+                "kind": "chat",
+                "source": {"project": "demo-app", "chat": "Check in", "pc": "ASUS"},
+                "question": "buffy-1 asks: Can you read the shared folder?",
+                "options": ["On it", "Done"],
+                "time": "2026-12-24 02:00:00"
+            }]
+        });
+        let text = needs_text(&v);
+        assert!(text.starts_with("needs: 1 waiting\n"), "{}", text);
+        assert!(
+            text.contains("chat-m-1 | chat | demo-app · Check in · ASUS"),
+            "{}",
+            text
+        );
+        assert!(text.contains("options: 1) On it 2) Done"), "{}", text);
+        assert!(text.contains("2026-12-24 02:00:00"), "{}", text);
+        let stats = serde_json::json!({"running": 2, "waiting": 1, "done_today": null});
+        let line = needs_stats_line(&stats);
+        assert_eq!(line, "stats: running 2 · waiting 1 · done today unknown\n");
+        assert!(needs_stats_line(&serde_json::json!({})).contains("running unknown"));
+    }
+
+    #[test]
+    fn ctl_answer_change_line_names_item_choice_and_waiting_count() {
+        assert_eq!(
+            answer_change_line("chat-m-1", "Done", Some(0)),
+            "changed: chat-m-1 answered \"Done\" · 0 item(s) still waiting"
+        );
+        assert!(
+            answer_change_line("job-t-1", "Retry", Some(2)).contains("2 item(s) still waiting")
+        );
+        assert!(answer_change_line("x", "On it", None).contains("unknown"));
+    }
+
+    #[test]
+    fn ctl_answer_offline_is_refused_with_a_plain_reason() {
+        let dir = temp_loop("answer-closed");
+        let line =
+            submit_and_wait(&dir, "answer chat-m-1 Done", Duration::from_millis(300)).unwrap();
+        assert!(
+            line.ends_with("| fail: answer needs BuffDeck running"),
+            "{}",
+            line
+        );
+        assert!(!result_ok(&line));
+        // A bad id while closed is still a plain refusal, not ok.
+        let bad = submit_and_wait(&dir, "answer nope On it", Duration::from_millis(300)).unwrap();
+        assert!(
+            bad.contains("fail: answer needs BuffDeck running"),
+            "{}",
+            bad
+        );
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn result_ok_accepts_plain_change_text_and_live_timing() {
+        assert!(result_ok("- c1 | 2026-12-22 20:00:00 | ok"));
+        assert!(result_ok(
+            "- c2 | 2026-12-22 20:00:00 | ok: view changed HOME -> BOARD"
+        ));
+        assert!(result_ok(
+            "- c3 | 2026-12-22 20:00:00 | ok: opened alpha · took 14 ms (live)"
+        ));
+        assert!(!result_ok(
+            "- c4 | 2026-12-22 20:00:00 | fail: no project open"
+        ));
+        assert!(!result_ok("garbage"));
+    }
+
+    #[test]
+    fn offline_park_twice_says_already_and_keeps_one_copy() {
+        let dir = temp_loop("park");
+        ensure_files(&dir).unwrap();
+        push_line(&dir, "p1", "2026-12-22 20:00:00", "park try later");
+        push_line(&dir, "p2", "2026-12-22 20:00:01", "park try later");
+        let out = process_pending(&dir, "2026-12-22 20:00:02").unwrap();
+        assert_eq!(out[0].1, "ok: parked: try later");
+        assert_eq!(out[1].1, "ok: already parked: try later (nothing changed)");
+        let state = fs::read_to_string(state_path(&dir)).unwrap();
+        assert_eq!(state.matches("try later").count(), 1, "{}", state);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn offline_submit_returns_at_once_even_with_a_long_wait() {
+        let dir = temp_loop("nowait");
+        ensure_files(&dir).unwrap();
+        let started = Instant::now();
+        // A 15 s wait argument must not turn into a 15 s loop when the app is closed.
+        let line = submit_and_wait(&dir, "stop", Duration::from_secs(15)).unwrap();
+        let took = started.elapsed();
+        assert!(result_ok(&line), "{}", line);
+        assert!(
+            line.contains("| ok: already stopped (nothing changed)"),
+            "{}",
+            line
+        );
+        assert!(took < Duration::from_secs(1), "took {:?}", took);
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn state_md_carries_running_now_and_needs_you_and_never_leaves_a_temp() {
+        let dir = temp_loop("facts");
+        ensure_files(&dir).unwrap();
+        let facts = Facts {
+            layout: Some("one".into()),
+            screen: Some("board".into()),
+            selected: None,
+            running_now: Some("running 2 · waiting 1 · done today unknown".into()),
+            needs_you: Some("2 waiting: chat-m-1, job-t-1".into()),
+            next: Some("WATCH BUILDING (card 001)".into()),
+        };
+        write_state_facts(&dir, &LoopState::default(), "2026-12-24 10:00:00", &facts).unwrap();
+        let text = fs::read_to_string(state_path(&dir)).unwrap();
+        assert!(text.contains("updated: 2026-12-24 10:00:00"), "{}", text);
+        assert!(text.contains("layout: one"), "{}", text);
+        assert!(text.contains("screen: board"), "{}", text);
+        assert!(
+            text.contains("running_now: running 2 · waiting 1 · done today unknown"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("needs_you: 2 waiting: chat-m-1, job-t-1"),
+            "{}",
+            text
+        );
+        assert!(text.contains("next: WATCH BUILDING (card 001)"), "{}", text);
+        assert!(!dir.join("state.md.tmp").exists());
+        // Loop fields still parse the same way.
+        let st = parse_state(&text);
+        assert!(!st.running);
+        assert!(st.notes.is_empty());
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    /// Tiny HTTP client for the fake live door in tests.
+    fn read_http_request_test(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let want = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= want {
+                    return text.to_string();
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[test]
+    fn submit_through_the_live_door_returns_the_app_reply_fast() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "buffdeck-buffyctl-live-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let home = root.join("home");
+        let dir = root.join("loop");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let prev_home = std::env::var_os("BUFFDECK_HOME");
+        let prev_loop = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe {
+            std::env::set_var("BUFFDECK_HOME", &home);
+            std::env::set_var("BUFFDECK_LOOP_DIR", &dir);
+        }
+        fs::write(
+            crate::control::ctl_env_path(),
+            format!(
+                "BUFFDECK_CTL_PORT={}\nBUFFDECK_CTL_TOKEN=test-token\n",
+                port
+            ),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request_test(&mut stream);
+            assert!(req.starts_with("POST /ctl/buffy-command "), "{}", req);
+            assert!(req.contains("X-BuffDeck-Token: test-token"), "{}", req);
+            assert!(req.contains("{\"command\":\"board\"}"), "{}", req);
+            std::thread::sleep(Duration::from_millis(20));
+            let body = serde_json::json!({
+                "ok": true,
+                "result": "- c-77 | 2026-12-24 10:00:00 | ok: view changed HOME -> BOARD",
+                "answer": null,
+                "ms": 21,
+                "live": true
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            // Keep the socket alive briefly so the client can read the reply.
+            let mut sink = [0u8; 16];
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = stream.read(&mut sink);
+        });
+        let started = Instant::now();
+        let line = submit_and_wait(&dir, "board", Duration::from_millis(900)).unwrap();
+        let took = started.elapsed();
+        assert!(
+            line.starts_with("- c-77 | 2026-12-24 10:00:00 | ok: view changed HOME -> BOARD"),
+            "{}",
+            line
+        );
+        assert!(line.ends_with("· took 21 ms (live)"), "{}", line);
+        assert!(result_ok(&line));
+        assert!(took < Duration::from_secs(1), "took {:?}", took);
+        server.join().unwrap();
+        // The live door path did not append a command line to the loop folder.
+        let commands = fs::read_to_string(commands_path(&dir)).unwrap_or_default();
+        assert!(!commands.contains("board"), "{}", commands);
+        // SAFETY: serialized by TEST_ENV_LOCK.
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("BUFFDECK_HOME", v),
+                None => std::env::remove_var("BUFFDECK_HOME"),
+            }
+            match prev_loop {
+                Some(v) => std::env::set_var("BUFFDECK_LOOP_DIR", v),
+                None => std::env::remove_var("BUFFDECK_LOOP_DIR"),
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_door_error_reply_is_a_plain_failure_without_offline_fallback() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "buffdeck-buffyctl-liveerr-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let home = root.join("home");
+        let dir = root.join("loop");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let prev_home = std::env::var_os("BUFFDECK_HOME");
+        let prev_loop = std::env::var_os("BUFFDECK_LOOP_DIR");
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe {
+            std::env::set_var("BUFFDECK_HOME", &home);
+            std::env::set_var("BUFFDECK_LOOP_DIR", &dir);
+        }
+        fs::write(
+            crate::control::ctl_env_path(),
+            format!(
+                "BUFFDECK_CTL_PORT={}\nBUFFDECK_CTL_TOKEN=test-token\n",
+                port
+            ),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request_test(&mut stream);
+            let body = serde_json::json!({
+                "ok": false,
+                "error": "BuffDeck did not answer in 900 ms"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let result = submit_and_wait(&dir, "board", Duration::from_millis(900));
+        server.join().unwrap();
+        let err = result.unwrap_err();
+        assert!(err.contains("did not answer in 900 ms"), "{}", err);
+        // No offline fallback: "board" needs the app, so nothing was recorded.
+        let commands = fs::read_to_string(commands_path(&dir)).unwrap_or_default();
+        assert!(!commands.contains("board"), "{}", commands);
+        // SAFETY: serialized by TEST_ENV_LOCK.
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("BUFFDECK_HOME", v),
+                None => std::env::remove_var("BUFFDECK_HOME"),
+            }
+            match prev_loop {
+                Some(v) => std::env::set_var("BUFFDECK_LOOP_DIR", v),
+                None => std::env::remove_var("BUFFDECK_LOOP_DIR"),
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

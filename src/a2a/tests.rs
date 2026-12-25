@@ -564,6 +564,110 @@ fn creates_builds_from_open_a2a_messages_and_publishes_results() {
     });
 }
 
+fn tmp_bin_dirs(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "bd_a2a_bin_{}_{}_{}",
+        name,
+        std::process::id(),
+        now_ms()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn windows_exe_beats_shell_script_in_earlier_path_dir() {
+    use super::hub::find_a2a_in_dirs;
+    let base = tmp_bin_dirs("exe_beats_script");
+    let earlier = base.join("earlier");
+    let later = base.join("later");
+    fs::create_dir_all(&earlier).unwrap();
+    fs::create_dir_all(&later).unwrap();
+    fs::write(
+        earlier.join("a2a"),
+        "#!/bin/sh\nexec \"$HOME/agent2agent/a2a\" \"$@\"\n",
+    )
+    .unwrap();
+    let exe = later.join("a2a.exe");
+    fs::write(&exe, b"MZfake").unwrap();
+    let got = find_a2a_in_dirs([earlier, later], true).unwrap();
+    assert_eq!(got, Some(exe));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn windows_skips_shell_script_for_cmd_launcher() {
+    use super::hub::find_a2a_in_dirs;
+    let base = tmp_bin_dirs("script_vs_cmd");
+    let earlier = base.join("earlier");
+    let later = base.join("later");
+    fs::create_dir_all(&earlier).unwrap();
+    fs::create_dir_all(&later).unwrap();
+    fs::write(
+        earlier.join("a2a"),
+        "#!/bin/sh\nexec \"$HOME/agent2agent/a2a\" \"$@\"\n",
+    )
+    .unwrap();
+    let cmd = later.join("a2a.cmd");
+    fs::write(&cmd, "@echo off\r\n").unwrap();
+    let got = find_a2a_in_dirs([earlier, later], true).unwrap();
+    assert_eq!(got, Some(cmd));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn windows_script_only_gives_clear_error() {
+    use super::hub::find_a2a_in_dirs;
+    let base = tmp_bin_dirs("script_only");
+    let script = base.join("a2a");
+    fs::write(
+        &script,
+        "#!/bin/sh\nexec \"$HOME/agent2agent/a2a\" \"$@\"\n",
+    )
+    .unwrap();
+    let err = find_a2a_in_dirs([base.clone()], true).unwrap_err();
+    assert!(
+        err.contains("is a shell script and cannot run on Windows"),
+        "{}",
+        err
+    );
+    assert!(err.contains(&script.display().to_string()), "{}", err);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn windows_only_accepts_mz_extensionless_file() {
+    use super::hub::find_a2a_in_dirs;
+    let base = tmp_bin_dirs("mz");
+    let ok = base.join("ok");
+    let plain = base.join("plain");
+    fs::create_dir_all(&ok).unwrap();
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(ok.join("a2a"), b"MZfake").unwrap();
+    fs::write(plain.join("a2a"), b"not an exe").unwrap();
+    assert_eq!(
+        find_a2a_in_dirs([ok.clone()], true).unwrap(),
+        Some(ok.join("a2a"))
+    );
+    let err = find_a2a_in_dirs([plain], true).unwrap_err();
+    assert!(err.contains("not a Windows executable"), "{}", err);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn non_windows_accepts_extensionless_script() {
+    use super::hub::find_a2a_in_dirs;
+    let base = tmp_bin_dirs("unix_script");
+    let script = base.join("a2a");
+    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    assert_eq!(
+        find_a2a_in_dirs([base.clone()], false).unwrap(),
+        Some(script)
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn missing_hub_is_reported_not_panicked() {
     let dir = tmp_hub("empty");

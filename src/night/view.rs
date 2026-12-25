@@ -12,6 +12,12 @@ use crate::theme::pal;
 use crate::util::now_ms;
 use gpui_kit::Context;
 
+/// The top-bar night chip belongs to the old Studio only when the old
+/// Workbench screen is actually showing, not while ONE is the active layout.
+pub fn studio_night_surface(one_ui: bool, nav_is_workbench: bool) -> bool {
+    !one_ui && nav_is_workbench
+}
+
 impl AppView {
     /// Stop the keep-awake helper if it is running. Safe to call more than once.
     pub fn night_stop_inhibit(&mut self) {
@@ -178,7 +184,10 @@ impl AppView {
             );
             self.toast(
                 if report_ready {
-                    format!("Night mode off. Morning report: {}", report.display())
+                    format!(
+                        "Night mode off. Morning report:\n{}",
+                        crate::stats::shorten_path(&report.display().to_string())
+                    )
                 } else {
                     "Night mode off. Away mode is off; the brain keeps its chat.".to_string()
                 },
@@ -207,7 +216,7 @@ impl AppView {
 
     /// Header chip / palette action: toggle night mode.
     pub fn night_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.nav == crate::app::Nav::Workbench {
+        if studio_night_surface(self.settings.one_ui, self.nav == crate::app::Nav::Workbench) {
             if let Err(e) = self.wb_ui.studio.start_builds(None) {
                 self.toast(e, crate::theme::pal().amber);
             }
@@ -272,8 +281,8 @@ impl AppView {
                 self.toast(
                     if report_ready {
                         format!(
-                            "Night mode ended after 6 hours. Morning report: {}",
-                            report.display()
+                            "Night mode ended (6h limit). Report: {}",
+                            crate::stats::shorten_path(&report.display().to_string())
                         )
                     } else {
                         "Night mode ended after 6 hours.".to_string()

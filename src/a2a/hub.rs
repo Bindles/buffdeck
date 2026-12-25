@@ -24,22 +24,83 @@ fn is_hub(path: &Path) -> bool {
             || path.join(".git").exists())
 }
 
-pub(super) fn path_a2a_bin() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let cand = dir.join("a2a");
-        if cand.is_file() {
-            return Some(cand);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join("a2a.exe");
-            if exe.is_file() {
-                return Some(exe);
+fn first_two_bytes(path: &Path) -> Option<[u8; 2]> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 2];
+    file.read_exact(&mut buf).ok().map(|_| buf)
+}
+
+/// Why an extensionless `a2a` file cannot run on Windows, or None if it is an
+/// MZ executable. A `#!` file is a script, not a native Windows program.
+pub(super) fn windows_extensionless_error(path: &Path) -> Option<String> {
+    match first_two_bytes(path) {
+        Some([b'M', b'Z']) => None,
+        Some([b'#', b'!']) => Some(format!(
+            "a2a found at {} is a shell script and cannot run on Windows. Install a2a.exe or a Windows launcher (a2a.cmd or a2a.bat) on PATH, or set A2A_BIN.",
+            path.display()
+        )),
+        _ => Some(format!(
+            "a2a found at {} is not a Windows executable (no MZ header). Install a2a.exe or a Windows launcher (a2a.cmd or a2a.bat) on PATH, or set A2A_BIN.",
+            path.display()
+        )),
+    }
+}
+
+/// Pick the a2a program from PATH-like folders. Windows executable extensions
+/// win over an extensionless file in any folder first. On Windows an
+/// extensionless file must start with MZ; `#!` scripts are skipped with a clear
+/// reason. On non-Windows the first extensionless file is accepted as before.
+pub(super) fn find_a2a_in_dirs<I>(dirs: I, windows: bool) -> Result<Option<PathBuf>, String>
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    let dirs: Vec<PathBuf> = dirs.into_iter().collect();
+    for dir in &dirs {
+        for name in ["a2a.exe", "a2a.cmd", "a2a.bat"] {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Ok(Some(cand));
             }
         }
     }
-    None
+    let mut script_err: Option<String> = None;
+    let mut other_err: Option<String> = None;
+    for dir in &dirs {
+        let cand = dir.join("a2a");
+        if !cand.is_file() {
+            continue;
+        }
+        if !windows {
+            return Ok(Some(cand));
+        }
+        match windows_extensionless_error(&cand) {
+            None => return Ok(Some(cand)),
+            Some(msg) => {
+                if first_two_bytes(&cand) == Some(*b"#!") {
+                    if script_err.is_none() {
+                        script_err = Some(msg);
+                    }
+                } else if other_err.is_none() {
+                    other_err = Some(msg);
+                }
+            }
+        }
+    }
+    if let Some(err) = script_err {
+        Err(err)
+    } else if let Some(err) = other_err {
+        Err(err)
+    } else {
+        Ok(None)
+    }
+}
+
+pub(super) fn path_a2a_bin() -> Result<Option<PathBuf>, String> {
+    let Some(path) = std::env::var_os("PATH") else {
+        return Ok(None);
+    };
+    find_a2a_in_dirs(std::env::split_paths(&path), cfg!(windows))
 }
 
 /// Find the mailbox clone: `A2A_HUB`, common clone paths, or the clone that
@@ -60,7 +121,9 @@ pub fn resolve_hub() -> Option<PathBuf> {
             }
         }
     }
-    let bin = path_a2a_bin()?;
+    let Ok(Some(bin)) = path_a2a_bin() else {
+        return None;
+    };
     let real = fs::canonicalize(&bin).unwrap_or(bin);
     let parent = real.parent()?.to_path_buf();
     is_hub(&parent).then_some(parent)
