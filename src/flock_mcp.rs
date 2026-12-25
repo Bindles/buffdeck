@@ -1457,8 +1457,13 @@ fn worker_start(ctx: &Ctx, args: &Value) -> Result<Value, String> {
             let dir = work_path.clone().unwrap_or_else(|| ctx.root.clone());
             let pid_path = wdir.join(format!("{id}.pid"));
             let command = crate::worker_tabs::worker_tab_command(&bin, &argv, &log_path, &pid_path);
-            if crate::worker_tabs::open_worker_tab(&dir.to_string_lossy(), &card.id, &command)
-                .is_ok()
+            if crate::worker_tabs::open_worker_tab(
+                Some(&ctx.root),
+                &dir.to_string_lossy(),
+                &card.id,
+                &command,
+            )
+            .is_ok()
             {
                 started_tab = true;
                 for _ in 0..30 {

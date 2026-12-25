@@ -290,16 +290,277 @@ fn tmux(args: &[String]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("cannot run tmux: {e}"))
 }
 
-/// Add one tab for a live worker. Windows Terminal creates the named window
-/// minimized if it does not exist and adds the tab without taking focus.
-pub fn open_worker_tab(dir: &str, card: &str, command: &[String]) -> Result<(), String> {
+/// PowerShell that moves the `buffy-workers` window to desktop 2 (the Dev
+/// desktop) by window title with the Windows virtual-desktop COM call that
+/// `Work/desk-split/desk-split.ps1` uses. It finds the window by title, moves
+/// it with `MoveViewToDesktop`, and never calls `SwitchDesktop`, `ShowWindow`
+/// or `SetForegroundWindow`, so it does not activate the window or change its
+/// minimized state.
+const PLACEMENT_PS: &str = r#"$ErrorActionPreference = 'Stop'
+if (-not ('BuffyWorkers.Vd' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace BuffyWorkers {
+  [ComImport, Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239")]
+  class ImmersiveShell {}
+
+  [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IServiceProvider {
+    [PreserveSig] int QueryService(ref Guid guidService, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppvObject);
+  }
+
+  [ComImport, Guid("92CA9DCD-5622-4BBA-A805-5E9F541BD8C9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IObjectArray {
+    [PreserveSig] int GetCount(out uint count);
+    [PreserveSig] int GetAt(uint index, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object obj);
+  }
+
+  [ComImport, Guid("3F07F4BE-B107-441A-AF0F-39D82529072C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IVirtualDesktop {
+    [PreserveSig] int IsViewVisible(IntPtr view, out int visible);
+    [PreserveSig] int GetId(out Guid id);
+    [PreserveSig] int GetName(out IntPtr name);
+    [PreserveSig] int GetWallpaperPath(out IntPtr path);
+    [PreserveSig] int IsRemote(out int remote);
+  }
+
+  [ComImport, Guid("53F5CA0B-158F-4124-900C-057158060B27"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IVirtualDesktopManagerInternal {
+    [PreserveSig] int GetCount(out uint count);
+    [PreserveSig] int MoveViewToDesktop(IntPtr view, IVirtualDesktop desktop);
+    [PreserveSig] int CanViewMoveDesktops(IntPtr view, out int can);
+    [PreserveSig] int GetCurrentDesktop(out IVirtualDesktop desktop);
+    [PreserveSig] int GetDesktops(out IObjectArray desktops);
+  }
+
+  [ComImport, Guid("372E1D3B-38D3-42E4-A15B-8AB2B178F513"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IApplicationView { }
+
+  [ComImport, Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IApplicationViewCollection {
+    [PreserveSig] int GetViews(out IObjectArray arr);
+    [PreserveSig] int GetViewsByZOrder(out IObjectArray arr);
+    [PreserveSig] int GetViewsByAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, out IObjectArray arr);
+    [PreserveSig] int GetViewForHwnd(IntPtr hwnd, out IApplicationView view);
+  }
+
+  public static class Vd {
+    [DllImport("ole32.dll")] static extern int CoCreateInstance(ref Guid clsid, IntPtr unk, uint ctx, ref Guid iid, out IntPtr ppv);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lparam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int val, int size);
+
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lparam);
+
+    static IVirtualDesktopManagerInternal mgr;
+    static IServiceProvider sp;
+
+    static void Connect() {
+      if (mgr != null) return;
+      Guid clsid = new Guid("C2F03A33-21F5-47FA-B4BB-156362A2F239");
+      Guid service = new Guid("C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B");
+      Guid siid = new Guid("6D5140C1-7436-11CE-8034-00AA006009FA");
+      Guid iid = new Guid("53F5CA0B-158F-4124-900C-057158060B27");
+      IntPtr p;
+      int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref siid, out p);
+      if (hr != 0) throw new COMException("CoCreateInstance failed", hr);
+      var provider = (IServiceProvider)Marshal.GetObjectForIUnknown(p);
+      Marshal.Release(p);
+      sp = provider;
+      object o;
+      hr = provider.QueryService(ref service, ref iid, out o);
+      if (hr != 0) throw new COMException("QueryService failed", hr);
+      mgr = (IVirtualDesktopManagerInternal)o;
+    }
+
+    static string Title(IntPtr hwnd) {
+      var sb = new StringBuilder(512);
+      GetWindowText(hwnd, sb, sb.Capacity);
+      return sb.ToString();
+    }
+
+    static bool IsRealWindow(IntPtr hwnd) {
+      if (!IsWindowVisible(hwnd)) return false;
+      if (GetWindowTextLength(hwnd) == 0) return false;
+      long ex = GetWindowLongPtr(hwnd, -20).ToInt64();
+      if ((ex & 0x80) != 0) return false;
+      if (GetWindow(hwnd, 4) != IntPtr.Zero) return false;
+      int cloaked;
+      if (DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+      return true;
+    }
+
+    static IntPtr FindWindowByTitles(string[] titles) {
+      IntPtr found = IntPtr.Zero;
+      EnumWindows((h, l) => {
+        if (!IsRealWindow(h)) return true;
+        string t = Title(h);
+        foreach (string c in titles) {
+          if (string.Equals(t, c, StringComparison.OrdinalIgnoreCase)) { found = h; return false; }
+        }
+        return true;
+      }, IntPtr.Zero);
+      return found;
+    }
+
+    public static int MoveTitles(string[] titles, int desktopNumber) {
+      Connect();
+      for (int attempt = 0; attempt < 24; attempt++) {
+        IntPtr hwnd = FindWindowByTitles(titles);
+        if (hwnd != IntPtr.Zero) {
+          IObjectArray arr;
+          if (mgr.GetDesktops(out arr) != 0) return unchecked((int)0x80070057);
+          uint n;
+          arr.GetCount(out n);
+          if (desktopNumber < 1 || (uint)desktopNumber > n) return unchecked((int)0x80070057);
+          Guid svc = new Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5");
+          Guid ciid = svc;
+          object o;
+          int hr = sp.QueryService(ref svc, ref ciid, out o);
+          if (hr != 0) return hr;
+          var views = (IApplicationViewCollection)o;
+          IApplicationView view;
+          hr = views.GetViewForHwnd(hwnd, out view);
+          if (hr != 0) return hr;
+          object d;
+          Guid vdiid = new Guid("3F07F4BE-B107-441A-AF0F-39D82529072C");
+          if (arr.GetAt((uint)(desktopNumber - 1), ref vdiid, out d) != 0) return unchecked((int)0x80070057);
+          IntPtr pv = Marshal.GetIUnknownForObject(view);
+          try { return mgr.MoveViewToDesktop(pv, (IVirtualDesktop)d); }
+          finally { Marshal.Release(pv); }
+        }
+        System.Threading.Thread.Sleep(250);
+      }
+      return unchecked((int)0x80070002);
+    }
+  }
+}
+'@
+}
+"#;
+
+/// Desktop number for buffy-workers: 2, the Dev desktop.
+pub const DEV_DESKTOP: u32 = 2;
+
+/// PowerShell script that finds a window by title and moves it to the Dev
+/// desktop (desktop 2) without activating it.
+pub fn placement_script(titles: &[String]) -> String {
+    let list = titles
+        .iter()
+        .map(|t| ps_quote(t))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut script = PLACEMENT_PS.to_string();
+    script.push_str(&format!(
+        "$hr = [BuffyWorkers.Vd]::MoveTitles(@({list}), {DEV_DESKTOP}); if ($hr -ne 0) {{ exit 1 }}\n"
+    ));
+    script
+}
+
+/// Hidden PowerShell call shape for the placement step.
+pub fn placement_command(titles: &[String]) -> Vec<String> {
+    vec![
+        "powershell.exe".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-EncodedCommand".into(),
+        base64_utf16(&placement_script(titles)),
+    ]
+}
+
+/// Window titles that belong to the one container window: the window name
+/// `buffy-workers` first, then the card ids that may be the active tab title.
+pub fn placement_titles(root: Option<&Path>, card: &str) -> Vec<String> {
+    let mut out = vec![WINDOW.to_string()];
+    if let Some(root) = root {
+        for w in live_workers(root) {
+            if !w.card.is_empty() && !out.contains(&w.card) {
+                out.push(w.card);
+            }
+        }
+    }
+    let card = card.trim();
+    if !card.is_empty() && !out.iter().any(|t| t == card) {
+        out.push(card.to_string());
+    }
+    out
+}
+
+/// Run the placement step through `runner` (a mock in tests, hidden
+/// PowerShell on Windows).
+pub fn place_window_with<F: FnMut(&[String]) -> Result<(), String>>(
+    mut runner: F,
+    titles: &[String],
+) -> Result<(), String> {
+    let args = placement_command(titles);
+    runner(&args)
+}
+
+#[cfg(windows)]
+fn run_placement_command(args: &[String]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some((exe, rest)) = args.split_first() else {
+        return Err("empty placement command".into());
+    };
+    let status = std::process::Command::new(exe)
+        .args(rest)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run placement helper: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("could not move buffy-workers to desktop 2".into())
+    }
+}
+
+/// Move the `buffy-workers` window to the Dev desktop (desktop 2), still
+/// minimized and without activating it. Safe to call after every new tab:
+/// a tab added to the existing window stays in that window on desktop 2.
+pub fn place_worker_window(root: Option<&Path>, card: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let args = wt_new_tab_args(WINDOW, dir, card, command);
-        launch_wt(&args, true)
+        let titles = placement_titles(root, card);
+        place_window_with(run_placement_command, &titles)
     }
     #[cfg(not(windows))]
     {
+        let _ = (root, card);
+        Ok(())
+    }
+}
+
+/// Add one tab for a live worker. Windows Terminal creates the named window
+/// minimized if it does not exist and adds the tab without taking focus.
+/// The window is then moved to the Dev desktop (desktop 2) by title.
+pub fn open_worker_tab(
+    root: Option<&Path>,
+    dir: &str,
+    card: &str,
+    command: &[String],
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let args = wt_new_tab_args(WINDOW, dir, card, command);
+        launch_wt(&args, true)?;
+        let _ = place_worker_window(root, card);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
         let joined = command
             .iter()
             .map(|a| sh_quote(a))
@@ -803,6 +1064,45 @@ mod tests {
         assert!(dead, "worker process {pid} still alive after card ended");
         assert!(live_workers(&root).is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn placement_call_shape_moves_buffy_workers_to_dev_desktop() {
+        // No real window: a mock runner records the call shape.
+        let titles = placement_titles(None, "B2");
+        assert_eq!(titles[0], "buffy-workers");
+        assert!(titles.contains(&"B2".to_string()));
+        let mut seen: Vec<String> = Vec::new();
+        let out = place_window_with(
+            |args: &[String]| {
+                seen = args.to_vec();
+                Ok(())
+            },
+            &titles,
+        );
+        assert!(out.is_ok());
+        assert_eq!(seen, placement_command(&titles));
+        assert_eq!(seen[0], "powershell.exe");
+        assert_eq!(seen[1], "-NoProfile");
+        assert_eq!(seen[2], "-NonInteractive");
+        assert_eq!(seen[3], "-EncodedCommand");
+        assert_eq!(seen[4], base64_utf16(&placement_script(&titles)));
+        let script = placement_script(&titles);
+        assert!(script.contains("BuffyWorkers.Vd"));
+        assert!(script.contains("MoveTitles(@('buffy-workers','B2'), 2)"));
+        assert!(script.contains("MoveViewToDesktop"));
+        assert!(script.contains("EnumWindows"));
+        for forbidden in [
+            "SetForegroundWindow",
+            "SwitchDesktop",
+            "ShowWindow",
+            "Start-Process",
+        ] {
+            assert!(
+                !script.contains(forbidden),
+                "script must not call {forbidden}"
+            );
+        }
     }
 
     #[test]
