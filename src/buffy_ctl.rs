@@ -469,6 +469,12 @@ pub struct Facts {
     pub selected: Option<String>,
     /// What is running right now, in plain words (agent lanes and counts).
     pub running_now: Option<String>,
+    /// Who is working now, in plain words.
+    pub working_now: Option<String>,
+    /// What is stuck or blocked, in plain words.
+    pub stuck: Option<String>,
+    /// Finished today and the chart hours, in plain words.
+    pub done_chart: Option<String>,
     /// What needs Alexandra right now, in plain words.
     pub needs_you: Option<String>,
     /// Next step label and card the open view shows now, if any.
@@ -518,6 +524,15 @@ pub fn snapshot_with(dir: &Path, st: &LoopState, now: &str, facts: Option<&Facts
         ));
         if let Some(running) = &f.running_now {
             out.push_str(&format!("running_now: {}\n", running));
+        }
+        if let Some(working) = &f.working_now {
+            out.push_str(&format!("working_now: {}\n", working));
+        }
+        if let Some(stuck) = &f.stuck {
+            out.push_str(&format!("stuck: {}\n", stuck));
+        }
+        if let Some(chart) = &f.done_chart {
+            out.push_str(&format!("done_chart: {}\n", chart));
         }
         if let Some(needs) = &f.needs_you {
             out.push_str(&format!("needs_you: {}\n", needs));
@@ -1541,6 +1556,17 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
                 .collect::<Vec<_>>()
         );
     }
+    // Live agent stats: the state file the tick wrote while the app runs, else
+    // a fresh read from the real sources (never the old file of a closed app).
+    let now_ms = crate::util::now_ms();
+    let agents = if view.app {
+        crate::agent_stats::read_state(dir).unwrap_or_else(|| crate::agent_stats::scan(now_ms))
+    } else {
+        crate::agent_stats::scan(now_ms)
+    };
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("agents".to_string(), agents.to_json(now_ms));
+    }
     out
 }
 
@@ -1947,7 +1973,84 @@ fn ctl_workers(args: &[String]) -> i32 {
 
 const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
 commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>\n\
+agents: agents [--json] | state | state --json\n\
 workers: workers list | workers send <slot> <job text|job file> | get_work_queue | get_night_work_queue";
+
+/// Live agent stats for the ctl door: the state file the tick writes while
+/// the app is running, else a fresh read from the real sources.
+pub fn live_agents(dir: &Path, now_ms: i64) -> crate::agent_stats::AgentStats {
+    if read_live_info(dir).is_some()
+        && let Some(stats) = crate::agent_stats::read_state(dir)
+    {
+        return stats;
+    }
+    crate::agent_stats::scan(now_ms)
+}
+
+/// The `needs_you:` line from `state.md`, else the count from `needs.json`.
+fn needs_line_from_dir(dir: &Path) -> String {
+    if let Ok(text) = fs::read_to_string(state_path(dir))
+        && let Some(line) = text.lines().find_map(|l| l.strip_prefix("needs_you:"))
+    {
+        let line = line.trim();
+        if !line.is_empty() {
+            return line.to_string();
+        }
+    }
+    match crate::needs_you::read_needs(dir) {
+        Ok(v) => match v.get("items").and_then(|i| i.as_array()) {
+            Some(items) if items.is_empty() => "nothing waiting".to_string(),
+            Some(items) => format!("{} waiting", items.len()),
+            None => "unknown".to_string(),
+        },
+        Err(_) => "unknown".to_string(),
+    }
+}
+
+/// Plain text of the live agent state: counts, lanes, who is working now,
+/// what is stuck, done today with the chart, and the NEEDS YOU cue.
+pub fn agents_text(stats: &crate::agent_stats::AgentStats, needs_line: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("agents: {}\n", stats.totals_line()));
+    out.push_str(&format!("lanes: {}\n", stats.lanes_line()));
+    if stats.running.is_none() {
+        out.push_str("working now: unknown\n");
+    } else if stats.working.is_empty() {
+        out.push_str("working now: nothing running\n");
+    } else {
+        out.push_str(&format!("working now: {}\n", stats.working.len()));
+        for w in &stats.working {
+            out.push_str(&format!("- {} | {}\n", w.who, w.what));
+        }
+    }
+    if stats.stuck.is_empty() {
+        out.push_str(match stats.blocked {
+            Some(_) => "stuck: nothing stuck\n",
+            None => "stuck: unknown (flock ledger not seen)\n",
+        });
+    } else {
+        out.push_str(&format!("stuck: {} stuck\n", stats.stuck.len()));
+        for s in &stats.stuck {
+            out.push_str(&format!("- {} | {} | {}\n", s.source, s.what, s.reason));
+        }
+    }
+    out.push_str(&format!("done today: {}\n", stats.chart_line()));
+    if stats.chart.known {
+        let text = stats.chart.hours_text();
+        out.push_str(&format!(
+            "chart: {}\n",
+            if text.is_empty() {
+                "none yet today".to_string()
+            } else {
+                text
+            }
+        ));
+    } else {
+        out.push_str("chart: unknown\n");
+    }
+    out.push_str(&format!("needs you: {}\n", needs_line));
+    out
+}
 
 /// Plain list of waiting items from `needs.json`, one line per item.
 pub fn needs_text(v: &Value) -> String {
@@ -2064,6 +2167,21 @@ pub fn cli(args: &[String]) -> i32 {
             }
             let v = info_for_cli(&dir);
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            0
+        }
+        Some("agents") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
+            let now_ms = crate::util::now_ms();
+            let stats = live_agents(&dir, now_ms);
+            let needs_line = needs_line_from_dir(&dir);
+            if args.len() == 2 {
+                let mut v = stats.to_json(now_ms);
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("needs_you".to_string(), json!(needs_line));
+                }
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            } else {
+                print!("{}", agents_text(&stats, &needs_line));
+            }
             0
         }
         Some("needs") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
@@ -2755,6 +2873,126 @@ mod tests {
         assert!(USAGE.contains("workers list"));
         assert!(USAGE.contains("workers send <slot> <job text|job file>"));
         assert!(USAGE.contains("get_night_work_queue"));
+        assert!(USAGE.contains("agents [--json]"));
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn ctl_state_read_shows_agents_from_the_state_file() {
+        use crate::agent_stats::{AgentLane, AgentStats, StuckItem, TodayChart, WorkItem};
+        let dir = temp_loop("agentsstate");
+        ensure_files(&dir).unwrap();
+        let now_ms = crate::util::now_ms();
+        let mut hours = [0u32; crate::agent_stats::CHART_HOURS];
+        hours[9] = 1;
+        let stats = AgentStats {
+            lanes: vec![AgentLane {
+                id: "lanes",
+                name: "Freecode lanes",
+                state: "running",
+                running: Some(7),
+                waiting: Some(0),
+                blocked: Some(0),
+                done_today: Some(1),
+                last_activity_ms: Some(now_ms - 1_000),
+                work: vec!["Fix login".into()],
+                detail: "from 7 lane state file(s)".into(),
+            }],
+            running: Some(7),
+            waiting: Some(0),
+            blocked: Some(0),
+            done_today: Some(1),
+            done_unknown: vec!["Local CLIs"],
+            working: vec![WorkItem {
+                who: "Freecode lanes · j-21".into(),
+                what: "Fix login".into(),
+            }],
+            stuck: vec![StuckItem {
+                source: "Flock · asus".into(),
+                what: "B2".into(),
+                reason: "needs Nick: walk".into(),
+            }],
+            chart: TodayChart {
+                hours,
+                total: 1,
+                known: true,
+                unknown: vec!["Local CLIs"],
+            },
+            notes: Vec::new(),
+        };
+        // The state file the tick writes, plus state.md with the needs line.
+        crate::agent_stats::write_state(&dir, &stats, now_ms).unwrap();
+        let facts = Facts {
+            needs_you: Some("2 waiting: chat-m-1, job-t-1".into()),
+            ..Default::default()
+        };
+        write_state_facts(&dir, &LoopState::default(), "2026-12-25 10:00:00", &facts).unwrap();
+        // info.json names this live process, so the door reads the state file.
+        fs::write(
+            info_path(&dir),
+            serde_json::to_string(&json!({"app": "running", "pid": std::process::id()})).unwrap(),
+        )
+        .unwrap();
+        let live = live_agents(&dir, now_ms);
+        assert_eq!(live, stats, "the ctl read uses the state file, not a scan");
+        let text = agents_text(&live, &needs_line_from_dir(&dir));
+        assert!(
+            text.contains(
+                "agents: 7 running · 0 waiting · 0 blocked · 1 done today (unknown: Local CLIs)"
+            ),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("lanes: Freecode lanes: 7 running · 0 waiting · 1 done today"),
+            "{}",
+            text
+        );
+        assert!(text.contains("working now: 1"), "{}", text);
+        assert!(
+            text.contains("- Freecode lanes · j-21 | Fix login"),
+            "{}",
+            text
+        );
+        assert!(text.contains("stuck: 1 stuck"), "{}", text);
+        assert!(
+            text.contains("- Flock · asus | B2 | needs Nick: walk"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("done today: 1 done today · 09:00 1 (unknown: Local CLIs)"),
+            "{}",
+            text
+        );
+        assert!(text.contains("chart: 09:00 1"), "{}", text);
+        assert!(
+            text.contains("needs you: 2 waiting: chat-m-1, job-t-1"),
+            "{}",
+            text
+        );
+        // The JSON state read carries the same numbers and the cue.
+        let mut v = live.to_json(now_ms);
+        v.as_object_mut()
+            .unwrap()
+            .insert("needs_you".to_string(), json!(needs_line_from_dir(&dir)));
+        assert_eq!(v["running"], 7);
+        assert_eq!(v["chart"]["hours"][9], 1);
+        assert_eq!(v["stuck"][0]["what"], "B2");
+        assert_eq!(v["needs_you"], "2 waiting: chat-m-1, job-t-1");
+        // A closed app (no live info.json) is never served the old file.
+        fs::write(info_path(&dir), "{}").unwrap();
+        let fresh = live_agents(&dir, now_ms);
+        assert_eq!(fresh, crate::agent_stats::scan(now_ms));
+        // Unknown sources read as unknown in the text, never as zero.
+        let empty = agents_text(
+            &crate::agent_stats::AgentStats::default(),
+            "nothing waiting",
+        );
+        assert!(empty.contains("running unknown"), "{}", empty);
+        assert!(empty.contains("working now: unknown"), "{}", empty);
+        assert!(empty.contains("stuck: unknown"), "{}", empty);
+        assert!(empty.contains("chart: unknown"), "{}", empty);
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 
@@ -3058,7 +3296,10 @@ mod tests {
             layout: Some("one".into()),
             screen: Some("board".into()),
             selected: None,
-            running_now: Some("running 2 · waiting 1 · done today unknown".into()),
+            running_now: Some("4 running · 1 waiting · 9 blocked · 5 done today".into()),
+            working_now: Some("Freecode lanes · j-21: Fix login".into()),
+            stuck: Some("1 stuck: Flock · asus B2: needs Nick".into()),
+            done_chart: Some("5 done today · 09:00 3 · 14:00 2".into()),
             needs_you: Some("2 waiting: chat-m-1, job-t-1".into()),
             next: Some("WATCH BUILDING (card 001)".into()),
         };
@@ -3068,7 +3309,22 @@ mod tests {
         assert!(text.contains("layout: one"), "{}", text);
         assert!(text.contains("screen: board"), "{}", text);
         assert!(
-            text.contains("running_now: running 2 · waiting 1 · done today unknown"),
+            text.contains("running_now: 4 running · 1 waiting · 9 blocked · 5 done today"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("working_now: Freecode lanes · j-21: Fix login"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("stuck: 1 stuck: Flock · asus B2: needs Nick"),
+            "{}",
+            text
+        );
+        assert!(
+            text.contains("done_chart: 5 done today · 09:00 3 · 14:00 2"),
             "{}",
             text
         );

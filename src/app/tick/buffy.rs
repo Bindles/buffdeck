@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 impl AppView {
     /// Layout and screen the app is showing right now.
     fn buffy_facts(&self) -> Facts {
+        let stats = crate::agent_stats::scan(crate::util::now_ms());
+        self.buffy_facts_with(&stats)
+    }
+
+    /// Live facts from the current agent stats (one scan per tick).
+    fn buffy_facts_with(&self, stats: &crate::agent_stats::AgentStats) -> Facts {
         let (layout, screen) = if self.settings.one_ui {
             let screen = match self.one.screen {
                 OneScreen::NeedsYou => "needs",
@@ -24,7 +30,6 @@ impl AppView {
         } else {
             ("old", self.nav.key().to_string())
         };
-        let stats = crate::agent_stats::scan(crate::util::now_ms());
         // Same next step the open window shows (agent stats drive the board).
         let next = {
             let cwd = self.settings.last_cwd.trim();
@@ -36,7 +41,7 @@ impl AppView {
                 if board.tickets.is_empty() {
                     None
                 } else {
-                    let (label, tid) = crate::agent_stats::next_action(&board, &stats);
+                    let (label, tid) = crate::agent_stats::next_action(&board, stats);
                     Some(match tid {
                         Some(id) => format!("{} (card {})", label, id),
                         None => label.to_string(),
@@ -49,6 +54,9 @@ impl AppView {
             screen: Some(screen),
             selected: self.one.selected_ticket.clone(),
             running_now: Some(stats.running_line()),
+            working_now: Some(stats.working_line()),
+            stuck: Some(stats.stuck_line()),
+            done_chart: Some(stats.chart_line()),
             needs_you: Some(self.buffy_needs_line()),
             next,
         }
@@ -760,6 +768,9 @@ impl AppView {
         let mut st = buffy_ctl::read_state(&dir);
         // The open folder in the app is the truth; keep the snapshot in step.
         self.buffy_sync_cwd(&mut st);
+        // One stats read per tick (2 s cache); the view reads the state file.
+        let stats = crate::agent_stats::scan(now_ms);
+        let facts = self.buffy_facts_with(&stats);
         let mut acted = false;
         if poll_due {
             for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
@@ -785,17 +796,26 @@ impl AppView {
         let mut wrote_state = false;
         if poll_due {
             // state.md every tick: view open, what is running, what needs her, time.
-            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
+            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             } else {
                 wrote_state = true;
             }
+            // agents.json every tick: the view reads this state file; a change
+            // repaints the board without a slow loop.
+            match crate::agent_stats::write_state(&dir, &stats, now_ms) {
+                Ok(text) => {
+                    if text != self.agents_state_text {
+                        self.agents_state_text = text;
+                        dirty = true;
+                    }
+                }
+                Err(e) => bd_log!(info, "buffy", "cannot write agents.json: {}", e),
+            }
         }
         if acted || write_due {
             self.buffy_write_ms = now_ms;
-            if !wrote_state
-                && let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts())
-            {
+            if !wrote_state && let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
             self.buffy_write_snapshot_files(&dir, &st, &now);

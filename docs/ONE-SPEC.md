@@ -1228,3 +1228,49 @@ One view for anything that waits for Alexandra. Open it from the rail or with
 - **Files**: `src/needs_you.rs`, `src/views_one/needs_you.rs`,
   `src/app/tick/needs.rs`, `src/views_one/mod.rs`, `src/app/render/topbar.rs`,
   `src/buffy_ctl.rs`.
+
+## 17. LIVE AGENTS (P3, 2026-12-25)
+
+The ONE BOARD has a `Live agents` card that reads real agent and lane state.
+No number is invented: a source that is missing reads as `unknown`, never 0.
+
+- **Sources** (read-only): Freebuff chat state (`freebuff_queue::scan`), the
+  freecode lane state files in the workers snapshot, local CLIs from PATH and
+  the process list, and the flock jobs ledger `home/jobs/ledger.md` in the
+  flock folder when it is present. The a2a reply/receipt path and `ctl answer`
+  stay the answer path for NEEDS YOU items.
+- **Counts line**: plain words, for example `3 running · 0 waiting · 9 blocked
+  · 26 done today (unknown: Local CLIs)`. A missing source shows `running
+  unknown` and the like. A per-lane line follows (`Freebuff chats: 0 running ·
+  0 waiting · 17 done today · ...`).
+- **Who is working now**: running chats, busy freecode lanes, busy local CLIs
+  and running flock jobs, each as `lane · work`.
+- **Stuck or blocked**: blocked and parked flock jobs with their reason,
+  failed lane runs, lanes waiting to start with their attempt, chats waiting
+  for an answer and CLI jobs not started yet. The card shows the first five
+  and `+N more stuck · buffdeck ctl agents`; the command prints the full list.
+- **Finished today**: done chats, lane runs and flock jobs with a timestamp
+  today (local day). Local CLIs keep no run history, so their finished count
+  is `unknown` and the chart names them under `No finish times from:`.
+- **Chart**: one small 24-bar chart of today's completions per local hour,
+  scaled to the busiest hour, with hour marks 00, 06, 12, 18, 23. Its total
+  equals `done today`; `unknown` when no source keeps finish times.
+- **NEEDS YOU cue**: when items wait, a red row at the top of the card shows
+  `NEEDS YOU · N`, `N waiting · <first question>` and an `OPEN NEEDS YOU`
+  button that opens the queue and marks it read. The row is absent when
+  nothing waits.
+- **State file and ctl door**: the tick reads the real sources (2 s source
+  cache), writes `agents.json` in the control folder every tick and writes
+  `working_now:`, `stuck:` and `done_chart:` lines into `state.md`; the BOARD
+  and TEAM views read `agents.json` (fresh read when it is missing), and the
+  tick repaints only when the state text changed. `buffdeck ctl agents`
+  prints the current state (counts, lanes, working now, stuck, done today and
+  chart, needs you) from that state file while the app runs and from a fresh
+  read when it is closed; `--json` prints the same data. `ctl state --json`
+  carries the same `agents` object.
+- **Look**: ONE layout, the shared style tokens and the active theme; the day
+  and night screenshots are in `docs/screens/2026-12-25/` (`agents-board-day.png`
+  in Daylight and `agents-board-night.png` in Midnight).
+- **Files**: `src/agent_stats.rs`, `src/views_one/mod.rs`,
+  `src/app/tick/buffy.rs`, `src/app/view.rs`, `src/app/boot.rs`,
+  `src/buffy_ctl.rs`, `src/msg_cli/help.rs`.

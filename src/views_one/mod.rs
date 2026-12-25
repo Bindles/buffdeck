@@ -74,6 +74,35 @@ pub fn board_summary(tickets: usize, needs_you: usize) -> String {
     s
 }
 
+/// The NEEDS YOU attention cue on the live board; empty when nothing waits.
+pub fn needs_cue_line(waiting: usize, first_question: Option<&str>) -> String {
+    if waiting == 0 {
+        return String::new();
+    }
+    match first_question.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => format!("{} waiting · {}", waiting, q),
+        None => format!("{} waiting", waiting),
+    }
+}
+
+/// Heights in px for the 24 finished-today bars (0 = no bar that hour).
+pub fn chart_bars(
+    chart: &crate::agent_stats::TodayChart,
+) -> [f32; crate::agent_stats::CHART_HOURS] {
+    const MAX_PX: f32 = 40.;
+    let mut out = [0.0f32; crate::agent_stats::CHART_HOURS];
+    let max = chart.max();
+    if !chart.known || max == 0 {
+        return out;
+    }
+    for (i, &n) in chart.hours.iter().enumerate() {
+        if n > 0 {
+            out[i] = ((n as f32 / max as f32) * MAX_PX).max(3.);
+        }
+    }
+    out
+}
+
 /// Plain pill text for an engine state on ONE TEAM.
 pub fn engine_state_text(state: EngineState) -> String {
     match state {
@@ -1859,7 +1888,8 @@ impl AppView {
                     .child(format!("[{}]", label)),
             );
         }
-        let agent_stats = crate::agent_stats::scan(crate::util::now_ms());
+        let now_ms = crate::util::now_ms();
+        let agent_stats = crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), now_ms);
         let (action_label, action_ticket) = crate::agent_stats::next_action(&board, &agent_stats);
         let action_ticket_click = action_ticket.clone();
         let ribbon_row = div()
@@ -1903,11 +1933,6 @@ impl AppView {
             .w_full()
             .child(ribbon_row)
             .child(help_line(&plan.line()))
-            .child(help_line(&format!(
-                "AGENTS  {} · {}",
-                agent_stats.totals_line(),
-                agent_stats.lanes_line()
-            )))
             .when(
                 self.one
                     .factory_menu_root
@@ -1924,6 +1949,257 @@ impl AppView {
                     ))
                 },
             );
+
+        // Live agents card: plain counts, who works now, what is stuck, the
+        // finished-today chart and the NEEDS YOU cue when items wait. Every
+        // number comes from the state file the tick writes from real sources.
+        let waiting = self.needs.items.len();
+        let cue_text = needs_cue_line(
+            waiting,
+            self.needs.items.first().map(|i| i.question.as_str()),
+        );
+        let mut live_body = div().flex().flex_col().gap(px(MD)).w_full();
+        if waiting > 0 {
+            live_body = live_body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SM))
+                    .w_full()
+                    .px(px(SM))
+                    .py(px(SM))
+                    .rounded(px(CONTROL))
+                    .bg(hxa(p.bad, 0.12))
+                    .border_1()
+                    .border_color(hxa(p.bad, 0.55))
+                    .child(pill(format!("NEEDS YOU · {}", waiting), p.bad, 0.2, p.bad))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(SMALL))
+                            .text_color(hx(p.text))
+                            .whitespace_normal()
+                            .child(cue_text),
+                    )
+                    .child(
+                        one_btn("one-needs-cue-open", "OPEN NEEDS YOU", p.bad, true).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.one.screen = OneScreen::NeedsYou;
+                                this.needs.mark_read();
+                                window.focus(&this.focus_root, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+        live_body = live_body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SM))
+                    .w_full()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(BODY))
+                            .text_color(hx(p.text))
+                            .whitespace_normal()
+                            .child(agent_stats.totals_line()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(MONO))
+                            .text_color(hx(p.dim))
+                            .child("buffdeck ctl agents"),
+                    ),
+            )
+            .child(help_line(&agent_stats.lanes_line()));
+
+        let working_col = {
+            let mut col = div().flex().flex_col().gap(px(XS)).flex_1().min_w(px(180.));
+            col = col.child(section_label(
+                format!("WORKING NOW · {}", agent_stats.working.len()),
+                p.dim,
+            ));
+            if agent_stats.running.is_none() {
+                col = col.child(help_line("Working now unknown: one source is missing."));
+            } else if agent_stats.working.is_empty() {
+                col = col.child(help_line("Nobody is working right now."));
+            } else {
+                for w in &agent_stats.working {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(XS))
+                            .w_full()
+                            .child(
+                                div()
+                                    .w(px(6.))
+                                    .h(px(6.))
+                                    .mt(px(6.))
+                                    .flex_none()
+                                    .rounded(px(999.))
+                                    .bg(hx(p.accent)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(SMALL))
+                                    .text_color(hx(p.text))
+                                    .whitespace_normal()
+                                    .child(format!("{} · {}", w.who, w.what)),
+                            ),
+                    );
+                }
+            }
+            col
+        };
+
+        let stuck_col = {
+            let mut col = div().flex().flex_col().gap(px(XS)).flex_1().min_w(px(200.));
+            col = col.child(section_label(
+                format!("STUCK OR BLOCKED · {}", agent_stats.stuck.len()),
+                p.dim,
+            ));
+            const SHOWN: usize = 5;
+            if agent_stats.blocked.is_none() && agent_stats.stuck.is_empty() {
+                col = col.child(help_line(
+                    "Blocked count unknown: flock ledger not seen on this PC.",
+                ));
+            } else if agent_stats.stuck.is_empty() {
+                col = col.child(help_line("Nothing is stuck."));
+            } else {
+                for s in agent_stats.stuck.iter().take(SHOWN) {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(SMALL))
+                                    .text_color(hx(p.warn))
+                                    .whitespace_normal()
+                                    .child(format!("{} · {}", s.source, s.what)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(MONO))
+                                    .text_color(hx(p.dim))
+                                    .whitespace_normal()
+                                    .child(s.reason.clone()),
+                            ),
+                    );
+                }
+                if agent_stats.stuck.len() > SHOWN {
+                    col = col.child(help_line(&format!(
+                        "+{} more stuck · buffdeck ctl agents",
+                        agent_stats.stuck.len() - SHOWN
+                    )));
+                }
+                if agent_stats.blocked.is_none() {
+                    col = col.child(help_line(
+                        "Blocked count unknown: flock ledger not seen on this PC.",
+                    ));
+                }
+            }
+            col
+        };
+
+        let chart_col = {
+            let chart = &agent_stats.chart;
+            let mut col = div().flex().flex_col().gap(px(XS)).w(px(280.)).flex_none();
+            col = col.child(section_label("DONE TODAY", p.dim));
+            if !chart.known {
+                col = col.child(help_line("Chart unknown: no source with completion times."));
+            } else {
+                col = col.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(BODY))
+                        .text_color(hx(p.ok))
+                        .child(format!("{} done today", chart.total)),
+                );
+                let heights = chart_bars(chart);
+                let bars = (0..crate::agent_stats::CHART_HOURS).map(|h| {
+                    let bar_h = heights[h];
+                    let color = if bar_h > 0.0 { p.accent } else { p.border };
+                    div().flex_1().h(px(42.)).flex().items_end().child(
+                        div()
+                            .w_full()
+                            .h(px(if bar_h > 0.0 { bar_h } else { 2. }))
+                            .rounded(px(2.))
+                            .bg(hx(color)),
+                    )
+                });
+                col = col
+                    .child(
+                        div()
+                            .id("one-done-chart")
+                            .flex()
+                            .items_end()
+                            .gap(px(2.))
+                            .h(px(42.))
+                            .w_full()
+                            .children(bars),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .w_full()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .text_color(hx(p.dim))
+                            .child("00")
+                            .child("06")
+                            .child("12")
+                            .child("18")
+                            .child("23"),
+                    );
+                let hours = chart.hours_text();
+                if hours.is_empty() {
+                    col = col.child(help_line("No completions yet today."));
+                } else {
+                    col = col.child(help_line(&format!("Finished at: {}", hours)));
+                }
+                if !chart.unknown.is_empty() {
+                    col = col.child(help_line(&format!(
+                        "No finish times from: {}.",
+                        chart.unknown.join(", ")
+                    )));
+                }
+            }
+            col
+        };
+
+        live_body = live_body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(LG))
+                .w_full()
+                .flex_wrap()
+                .child(working_col)
+                .child(stuck_col)
+                .child(chart_col),
+        );
 
         let mut page = div()
             .id("one-board-scroll")
@@ -1948,6 +2224,12 @@ impl AppView {
                 "Project steps",
                 p.accent,
                 flow_body.into_any_element(),
+            ))
+            .child(unix_card(
+                "Live agents",
+                "real sources · refreshed every tick",
+                p.accent,
+                live_body.into_any_element(),
             ))
             .child(unix_card(
                 "Project check",
@@ -2162,7 +2444,8 @@ impl AppView {
     fn render_one_team(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let statuses = self.wb_ui.up_statuses.clone();
-        let agent_stats = crate::agent_stats::scan(crate::util::now_ms());
+        let agent_stats =
+            crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), crate::util::now_ms());
         let pool = crate::engine::pool_from_statuses(&statuses, &self.settings);
         let ready = crate::engine::free_pool(&pool).len();
         let engines = crate::engine::distinct_engines(&pool);
@@ -2359,6 +2642,7 @@ impl AppView {
             let color = match lane.state {
                 "running" => p.accent,
                 "waiting" => p.warn,
+                "blocked" => p.bad,
                 "idle" => p.ok,
                 _ => p.dim,
             };
@@ -3403,6 +3687,41 @@ mod tests {
         assert_eq!(board_summary(4, 0), "4 tickets");
         assert_eq!(board_summary(4, 1), "4 tickets · 1 needs you");
         assert_eq!(board_summary(4, 2), "4 tickets · 2 need you");
+    }
+
+    #[test]
+    fn needs_cue_shows_only_when_items_wait() {
+        assert_eq!(super::needs_cue_line(0, None), "");
+        assert_eq!(
+            super::needs_cue_line(0, Some("buffy-1 asks: Can I ship it?")),
+            ""
+        );
+        assert_eq!(
+            super::needs_cue_line(1, Some("buffy-1 asks: Can I ship it?")),
+            "1 waiting · buffy-1 asks: Can I ship it?"
+        );
+        assert_eq!(super::needs_cue_line(2, None), "2 waiting");
+        assert_eq!(super::needs_cue_line(3, Some("  ")), "3 waiting");
+    }
+
+    #[test]
+    fn chart_bars_scale_today_completions() {
+        let mut hours = [0u32; crate::agent_stats::CHART_HOURS];
+        hours[9] = 3;
+        hours[14] = 1;
+        let chart = crate::agent_stats::TodayChart {
+            hours,
+            total: 4,
+            known: true,
+            unknown: vec!["Local CLIs"],
+        };
+        let bars = super::chart_bars(&chart);
+        assert_eq!(bars[9], 40.0);
+        assert!(bars[14] > 13.0 && bars[14] < 14.0, "{}", bars[14]);
+        assert_eq!(bars[0], 0.0);
+        assert_eq!(bars.iter().filter(|h| **h > 0.0).count(), 2);
+        let unknown = crate::agent_stats::TodayChart::default();
+        assert!(super::chart_bars(&unknown).iter().all(|h| *h == 0.0));
     }
 
     #[test]

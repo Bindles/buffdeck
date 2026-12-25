@@ -207,6 +207,8 @@ pub struct AppView {
     pub(crate) needs_attention_pending: bool,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
+    /// Last `agents.json` text this app wrote (a change repaints the board).
+    pub(crate) agents_state_text: String,
     /// WORKERS send bar: armed slot id (None = closed) and the typed job text.
     pub workers_send_to: Option<String>,
     pub workers_draft: String,
