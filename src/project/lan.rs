@@ -104,11 +104,42 @@ fn lan_peer_status_with(bin: &Path) -> Result<LanPeer, String> {
         "Lan Mouse is not available (optional). Install or start Lan Mouse to send files to another PC."
             .to_string()
     };
-    let out = Command::new(bin)
-        .args(["status", "--json"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| unavailable())?;
+    // Retry the spawn a few times: on a busy CI box an executable script can
+    // hit a transient ETXTBSY/EAGAIN right after being written.
+    let mut last_err = None;
+    let mut out = None;
+    for attempt in 0..5 {
+        match Command::new(bin)
+            .args(["status", "--json"])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) => {
+                out = Some(o);
+                break;
+            }
+            Err(e) => {
+                let retryable = bin.is_absolute()
+                    && bin.exists()
+                    && (e.raw_os_error() == Some(26) || e.raw_os_error() == Some(11));
+                last_err = Some(e);
+                if !retryable || attempt == 4 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+            }
+        }
+    }
+    let out = match out {
+        Some(o) => o,
+        None => {
+            let e = last_err.map(|e| e.to_string()).unwrap_or_default();
+            if bin.is_absolute() && bin.exists() {
+                return Err(format!("Could not run Lan Mouse ({}): {e}", bin.display()));
+            }
+            return Err(unavailable());
+        }
+    };
     if !out.status.success() {
         return Err(unavailable());
     }
