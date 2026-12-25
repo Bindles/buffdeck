@@ -1,7 +1,7 @@
 # Roadmap: projmap
 
 Goal: harden the Windows ProjMap app described in projmap-win/README.md with tests and honest docs.
-Hours: 10 of 10 done
+Hours: 10 of 10 done + PM-1 done
 
 ## Cards
 
@@ -147,3 +147,11 @@ Group D hours: 10 of 10 done (D1-D5 done; no safe card left, no Nick-needed card
   files: projmap-win/src/main.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   closes: projmap-win/README.md lines 112-114 ("project list views, fuzzy search, sort modes, palette ... frecency and status lines").
   done when: tests cover printable punctuation, accents, colon and backslash accepted by the shared text-input helper, control chars rejected, and fuzzy path matching for a Windows path; tests and fmt check pass.
+
+## Group E (cleanup)
+
+- [x] PM-1 Fix cargo fmt and clippy debt while ROADMAP says all done
+  The roadmap claimed every card done while `cargo fmt --check` failed and `cargo clippy --all-targets -- -D warnings` reported 20 errors (collapsible ifs, unneeded returns, 2 test-only helpers dead in the bin target).
+  files: projmap-win/src/main.rs, projmap-win/src/projects.rs, projmap-win/src/stats.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  done when: `cargo fmt --manifest-path projmap-win/Cargo.toml --check` exits 0 and `cargo clippy --manifest-path projmap-win/Cargo.toml --all-targets -- -D warnings` exits 0; tests pass.
+  done 2026-12-25 (ASUS, buffy-1): fmt check exit 0, clippy exit 0, 59 tests passed, 0 failed.

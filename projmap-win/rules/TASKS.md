@@ -1,3 +1,9 @@
+## Done: PM-1 fmt and clippy debt
+
+- [x] Read rules/RULES.md, ROADMAP.md and TASKS.md. Ran `cargo fmt --check` (failed, diffs in src/main.rs) and `cargo clippy --all-targets -- -D warnings` (20 errors: collapsible ifs in main.rs/projects.rs/stats.rs, unneeded returns in main.rs, `RemoveConfirm::take` and `pick_freebuff_state_path` unused in the bin target).
+- [x] Ran `cargo clippy --fix --allow-dirty --all-targets` (18 fixes), marked the two test-only helpers `#[cfg(test)]`, ran `cargo fmt`.
+- [x] Ran `cargo fmt --check` (exit 0), `cargo clippy --all-targets -- -D warnings` (exit 0), `cargo test` (59 passed, 0 failed). Ticked PM-1 in ROADMAP.md and committed only projmap-win files and rules.
+
 ## Done: D5 QUERY-INPUT
 
 - [x] Read rules/RULES.md, README lines 112-114, and the Quick jump/search key handling in `projmap-win/src/main.rs`.
