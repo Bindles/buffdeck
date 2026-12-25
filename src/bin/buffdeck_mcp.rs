@@ -2,6 +2,8 @@
 
 #[path = "../flock_mcp.rs"]
 mod flock_mcp;
+#[path = "../worker_tabs.rs"]
+mod worker_tabs;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

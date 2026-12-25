@@ -135,6 +135,9 @@ impl AppView {
         // Flock system state from the shared flock folder (read-only).
         scroll = scroll.child(self.flock_system_card());
 
+        // Live workers in the one terminal container, with FOCUS buttons.
+        scroll = scroll.child(self.fleet_workers_card(cx));
+
         // Saved PCs on this LAN with wake-on-LAN rows and a typed box.
         scroll = scroll.child(self.fleet_pcs_card(window, cx));
 

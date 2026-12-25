@@ -25,7 +25,7 @@ It reads and writes the flock files on disk. Default root: `C:\Users\B1NDL\flock
 | `cards_list` | Queue cards with state `queued`/`running`/`blocked`/`done` and blocked reason. Optional `state`, `machine`. |
 | `card_take` | Take one queued card for a machine (`card`, optional `machine`). Refuses done, blocked or already running cards. Sets ledger and queue header to `running`. |
 | `card_done` | Finish a card as `done`, or as `blocked` when `reason` is given. Updates ledger and queue header. |
-| `worker_start` | Start a `kilo`/`opencode`/`freecode` worker on a card for a machine (`machine`, `card`, `kind`, optional `path`, `prompt`). Local machine starts the CLI with no window; a remote machine gets a job file in `jobs/<pc>/new/`. |
+| `worker_start` | Start a `kilo`/`opencode`/`freecode` worker on a card for a machine (`machine`, `card`, `kind`, optional `path`, `prompt`). Local machine opens one tab in the `buffy-workers` Windows Terminal window (tmux session on Linux), titled with the card id and started in the worker's folder; a remote machine gets a job file in `jobs/<pc>/new/`. |
 | `worker_stop` | Stop a worker by `id` or by `card` (`machine` optional). Kills the local process or moves the queued job file to `jobs/<pc>/dead/`. |
 | `worker_logs` | Last lines of a worker log (`id` or `card`, optional `tail`). Remote queued jobs show the job or answer file. |
 | `send_message` | Write a message to a box inbox (`to`, `text`, optional `subject`, `from`). `to` is a machine id or an inbox seat. |
@@ -75,4 +75,4 @@ Each `tools/call` reply is `{"jsonrpc":"2.0","id":N,"result":{"content":[{"type"
 - `BUFFDECK_MCP_KILO` / `BUFFDECK_MCP_OPENCODE` / `BUFFDECK_MCP_FREECODE` - worker binary per kind (default: the kind name)
 - `buffdeck-mcp --help` lists the tools and environment
 
-Local workers run `<kind> run [--auto] <prompt>` in the given path with stdout and stderr in `jobs/<machine>/workers/<id>.log`. A worker record stays `running` until `worker_stop`; `worker_start` refuses a second active worker for the same card and machine.
+Local workers run `<kind> run [--auto] <prompt>` in the given path with stdout and stderr in `jobs/<machine>/workers/<id>.log`. Each live worker gets one tab in the one terminal container (`buffy-workers`); the tab closes when the worker exits or its card ends, and closing the window ends all its workers. The window starts minimized and only comes forward from the FOCUS button in the WORKERS card. Set `BUFFDECK_WORKER_TABS=off` (or `BUFFDECK_MCP_TABS=off`) to use the direct hidden spawn fallback. A worker record stays `running` until `worker_stop`; `worker_start` refuses a second active worker for the same card and machine.

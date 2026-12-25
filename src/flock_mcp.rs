@@ -40,6 +40,10 @@ pub struct Ctx {
     pub root: PathBuf,
     pub local: String,
     pub bins: BTreeMap<String, String>,
+    /// Local workers run in the terminal container (WT window / tmux) when
+    /// available. Set `BUFFDECK_MCP_TABS=off` (or `tabs: false`) for the
+    /// direct hidden spawn fallback.
+    pub tabs: bool,
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
@@ -78,7 +82,20 @@ impl Ctx {
                 env_nonempty(&key).unwrap_or_else(|| kind.to_string()),
             );
         }
-        Ctx { root, local, bins }
+        let tabs = env_nonempty("BUFFDECK_MCP_TABS")
+            .map(|v| {
+                !matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "0" | "off" | "false" | "no"
+                )
+            })
+            .unwrap_or(true);
+        Ctx {
+            root,
+            local,
+            bins,
+            tabs,
+        }
     }
 }
 
@@ -1107,6 +1124,8 @@ fn card_done(ctx: &Ctx, args: &Value) -> Result<Value, String> {
         reason.as_deref().unwrap_or(""),
     )?;
     let queue_changed = update_queue_state(&ctx.root, &lay, &card.id, queue_state);
+    // A card that ends takes its worker tabs with it.
+    crate::worker_tabs::stop_card_workers(&ctx.root, &card.id);
     Ok(json!({
         "ok": true,
         "card": {
@@ -1432,28 +1451,51 @@ fn worker_start(ctx: &Ctx, args: &Value) -> Result<Value, String> {
         let bin = ctx.bins.get(&kind).cloned().unwrap_or_else(|| kind.clone());
         let argv = worker_args(&kind, &prompt);
         let log_path = wdir.join(format!("{id}.log"));
-        let log = fs::File::create(&log_path)
-            .map_err(|e| format!("cannot create log {}: {e}", log_path.display()))?;
-        let log_err = log
-            .try_clone()
-            .map_err(|e| format!("cannot open log {}: {e}", log_path.display()))?;
-        let mut cmd = Command::new(&bin);
-        cmd.args(&argv)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err));
-        if let Some(dir) = &work_path {
-            cmd.current_dir(dir);
+        let mut started_tab = false;
+        let mut pid: Option<u32> = None;
+        if ctx.tabs && crate::worker_tabs::tabs_available() {
+            let dir = work_path.clone().unwrap_or_else(|| ctx.root.clone());
+            let pid_path = wdir.join(format!("{id}.pid"));
+            let command = crate::worker_tabs::worker_tab_command(&bin, &argv, &log_path, &pid_path);
+            if crate::worker_tabs::open_worker_tab(&dir.to_string_lossy(), &card.id, &command)
+                .is_ok()
+            {
+                started_tab = true;
+                for _ in 0..30 {
+                    if let Ok(t) = fs::read_to_string(&pid_path)
+                        && let Ok(v) = t.trim().parse::<u32>()
+                    {
+                        pid = Some(v);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
+        if !started_tab {
+            let log = fs::File::create(&log_path)
+                .map_err(|e| format!("cannot create log {}: {e}", log_path.display()))?;
+            let log_err = log
+                .try_clone()
+                .map_err(|e| format!("cannot open log {}: {e}", log_path.display()))?;
+            let mut cmd = Command::new(&bin);
+            cmd.args(&argv)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(log_err));
+            if let Some(dir) = &work_path {
+                cmd.current_dir(dir);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("cannot start {bin}: {e}"))?;
+            pid = Some(child.id());
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start {bin}: {e}"))?;
-        let pid = child.id();
         let rec = json!({
             "id": id,
             "machine": machine,
@@ -1463,6 +1505,7 @@ fn worker_start(ctx: &Ctx, args: &Value) -> Result<Value, String> {
             "prompt": prompt,
             "command": format!("{bin} {}", argv.join(" ")),
             "pid": pid,
+            "tab": started_tab,
             "log": log_path.to_string_lossy(),
             "job": Value::Null,
             "state": "running",
@@ -1470,7 +1513,7 @@ fn worker_start(ctx: &Ctx, args: &Value) -> Result<Value, String> {
             "stopped": Value::Null,
         });
         save_worker_record(&rec_path, &rec)?;
-        Ok(json!({ "ok": true, "local": true, "worker": rec }))
+        Ok(json!({ "ok": true, "local": true, "tab": started_tab, "worker": rec }))
     } else {
         let stamp = utc_stamp();
         let name = format!("{stamp}-{}.md", hex4());
@@ -2234,6 +2277,7 @@ mod tests {
             root: root.to_path_buf(),
             local: "asus".into(),
             bins: BTreeMap::new(),
+            tabs: false,
         };
         (tmp, ctx)
     }
@@ -2729,6 +2773,7 @@ mod tests {
             root: root.to_path_buf(),
             local: "asus".into(),
             bins: BTreeMap::new(),
+            tabs: false,
         };
         put(&root.join("home/crown.txt"), "legion\n");
         put(
@@ -2743,6 +2788,7 @@ mod tests {
             root: empty.path().join("nope"),
             local: "asus".into(),
             bins: BTreeMap::new(),
+            tabs: false,
         };
         let err = call_tool(&bad, "flock_status", &json!({})).unwrap_err();
         assert!(err.contains("flock folder not found"));

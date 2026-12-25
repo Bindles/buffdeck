@@ -118,6 +118,7 @@ mod wake;
 mod widgets;
 mod workbench;
 mod worker_queue;
+mod worker_tabs;
 mod workers;
 mod workspace_sync;
 mod xpc;
