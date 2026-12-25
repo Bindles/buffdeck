@@ -569,12 +569,12 @@ int main(int argc, char **argv) {
                 if (wl_display_roundtrip(dpy) < 0) break;
                 usleep(60000);
                 if (dy != 0) {
-                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 0, 0, wl_fixed_from_double((double)dy));
+                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 0, wl_fixed_from_double((double)dy));
                     zwlr_virtual_pointer_v1_frame(vp);
                     if (wl_display_roundtrip(dpy) < 0) break;
                 }
                 if (dx != 0) {
-                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 1, 0, wl_fixed_from_double((double)dx));
+                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 1, wl_fixed_from_double((double)dx));
                     zwlr_virtual_pointer_v1_frame(vp);
                     if (wl_display_roundtrip(dpy) < 0) break;
                 }
