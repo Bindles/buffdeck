@@ -3,7 +3,7 @@
 //! The queue model lives in `src/needs_you.rs`; this file renders it and
 //! routes keys and clicks to the existing answer paths.
 
-use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, SMALL, TITLE, pal};
+use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, TITLE, pal};
 use super::{OneScreen, one_btn};
 use crate::app::AppView;
 use crate::needs_you::{NeedKind, NeedsItem};
@@ -138,10 +138,8 @@ impl AppView {
                 .border_color(hxa(p.bad, 0.35))
                 .bg(hxa(p.bad, 0.04))
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(SM))
                 .px(px(24.))
                 .child(
                     div()
@@ -149,18 +147,7 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(SECTION))
                         .text_color(hx(p.text))
-                        .child("Nothing needs you."),
-                )
-                .child(
-                    div()
-                        .max_w(px(460.))
-                        .text_center()
-                        .font_family(FONT_MONO)
-                        .text_size(px(SMALL))
-                        .text_color(hx(p.dim))
-                        .child(
-                            "When a chat asks a question, an approval waits, or a job is blocked, it shows here with the source, the question and its choices.",
-                        ),
+                        .child(empty_line()),
                 )
         } else {
             let rows: Vec<AnyElement> = items
@@ -330,5 +317,28 @@ pub fn rail_badge(waiting: usize) -> String {
         String::new()
     } else {
         format!("{}", waiting.min(99))
+    }
+}
+
+/// The empty state: one calm line and nothing else.
+pub fn empty_line() -> &'static str {
+    "Nothing needs you."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{empty_line, rail_badge};
+    use crate::needs_you::{NeedSources, NeedsState};
+
+    #[test]
+    fn empty_state_is_one_calm_line_and_nothing_else() {
+        let line = empty_line();
+        assert_eq!(line, "Nothing needs you.");
+        assert!(!line.contains('\n'));
+        assert!(line.chars().count() <= 32, "one short calm line: {line}");
+        let mut state = NeedsState::default();
+        assert!(state.absorb(&NeedSources::default()).is_empty());
+        assert!(state.current().is_none());
+        assert_eq!(rail_badge(state.items.len()), "");
     }
 }

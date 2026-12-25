@@ -1202,3 +1202,29 @@ worth the cost" and nothing is built.
 - F6 VIS-POLISH · Tab and Shift+Tab move between ONE controls. Amber marks keyboard focus. Pressed and hover feedback is immediate, including with reduced motion. Night mode uses Midnight without changing the saved theme. Windows check with temporary data and window messages, 1280×720 to 1024×640, minimize, restore and back. TEAM retained the scrolled Roles and Models section. Daylight and Midnight HOME and TEAM captures checked. No live overnight jobs started.
 
 - F7 VIS-DOCS · [ONE look guide and six release captures](LOOK.md) at 1360×900 with sample folders and workers. Windows release build passed with two existing tray warnings. Clippy passed with warnings denied. Full tests passed 1,114 with 7 ignored. Repository formatting still flags the original call at src/project/projmap.rs line 139. Group F left that protected file alone.
+
+## 16. NEEDS YOU (P2, 2026-12-23)
+
+One view for anything that waits for Alexandra. Open it from the rail or with
+`Ctrl+Shift+N`. The rail shows a count badge while items wait.
+
+- **Queue items**: each item shows the source (project, chat or task title, PC),
+  one plain question, the options as buttons and the time it arrived.
+- **Sources**: an open a2a `ask` for this agent, a pending remote approval and a
+  blocked autonomy task. No source, no item.
+- **Keys**: `1..9` pick an option, `Enter` confirms, `Esc` dismisses, `↑`/`↓`
+  change the selected item. One click on an option answers at once.
+- **Answer path**: an answered item leaves the view and its answer goes back
+  through the existing path: a2a reply/receipt for the chat that asked,
+  `resolve_remote_request` for an approval, `handle_task_reopen` /
+  `handle_task_remove` for a blocked job, and `ctl answer <id> <choice>` for
+  the Buffy loop. A second answer is refused (`already answered`).
+- **Empty state**: one calm line, `Nothing needs you.`, and nothing else.
+- **Toast and cue**: a new item shows a toast with the source name, one line of
+  the question and an OPEN button that opens NEEDS YOU on that item. The cue is
+  the red panel, one short beep and the blinking title `● NEEDS YOU (N) ·
+  BuffDeck` until the view is read. One cue per new item, no spam.
+- **Limits**: nothing is answered without a key or click. No auto-answer.
+- **Files**: `src/needs_you.rs`, `src/views_one/needs_you.rs`,
+  `src/app/tick/needs.rs`, `src/views_one/mod.rs`, `src/app/render/topbar.rs`,
+  `src/buffy_ctl.rs`.
