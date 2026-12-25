@@ -710,10 +710,10 @@ impl WorkersSnapshot {
 
 fn folder_name(folder: &str) -> String {
     let f = folder.trim().trim_end_matches(['/', '\\']);
-    Path::new(f)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
+    f.rsplit(['/', '\\'])
+        .next()
         .unwrap_or_default()
+        .to_string()
 }
 
 pub fn parse_iso_ms(s: &str) -> Option<i64> {
