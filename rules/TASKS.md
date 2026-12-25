@@ -196,9 +196,17 @@ Group D is done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1, ORCH-1): no safe Gro
 
 needs Nick: the hotpush pushes, the running app must be closed by hand, the release exe restarted on port 8791, and Nick walks the §6.1 checklist.
 
-- [ ] Close the running app with Nick (do not kill it unasked), run `scripts/dual-os-hotpush.ps1 -Message "..."` so the release builds, pushes and exits 0.
-- [ ] Start the release exe (port 8791) and confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
-- [ ] Ask Nick to walk the §6.1 slice checklist (or record "not viewed") and record the numbers in TASKS.md; tick B2 in rules/ROADMAP.md.
+Done without Nick (2026-12-24 night, ASUS, branch main, no push):
+
+- [x] Built the release from the current tree (HEAD 31d8df0, dirty tree only in the 3 protected ProjMap files): `cargo build --release --bin buffdeck` exit 0 in 2.90s (incremental, no source change since the last release build), exe `target/release/buffdeck.exe` 43,941,376 bytes written 2026-12-24 12:47. `cargo fmt --check` exit 0. `cargo clippy --all-targets -- -D warnings` exit 0.
+- [x] Ran the card smoke on the release exe: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-windows.ps1 -Exe target/release/buffdeck.exe` -> `smoke: 13 passed, 0 failed, 0 skipped`, exit 0.
+- [x] Start check on port 8791 in a temp home (no real `~/.config/buffdeck` read or written; window started minimized so it did not pop over Fortnite): release exe PID 45468, log `BuffDeck 1.0.0 starting (pid 45468)` 22:48:38.294 -> `window opened` 22:48:38.694 (400 ms; 1323 ms from spawn), listening `0.0.0.0:8791 pid=45468` (temp settings `share_fleet=true`, `fleet_port=8791`, `one_ui=true`), closed with WM_CLOSE, exit 0, 0 buffdeck processes left. Real HOME/4 rail buttons not viewed (minimized start).
+
+Waiting on Nick (exact lines):
+
+- [ ] Close the running app with Nick by hand (do not kill it unasked), then on `main` run: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dual-os-hotpush.ps1 -Message "B2 SLICE-REL-1 release"` -> it builds the release, pushes `origin main`, notifies linux-buffy and must exit 0.
+- [ ] Start the release exe on port 8791: `target\release\buffdeck.exe` -> confirm the window opens on HOME with 4 rail buttons; record the window ms and PID.
+- [ ] Ask Nick to walk the `docs/ONE-KANBAN.md` §6.1 slice checklist (items 1-8; item 1 follows N5, old screens default with top bar ONE, ONE is opt-in) or record "not viewed"; record the verdict and numbers in TASKS.md; then tick B2 in rules/ROADMAP.md.
 
 ## Done: C2 Docs truth pass after the agentview work
 
