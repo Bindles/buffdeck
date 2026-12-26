@@ -1308,11 +1308,6 @@ mod tests {
 
     fn sample_sources(now_ms: i64) -> (WorkersSnapshot, FreebuffQueueData, FlockJobsData) {
         let day_start = start_of_today_ms(now_ms);
-        // Pin the probe instant a safe distance past local midnight so the
-        // "done today" fixture timestamps (the done chat and the done lane
-        // slot, offsets of 1 s and 30 s) stay inside the current day no
-        // matter when the test runs.
-        let now_ms = day_start + 3_600_000;
         let fb = FreebuffQueueData {
             desktop_found: true,
             chats: vec![
@@ -1397,6 +1392,12 @@ mod tests {
     #[test]
     fn counts_come_from_real_sources_and_sum_up() {
         let now_ms = crate::util::now_ms();
+        let day_start = start_of_today_ms(now_ms);
+        // Pin the probe instant a safe distance past local midnight so the
+        // "done today" fixture timestamps (the done chat and the done lane
+        // slot, offsets of 1 s and 30 s) stay inside the current day no
+        // matter when the test runs.
+        let now_ms = day_start + 3_600_000;
         let (snap, fb, flock) = sample_sources(now_ms);
         let stats = build(&snap, &fb, &flock, now_ms);
 
