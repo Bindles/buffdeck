@@ -3,13 +3,14 @@
 //! The queue model lives in `src/needs_you.rs`; this file renders it and
 //! routes keys and clicks to the existing answer paths.
 
-use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, TITLE, pal};
+use super::style::{BODY, CARD, LG, MD, MONO, SECTION, SM, SMALL, pal};
 use super::{OneScreen, one_btn};
 use crate::app::AppView;
 use crate::needs_you::{NeedKind, NeedsItem};
 use crate::theme::{hx, hxa};
-use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
+use crate::widgets::icon;
 use crate::widgets::{FONT_MONO, FONT_UI};
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -52,7 +53,7 @@ impl AppView {
         handled
     }
 
-    /// The red NEEDS YOU panel: count, empty state, items, options, key help.
+    /// NEEDS YOU panel: count, empty state, items, options, key help.
     pub fn render_one_needs_you(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let now = crate::util::now_ms();
@@ -64,83 +65,50 @@ impl AppView {
         let last = self.needs.last_result.clone();
         let items: Vec<NeedsItem> = self.needs.items.clone();
 
-        let count_text = if waiting == 0 {
-            "0 WAITING".to_string()
-        } else {
-            format!(
-                "{} WAITING{}",
-                waiting,
-                if unread > 0 {
-                    format!(" · {} NEW", unread)
-                } else {
-                    String::new()
-                }
-            )
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .child(
+        let mut summary = format!("{waiting} waiting");
+        if unread > 0 {
+            summary.push_str(&format!(" · {unread} new"));
+        }
+        summary.push_str(&format!(" · {done_today} answered today"));
+        let header = super::page_header(
+            "Needs you",
+            &summary,
+            Some(
                 div()
                     .font_family(FONT_MONO)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(TITLE))
-                    .text_color(hx(p.bad))
-                    .child("NEEDS YOU"),
-            )
-            .child(
-                div()
-                    .px(px(SM))
-                    .h(px(22.))
-                    .rounded(px(999.))
-                    .flex()
-                    .items_center()
-                    .bg(hxa(p.bad, if waiting > 0 { 0.2 } else { 0.08 }))
-                    .border_1()
-                    .border_color(hxa(p.bad, if waiting > 0 { 0.7 } else { 0.3 }))
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(10.))
-                    .text_color(hx(p.bad))
-                    .child(count_text),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
                     .text_color(hx(p.dim))
-                    .truncate()
-                    .child(format!(
-                        "One click or one key. Answers go back to the chat that asked. · {} answered today",
-                        done_today
-                    )),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(FONT_MONO)
                     .text_size(px(MONO))
-                    .text_color(hx(p.dim))
-                    .child("Ctrl+Shift+N"),
-            );
+                    .child("Ctrl+Shift+N")
+                    .into_any_element(),
+            ),
+        );
 
         let panel = if items.is_empty() {
             div()
                 .id("one-needs-empty")
-                .flex_1()
-                .min_h_0()
+                .flex_none()
                 .w_full()
+                .min_h(px(180.))
                 .rounded(px(CARD))
                 .border_1()
-                .border_color(hxa(p.bad, 0.35))
-                .bg(hxa(p.bad, 0.04))
+                .border_color(hx(p.border))
+                .bg(hx(p.panel))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .px(px(24.))
+                .gap(px(MD))
+                .p(px(LG))
+                .child(
+                    div()
+                        .size(px(44.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(hxa(p.accent, 0.08))
+                        .child(icon(IconName::Inbox, p.accent, 22.)),
+                )
                 .child(
                     div()
                         .font_family(FONT_UI)
@@ -182,12 +150,13 @@ impl AppView {
                             .into_any_element(),
                         );
                     }
-                    let kind_label = item.kind.label();
-                    let source = item.source_label();
+                    let kind_label = super::state_label(item.kind.label());
+                    let source = header_source(item);
                     let time = item.time.clone();
                     let question = item.question.clone();
                     div()
                         .id(format!("needs-item-{}", item.id))
+                        .flex_none()
                         .flex()
                         .flex_col()
                         .gap(px(SM))
@@ -196,7 +165,7 @@ impl AppView {
                         .cursor_pointer()
                         .border_1()
                         .border_color(hxa(accent, if is_selected { 0.75 } else { 0.28 }))
-                        .bg(hxa(accent, if is_selected { 0.10 } else { 0.035 }))
+                        .bg(hx(if is_selected { p.hover } else { p.panel }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.needs.select_index(idx);
                             cx.notify();
@@ -206,38 +175,24 @@ impl AppView {
                                 .flex()
                                 .items_center()
                                 .gap(px(SM))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(SM))
-                                        .h(px(18.))
-                                        .rounded(px(CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .bg(hxa(kind_color, 0.14))
-                                        .border_1()
-                                        .border_color(hxa(kind_color, 0.55))
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_size(px(10.))
-                                        .text_color(hx(kind_color))
-                                        .child(kind_label),
-                                )
+                                .flex_wrap()
+                                .child(super::pill(kind_label, kind_color, 0.08, kind_color))
                                 .child(
                                     div()
                                         .flex_1()
+                                        .flex_basis(px(120.))
                                         .min_w_0()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(MONO))
-                                        .text_color(hx(if is_selected { p.text } else { p.dim }))
-                                        .truncate()
+                                        .font_family(FONT_UI)
+                                        .text_size(px(SMALL))
+                                        .text_color(hx(p.secondary))
+                                        .whitespace_normal()
                                         .child(source),
                                 )
                                 .child(
                                     div()
                                         .flex_none()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.))
+                                        .text_size(px(MONO))
                                         .text_color(hx(p.dim))
                                         .child(time),
                                 ),
@@ -250,19 +205,26 @@ impl AppView {
                                 .text_color(hx(p.text))
                                 .child(question),
                         )
-                        .child(div().flex().items_center().gap(px(SM)).children(options))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(SM))
+                                .flex_wrap()
+                                .children(options),
+                        )
                         .into_any_element()
                 })
                 .collect();
             div()
                 .id("one-needs-scroll")
-                .flex_1()
+                .flex_shrink(1.)
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
                 .rounded(px(CARD))
                 .border_1()
-                .border_color(hxa(p.bad, 0.65))
+                .border_color(hxa(p.bad, 0.35))
                 .bg(hxa(p.bad, 0.055))
                 .p(px(MD))
                 .flex()
@@ -272,6 +234,8 @@ impl AppView {
         };
 
         let footer = div()
+            .flex_none()
+            .flex_wrap()
             .flex()
             .items_center()
             .gap(px(SM))
@@ -279,8 +243,8 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
+                    .font_family(FONT_UI)
+                    .text_size(px(SMALL))
                     .text_color(hx(p.dim))
                     .child(footer_hint(items.len())),
             )
@@ -288,7 +252,7 @@ impl AppView {
                 el.child(
                     div()
                         .flex_none()
-                        .max_w(px(460.))
+                        .max_w_full()
                         .font_family(FONT_MONO)
                         .text_size(px(MONO))
                         .text_color(hx(p.warn))
@@ -301,9 +265,8 @@ impl AppView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(SM))
-            .px(px(PAGE_PAD_X))
-            .py(px(PAGE_PAD_Y))
+            .gap(px(MD))
+            .p(px(LG))
             .child(header)
             .child(panel)
             .child(footer)
@@ -311,12 +274,34 @@ impl AppView {
     }
 }
 
+/// Source text in an item header. A blocked job already names its task in
+/// the question, so its header keeps the project and PC and does not repeat
+/// the task title. Fall back to the full label when nothing else is left.
+pub fn header_source(item: &NeedsItem) -> String {
+    let title = item.source.chat.trim();
+    if item.kind == NeedKind::Job && !title.is_empty() && item.question.contains(title) {
+        let parts: Vec<&str> = [item.source.project.as_str(), item.source.pc.as_str()]
+            .into_iter()
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if !parts.is_empty() {
+            return parts.join(" · ");
+        }
+    }
+    item.source_label()
+}
+
 /// Plain rail badge text for NEEDS YOU: empty when nothing waits.
 pub fn rail_badge(waiting: usize) -> String {
     if waiting == 0 {
         String::new()
     } else {
-        format!("{}", waiting.min(99))
+        if waiting > 99 {
+            "99+".to_owned()
+        } else {
+            waiting.to_string()
+        }
     }
 }
 
@@ -336,8 +321,68 @@ pub fn footer_hint(waiting: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{empty_line, rail_badge};
-    use crate::needs_you::{NeedSources, NeedsState};
+    use super::{empty_line, header_source, rail_badge};
+    use crate::needs_you::{NeedKind, NeedSource, NeedSources, NeedsItem, NeedsState};
+
+    fn item(kind: NeedKind, project: &str, chat: &str, pc: &str, question: &str) -> NeedsItem {
+        NeedsItem {
+            id: "i-1".into(),
+            kind,
+            source: NeedSource {
+                project: project.into(),
+                chat: chat.into(),
+                pc: pc.into(),
+            },
+            question: question.into(),
+            options: vec!["Retry".into(), "Remove".into()],
+            arrived_ms: 0,
+            time: "21:40:10".into(),
+        }
+    }
+
+    #[test]
+    fn blocked_job_header_drops_the_task_title_the_question_already_names() {
+        let job = item(
+            NeedKind::Job,
+            "Storefront",
+            "Check the checkout timeout before sending a receipt",
+            "ASUS",
+            "Job \"Check the checkout timeout before sending a receipt\" failed. Retry it or remove it?",
+        );
+        assert_eq!(header_source(&job), "Storefront · ASUS");
+    }
+
+    #[test]
+    fn header_source_keeps_the_title_when_the_question_does_not_name_it() {
+        let job = item(
+            NeedKind::Job,
+            "Storefront",
+            "Receipt preview",
+            "ASUS",
+            "Job is blocked after 3 tries. Retry it or remove it?",
+        );
+        assert_eq!(header_source(&job), "Storefront · Receipt preview · ASUS");
+        let chat = item(
+            NeedKind::Chat,
+            "Storefront",
+            "Check in",
+            "ASUS",
+            "Check in asks: Can you read the shared folder?",
+        );
+        assert_eq!(header_source(&chat), "Storefront · Check in · ASUS");
+    }
+
+    #[test]
+    fn header_source_falls_back_to_the_full_label_when_project_and_pc_are_empty() {
+        let job = item(
+            NeedKind::Job,
+            "",
+            "Check the checkout timeout",
+            "",
+            "Job \"Check the checkout timeout\" failed. Retry it or remove it?",
+        );
+        assert_eq!(header_source(&job), "Check the checkout timeout");
+    }
 
     #[test]
     fn footer_hint_is_calm_when_empty_and_key_help_when_items_wait() {
@@ -355,5 +400,6 @@ mod tests {
         assert!(state.absorb(&NeedSources::default()).is_empty());
         assert!(state.current().is_none());
         assert_eq!(rail_badge(state.items.len()), "");
+        assert_eq!(rail_badge(120), "99+");
     }
 }

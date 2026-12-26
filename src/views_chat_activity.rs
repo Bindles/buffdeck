@@ -7,7 +7,8 @@ use gpui_kit::*;
 
 use crate::app::AppView;
 use crate::chat_activity::ActivityFeed;
-use crate::theme::{hx, hxa, pal};
+use crate::theme::{hx, pal};
+use crate::views_one::style::{LINE, SM, SMALL, XS};
 use crate::widgets::*;
 
 fn what_color(what: &str) -> u32 {
@@ -27,7 +28,7 @@ pub fn row_detail(detail: &str) -> String {
     detail.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Panel body: status line plus one mono row per event, newest first.
+/// Newest first, with a stable time column and wrapping details.
 pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     let p = pal();
     let mut col = div()
@@ -39,8 +40,7 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     if !feed.status.is_empty() {
         col = col.child(
             div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
+                .text_size(px(SMALL))
                 .text_color(hx(p.amber))
                 .whitespace_normal()
                 .child(feed.status.clone()),
@@ -49,8 +49,7 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     if !feed.empty_line.is_empty() {
         col = col.child(
             div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.))
+                .text_size(px(SMALL))
                 .text_color(hx(p.muted))
                 .whitespace_normal()
                 .child(feed.empty_line.clone()),
@@ -60,66 +59,55 @@ pub fn activity_body(feed: &ActivityFeed) -> Stateful<Div> {
     for (i, ev) in feed.events.iter().enumerate() {
         let wc = what_color(&ev.what);
         let detail = row_detail(&ev.detail);
-        let mut row = div()
-            .id(format!("ca-row-{}", i))
+        let label = div()
             .flex()
-            .items_start()
-            .gap_2()
-            .w_full()
-            .min_w_0()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(0.))
-            .border_1()
-            .border_color(hxa(p.border, 0.6))
-            .bg(if i % 2 == 0 {
-                hx(p.bg_deep)
-            } else {
-                hx(p.panel)
-            })
-            .font_family(FONT_MONO)
-            .text_size(px(9.5))
+            .flex_wrap()
+            .items_center()
+            .gap(px(SM))
             .child(
                 div()
-                    .flex_none()
-                    .text_color(hx(p.muted))
-                    .child(ev.time.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(px(150.))
-                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hx(p.text))
                     .child(ev.project.clone()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(px(140.))
-                    .truncate()
-                    .text_color(hx(p.text_soft))
-                    .child(format!("· {}", ev.chat)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(hx(wc))
-                    .child(format!("-> {}", ev.what)),
-            );
+            .child(div().text_color(hx(p.text_soft)).child(ev.chat.clone()))
+            .child(div().text_color(hx(wc)).child(ev.what.clone()));
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(XS))
+            .child(label);
         if !detail.is_empty() {
-            row = row.child(
+            content = content.child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .text_color(hx(p.muted))
                     .whitespace_normal()
                     .child(detail),
             );
         }
-        col = col.child(row);
+        col = col.child(
+            div()
+                .id(format!("ca-row-{i}"))
+                .flex_none()
+                .flex()
+                .items_start()
+                .gap(px(SM))
+                .w_full()
+                .py(px(SM))
+                .border_t_1()
+                .border_color(hx(p.border))
+                .text_size(px(SMALL))
+                .line_height(px(LINE))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(FONT_MONO)
+                        .text_color(hx(p.muted))
+                        .child(ev.time.clone()),
+                )
+                .child(content),
+        );
     }
     col
 }

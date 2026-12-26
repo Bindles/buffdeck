@@ -6,6 +6,8 @@ impl Render for MachineTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         div()
+            .max_w(px(480.))
+            .whitespace_normal()
             .p(px(SM))
             .rounded(px(CONTROL))
             .bg(hx(p.hover))
@@ -20,6 +22,18 @@ pub(crate) fn machine_label(name: &str) -> String {
         name.to_owned()
     }
 }
+pub(super) fn rail_label(screen: OneScreen) -> &'static str {
+    match screen {
+        OneScreen::Home => "Home",
+        OneScreen::Board => "Board",
+        OneScreen::Team => "Team",
+        OneScreen::Settings => "Settings",
+        OneScreen::Agents => "Agents",
+        OneScreen::Workers => "Workers",
+        OneScreen::NeedsYou => "Needs you",
+    }
+}
+
 pub(super) fn active(current: OneScreen, item: OneScreen) -> bool {
     current == item
 }

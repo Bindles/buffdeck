@@ -9,8 +9,8 @@ use gpui_kit::*;
 use crate::freecode_queue::{
     EMPTY_NOTE, FreecodeQueueData, FreecodeWorker, ItemState, WorkerState,
 };
-use crate::theme::{hx, hxa, pal};
-use crate::widgets::*;
+use crate::theme::pal;
+use crate::views_one::queue;
 
 /// Maximum worker rows shown in the panel (active workers always fit first).
 pub const MAX_ROWS: usize = 10;
@@ -44,11 +44,11 @@ pub struct FreecodeView {
 
 /// Plain sentence for the PR slot line.
 pub fn slots_line(data: &FreecodeQueueData) -> String {
-    format!(
-        "{} of {} in use",
-        data.slots.in_use.min(data.slots.goal),
-        data.slots.goal
-    )
+    if data.slots.in_use > data.slots.goal {
+        format!("{} in use · goal {}", data.slots.in_use, data.slots.goal)
+    } else {
+        format!("{} of {} in use", data.slots.in_use, data.slots.goal)
+    }
 }
 
 fn middle(text: &str) -> String {
@@ -182,160 +182,37 @@ fn state_color(state: &str) -> u32 {
 
 /// The read-only panel body for ONE HOME and TEAM.
 pub fn freecode_panel(data: &FreecodeQueueData) -> Div {
-    let p = pal();
     let view = build_view(data);
-    let mut col = div().flex().flex_col().gap_2().w_full();
-
-    col = col
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .flex_wrap()
-                .child(pill(view.slots_line.clone(), p.cyan, 0.1, p.cyan))
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.))
-                        .text_color(hx(p.text_soft))
-                        .whitespace_normal()
-                        .child(view.summary_line),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .font_family(FONT_MONO)
-                .text_size(px(11.))
-                .text_color(hx(p.muted))
-                .child(view.queue_summary),
-        );
-
-    if !view.empty_line.is_empty() {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.))
-                .text_color(hx(p.muted))
-                .whitespace_normal()
-                .child(view.empty_line.clone()),
-        );
+    if view.rows.is_empty() {
+        return div().child(queue::note(if data.found {
+            "No workers found in the available history."
+        } else {
+            "Worker activity unknown. No Freecode history is available."
+        }));
     }
-
-    for (i, row) in view.rows.iter().enumerate() {
-        let sc = state_color(row.state);
-        let mut r = div()
-            .id(format!("fcq-row-{}", i))
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(0.))
-            .bg(hx(p.bg_deep))
-            .border_1()
-            .border_color(hxa(sc, 0.25));
-        let mut line = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .flex_wrap()
-            .child(pill(row.state, sc, 0.12, sc))
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.5))
-                    .text_color(hx(if row.state == "FAILED" {
-                        p.muted
-                    } else {
-                        p.text
-                    }))
-                    .truncate()
-                    .child(middle(&format!("{} — {}", row.project, row.title))),
-            );
-        if !row.model.is_empty() {
-            line = line.child(pill(row.model.clone(), p.muted, 0.08, p.muted));
-        }
-        if !row.detail.is_empty() {
-            line = line.child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
-                    .truncate()
-                    .child(row.detail.clone()),
-            );
-        }
-        if !row.pr_url.is_empty() {
-            line = line.child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.))
-                    .text_color(hx(p.cyan))
-                    .truncate()
-                    .child(row.pr_url.clone()),
-            );
-        }
-        r = r.child(line);
-        for qline in &row.queue_lines {
-            let (state, body) = qline.split_once(" · ").unwrap_or(("WAITING", qline));
-            let qc = state_color(state);
-            r = r.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .pl(px(6.))
-                    .child(pill(state.to_string(), qc, 0.1, qc))
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(p.muted))
-                            .truncate()
-                            .child(body.to_string()),
-                    ),
-            );
-        }
-        if row.hidden_queue > 0 {
-            r = r.child(
-                div()
-                    .pl(px(14.))
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.))
-                    .text_color(hx(p.muted))
-                    .child(format!("+{} more queued", row.hidden_queue)),
-            );
-        }
-        col = col.child(r);
+    let mut col = queue::panel(view.slots_line, &view.summary_line, &view.queue_summary);
+    for (i, r) in view.rows.iter().enumerate() {
+        col = col.child(queue::row(
+            format!("fcq-row-{i}"),
+            queue::Row {
+                state: r.state,
+                color: state_color(r.state),
+                title: &r.title,
+                context: &[&r.project, &r.model, &r.detail, &r.pr_url],
+                queue: &r.queue_lines,
+                remaining: r.hidden_queue,
+            },
+        ));
     }
-
     if view.hidden_rows > 0 {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .child(format!("+{} more freecode workers", view.hidden_rows)),
-        );
+        col = col.child(queue::note(format!("{} more workers", view.hidden_rows)));
     }
-
-    for note in &view.notes {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .whitespace_normal()
-                .child(note.clone()),
-        );
+    col = col.child(queue::note(format!(
+        "BuffDeck aims for {} at a time. Freecode’s limit is unknown.",
+        data.slots.goal
+    )));
+    for note in view.notes.into_iter().skip(1) {
+        col = col.child(queue::note(note));
     }
     col
 }
@@ -407,6 +284,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(slots_line(&data), "2 of 3 in use");
+        let mut busy = data;
+        busy.slots.in_use = 4;
+        assert_eq!(slots_line(&busy), "4 in use · goal 3");
     }
 
     #[test]

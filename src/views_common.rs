@@ -173,9 +173,11 @@ impl AppView {
                 hx(p.border)
             })
             .when(self.settings.one_ui, |v| {
-                v.tab_stop(true)
+                v.rounded(px(crate::views_one::style::CONTROL))
+                    .bg(hx(p.panel))
+                    .tab_stop(true)
                     .hover(|s| s.border_color(hx(p.cyan)))
-                    .focus_visible(|s| s.border_color(hx(p.amber)).border_2())
+                    .focus_visible(|s| s.border_color(hx(p.amber)))
             })
             .cursor_text()
             .on_mouse_down(
@@ -197,6 +199,10 @@ impl AppView {
                     .whitespace_nowrap()
                     .font_family(FONT_MONO)
                     .text_size(px(crate::scale::font(11.5, sc)))
+                    .when(self.settings.one_ui, |s| {
+                        s.font_family(FONT_UI)
+                            .text_size(px(crate::scale::font(crate::views_one::style::BODY, sc)))
+                    })
                     .when(text.is_empty(), |el| {
                         el.text_color(hx(p.faint)).child(placeholder.to_string())
                     })

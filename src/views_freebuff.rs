@@ -9,8 +9,8 @@ use gpui_kit::*;
 use crate::freebuff_queue::{
     ChatState, FreebuffChat, FreebuffQueueData, FreebuffSource, QueueItemState,
 };
-use crate::theme::{hx, hxa, pal};
-use crate::widgets::*;
+use crate::theme::pal;
+use crate::views_one::queue;
 
 /// Maximum chat rows shown in the panel (active chats always fit first).
 pub const MAX_ROWS: usize = 10;
@@ -44,11 +44,8 @@ pub struct FreebuffView {
 /// Plain sentence for the slot line.
 pub fn slots_line(data: &FreebuffQueueData) -> String {
     match data.slots.capacity {
-        Some(cap) => format!("SLOTS · {} OF {} IN USE", data.slots.in_use.min(cap), cap),
-        None => format!(
-            "SLOTS · {} IN USE · cap not exposed locally",
-            data.slots.in_use
-        ),
+        Some(cap) => format!("{} of {} in use", data.slots.in_use.min(cap), cap),
+        None => format!("{} in use · limit unknown", data.slots.in_use),
     }
 }
 
@@ -86,14 +83,21 @@ fn row_for(chat: &FreebuffChat) -> FreebuffRow {
 pub fn build_view(data: &FreebuffQueueData) -> FreebuffView {
     let rows: Vec<FreebuffRow> = data.chats.iter().take(MAX_ROWS).map(row_for).collect();
     let hidden_rows = data.chats.len().saturating_sub(rows.len());
+    let queue = if data.desktop_found {
+        format!(
+            "{} queued ({} waiting, {} done)",
+            data.chats.iter().map(|c| c.queue.len()).sum::<usize>(),
+            data.queue_count(QueueItemState::Waiting),
+            data.queue_count(QueueItemState::Done)
+        )
+    } else {
+        "queue unknown".into()
+    };
     let summary_line = format!(
-        "{} running · {} waiting · {} done · {} queued ({} waiting, {} done)",
+        "{} running · {} waiting · {} done · {queue}",
         data.count(ChatState::Running),
         data.count(ChatState::Waiting),
-        data.count(ChatState::Done),
-        data.chats.iter().map(|c| c.queue.len()).sum::<usize>(),
-        data.queue_count(QueueItemState::Waiting),
-        data.queue_count(QueueItemState::Done),
+        data.count(ChatState::Done)
     );
     let empty_line = if data.chats.is_empty() {
         "No Freebuff chats found on this PC yet.".to_string()
@@ -120,191 +124,54 @@ fn state_color(state: &str) -> u32 {
     }
 }
 
-fn source_color(source: &str) -> u32 {
-    let p = pal();
-    if source == FreebuffSource::Cli.label() {
-        p.violet
+fn source_count(found: bool, count: usize, name: &str) -> String {
+    if found {
+        format!("{count} {name}")
     } else {
-        p.cyan
+        format!("{name} unknown")
     }
 }
 
-/// The read-only panel body for the ONE HOME screen.
 pub fn freebuff_panel(data: &FreebuffQueueData) -> Div {
-    let p = pal();
     let view = build_view(data);
-    let mut col = div().flex().flex_col().gap_2().w_full();
-
-    let head = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .w_full()
-        .flex_wrap()
-        .child(pill(
-            view.slots_line.clone(),
-            if data.slots.in_use > 0 {
-                p.lime
-            } else {
-                p.muted
-            },
-            0.12,
-            if data.slots.in_use > 0 {
-                p.lime
-            } else {
-                p.muted
-            },
-        ))
-        .child(pill(
-            format!("DESKTOP · {}", data.desktop_threads),
-            p.cyan,
-            0.1,
-            p.cyan,
-        ))
-        .child(pill(
-            format!("CLI · {}", data.cli_chats),
-            p.violet,
-            0.1,
-            p.violet,
-        ))
-        .child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .child(view.summary_line.clone()),
-        );
-    col = col.child(head);
-
-    if !view.empty_line.is_empty() {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.))
-                .text_color(hx(p.muted))
-                .whitespace_normal()
-                .child(view.empty_line.clone()),
-        );
+    if !data.desktop_found && !data.cli_found {
+        return div().child(queue::note(
+            "Chat activity unknown. No Desktop or CLI history is available.",
+        ));
     }
-
-    for (i, row) in view.rows.iter().enumerate() {
-        let sc = state_color(row.state);
-        let mut r = div()
-            .id(format!("fbq-row-{}", i))
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(9.))
-            .bg(hx(p.bg_deep))
-            .border_1()
-            .border_color(hxa(sc, 0.25));
-        let mut line = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .flex_wrap()
-            .child(pill(
-                row.source,
-                source_color(row.source),
-                0.1,
-                source_color(row.source),
-            ))
-            .child(pill(row.state, sc, 0.12, sc))
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.5))
-                    .text_color(hx(p.text))
-                    .truncate()
-                    .child(format!("{} — {}", row.project, row.title)),
-            );
-        if !row.model.is_empty() {
-            line = line.child(pill(row.model.clone(), p.muted, 0.08, p.muted));
-        }
-        if !row.detail.is_empty() {
-            line = line.child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.5))
-                    .text_color(hx(p.text_soft))
-                    .truncate()
-                    .child(row.detail.clone()),
-            );
-        }
-        r = r.child(line);
-        for qline in &row.queue_lines {
-            let done = qline.starts_with("DONE");
-            let running = qline.starts_with("RUNNING");
-            let qc = if running {
-                p.lime
-            } else if done {
-                p.muted
-            } else {
-                p.amber
-            };
-            r = r.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .pl(px(6.))
-                    .child(
-                        div()
-                            .w(px(2.))
-                            .h(px(10.))
-                            .rounded(px(999.))
-                            .bg(hxa(qc, 0.8)),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(9.5))
-                            .text_color(hx(qc))
-                            .truncate()
-                            .child(qline.clone()),
-                    ),
-            );
-        }
-        if row.hidden_queue > 0 {
-            r = r.child(
-                div()
-                    .pl(px(14.))
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.))
-                    .text_color(hx(p.muted))
-                    .child(format!("+{} more queued", row.hidden_queue)),
-            );
-        }
-        col = col.child(r);
+    let sources = format!(
+        "{}  ·  {}",
+        source_count(data.desktop_found, data.desktop_threads, "Desktop"),
+        source_count(data.cli_found, data.cli_chats, "CLI")
+    );
+    let mut col = queue::panel(view.slots_line, &sources, &view.summary_line);
+    if view.rows.is_empty() {
+        col = col.child(queue::note(view.empty_line));
     }
-
+    for (i, r) in view.rows.iter().enumerate() {
+        let source = if r.source == FreebuffSource::Cli.label() {
+            "CLI"
+        } else {
+            "Desktop"
+        };
+        col = col.child(queue::row(
+            format!("fbq-row-{i}"),
+            queue::Row {
+                state: r.state,
+                color: state_color(r.state),
+                title: &r.title,
+                context: &[&r.project, source, &r.model, &r.detail],
+                queue: &r.queue_lines,
+                remaining: r.hidden_queue,
+            },
+        ));
+    }
     if view.hidden_rows > 0 {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .child(format!("+{} more Freebuff chats", view.hidden_rows)),
-        );
+        col = col.child(queue::note(format!("{} more chats", view.hidden_rows)));
     }
-
-    for note in &view.notes {
-        col = col.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(9.5))
-                .text_color(hx(p.muted))
-                .whitespace_normal()
-                .child(note.clone()),
-        );
-    }
-    col
+    col.child(queue::note(
+        "Counts cover available history. The CLI queue is unknown.",
+    ))
 }
 
 #[cfg(test)]
@@ -341,6 +208,17 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_is_not_zero() {
+        assert_eq!(super::source_count(false, 0, "Desktop"), "Desktop unknown");
+        assert_eq!(super::source_count(true, 0, "Desktop"), "0 Desktop");
+        assert!(
+            build_view(&FreebuffQueueData::default())
+                .summary_line
+                .ends_with("queue unknown")
+        );
+    }
+
+    #[test]
     fn slots_line_states_in_use_and_the_missing_cap() {
         let mut data = FreebuffQueueData {
             slots: FreebuffSlots {
@@ -350,12 +228,9 @@ mod tests {
             },
             ..Default::default()
         };
-        assert_eq!(
-            slots_line(&data),
-            "SLOTS · 2 IN USE · cap not exposed locally"
-        );
+        assert_eq!(slots_line(&data), "2 in use · limit unknown");
         data.slots.capacity = Some(4);
-        assert_eq!(slots_line(&data), "SLOTS · 2 OF 4 IN USE");
+        assert_eq!(slots_line(&data), "2 of 4 in use");
     }
 
     #[test]
@@ -391,7 +266,7 @@ mod tests {
         let view = build_view(&data);
         assert_eq!(view.rows.len(), 3);
         assert_eq!(view.hidden_rows, 0);
-        assert!(view.slots_line.contains("1 IN USE"));
+        assert!(view.slots_line.contains("1 in use"));
         assert!(view.summary_line.contains("1 running · 1 waiting · 1 done"));
         let first = &view.rows[0];
         assert_eq!(first.source, "DESKTOP");

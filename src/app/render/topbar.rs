@@ -15,7 +15,15 @@ impl AppView {
         let now = now_ms();
         let vw = f32::from(window.viewport_size().width);
         let one_on = self.settings.one_ui;
-        let compact = vw < 900.0;
+        let compact = vw < if one_on { 980. } else { 900. };
+        let tight = one_on && vw < 650.;
+        let corner = px(if one_on {
+            crate::views_one::style::CONTROL
+        } else {
+            8.
+        });
+        let font = if one_on { FONT_UI } else { FONT_MONO };
+        let chrome = if one_on { p.panel } else { p.bg_deep };
         let tiny = vw < 480.0;
         let machine = if self.settings.machine_name.trim().is_empty() {
             config::hostname()
@@ -33,8 +41,14 @@ impl AppView {
         } else {
             p.muted
         };
-        let status_text = if one_on && !self.wb_ui.studio.busy && working + live > 0 {
-            format!("{} running", working.max(live))
+        let status_text = if one_on && !self.wb_ui.studio.busy {
+            if working > 0 {
+                format!("{working} working")
+            } else if live > 0 {
+                format!("{live} open")
+            } else {
+                "Ready".into()
+            }
         } else if self.wb_ui.studio.busy {
             "AGENT WORKING".to_string()
         } else if working > 0 {
@@ -52,9 +66,16 @@ impl AppView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(if compact || one_on { px(8.) } else { px(12.) })
+            .when(one_on, |d| d.whitespace_nowrap())
+            .gap(if tight {
+                px(4.)
+            } else if compact || one_on {
+                px(8.)
+            } else {
+                px(12.)
+            })
             .px(if compact { px(10.) } else { px(16.) })
-            .bg(hx(p.bg_deep))
+            .bg(hx(chrome))
             .border_b_1()
             .border_color(hx(p.border))
             // brand mark
@@ -65,6 +86,7 @@ impl AppView {
                     .gap_2()
                     .child(
                         div()
+                            .flex_none()
                             .size(px(30.))
                             .rounded(px(9.))
                             .flex()
@@ -73,25 +95,28 @@ impl AppView {
                             .bg(linear_gradient(
                                 135.,
                                 linear_color_stop(hsa(p.cyan, 1.0), 0.),
-                                linear_color_stop(hsa(p.violet, 1.0), 1.),
+                                linear_color_stop(
+                                    hsa(if one_on { p.cyan } else { p.violet }, 1.0),
+                                    1.,
+                                ),
                             ))
                             .child(
                                 div()
-                                    .font_family(FONT_MONO)
+                                    .font_family(font)
                                     .font_weight(FontWeight::BOLD)
                                     .text_size(px(16.))
                                     .text_color(hx(p.bg_deep))
                                     .child("B"),
                             ),
                     )
-                    .when(!tiny, |el| {
+                    .when(!tiny && !tight, |el| {
                         el.child(
                             div()
-                                .font_family(FONT_MONO)
+                                .font_family(font)
                                 .font_weight(FontWeight::BOLD)
                                 .text_size(px(17.))
                                 .text_color(hx(p.text))
-                                .child("BUFFDECK"),
+                                .child(if one_on { "BuffDeck" } else { "BUFFDECK" }),
                         )
                     }),
             );
@@ -101,27 +126,32 @@ impl AppView {
         bar = bar.child(
             div()
                 .id("top-one")
+                .flex_none()
                 .h(px(30.))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(corner)
                 .flex()
                 .items_center()
                 .gap_1()
                 .cursor_pointer()
                 .when(one_on, crate::views_one::style::control)
                 .border_1()
-                .bg(if one_on {
-                    hxa(p.lime, 0.18)
-                } else {
-                    hxa(p.lime, 0.08)
-                })
-                .border_color(hxa(p.lime, if one_on { 0.7 } else { 0.45 }))
-                .hover(|s| s.bg(hxa(p.lime, 0.22)).border_color(hxa(p.lime, 0.85)))
-                .font_family(FONT_MONO)
+                .font_family(font)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(10.5))
+                .text_size(px(if one_on { 12. } else { 10.5 }))
                 .text_color(hx(p.lime))
-                .child(icon(IconName::Sparkles, p.lime, 13.))
+                .when(!one_on, |el| {
+                    el.bg(hxa(p.lime, 0.08))
+                        .border_color(hxa(p.lime, 0.45))
+                        .hover(|s| s.bg(hxa(p.lime, 0.22)).border_color(hxa(p.lime, 0.85)))
+                        .child(icon(IconName::Sparkles, p.lime, 13.))
+                })
+                .when(one_on, |el| {
+                    el.bg(hxa(p.cyan, 0.08))
+                        .border_color(hxa(p.cyan, 0.24))
+                        .text_color(hx(p.cyan))
+                        .hover(|s| s.bg(hxa(p.cyan, 0.12)).border_color(hx(p.cyan)))
+                })
                 .child("ONE")
                 .when(!compact && !one_on, |el| {
                     el.child(pill("EASY PATH", p.lime, 0.10, p.lime))
@@ -140,23 +170,24 @@ impl AppView {
             bar = bar.child(
                 div()
                     .id("top-old")
+                    .flex_none()
                     .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(corner)
                     .flex()
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
                     .when(one_on, crate::views_one::style::control)
                     .border_1()
-                    .bg(hxa(p.amber, 0.06))
-                    .border_color(hxa(p.amber, 0.4))
-                    .hover(|s| s.bg(hxa(p.amber, 0.18)).border_color(hxa(p.amber, 0.8)))
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(10.5))
-                    .text_color(hx(p.amber))
-                    .child("CLASSIC")
+                    .bg(hx(chrome))
+                    .border_color(hx(p.border))
+                    .hover(|s| s.bg(hx(p.panel_hi)).border_color(hx(p.cyan)))
+                    .font_family(font)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .text_color(hx(p.text_soft))
+                    .child("Classic")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.one_ui = false;
                         this.nav = Nav::Workbench;
@@ -180,14 +211,15 @@ impl AppView {
                     .gap_2()
                     .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(corner)
                     .bg(hxa(p.panel_hi, 0.8))
                     .border_1()
                     .border_color(hx(p.border))
+                    .when(one_on, |el| el.bg(hx(chrome)).border_color(hx(chrome)))
                     .child(icon(IconName::Monitor, p.cyan, 14.))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(font)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(11.5))
                             .text_color(hx(p.text))
@@ -210,16 +242,17 @@ impl AppView {
                     .gap_2()
                     .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(corner)
                     .bg(hxa(accent_ok, 0.08))
                     .border_1()
                     .border_color(hxa(accent_ok, 0.35))
+                    .when(one_on, |el| el.bg(hx(chrome)).border_color(hx(chrome)))
                     .child(dot(accent_ok, working > 0))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(font)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(10.5))
+                            .text_size(px(if one_on { 12. } else { 10.5 }))
                             .text_color(hx(accent_ok))
                             .child(status_text),
                     ),
@@ -234,21 +267,21 @@ impl AppView {
                     .gap_2()
                     .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(corner)
                     .bg(hxa(p.violet, 0.08))
                     .border_1()
                     .border_color(hxa(p.violet, 0.3))
                     .child(icon(IconName::Network, p.violet, 13.))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(font)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(10.5))
+                            .text_size(px(if one_on { 12. } else { 10.5 }))
                             .text_color(hx(p.violet))
                             .child(format!(
-                                "{} PEER{} ONLINE",
+                                "{} PC{} online",
                                 peers_online,
-                                if peers_online == 1 { "" } else { "S" }
+                                if peers_online == 1 { "" } else { "s" }
                             )),
                     ),
             );
@@ -278,7 +311,7 @@ impl AppView {
                     .min_h(px(30.))
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(8.))
+                    .rounded(corner)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -290,14 +323,24 @@ impl AppView {
                             .min_w_0()
                             .flex_1()
                             .overflow_hidden()
-                            .font_family(FONT_MONO)
+                            .font_family(font)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(10.5))
+                            .text_size(px(if one_on { 12. } else { 10.5 }))
                             .line_height(px(18.))
                             .text_color(hx(p.rose))
-                            .whitespace_normal()
-                            .line_clamp(2)
-                            .child(t.text()),
+                            .when(one_on, |el| el.truncate())
+                            .when(!one_on, |el| el.whitespace_normal().line_clamp(2))
+                            .child(t.text())
+                            .id("top-needs-question")
+                            .tooltip({
+                                let question = t.text();
+                                move |_, cx| {
+                                    cx.new(|_| {
+                                        crate::views_one::header::MachineTip(question.clone())
+                                    })
+                                    .into()
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -309,15 +352,15 @@ impl AppView {
                             .flex()
                             .items_center()
                             .cursor_pointer()
-                            .bg(hxa(p.rose, 0.28))
+                            .bg(hx(p.rose))
                             .border_1()
                             .border_color(hxa(p.rose, 0.8))
-                            .font_family(FONT_MONO)
+                            .font_family(font)
                             .font_weight(FontWeight::BOLD)
-                            .text_size(px(9.))
-                            .text_color(hx(p.rose))
-                            .hover(|s| s.bg(hxa(p.rose, 0.4)))
-                            .child("OPEN")
+                            .text_size(px(11.))
+                            .text_color(hx(p.panel))
+                            .hover(|s| s.bg(hx(crate::theme::mix(p.rose, p.text, 0.16))))
+                            .child("Open")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.open_needs_you_item(&item_id, window, cx);
@@ -338,9 +381,9 @@ impl AppView {
                         .min_w_0()
                         .overflow_hidden()
                         .min_h(px(30.))
-                        .px(px(12.))
+                        .px(px(8.))
                         .py(px(4.))
-                        .rounded(px(8.))
+                        .rounded(corner)
                         .flex()
                         .items_center()
                         .bg(hxa(*color, 0.1))
@@ -349,13 +392,23 @@ impl AppView {
                         .child(
                             div()
                                 .min_w_0()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.5))
+                                .font_family(font)
+                                .text_size(px(if one_on { 12. } else { 10.5 }))
                                 .line_height(px(18.))
                                 .text_color(hx(*color))
-                                .whitespace_normal()
-                                .line_clamp(2)
-                                .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS)),
+                                .when(one_on, |el| el.truncate())
+                                .when(!one_on, |el| el.whitespace_normal().line_clamp(2))
+                                .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS))
+                                .id("top-toast-text")
+                                .tooltip({
+                                    let msg = msg.clone();
+                                    move |_, cx| {
+                                        cx.new(|_| {
+                                            crate::views_one::header::MachineTip(msg.clone())
+                                        })
+                                        .into()
+                                    }
+                                }),
                         ),
                 ),
                 _ => None,
@@ -377,9 +430,10 @@ impl AppView {
         bar = bar.child(
             div()
                 .id("top-palette")
-                .h(px(28.))
+                .flex_none()
+                .h(px(if one_on { 30. } else { 28. }))
                 .px(if compact { px(8.) } else { px(10.) })
-                .rounded(px(8.))
+                .rounded(corner)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -387,16 +441,27 @@ impl AppView {
                 .when(one_on, crate::views_one::style::control)
                 .border_1()
                 .border_color(hx(p.border))
-                .bg(hx(p.bg_deep))
+                .bg(hx(chrome))
                 .hover(|s| s.bg(hx(p.panel_hi)).border_color(hxa(p.cyan, 0.4)))
-                .font_family(FONT_MONO)
+                .font_family(font)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.5))
+                .text_size(px(if one_on { 12. } else { 9.5 }))
                 .text_color(hx(p.muted))
                 .child(icon(IconName::Search, p.cyan, 13.))
                 .when(!compact, |el| {
-                    el.child("COMMAND")
-                        .child(pill("Ctrl+K", p.muted, 0.08, p.border_hi))
+                    el.child(if one_on { "Commands" } else { "COMMAND" })
+                        .when(one_on, |d| {
+                            d.child(
+                                div()
+                                    .ml(px(4.))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.))
+                                    .child("Ctrl+K"),
+                            )
+                        })
+                        .when(!one_on, |d| {
+                            d.child(pill("Ctrl+K", p.muted, 0.08, p.border_hi))
+                        })
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_palette(window, cx);
@@ -451,9 +516,10 @@ impl AppView {
             };
             let mut chip = div()
                 .id("brain-chip")
-                .h(px(28.))
+                .flex_none()
+                .h(px(if one_on { 30. } else { 28. }))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(corner)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -471,18 +537,26 @@ impl AppView {
                     hxa(chip_color, 0.45)
                 })
                 .hover(|s| s.bg(hxa(chip_color, 0.16)))
-                .font_family(FONT_MONO)
+                .font_family(font)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.5))
+                .text_size(px(if one_on { 12. } else { 9.5 }))
                 .text_color(hx(if off { p.muted } else { chip_color }))
                 .child(icon(IconName::Sparkles, chip_color, 13.))
-                .child(if compact {
-                    "BRAIN".to_string()
-                } else {
-                    format!("BRAIN {} · {}", acct, state_word)
+                .when(!tight, |el| {
+                    el.child(if compact {
+                        if one_on {
+                            "Brain".to_string()
+                        } else {
+                            "BRAIN".to_string()
+                        }
+                    } else if one_on {
+                        format!("Brain {acct} · {}", state_word.to_lowercase())
+                    } else {
+                        format!("BRAIN {} · {}", acct, state_word)
+                    })
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.open_brain_dialog(window, cx)));
-            if !compact {
+            if !compact && (!one_on || vw >= 1400.) {
                 if tasks > 0 {
                     chip = chip.child(pill(
                         format!("{} TASK{}", tasks, if tasks == 1 { "" } else { "S" }),
@@ -505,7 +579,13 @@ impl AppView {
         } else {
             self.night_on
         };
-        let night_label = if studio && night_on {
+        let night_label = if one_on {
+            if night_on {
+                "Night on".to_string()
+            } else {
+                "Night mode".to_string()
+            }
+        } else if studio && night_on {
             "STOP NIGHT".to_string()
         } else if night_on {
             if compact {
@@ -521,9 +601,10 @@ impl AppView {
         bar = bar.child(
             div()
                 .id("night-chip")
-                .h(px(28.))
+                .flex_none()
+                .h(px(if one_on { 30. } else { 28. }))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(corner)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -534,20 +615,20 @@ impl AppView {
                     el.bg(hxa(p.amber, 0.16)).border_color(hxa(p.amber, 0.55))
                 })
                 .when(!night_on, |el| {
-                    el.bg(hx(p.bg_deep))
+                    el.bg(hx(chrome))
                         .border_color(hx(p.border))
                         .hover(|s| s.bg(hx(p.panel_hi)))
                 })
-                .font_family(FONT_MONO)
+                .font_family(font)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.5))
+                .text_size(px(if one_on { 12. } else { 9.5 }))
                 .text_color(hx(if night_on { p.amber } else { p.muted }))
                 .child(icon(
                     IconName::Bed,
                     if night_on { p.amber } else { p.muted },
                     13.,
                 ))
-                .child(night_label)
+                .when(!tight, |el| el.child(night_label))
                 .on_click(cx.listener(|this, _, _, cx| this.night_toggle(cx))),
         );
         bar = bar.child(self.render_bell_button(cx));
@@ -569,7 +650,7 @@ impl AppView {
                         .when(!one_on, |el| {
                             el.child(
                                 div()
-                                    .font_family(FONT_MONO)
+                                    .font_family(font)
                                     .text_size(px(9.))
                                     .text_color(hx(p.muted))
                                     .child(short_date(now)),

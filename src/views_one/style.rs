@@ -60,7 +60,7 @@ pub(crate) fn control(el: gpui_kit::Stateful<gpui_kit::Div>) -> gpui_kit::Statef
     let p = pal();
     el.focusable()
         .tab_stop(true)
-        .focus_visible(|s| s.border_color(crate::theme::hx(p.warn)).border_2())
+        .focus_visible(|s| s.border_color(crate::theme::hx(p.warn)))
         .active(|s| s.border_color(crate::theme::hx(p.accent)).opacity(0.8))
 }
 
@@ -98,7 +98,16 @@ mod tests {
         .map(Colors::from)
         {
             for surface in [p.background, p.panel, p.inset, p.hover] {
-                for (color, min) in [(p.text, 4.5), (p.dim, 3.), (p.warn, 3.)] {
+                for (color, min) in [
+                    (p.text, 4.5),
+                    (p.secondary, 4.5),
+                    (p.dim, 3.),
+                    (p.warn, 4.5),
+                    (p.bad, 4.5),
+                    (p.ok, 4.5),
+                    (p.accent, 4.5),
+                    (p.highlight, 4.5),
+                ] {
                     let (a, b) = (lum(color), lum(surface));
                     assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= min);
                 }

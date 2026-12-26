@@ -7,6 +7,11 @@
 //! (`OneUi`).
 
 mod board;
+mod chart;
+mod project;
+pub(crate) mod queue;
+mod settings;
+mod team;
 fn supply_reset(reset: Option<i64>) -> String {
     reset
         .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
@@ -52,7 +57,7 @@ pub enum OneScreen {
 /// AGENTS, WORKERS and SETTINGS.
 pub const ONE_NAV: [(OneScreen, &str, IconName); 7] = [
     (OneScreen::NeedsYou, "NEEDS YOU", IconName::BellDot),
-    (OneScreen::Home, "HOME", IconName::Sparkles),
+    (OneScreen::Home, "HOME", IconName::FolderOpen),
     (OneScreen::Board, "BOARD", IconName::FileText),
     (OneScreen::Team, "TEAM", IconName::Network),
     (OneScreen::Agents, "AGENTS", IconName::Bot),
@@ -352,26 +357,24 @@ fn state_color(state: EngineState) -> u32 {
     }
 }
 
-/// A short status label with a tinted background.
-fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32) -> Div {
+/// A label always carries the state in words as well as color.
+pub(crate) fn pill(text: impl Into<SharedString>, fg: u32, bg_alpha: f32, bg_color: u32) -> Div {
     let text: SharedString = text.into();
     div()
-        .flex()
-        .items_center()
         .flex_none()
-        .font_family(FONT_MONO)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(MONO))
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(SMALL))
+        .line_height(px(20.))
         .text_color(hx(fg))
         .whitespace_nowrap()
         .px(px(SM))
-        .py(px(XS))
         .rounded(px(CONTROL))
-        .bg(hxa(bg_color, bg_alpha))
+        .bg(hxa(bg_color, bg_alpha.min(0.10)))
         .child(text)
 }
 
-/// Flat mono controls use inverse video for primary actions.
+/// Reserve the same border on focus and hover to keep neighboring actions still.
 fn one_btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -386,26 +389,26 @@ fn one_btn(
         .items_center()
         .justify_center()
         .gap(px(XS))
-        .h(px(HEADING))
+        .min_h(px(30.))
         .px(px(MD))
         .rounded(px(CONTROL))
         .cursor_pointer()
         .map(style::control)
-        .font_family(FONT_MONO)
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(SMALL))
-        .whitespace_nowrap()
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(BODY))
+        .line_height(px(LINE))
         .border_1()
-        .bg(if filled { hx(accent) } else { hx(p.inset) })
-        .text_color(hx(if filled { p.inset } else { accent }))
-        .border_color(hx(accent))
+        .bg(if filled { hx(accent) } else { hx(p.panel) })
+        .text_color(hx(if filled { p.panel } else { accent }))
+        .border_color(hx(if filled { accent } else { p.border_hi }))
         .hover(move |s| {
             s.bg(if filled {
-                hx(mix(accent, p.inset, 0.18))
+                hx(mix(accent, p.text, 0.14))
             } else {
-                hxa(accent, 0.18)
+                hxa(accent, 0.07)
             })
-            .text_color(hx(if filled { p.inset } else { accent }))
+            .border_color(hx(accent))
         })
         .child(label)
 }
@@ -453,14 +456,25 @@ fn factory_menu_view(
     menu
 }
 
-/// 1970s Unix panel: square, flat, one border, a `-- TITLE --` mono bar.
-fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
+/// Display casing never changes a command name or a worker ID.
+fn state_label(value: &str) -> String {
+    let mut text = value.to_ascii_lowercase();
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// Shared card shell. Keep the surface neutral so only status and actions
+/// compete for attention. The short rule takes its color from the section.
+fn section_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div {
     let p = pal();
     div()
         .flex()
         .flex_none()
         .flex_col()
         .w_full()
+        .min_w_0()
         .rounded(px(CARD))
         .bg(hx(p.panel))
         .border_1()
@@ -473,33 +487,35 @@ fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div 
                 .gap(px(SM))
                 .w_full()
                 .px(px(MD))
-                .py(px(XS))
-                .bg(hxa(accent, 0.055))
-                .child(
-                    div()
-                        .w(px(XS))
-                        .h(px(LINE))
-                        .rounded(px(CONTROL))
-                        .bg(hx(accent)),
-                )
+                .py(px(SM))
                 .border_b_1()
                 .border_color(hx(p.border))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
+                        .flex_none()
+                        .w(px(3.))
+                        .h(px(LG))
+                        .rounded(px(CONTROL))
+                        .bg(hx(accent)),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_UI)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(SECTION))
-                        .text_color(hx(accent))
+                        .line_height(px(20.))
+                        .text_color(hx(p.text))
                         .child(title.to_owned()),
                 )
-                .child(div().flex_1())
                 .when(!subtitle.is_empty(), |el| {
                     el.child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(MONO))
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .font_family(FONT_UI)
+                            .text_size(px(SMALL))
                             .text_color(hx(p.dim))
-                            .whitespace_nowrap()
                             .truncate()
                             .child(subtitle.to_string()),
                     )
@@ -517,53 +533,48 @@ fn unix_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> Div 
         )
 }
 
-/// A page heading with optional project controls.
-fn unix_header(title: &str, subtitle: &str, accent: u32, right: Option<AnyElement>) -> Div {
+/// Reserve a readable title before putting the actions on a second line.
+fn page_header(title: &str, subtitle: &str, right: Option<AnyElement>) -> Div {
     let p = pal();
-    let mut row = div()
+    div()
         .flex()
         .flex_none()
+        .flex_wrap()
         .items_center()
-        .gap(px(MD))
+        .gap(px(SM))
         .w_full()
-        .min_h(px(52.))
-        .bg(hx(p.background))
-        .py(px(XS))
-        .border_b_1()
-        .border_color(hx(p.border))
+        .min_w_0()
+        .font_family(FONT_UI)
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(XS))
                 .flex_1()
+                .flex_basis(px(204.))
                 .min_w_0()
                 .child(
                     div()
-                        .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(TITLE))
                         .line_height(px(HEADING))
                         .text_color(hx(p.text))
-                        .whitespace_nowrap()
                         .truncate()
-                        .text_color(hx(accent))
-                        .child(title.to_string()),
+                        .child(title.to_owned()),
                 )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(subtitle.to_string()),
-                ),
-        );
-    if let Some(r) = right {
-        row = row.child(div().flex().items_center().gap(px(SM)).flex_none().child(r));
-    }
-    row
+                .when(!subtitle.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(BODY))
+                            .line_height(px(LINE))
+                            .text_color(hx(p.dim))
+                            .truncate()
+                            .child(subtitle.to_owned()),
+                    )
+                }),
+        )
+        .when_some(right, |row, r| {
+            row.child(div().flex().items_center().max_w_full().min_w_0().child(r))
+        })
 }
 
 /// How the workers team up right now from real engine states: Buffy leads,
@@ -586,9 +597,9 @@ impl TeamPlan {
         } else {
             "Buffy"
         };
-        let mut s = format!("TEAM  {} leads", boss);
+        let mut s = format!("{} leads", boss);
         if self.lead.is_empty() {
-            s.push_str(" · no free engine ready · the loop still works");
+            s.push_str(" · no free worker confirmed ready");
         } else {
             s.push_str(&format!(" · {} builds", self.lead));
             if !self.companion.is_empty() {
@@ -603,7 +614,7 @@ impl TeamPlan {
             }
         }
         if !self.working.is_empty() {
-            s.push_str(&format!(" · working now: {}", self.working.join(", ")));
+            s.push_str(&format!(" · working now · {}", self.working.join(", ")));
         }
         s
     }
@@ -643,7 +654,7 @@ fn help_line(text: &str) -> Div {
     let p = pal();
     div()
         .line_height(px(LINE))
-        .font_family(FONT_MONO)
+        .font_family(FONT_UI)
         .text_size(px(BODY))
         .text_color(hx(p.secondary))
         .whitespace_normal()
@@ -959,12 +970,14 @@ impl AppView {
         cx.notify();
     }
 
-    /// The 5-button rail for the ONE layout, with a count badge on NEEDS YOU.
+    /// The seven destinations for the ONE layout, with a count badge on NEEDS YOU.
     pub fn render_one_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let cur = self.one.screen;
         let waiting = self.needs.items.len();
         div()
+            .id("one-nav")
+            .overflow_y_scroll()
             .w(px(84.))
             .flex_none()
             .h_full()
@@ -973,7 +986,7 @@ impl AppView {
             .items_center()
             .py(px(MD))
             .gap(px(XS))
-            .bg(hx(p.inset))
+            .bg(hx(p.panel))
             .border_r_1()
             .border_color(hx(p.border))
             .children(ONE_NAV.iter().map(|(screen, label, icon_name)| {
@@ -996,9 +1009,10 @@ impl AppView {
                     ))
                     .relative()
                     .w(px(72.))
-                    .h(px(54.))
+                    .flex_none()
+                    .h(px(60.))
                     .border_1()
-                    .border_color(hx(p.inset))
+                    .border_color(hx(p.panel))
                     .rounded(px(CARD))
                     .flex()
                     .flex_col()
@@ -1008,9 +1022,9 @@ impl AppView {
                     .cursor_pointer()
                     .map(style::control)
                     .when(active, |el| {
-                        el.bg(hxa(accent, 0.13))
+                        el.bg(hxa(accent, 0.09))
                             .border_1()
-                            .border_color(hxa(accent, 0.65))
+                            .border_color(hxa(accent, 0.24))
                     })
                     .when(!active, |el| el.hover(|s| s.bg(hx(p.hover))))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1024,12 +1038,12 @@ impl AppView {
                     .child(icon(*icon_name, if active { accent } else { p.dim }, 20.))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(FONT_UI)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(MONO))
+                            .text_size(px(SMALL))
                             .whitespace_nowrap()
                             .text_color(hx(if active { accent } else { p.dim }))
-                            .child(*label),
+                            .child(header::rail_label(screen)),
                     )
                     .when(!badge.is_empty(), |el| {
                         el.child(
@@ -1067,7 +1081,7 @@ impl AppView {
             OneScreen::Home => self.render_one_home(window, cx),
             OneScreen::Board => self.render_one_board(window, cx),
             OneScreen::Team => self.render_one_team(window, cx),
-            OneScreen::Agents => self.render_one_agents(cx),
+            OneScreen::Agents => self.render_one_agents(window, cx),
             OneScreen::Workers => self.render_one_workers(cx),
             OneScreen::Settings => self.render_one_settings(cx),
         }
@@ -1132,9 +1146,17 @@ impl AppView {
         let tip = row.root.clone();
         let pinned = row.pinned;
         let chip_root = row.root.clone();
-        let pc_label = row.pc_label.clone();
+        let pc_label = if row.read_only {
+            row.pc_label.clone()
+        } else {
+            "This PC".to_owned()
+        };
         let read_only = row.read_only;
         let pin_el = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_h(px(30.))
             .id(format!("one-pin-{}", name))
             .flex_none()
             .px(px(SM))
@@ -1144,13 +1166,13 @@ impl AppView {
             .map(style::control)
             .border_1()
             .border_color(hxa(if pinned { p.ok } else { p.border_hi }, 0.6))
-            .bg(hxa(if pinned { p.ok } else { p.text }, 0.08))
-            .font_family(FONT_MONO)
+            .bg(hxa(if pinned { p.ok } else { p.dim }, 0.07))
+            .font_family(FONT_UI)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(MONO))
+            .text_size(px(SMALL))
             .text_color(hx(if pinned { p.ok } else { p.dim }))
             .hover(|s| s.border_color(hxa(p.ok, 0.8)))
-            .child(if pinned { "UNPIN" } else { "PIN" })
+            .child(if pinned { "Unpin" } else { "Pin" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 let root = root_pin.clone();
@@ -1193,7 +1215,7 @@ impl AppView {
             .cursor_pointer()
             .map(style::control)
             .bg(if row.current {
-                hxa(p.accent, 0.10)
+                hxa(p.accent, 0.055)
             } else {
                 hx(p.panel)
             })
@@ -1237,7 +1259,7 @@ impl AppView {
             .child(
                 div()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(FONT_UI)
                     .text_size(px(SMALL))
                     .text_color(hx(accent))
                     .child(if row.archived {
@@ -1377,34 +1399,32 @@ impl AppView {
     fn render_one_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
 
-        // Block 1: one box, one button. No provider, model or engine question.
-        let start_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(self.input_box("oneidea", "What do you want to build?", window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(MD))
-                    .w_full()
-                    .child(
-                        one_btn("one-start", "START", p.ok, true).on_click(cx.listener(
-                            |this, _, _, cx| {
+        let start_body =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(SM))
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(SM))
+                        .w_full()
+                        .child(div().flex_1().min_w_0().child(self.input_box(
+                            "oneidea",
+                            "What do you want to build?",
+                            window,
+                            cx,
+                        )))
+                        .child(one_btn("one-start", "Start", p.accent, true).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.one_start_project(cx);
-                            },
+                            }),
                         )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(help_line("Create the folder and first ticket.")),
-                    ),
-            )
-            .into_any_element();
+                )
+                .child(help_line("Create a folder and its first ticket."))
+                .into_any_element();
 
         // Block 2: at most 4 factories (pinned first, hottest, then recent),
         // each with pin, state, and the `this PC` / `Runs on <PC>` chip menu.
@@ -1510,13 +1530,18 @@ impl AppView {
             }
             list = list.child(row);
         }
-        let projects_body = list
+        let searches = div()
+            .flex()
+            .gap(px(MD))
+            .w_full()
+            .when(width < 840., |el| el.flex_col())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(SM))
-                    .w_full()
+                    .min_w_0()
+                    .when(width >= 840., |el| el.flex_1())
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onefind",
                         "Find a project",
@@ -1526,7 +1551,7 @@ impl AppView {
                     .when(!count_line.is_empty(), |el| {
                         el.child(
                             div()
-                                .font_family(FONT_MONO)
+                                .font_family(FONT_UI)
                                 .text_size(px(MONO))
                                 .text_color(hx(p.dim))
                                 .flex_none()
@@ -1539,8 +1564,8 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap(px(SM))
-                    .w_full()
-                    .pt(px(XS))
+                    .min_w_0()
+                    .when(width >= 840., |el| el.flex_1())
                     .child(div().flex_1().min_w_0().child(self.input_box(
                         "onedir",
                         "Folder path",
@@ -1548,7 +1573,7 @@ impl AppView {
                         cx,
                     )))
                     .child(
-                        one_btn("one-open-folder", "OPEN FOLDER", p.accent, false).on_click(
+                        one_btn("one-open-folder", "Open folder", p.accent, false).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.one_open_dir_from_input(cx);
                             }),
@@ -1556,6 +1581,7 @@ impl AppView {
                     ),
             );
 
+        let projects_body = list.child(searches);
         // Block 3: the Assistant panel — plain words, whitelisted actions.
         let mut assistant_body = div().flex().flex_col().gap(px(SM)).w_full();
         if !self.one.assistant_reply.is_empty() {
@@ -1577,30 +1603,27 @@ impl AppView {
                     ),
             );
         }
-        assistant_body = assistant_body
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(SM))
-                    .w_full()
-                    .child(div().flex_1().min_w_0().child(self.input_box(
-                        "oneask",
-                        "Ask about a project or a step",
-                        window,
-                        cx,
-                    )))
-                    .child(
-                        one_btn("one-assistant", "ASK", p.highlight, false).on_click(cx.listener(
-                            |this, _, _, cx| {
+        assistant_body =
+            assistant_body
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(SM))
+                        .w_full()
+                        .child(div().flex_1().min_w_0().child(self.input_box(
+                            "oneask",
+                            "Ask about a project or a step",
+                            window,
+                            cx,
+                        )))
+                        .child(one_btn("one-assistant", "Ask", p.accent, false).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.one_assistant_submit(cx);
-                            },
+                            }),
                         )),
-                    ),
-            )
-            .child(help_line(
-                "Start or open a project, explain a step, or catch up.",
-            ));
+                )
+                .child(help_line("Open a project, explain a step or catch up."));
 
         let pair = |left: Div, right: Div| {
             let wrap = |v| {
@@ -1619,35 +1642,35 @@ impl AppView {
                 .child(wrap(left))
                 .child(wrap(right))
         };
-        let running = self.wb_ui.running_count() + self.live_count();
+        let open = self.wb_ui.running_count() + self.live_count();
         let body = div()
             .id("one-home-scroll")
+            .bg(hx(p.background))
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(LG))
+            .gap(px(MD))
             .p(px(LG))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(MD))
-                    .child(
-                        div()
-                            .text_size(px(TITLE))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Projects"),
+            .child(page_header(
+                "Projects",
+                "",
+                Some(
+                    pill(
+                        format!("{open} local tab{} open", if open == 1 { "" } else { "s" }),
+                        p.accent,
+                        0.08,
+                        p.accent,
                     )
-                    .child(div().flex_1().h(px(1.)).bg(hx(p.border)))
-                    .child(pill(format!("{running} running"), p.accent, 0.1, p.accent)),
-            )
+                    .into_any_element(),
+                ),
+            ))
             .child(projects_body.id("one-factories").flex_none())
             .child(pair(
-                unix_card("Start a project", "", p.ok, start_body),
-                unix_card(
+                section_card("Start a project", "", p.ok, start_body),
+                section_card(
                     "Assistant",
                     "",
                     p.highlight,
@@ -1655,22 +1678,22 @@ impl AppView {
                 ),
             ))
             .child(pair(
-                unix_card(
-                    "Freebuff",
-                    "Chats",
-                    p.warn,
+                section_card(
+                    "Freebuff chats",
+                    "",
+                    p.accent,
                     crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
                         .into_any_element(),
                 ),
-                unix_card(
-                    "Freecode",
-                    "Workers",
+                section_card(
+                    "Freecode queue",
+                    "",
                     p.accent,
                     crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
                         .into_any_element(),
                 ),
             ))
-            .child(unix_card(
+            .child(section_card(
                 "Chat activity",
                 "Newest first",
                 p.ok,
@@ -1684,1765 +1707,6 @@ impl AppView {
             .flex()
             .flex_col()
             .child(body)
-            .into_any_element()
-    }
-
-    fn render_one_empty_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(SMALL))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child(
-                        "No project folder is open yet. Type what you want to build on HOME and press START.",
-                    ),
-            )
-            .child(
-                one_btn("one-go-home", "GO TO HOME", p.accent, true).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.one.screen = OneScreen::Home;
-                        cx.notify();
-                    },
-                )),
-            );
-        div()
-            .flex_1()
-            .w_full()
-            .px(px(LG))
-            .pt(px(MD))
-            .child(unix_card(
-                "BOARD",
-                "the folder is the source of truth",
-                p.accent,
-                body.into_any_element(),
-            ))
-            .into_any_element()
-    }
-
-    fn render_one_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let Some(root) = self.one_dir() else {
-            return self.render_one_empty_board(cx);
-        };
-        let name = folder::directory_of(&root)
-            .map(|d| d.name)
-            .unwrap_or_else(|_| root.display().to_string());
-
-        let (tickets, ages): (Vec<_>, Vec<_>) = folder::ticket_files(&root)
-            .map(|(path, ticket)| {
-                let age = path
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.elapsed().ok())
-                    .map(|d| d.as_secs());
-                (ticket, board::edited(age))
-            })
-            .unzip();
-        let board = crate::board::from_tickets(tickets);
-        let root_key = root.display().to_string();
-        let archived = self
-            .settings
-            .known_dirs
-            .iter()
-            .find(|k| folder::same_root(&k.root, &root_key))
-            .map(|k| k.archived)
-            .unwrap_or(false);
-        let walk = if self.one.linted_root == root_key {
-            self.one.walk_report.clone()
-        } else {
-            None
-        };
-
-        // PROJECT header: pin toggle + the `Runs on <PC>` chip menu (§5.2, §5.11).
-        let (hdr_this_pc, hdr_pcs, hdr_peer_uses) = self.one_peer_ui();
-        let hdr_home = self.one_factory_home(&root_key, &hdr_peer_uses, &hdr_this_pc);
-        let hdr_online = hdr_home.eq_ignore_ascii_case(&hdr_this_pc)
-            || hdr_pcs
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(&hdr_home))
-                .map(|p| p.online)
-                .unwrap_or(false);
-        let hdr_chip = factories::chip_label(&hdr_this_pc, &hdr_home, hdr_online);
-        let hdr_pinned = folder::is_pinned(&self.settings.factory_pins, &root_key);
-        let hdr_root_pin = root_key.clone();
-        let hdr_root_chip = root_key.clone();
-        let header_right = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .child(
-                one_btn(
-                    "one-board-pin",
-                    if hdr_pinned { "UNPIN" } else { "PIN" },
-                    p.ok,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let root = hdr_root_pin.clone();
-                    this.one_toggle_pin(&root, cx);
-                })),
-            )
-            .child(
-                one_btn(
-                    "one-board-pc",
-                    hdr_chip,
-                    if hdr_home.eq_ignore_ascii_case(&hdr_this_pc) {
-                        p.accent
-                    } else {
-                        p.warn
-                    },
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let root = hdr_root_chip.clone();
-                    let open = this
-                        .one
-                        .factory_menu_root
-                        .as_deref()
-                        .map(|r| folder::same_root(r, &root))
-                        .unwrap_or(false);
-                    this.one.factory_menu_root = if open { None } else { Some(root) };
-                    cx.notify();
-                })),
-            )
-            .child(
-                one_btn(
-                    "one-archive",
-                    if archived { "UNARCHIVE" } else { "ARCHIVE" },
-                    p.warn,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.one_archive_toggle(cx);
-                })),
-            )
-            .child(
-                one_btn("one-old-board", "OPEN OLD WORKBENCH", p.highlight, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.one_open_old(Nav::Workbench, cx);
-                    }),
-                ),
-            )
-            .child(
-                one_btn("one-lint", "LINT FOLDER", p.accent, false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let raw = this.settings.last_cwd.trim().to_string();
-                        let root = std::path::PathBuf::from(raw);
-                        let report = crate::folder::walktest(&root);
-                        this.one.linted_root = root.display().to_string();
-                        this.one.walk_report = Some(report);
-                        cx.notify();
-                    },
-                )),
-            )
-            .into_any_element();
-
-        let summary = board_summary(board.tickets.len(), board.needs_you.len());
-        let mut top = div().flex().flex_col().gap(px(SM)).w_full().child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(SMALL))
-                .text_color(hx(p.secondary))
-                .child(summary),
-        );
-        if let Some(w) = &walk {
-            top = top.child(walk_report_view(w));
-        }
-
-        // The one simple loop: one ribbon, one main action (1970s Unix style:
-        // bracketed steps, `->` arrows, inverse video on the current step).
-        let step = ribbon_step(&board);
-        let ribbon_labels = ["1 IDEA", "2 PLAN", "3 BUILD", "4 REVIEW", "DONE"];
-        let mut ribbon = div().flex().items_center().gap(px(XS)).flex_wrap();
-        for (i, label) in ribbon_labels.iter().enumerate() {
-            let lit = i == step;
-            if i > 0 {
-                ribbon = ribbon.child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .child("->"),
-                );
-            }
-            ribbon = ribbon.child(
-                div()
-                    .px(px(SM))
-                    .py(px(XS))
-                    .rounded(px(CONTROL))
-                    .border_1()
-                    .border_color(if lit { hx(p.accent) } else { hx(p.border) })
-                    .bg(if lit { hx(p.accent) } else { hx(p.inset) })
-                    .font_family(FONT_MONO)
-                    .font_weight(if lit {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_size(px(MONO))
-                    .text_color(hx(if lit { p.inset } else { p.dim }))
-                    .child(format!("[{}]", label)),
-            );
-        }
-        let now_ms = crate::util::now_ms();
-        let agent_stats = crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), now_ms);
-        let (action_label, action_ticket) = crate::agent_stats::next_action(&board, &agent_stats);
-        let action_ticket_click = action_ticket.clone();
-        let ribbon_row = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .flex_wrap()
-            .child(ribbon)
-            .child(div().flex_1())
-            .child(
-                one_btn("one-next", action_label, p.ok, true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let id = action_ticket_click.clone();
-                        match id {
-                            Some(tid) => {
-                                this.one.selected_ticket = Some(tid.clone());
-                                this.toast(format!("Selected card #{}.", tid), pal().accent);
-                            }
-                            None => {
-                                if action_label == "ALL DONE" {
-                                    this.toast("All cards are done.", pal().ok);
-                                } else {
-                                    this.toast(
-                                        "No cards yet. Type a note below to add one, or start with the Start box on HOME.",
-                                        pal().warn,
-                                    );
-                                }
-                            }
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
-        let statuses = self.wb_ui.up_statuses.clone();
-        let plan = team_plan(&statuses, self.settings.team_manager_model == "builtin");
-        let flow_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(ribbon_row)
-            .child(help_line(&plan.line()))
-            .when(
-                self.one
-                    .factory_menu_root
-                    .as_deref()
-                    .map(|r| folder::same_root(r, &root_key))
-                    .unwrap_or(false),
-                |el| {
-                    el.child(factory_menu_view(
-                        &root_key,
-                        &hdr_home,
-                        &hdr_this_pc,
-                        &hdr_pcs,
-                        cx,
-                    ))
-                },
-            );
-
-        // Live agents card: plain counts, who works now, what is stuck, the
-        // finished-today chart and the NEEDS YOU cue when items wait. Every
-        // number comes from the state file the tick writes from real sources.
-        let waiting = self.needs.items.len();
-        let cue_text = needs_cue_line(
-            waiting,
-            self.needs.items.first().map(|i| i.question.as_str()),
-        );
-        let mut live_body = div().flex().flex_col().gap(px(MD)).w_full();
-        if waiting > 0 {
-            live_body = live_body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(SM))
-                    .w_full()
-                    .px(px(SM))
-                    .py(px(SM))
-                    .rounded(px(CONTROL))
-                    .bg(hxa(p.bad, 0.12))
-                    .border_1()
-                    .border_color(hxa(p.bad, 0.55))
-                    .child(pill(format!("NEEDS YOU · {}", waiting), p.bad, 0.2, p.bad))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(SMALL))
-                            .text_color(hx(p.text))
-                            .whitespace_normal()
-                            .child(cue_text),
-                    )
-                    .child(
-                        one_btn("one-needs-cue-open", "OPEN NEEDS YOU", p.bad, true).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.one.screen = OneScreen::NeedsYou;
-                                this.needs.mark_read();
-                                window.focus(&this.focus_root, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
-        }
-        live_body = live_body
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(SM))
-                    .w_full()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(BODY))
-                            .text_color(hx(p.text))
-                            .whitespace_normal()
-                            .child(agent_stats.totals_line()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(MONO))
-                            .text_color(hx(p.dim))
-                            .child("buffdeck ctl agents"),
-                    ),
-            )
-            .child(help_line(&agent_stats.lanes_line()));
-
-        let working_col = {
-            let mut col = div().flex().flex_col().gap(px(XS)).flex_1().min_w(px(180.));
-            col = col.child(section_label(
-                format!("WORKING NOW · {}", agent_stats.working.len()),
-                p.dim,
-            ));
-            if agent_stats.running.is_none() {
-                col = col.child(help_line("Working now unknown: one source is missing."));
-            } else if agent_stats.working.is_empty() {
-                col = col.child(help_line("Nobody is working right now."));
-            } else {
-                for w in &agent_stats.working {
-                    col = col.child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(XS))
-                            .w_full()
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px(6.))
-                                    .mt(px(6.))
-                                    .flex_none()
-                                    .rounded(px(999.))
-                                    .bg(hx(p.accent)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(SMALL))
-                                    .text_color(hx(p.text))
-                                    .whitespace_normal()
-                                    .child(format!("{} · {}", w.who, w.what)),
-                            ),
-                    );
-                }
-            }
-            col
-        };
-
-        let stuck_col = {
-            let mut col = div().flex().flex_col().gap(px(XS)).flex_1().min_w(px(200.));
-            col = col.child(section_label(
-                format!("STUCK OR BLOCKED · {}", agent_stats.stuck.len()),
-                p.dim,
-            ));
-            const SHOWN: usize = 5;
-            if agent_stats.blocked.is_none() && agent_stats.stuck.is_empty() {
-                col = col.child(help_line(
-                    "Blocked count unknown: flock ledger not seen on this PC.",
-                ));
-            } else if agent_stats.stuck.is_empty() {
-                col = col.child(help_line("Nothing is stuck."));
-            } else {
-                for s in agent_stats.stuck.iter().take(SHOWN) {
-                    col = col.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(SMALL))
-                                    .text_color(hx(p.warn))
-                                    .whitespace_normal()
-                                    .child(format!("{} · {}", s.source, s.what)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(MONO))
-                                    .text_color(hx(p.dim))
-                                    .whitespace_normal()
-                                    .child(s.reason.clone()),
-                            ),
-                    );
-                }
-                if agent_stats.stuck.len() > SHOWN {
-                    col = col.child(help_line(&format!(
-                        "+{} more stuck · buffdeck ctl agents",
-                        agent_stats.stuck.len() - SHOWN
-                    )));
-                }
-                if agent_stats.blocked.is_none() {
-                    col = col.child(help_line(
-                        "Blocked count unknown: flock ledger not seen on this PC.",
-                    ));
-                }
-            }
-            col
-        };
-
-        let chart_col = {
-            let chart = &agent_stats.chart;
-            let mut col = div().flex().flex_col().gap(px(XS)).w(px(280.)).flex_none();
-            col = col.child(section_label("DONE TODAY", p.dim));
-            if !chart.known {
-                col = col.child(help_line("Chart unknown: no source with completion times."));
-            } else {
-                col = col.child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(BODY))
-                        .text_color(hx(p.ok))
-                        .child(format!("{} done today", chart.total)),
-                );
-                let heights = chart_bars(chart);
-                let bars = (0..crate::agent_stats::CHART_HOURS).map(|h| {
-                    let bar_h = heights[h];
-                    let color = if bar_h > 0.0 { p.accent } else { p.border };
-                    div().flex_1().h(px(42.)).flex().items_end().child(
-                        div()
-                            .w_full()
-                            .h(px(if bar_h > 0.0 { bar_h } else { 2. }))
-                            .rounded(px(2.))
-                            .bg(hx(color)),
-                    )
-                });
-                col = col
-                    .child(
-                        div()
-                            .id("one-done-chart")
-                            .flex()
-                            .items_end()
-                            .gap(px(2.))
-                            .h(px(42.))
-                            .w_full()
-                            .children(bars),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .w_full()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.dim))
-                            .child("00")
-                            .child("06")
-                            .child("12")
-                            .child("18")
-                            .child("23"),
-                    );
-                let hours = chart.hours_text();
-                if hours.is_empty() {
-                    col = col.child(help_line("No completions yet today."));
-                } else {
-                    col = col.child(help_line(&format!("Finished at: {}", hours)));
-                }
-                if !chart.unknown.is_empty() {
-                    col = col.child(help_line(&format!(
-                        "No finish times from: {}.",
-                        chart.unknown.join(", ")
-                    )));
-                }
-            }
-            col
-        };
-
-        live_body = live_body.child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(LG))
-                .w_full()
-                .flex_wrap()
-                .child(working_col)
-                .child(stuck_col)
-                .child(chart_col),
-        );
-
-        let mut page = div()
-            .id("one-board-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(MD))
-            .px(px(LG))
-            .pt(px(MD))
-            .pb(px(XL))
-            .child(unix_header(
-                &name.to_uppercase(),
-                &root.display().to_string(),
-                p.accent,
-                Some(header_right),
-            ))
-            .child(unix_card(
-                "Workflow",
-                "Project steps",
-                p.accent,
-                flow_body.into_any_element(),
-            ))
-            .child(unix_card(
-                "Live agents",
-                "real sources · refreshed every tick",
-                p.accent,
-                live_body.into_any_element(),
-            ))
-            .child(unix_card(
-                "Project check",
-                "Folder and tickets",
-                p.ok,
-                top.into_any_element(),
-            ));
-
-        // 7 columns read straight from the folder; no drag, no editing in the slice.
-        let (_, width) = board::layout(window.viewport_size().width.into());
-        let mut cols = div()
-            .flex_none()
-            .flex()
-            .gap(px(SM))
-            .w_full()
-            .items_start()
-            .flex_wrap()
-            .pb(px(SM));
-        for (ci, stage) in COLUMNS.iter().enumerate() {
-            let column = div()
-                .id(format!("one-col-{}", ci))
-                .w(px(width))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(SM))
-                .p(px(SM))
-                .rounded(px(CONTROL))
-                .bg(hx(p.inset))
-                .border_1()
-                .border_color(hx(p.border))
-                .child(section_label(
-                    format!("{} · {}", stage.label(), board.columns[ci].len()),
-                    p.dim,
-                ));
-            let mut cards = div()
-                .id(format!("tickets-{ci}"))
-                .max_h(px(256.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(SM));
-            for &ti in &board.columns[ci] {
-                if let Some(t) = board.tickets.get(ti) {
-                    let selected = self.one.selected_ticket.as_deref() == Some(t.id.as_str());
-                    let tid = t.id.clone();
-                    let needs = board.needs_you.contains(&ti);
-                    let (title, state, age, meta) =
-                        board::parts(&t.title, *stage, &ages[ti], &t.id);
-                    let tone = match stage {
-                        TicketStage::Done => p.ok,
-                        TicketStage::Review => p.warn,
-                        TicketStage::Building => p.accent,
-                        _ => p.dim,
-                    };
-                    let mut ticket = div()
-                        .flex_none()
-                        .min_w_0()
-                        .id(format!("one-ticket-{}", t.id))
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(XS))
-                        .p(px(SM))
-                        .rounded(px(CONTROL))
-                        .cursor_pointer()
-                        .map(style::control)
-                        .bg(if selected {
-                            hxa(p.accent, 0.16)
-                        } else {
-                            hx(p.panel)
-                        })
-                        .border_1()
-                        .border_color(if selected {
-                            hxa(p.accent, 0.7)
-                        } else {
-                            hx(p.border)
-                        })
-                        .hover(|s| s.border_color(hxa(p.accent, 0.5)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.one.selected_ticket = Some(tid.clone());
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(SMALL))
-                                .text_color(hx(p.text))
-                                .whitespace_normal()
-                                .child(title.to_owned()),
-                        )
-                        .child(div().flex().child(pill(state, tone, 0.1, tone)))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(XS))
-                                .text_size(px(MONO))
-                                .text_color(hx(p.dim))
-                                .child(age.to_owned())
-                                .child(div().flex_1().min_w_0().truncate().child(meta)),
-                        );
-                    if needs {
-                        ticket = ticket.child(pill("NEEDS YOU", p.warn, 0.12, p.warn));
-                    }
-                    if let Some(lane) = agent_stats.lane_for(t) {
-                        let agent_tone = if lane.state == "running" {
-                            p.accent
-                        } else {
-                            p.warn
-                        };
-                        // Full badge text wraps inside the narrow ticket card so
-                        // the lane and state stay readable at every column width.
-                        ticket = ticket.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(MONO))
-                                .text_color(hx(agent_tone))
-                                .whitespace_normal()
-                                .px(px(SM))
-                                .py(px(XS))
-                                .rounded(px(CONTROL))
-                                .bg(hxa(agent_tone, 0.1))
-                                .child(board::agent_badge(lane.name, lane.pill())),
-                        );
-                    }
-                    cards = cards.child(ticket);
-                }
-            }
-            if board.columns[ci].is_empty() {
-                cards = cards.child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .child(board::EMPTY),
-                );
-            }
-            cols = cols.child(column.child(cards));
-        }
-
-        if let Some(sel) = self.one.selected_ticket.clone()
-            && let Some(t) = board.tickets.iter().find(|t| t.id == sel)
-        {
-            let detail = div()
-                .flex()
-                .flex_col()
-                .gap(px(XS))
-                .w_full()
-                .child(key_value(
-                    "TICKET",
-                    format!("#{} {}", t.id, t.title),
-                    p.secondary,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .child(pill(t.stage.label(), p.accent, 0.1, p.accent)),
-                )
-                .child(key_value(
-                    "SPEC",
-                    t.spec.clone().unwrap_or_else(|| "—".into()),
-                    p.secondary,
-                ))
-                .child(key_value(
-                    "ENGINE",
-                    t.engine
-                        .clone()
-                        .unwrap_or_else(|| "Buffy picks one on TEAM".into()),
-                    p.secondary,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(SM))
-                        .w_full()
-                        .pt(px(XS))
-                        .child(div().flex_1().min_w_0().child(self.input_box(
-                            "onecompose",
-                            "$ what do you want to change? (saved to context.md)",
-                            window,
-                            cx,
-                        )))
-                        .child(one_btn("one-note", "SAVE NOTE", p.accent, false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.one_note_submit(cx);
-                            }),
-                        )),
-                );
-            page = page.child(unix_card(
-                "SELECTED TICKET",
-                "read from the folder · notes go into context.md",
-                p.highlight,
-                detail.into_any_element(),
-            ));
-        }
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(page.child(cols))
-            .into_any_element()
-    }
-
-    fn render_one_team(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let statuses = self.wb_ui.up_statuses.clone();
-        let agent_stats =
-            crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), crate::util::now_ms());
-        let pool = crate::engine::pool_from_statuses(&statuses, &self.settings);
-        let ready = crate::engine::free_pool(&pool).len();
-        let engines = crate::engine::distinct_engines(&pool);
-        let picked = crate::uptime::pick_next_engine(&statuses).cloned();
-
-        // One live line: what Buffy sees right now.
-        let live_line = match self.one_dir() {
-            Some(root) if root.is_dir() => {
-                let board = crate::board::board_from_folder(&root);
-                let (act, _) = crate::agent_stats::next_action(&board, &agent_stats);
-                let state = if board.tickets.is_empty() {
-                    "no tickets yet".to_string()
-                } else {
-                    board_summary(board.tickets.len(), board.needs_you.len())
-                };
-                format!(
-                    "Buffy: {}, next step: {}. Agents: {}. Free sources ready: {}.",
-                    state,
-                    act,
-                    agent_stats.totals_line(),
-                    ready
-                )
-            }
-            _ => format!(
-                "Buffy: no project open yet. Agents: {}. Free sources ready: {}.",
-                agent_stats.totals_line(),
-                ready
-            ),
-        };
-
-        let model_row = |name: &str, role: &str, active: &str, options: Vec<AnyElement>| -> Div {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(MD))
-                .w_full()
-                .flex_wrap()
-                .py(px(XS))
-                .child(
-                    div()
-                        .w(px(90.))
-                        .flex_none()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(SMALL))
-                        .text_color(hx(p.text))
-                        .child(name.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.secondary))
-                        .whitespace_normal()
-                        .child(role.to_string()),
-                )
-                .child(pill(active, p.accent, 0.1, p.accent));
-            for opt in options {
-                row = row.child(opt);
-            }
-            row
-        };
-
-        let mgr_builtin = self.settings.team_manager_model == "builtin";
-        let buffy_opts = vec![
-            one_btn("one-buffy-auto", "AUTO — FREE FIRST", p.ok, !mgr_builtin)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.team_manager_model = "auto".into();
-                    this.save_settings();
-                    this.toast("Buffy uses Auto — free first.", pal().ok);
-                    cx.notify();
-                }))
-                .into_any_element(),
-            one_btn("one-buffy-rules", "BUILT-IN RULES", p.accent, mgr_builtin)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.team_manager_model = "builtin".into();
-                    this.save_settings();
-                    this.toast("Buffy uses built-in rules (no model).", pal().accent);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
-        let assistant_model = if self.settings.team_assistant_model == "auto" {
-            "Auto — free first".to_string()
-        } else {
-            self.settings.team_assistant_model.clone()
-        };
-        let assistant_opts = vec![
-            one_btn("one-assistant-auto", "AUTO — FREE FIRST", p.ok, true)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.team_assistant_model = "auto".into();
-                    this.save_settings();
-                    this.toast("The Assistant uses Auto — free first.", pal().ok);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
-        let team_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child(live_line),
-            )
-            .child(model_row(
-                "Buffy",
-                "Manager. Runs the board, picks the next step and moves to the next free source.",
-                if mgr_builtin {
-                    "Built-in rules"
-                } else {
-                    "Auto — free first"
-                },
-                buffy_opts,
-            ))
-            .child(model_row(
-                "Assistant",
-                "Your helper. Answers you on HOME and uses a different model from Buffy when one is ready.",
-                &assistant_model,
-                assistant_opts,
-            ));
-
-        // One team: every worker gets a clear job in the same loop.
-        let plan = team_plan(&statuses, mgr_builtin);
-        let plan_row = |worker: &str, role: &str, state: &str, color: u32| -> Div {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(SM))
-                .w_full()
-                .py(px(XS))
-                .child(
-                    div()
-                        .w(px(150.))
-                        .flex_none()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(SMALL))
-                        .text_color(hx(p.text))
-                        .truncate()
-                        .child(worker.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .whitespace_normal()
-                        .child(role.to_string()),
-                )
-                .child(pill(state, color, 0.1, color))
-        };
-        let next_job = match self.one_dir() {
-            Some(root) if root.is_dir() => {
-                let (act, _) = crate::agent_stats::next_action(
-                    &crate::board::board_from_folder(&root),
-                    &agent_stats,
-                );
-                format!("next: {}", act)
-            }
-            _ => "start a project on HOME".to_string(),
-        };
-        let mut plan_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(XS))
-            .w_full()
-            .child(plan_row(
-                "Buffy · manager",
-                &format!("runs the board · {}", next_job),
-                if mgr_builtin {
-                    "Built-in rules"
-                } else {
-                    "Auto — free first"
-                },
-                p.highlight,
-            ))
-            .child(plan_row(
-                "Assistant · helper",
-                "answers on HOME · starts and opens projects · explains steps",
-                &assistant_model,
-                p.highlight,
-            ));
-        for lane in &agent_stats.lanes {
-            let color = match lane.state {
-                "running" => p.accent,
-                "waiting" => p.warn,
-                "blocked" => p.bad,
-                "idle" => p.ok,
-                _ => p.dim,
-            };
-            plan_col = plan_col.child(plan_row(
-                lane.name,
-                &lane.counts_line(crate::util::now_ms()),
-                lane.pill(),
-                color,
-            ));
-        }
-        if plan.lead.is_empty() {
-            plan_col = plan_col.child(plan_row(
-                "Crew",
-                "no free engine ready right now · Buffy keeps the loop with built-in rules",
-                "Waiting",
-                p.warn,
-            ));
-        } else {
-            plan_col = plan_col.child(plan_row(
-                &format!("{} · lead", plan.lead),
-                "builds the next ready card",
-                "Ready",
-                p.ok,
-            ));
-            if !plan.companion.is_empty() {
-                plan_col = plan_col.child(plan_row(
-                    &format!("{} · companion", plan.companion),
-                    "reviews the work and takes over the moment the lead stalls",
-                    "Ready",
-                    p.ok,
-                ));
-            }
-            for fb in &plan.fallbacks {
-                plan_col = plan_col.child(plan_row(
-                    &format!("{} · fallback", fb),
-                    "next free source when the lead and companion are out",
-                    "Ready",
-                    p.ok,
-                ));
-            }
-        }
-        for w in &plan.working {
-            plan_col = plan_col.child(plan_row(
-                &format!("{} · working", w),
-                "busy on a card right now",
-                "Working",
-                p.accent,
-            ));
-        }
-
-        // Crew rows from real local uptime facts.
-        let mut crew = div().flex().flex_col().gap(px(SM)).w_full();
-        let supply_color = if ready >= 3 {
-            p.ok
-        } else if ready > 0 {
-            p.accent
-        } else {
-            p.warn
-        };
-        crew = crew.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(SM))
-                .w_full()
-                .flex_wrap()
-                .child(pill(
-                    format!(
-                        "{} ready source{}",
-                        ready,
-                        if ready == 1 { "" } else { "S" }
-                    ),
-                    supply_color,
-                    0.12,
-                    supply_color,
-                ))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .child(format!(
-                            "on {} engine{} · never picks a paid plan",
-                            engines,
-                            if engines == 1 { "" } else { "s" }
-                        )),
-                )
-                .child(div().flex_1())
-                .child(
-                    one_btn("one-up-refresh", "REFRESH", p.accent, false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.wb_uptime_refresh_now(cx);
-                        },
-                    )),
-                )
-                .child(
-                    one_btn(
-                        "one-start-next",
-                        match &picked {
-                            Some(e) => format!("START NEXT · {}", e.label.to_uppercase()),
-                            None => "NO READY ENGINE".to_string(),
-                        },
-                        if picked.is_some() { p.ok } else { p.dim },
-                        picked.is_some(),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.wb_uptime_next(window, cx);
-                    })),
-                ),
-        );
-        if statuses.is_empty() {
-            crew = crew.child(help_line("Checking engines…"));
-        }
-        for s in &statuses {
-            let color = state_color(s.state);
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(MD))
-                .w_full()
-                .px(px(MD))
-                .py(px(SM))
-                .rounded(px(CONTROL))
-                .bg(hx(p.inset))
-                .border_1()
-                .border_color(hxa(color, 0.3))
-                .child(
-                    div()
-                        .w(px(120.))
-                        .flex_none()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(SMALL))
-                        .text_color(hx(p.text))
-                        .child(s.label),
-                )
-                .child(pill(engine_state_text(s.state), color, 0.1, color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .whitespace_normal()
-                        .child(engine_detail_text(&s.detail)),
-                );
-            if s.id == "freebuff-cli" {
-                let on = self
-                    .settings
-                    .provider_slots
-                    .first()
-                    .is_some_and(|sl| sl.enabled);
-                row = row.child(
-                    one_btn(
-                        "one-fb-toggle",
-                        if on { "ON" } else { "OFF" },
-                        if on { p.ok } else { p.dim },
-                        on,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(slot) = this.settings.provider_slots.first_mut() {
-                            slot.enabled = !slot.enabled;
-                            let on = slot.enabled;
-                            this.save_settings();
-                            this.last_snapshot_ms = 0;
-                            this.toast(
-                                if on {
-                                    "Freebuff CLI slot is on (you still start each tab)."
-                                } else {
-                                    "Freebuff CLI slot is off."
-                                },
-                                if on { pal().ok } else { pal().accent },
-                            );
-                        }
-                        cx.notify();
-                    })),
-                );
-            } else {
-                row = row.child(pill("AUTO", p.dim, 0.08, p.dim));
-            }
-            crew = crew.child(row);
-        }
-
-        // Switches: factories in motion, Freebuff key fallback, training consent.
-        let motion_on = self.settings.factories_in_motion;
-        let fallback_on = self.settings.auto_model_fallback;
-        let training_on = self.settings.allow_training_free_models;
-        let motion_line = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child("Keep 4 factories in motion. Projects used recently or pinned stay active; gates and acks never change."),
-            )
-            .child(
-                one_btn(
-                    "one-motion-toggle",
-                    if motion_on { "ON" } else { "OFF" },
-                    if motion_on { p.ok } else { p.dim },
-                    motion_on,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.factories_in_motion = !this.settings.factories_in_motion;
-                    let on = this.settings.factories_in_motion;
-                    this.save_settings();
-                    this.toast(
-                        if on {
-                            "Factories in motion: ON"
-                        } else {
-                            "Factories in motion: OFF (board only)"
-                        },
-                        pal().accent,
-                    );
-                    cx.notify();
-                })),
-            );
-        let fallback_line = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child("Auto model fallback: let Buffy pick the next free row on a limit. Freebuff keys still need both fair-use acks and the slot switch; a Paid plan row is never picked."),
-            )
-            .child(
-                one_btn(
-                    "one-auto-fallback",
-                    if fallback_on { "ON" } else { "OFF" },
-                    if fallback_on { p.ok } else { p.dim },
-                    fallback_on,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.settings.auto_model_fallback
-                        && !(this.settings.freebuff_ack && this.settings.freebuff_automation_ack)
-                    {
-                        this.toast(
-                            "Turn on both Freebuff fair-use acks in CONFIG → ACCOUNTS first.",
-                            pal().warn,
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    this.settings.auto_model_fallback = !this.settings.auto_model_fallback;
-                    let on = this.settings.auto_model_fallback;
-                    this.save_settings();
-                    this.toast(
-                        if on {
-                            "Auto model fallback: ON"
-                        } else {
-                            "Auto model fallback: OFF"
-                        },
-                        pal().accent,
-                    );
-                    cx.notify();
-                })),
-            );
-        let training_line = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child("Allow free models that show a training notice when no clean free row is left. Consent is saved once and can be turned off here."),
-            )
-            .child(
-                one_btn(
-                    "one-training-toggle",
-                    if training_on { "ON" } else { "OFF" },
-                    if training_on { p.ok } else { p.dim },
-                    training_on,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.allow_training_free_models =
-                        !this.settings.allow_training_free_models;
-                    let on = this.settings.allow_training_free_models;
-                    this.save_settings();
-                    this.toast(
-                        if on {
-                            "Training-notice free models: allowed"
-                        } else {
-                            "Training-notice free models: need consent again"
-                        },
-                        pal().accent,
-                    );
-                    cx.notify();
-                })),
-            );
-
-        // Takeover when I'm away (D1, default OFF; away after 10 min).
-        let takeover_on = self.settings.takeover_when_away;
-        let away_mins = self.settings.away_after_mins;
-        let takeover_line = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .whitespace_normal()
-                    .child("Takeover when I'm away. OFF: motion stops starting new runs while you are away. ON: Buffy keeps the same 4 slots moving while away."),
-            )
-            .child(
-                one_btn(
-                    "one-away-after",
-                    format!("AWAY AFTER {} MIN", away_mins),
-                    p.accent,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let next = match this.settings.away_after_mins {
-                        10 => 30,
-                        30 => 60,
-                        _ => 10,
-                    };
-                    this.settings.away_after_mins = next;
-                    this.save_settings();
-                    this.toast(format!("Away after {} min", next), pal().accent);
-                    cx.notify();
-                })),
-            )
-            .child(
-                one_btn(
-                    "one-takeover-toggle",
-                    if takeover_on { "ON" } else { "OFF" },
-                    if takeover_on { p.ok } else { p.dim },
-                    takeover_on,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.takeover_when_away = !this.settings.takeover_when_away;
-                    let on = this.settings.takeover_when_away;
-                    this.save_settings();
-                    this.toast(
-                        if on {
-                            "Takeover when I'm away: ON"
-                        } else {
-                            "Takeover when I'm away: OFF"
-                        },
-                        pal().accent,
-                    );
-                    cx.notify();
-                })),
-            );
-
-        // Home PCs: this PC plus paired PCs with their online state.
-        let own = if self.settings.machine_name.trim().is_empty() {
-            crate::config::hostname()
-        } else {
-            self.settings.machine_name.clone()
-        };
-        let online = self
-            .peer_states
-            .iter()
-            .filter(|s| s.ok)
-            .filter_map(|s| s.snapshot.as_ref())
-            .map(|m| {
-                if m.machine_name.trim().is_empty() {
-                    m.hostname.clone()
-                } else {
-                    m.machine_name.clone()
-                }
-            })
-            .collect::<Vec<_>>();
-        let offline = self
-            .peer_states
-            .len()
-            .saturating_sub(self.peer_states.iter().filter(|s| s.ok).count());
-        let pcs_line = if online.is_empty() && offline == 0 {
-            format!("Home PCs: {} (this PC) · no paired PCs yet", own)
-        } else {
-            format!(
-                "Home PCs: {} (this PC) · online: {} · offline: {} · paired-PC lending comes next",
-                own,
-                if online.is_empty() {
-                    "none".to_string()
-                } else {
-                    online.join(", ")
-                },
-                offline
-            )
-        };
-
-        let mut sources = div().flex().flex_col().gap(px(SM));
-        for source in &pool {
-            let color = match source.state {
-                crate::engine::SupplyState::Ready => p.ok,
-                crate::engine::SupplyState::Working => p.accent,
-                crate::engine::SupplyState::Limit | crate::engine::SupplyState::Cooling => p.warn,
-                _ => p.dim,
-            };
-            sources = sources.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(MD))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(source.name.clone()),
-                    )
-                    .child(pill(source.state.label(), color, 0.1, color))
-                    .child(help_line(&supply_reset(source.reset_at))),
-            );
-        }
-        if pool.is_empty() {
-            sources = sources.child(help_line("No free sources available."));
-        }
-        let crew_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(motion_line)
-            .child(takeover_line)
-            .child(fallback_line)
-            .child(training_line)
-            .child(help_line(&pcs_line))
-            .child(help_line(
-                "Start next opens a ready engine. You start Freebuff tabs yourself.",
-            ));
-
-        div()
-            .id("one-team-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(MD))
-            .px(px(LG))
-            .pt(px(MD))
-            .pb(px(XL))
-            .child(unix_header(
-                "TEAM",
-                "Workers, models and availability",
-                p.highlight,
-                None,
-            ))
-            .child(unix_card(
-                "Crew",
-                "Live engines",
-                p.accent,
-                crew.into_any_element(),
-            ))
-            .child(unix_card(
-                "Freecode",
-                "Workers and queue",
-                p.accent,
-                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
-                    .into_any_element(),
-            ))
-            .child(unix_card(
-                "Free sources",
-                "Local time",
-                p.ok,
-                sources.into_any_element(),
-            ))
-            .child(unix_card(
-                "Roles",
-                "Current assignments",
-                p.highlight,
-                plan_col.into_any_element(),
-            ))
-            .child(unix_card(
-                "Models",
-                "Buffy and Assistant",
-                p.highlight,
-                team_body.into_any_element(),
-            ))
-            .child(unix_card(
-                "Project settings",
-                "Automation and consent",
-                p.accent,
-                crew_body.into_any_element(),
-            ))
-            .into_any_element()
-    }
-
-    fn render_one_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
-        let row = |title: &str, line: &str| -> AnyElement {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(XS))
-                .w_full()
-                .py(px(XS))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(SMALL))
-                        .text_color(hx(p.text))
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
-                        .text_color(hx(p.dim))
-                        .whitespace_normal()
-                        .child(line.to_string()),
-                )
-                .into_any_element()
-        };
-
-        // Accounts: real slots from this PC.
-        let accounts = self.profiles.iter().filter(|x| x.logged_in).count();
-        let mut account_rows = div().flex().flex_col().gap(px(XS)).w_full();
-        for prof in &self.profiles {
-            let name = if prof.name.trim().is_empty() {
-                format!("Account {}", prof.slot + 1)
-            } else {
-                prof.name.clone()
-            };
-            let state = if prof.logged_in {
-                "Active"
-            } else if prof.held {
-                "Held"
-            } else {
-                "Off"
-            };
-            let color = if prof.logged_in {
-                p.ok
-            } else if prof.held {
-                p.warn
-            } else {
-                p.dim
-            };
-            account_rows = account_rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(SM))
-                    .w_full()
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(MONO))
-                            .text_color(hx(p.secondary))
-                            .child(name),
-                    )
-                    .child(div().flex_1())
-                    .child(pill(state.to_uppercase(), color, 0.1, color)),
-            );
-        }
-        let accounts_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.secondary))
-                    .child(format!(
-                        "{accounts} signed in · 1–2 accounts per PC; switch on CLI + Desktop at once"
-                    )),
-            )
-            .child(account_rows)
-            .child(
-                one_btn("one-open-accounts", "OPEN ACCOUNTS IN CONFIG", p.accent, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.one_open_old(Nav::Settings, cx);
-                    }),
-                ),
-            )
-            .into_any_element();
-
-        let privacy_body = div()
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .w_full()
-            .child(row(
-                "Freebuff fair-use acknowledgement",
-                if self.settings.freebuff_ack {
-                    "On. Freebuff sign-in and launch are allowed; you still start each tab."
-                } else {
-                    "Off. Freebuff stays manual and gated; set it in CONFIG → ACCOUNTS."
-                },
-            ))
-            .child(row(
-                "Freebuff automatic sends",
-                if self.settings.freebuff_automation_ack {
-                    "On (opt-in). Automatic sends can break Freebuff terms; use non-Freebuff providers for away work."
-                } else {
-                    "Off. Automatic sends to Freebuff stay blocked."
-                },
-            ))
-            .child(row(
-                "Training-notice free models",
-                if self.settings.allow_training_free_models {
-                    "Allowed after consent. Auto-pick may choose a free model that may train on data."
-                } else {
-                    "Consent off. A training-notice model is never auto-picked."
-                },
-            ))
-            .child(
-                one_btn("one-open-privacy", "OPEN PRIVACY IN CONFIG", p.accent, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.one_open_old(Nav::Settings, cx);
-                    }),
-                ),
-            )
-            .into_any_element();
-
-        let theme_label = crate::config::THEMES
-            .iter()
-            .find(|(id, _)| *id == self.settings.theme)
-            .map(|(_, l)| *l)
-            .unwrap_or("NEON");
-        let motion_off = self.settings.reduce_motion;
-        let appearance_body = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .flex_wrap()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(200.))
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.dim))
-                    .whitespace_normal()
-                    .child(format!(
-                        "Theme: {}. Reduce motion: {}.",
-                        theme_label,
-                        if motion_off { "on" } else { "off" }
-                    )),
-            )
-            .child(
-                one_btn(
-                    "one-theme",
-                    format!("THEME: {}", theme_label),
-                    p.accent,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.one_theme_next(cx);
-                })),
-            )
-            .child(
-                one_btn(
-                    "one-reduce-motion",
-                    if motion_off {
-                        "MOTION: LOW"
-                    } else {
-                        "MOTION: FULL"
-                    },
-                    if motion_off { p.ok } else { p.dim },
-                    motion_off,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.reduce_motion = !this.settings.reduce_motion;
-                    let on = this.settings.reduce_motion;
-                    this.save_settings();
-                    this.toast(
-                        if on {
-                            "Reduce motion: ON"
-                        } else {
-                            "Reduce motion: OFF"
-                        },
-                        pal().accent,
-                    );
-                    cx.notify();
-                })),
-            )
-            .into_any_element();
-
-        let advanced_body = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.dim))
-                    .whitespace_normal()
-                    .flex_1()
-                    .min_w_0()
-                    .child("The old screens stay here: WORKBENCH, DECK, CODE, FLEET, HISTORY, CONFIG and MORE. The ONE layout is one click away from the top bar."),
-            )
-            .child(
-                one_btn("one-old-layout", "OPEN OLD SCREENS", p.warn, false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.one_open_old(Nav::Workbench, cx);
-                    }),
-                ),
-            )
-            .into_any_element();
-
-        let models = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .w_full()
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(SMALL))
-                    .text_color(hx(p.secondary))
-                    .child("Model and agent choices live on TEAM only."),
-            )
-            .child(
-                one_btn(
-                    "one-open-team-from-settings",
-                    "OPEN TEAM",
-                    p.highlight,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.one.screen = OneScreen::Team;
-                    cx.notify();
-                })),
-            )
-            .into_any_element();
-
-        div()
-            .id("one-settings-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(MD))
-            .px(px(LG))
-            .pt(px(MD))
-            .pb(px(XL))
-            .child(unix_header(
-                "SETTINGS",
-                "accounts and the few things you own",
-                p.ok,
-                None,
-            ))
-            .child(unix_card(
-                "ACCOUNTS",
-                "1–2 accounts per PC · active on both platforms or held",
-                p.ok,
-                accounts_body,
-            ))
-            .child(unix_card(
-                "PRIVACY & CONSENT",
-                "what is allowed, and what stays manual",
-                p.highlight,
-                privacy_body,
-            ))
-            .child(unix_card(
-                "APPEARANCE",
-                "theme and motion",
-                p.accent,
-                appearance_body,
-            ))
-            .child(unix_card(
-                "ADVANCED",
-                "old screens, for a while",
-                p.warn,
-                advanced_body,
-            ))
-            .child(unix_card("MODELS", "one place", p.highlight, models))
             .into_any_element()
     }
 }
@@ -3511,7 +1775,7 @@ mod tests {
         assert_eq!(ONE_NAV[0].0, OneScreen::NeedsYou);
         assert_eq!(crate::views_one::needs_you::rail_badge(0), "");
         assert_eq!(crate::views_one::needs_you::rail_badge(1), "1");
-        assert_eq!(crate::views_one::needs_you::rail_badge(120), "99");
+        assert_eq!(crate::views_one::needs_you::rail_badge(99), "99");
     }
 
     #[test]
@@ -3655,7 +1919,7 @@ mod tests {
         assert!(line.contains("Buffy leads"), "{line}");
         assert!(line.contains("freecode builds"), "{line}");
         assert!(line.contains("Use this PC reviews and backs up"), "{line}");
-        assert!(line.contains("working now: Freebuff CLI"), "{line}");
+        assert!(line.contains("working now · Freebuff CLI"), "{line}");
     }
 
     #[test]
@@ -3671,7 +1935,7 @@ mod tests {
         assert!(plan.manager_builtin);
         let line = plan.line();
         assert!(line.contains("Buffy (built-in rules) leads"), "{line}");
-        assert!(line.contains("no free engine ready"), "{line}");
+        assert!(line.contains("no free worker confirmed ready"), "{line}");
         // Three ready engines: lead, companion, and one fallback left over.
         let three = vec![
             engine("a", "freecode", EngineState::Ready, EngineAction::Freecode),

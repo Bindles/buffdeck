@@ -5,12 +5,12 @@
 //! The slot model lives in `src/workers.rs`; this file renders it with the
 //! same style tokens and helpers as TEAM.
 
-use super::style::{CONTROL, LG, MD, MONO, SM, SMALL, XL, pal};
-use super::{help_line, pill, unix_card, unix_header};
+use super::style::{BODY, CONTROL, LG, LINE, MD, SM, SMALL, XL, XS, pal};
+use super::{help_line, one_btn, page_header, pill, section_card};
 use crate::app::AppView;
 use crate::theme::{hx, hxa};
-use crate::widgets::FONT_MONO;
-use crate::workers::WorkerSlot;
+use crate::widgets::FONT_UI;
+use crate::workers::{SlotKind, WorkerSlot, WorkersSnapshot};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -49,6 +49,60 @@ pub fn slot_line(text: &str, max_chars: usize) -> String {
         }
     }
     middle_title(text, max_chars)
+}
+
+/// The reserve is already included in the free count.
+fn summary(snap: &WorkersSnapshot) -> String {
+    if snap.slots.is_empty() {
+        return "Availability unknown".into();
+    }
+    let waiting = snap
+        .slots
+        .iter()
+        .filter(|s| s.state == crate::workers::SlotState::Waiting)
+        .count();
+    let mut text = if waiting == 0 {
+        format!("{} busy · {} free", snap.busy, snap.free)
+    } else {
+        format!(
+            "{} busy · {waiting} waiting · {} free",
+            snap.busy.saturating_sub(waiting),
+            snap.free
+        )
+    };
+    if let Some(name) = &snap.reserve {
+        text.push_str(&format!(" (1 in reserve · {name})"));
+    } else {
+        text.push_str(" · 0 in reserve");
+    }
+    if snap.unknown > 0 {
+        text.push_str(&format!(" · {} unknown", snap.unknown));
+    }
+    text
+}
+
+fn worker_detail(slot: &WorkerSlot) -> String {
+    if slot.kind != SlotKind::Cli {
+        return crate::workers::slot_detail(slot);
+    }
+    let installed = match slot.installed {
+        Some(true) => "Installed",
+        Some(false) => "App location unknown",
+        None => "Installation unknown",
+    };
+    let activity = match slot.active {
+        Some(true) => "running",
+        Some(false) => "idle",
+        None => "activity unknown",
+    };
+    let mut line = format!("{installed} · {activity}");
+    if !slot.sent_title.is_empty() {
+        line.push_str(&format!(" · {}", slot.sent_title));
+    }
+    if slot.reserve {
+        line.push_str(" · kept in reserve");
+    }
+    line
 }
 
 /// Toast text after a row click.
@@ -223,16 +277,15 @@ impl AppView {
         let snap = crate::workers::scan(now);
         let send_to = self.workers_send_to.clone();
         let draft = self.workers_draft.clone();
-        let summary = snap.summary_line();
         let head_right = div()
-            .font_family(FONT_MONO)
-            .font_weight(FontWeight::BOLD)
-            .text_size(px(SMALL))
-            .text_color(hx(p.accent))
-            .child(summary.clone())
+            .font_family(FONT_UI)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(BODY))
+            .text_color(hx(p.text))
+            .child(summary(&snap))
             .into_any_element();
 
-        let rows: Vec<AnyElement> = snap
+        let mut rows: Vec<AnyElement> = snap
             .slots
             .iter()
             .enumerate()
@@ -240,127 +293,154 @@ impl AppView {
                 let color = state_color(slot.state);
                 let heading = crate::workers::slot_heading(slot);
                 let subline = crate::workers::slot_subline(slot);
-                let detail = crate::workers::slot_detail(slot);
+                let detail = worker_detail(slot);
                 let job_file = slot.job_file.clone();
                 let has_job = !job_file.is_empty();
                 let sendable = is_send_target(slot);
                 let slot_id = slot.id.clone();
                 let armed = send_to.as_deref() == Some(slot.id.as_str())
                     || send_to.as_deref() == Some(slot.name.as_str());
-                let hover_bg = hx(p.hover);
-                let hover_bg_send = hx(p.hover);
-                let border_alpha = if armed {
-                    0.95
-                } else if slot.reserve {
-                    0.6
+                let action = if has_job {
+                    "Open job"
+                } else if armed {
+                    "Typing…"
+                } else if sendable {
+                    "Send job"
                 } else {
-                    0.28
+                    ""
                 };
+                let label = if slot.state == crate::workers::SlotState::NotInstalled {
+                    "Not found".to_owned()
+                } else {
+                    super::state_label(slot.state.pill())
+                };
+                let source = match slot.kind {
+                    SlotKind::Freebuff => "Freebuff",
+                    SlotKind::Lane => "Freecode",
+                    SlotKind::Cli => "Local",
+                    SlotKind::Pc => "PC",
+                };
+                let subline = subline.replacen(slot.kind_tag(), source, 1);
                 div()
                     .id(row_id(idx, slot))
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(MD))
-                    .px(px(MD))
+                    .gap(px(SM))
+                    .px(px(SM))
                     .py(px(SM))
-                    .rounded(px(CONTROL))
-                    .bg(hx(p.inset))
-                    .border_1()
-                    .border_color(hxa(color, border_alpha))
+                    .border_b_1()
+                    .border_color(hx(p.border))
+                    .when(armed, |el| el.bg(hxa(p.accent, 0.07)))
+                    .when(
+                        heading.chars().count() > 40 || subline.chars().count() > 40,
+                        |el| {
+                            let full = format!("{heading}\n{subline}");
+                            el.tooltip(move |_, cx| {
+                                cx.new(|_| super::header::MachineTip(full.clone())).into()
+                            })
+                        },
+                    )
                     .when(has_job, |el| {
                         el.cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
+                            .hover(move |s| s.bg(hx(p.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.workers_open_file(&job_file, cx);
                             }))
                     })
                     .when(sendable && !has_job, |el| {
                         el.cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg_send))
+                            .hover(move |s| s.bg(hx(p.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.workers_begin_send(&slot_id, cx);
                             }))
                     })
                     .child(
                         div()
-                            .w(px(250.))
-                            .flex_none()
+                            .flex_1()
+                            .flex_basis(px(306.))
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.))
+                            .gap(px(SM))
+                            .items_center()
+                            .flex_wrap()
                             .child(
                                 div()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(SMALL))
-                                    .text_color(hx(p.text))
-                                    .truncate()
-                                    .child(heading),
+                                    .flex_1()
+                                    .flex_basis(px(170.))
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(XS))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(BODY))
+                                            .text_color(hx(p.text))
+                                            .child(middle_title(&heading, 40)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(SMALL))
+                                            .text_color(hx(p.dim))
+                                            .child(slot_line(&subline, 40)),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(10.))
-                                    .text_color(hx(p.dim))
-                                    .truncate()
-                                    .child(slot_line(&subline, 38)),
+                                    .w(px(96.))
+                                    .flex()
+                                    .child(pill(label, color, 0.10, color)),
                             ),
                     )
-                    .child(pill(slot.state.pill(), color, 0.12, color))
                     .child(
                         div()
                             .flex_1()
+                            .flex_grow(2.)
+                            .flex_basis(px(264.))
                             .min_w_0()
-                            .font_family(FONT_MONO)
-                            .text_size(px(MONO))
-                            .text_color(hx(p.secondary))
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(detail),
+                            .flex()
+                            .gap(px(SM))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(SMALL))
+                                    .line_height(px(LINE))
+                                    .text_color(hx(p.secondary))
+                                    .whitespace_normal()
+                                    .child(detail),
+                            )
+                            .when(!action.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(BODY))
+                                        .text_color(hx(p.accent))
+                                        .child(action),
+                                )
+                            }),
                     )
-                    .when(has_job, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(10.))
-                                .text_color(hx(p.accent))
-                                .child("OPEN JOB"),
-                        )
-                    })
-                    .when(sendable && !has_job, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(10.))
-                                .text_color(hx(if armed { p.ok } else { p.accent }))
-                                .child(if armed { "TYPING…" } else { "SEND JOB" }),
-                        )
-                    })
                     .into_any_element()
             })
             .collect();
 
-        let armed_slot = send_to.as_ref().and_then(|t| {
-            snap.slots
-                .iter()
-                .find(|s| &s.id == t || &s.name == t)
-                .filter(|s| is_send_target(s))
-                .cloned()
-        });
-        let send_bar: Option<AnyElement> = armed_slot.map(|slot| {
+        if let Some((index, slot)) = send_to.as_ref().and_then(|target| {
+            snap.slots.iter().enumerate().find(|(_, slot)| {
+                (&slot.id == target || &slot.name == target) && is_send_target(slot)
+            })
+        }) {
             let empty = draft.is_empty();
             let input_text = if empty {
-                "Type the job. First line is the title. Enter sends, Esc cancels.".to_string()
+                "Type a job and press Enter. Esc cancels.".to_string()
             } else {
                 draft.clone()
             };
-            div()
+            let send_bar = div()
+                .flex_wrap()
                 .id("one-workers-send-bar")
                 .w_full()
                 .flex()
@@ -375,80 +455,60 @@ impl AppView {
                 .child(
                     div()
                         .flex_none()
-                        .font_family(FONT_MONO)
+                        .font_family(FONT_UI)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(10.))
+                        .text_size(px(BODY))
                         .text_color(hx(p.accent))
-                        .child(format!("SEND TO {}", slot.name)),
+                        .child(format!("Send to {}", slot.name)),
                 )
                 .child(
                     div()
                         .id("one-workers-send-input")
                         .flex_1()
+                        .flex_basis(px(174.))
                         .min_w_0()
                         .px(px(SM))
-                        .py(px(4.))
-                        .rounded(px(4.))
+                        .py(px(XS))
+                        .rounded(px(XS))
                         .bg(hx(p.panel))
                         .border_1()
                         .border_color(hxa(p.accent, 0.35))
-                        .font_family(FONT_MONO)
-                        .text_size(px(MONO))
+                        .font_family(FONT_UI)
+                        .text_size(px(BODY))
                         .text_color(hx(if empty { p.dim } else { p.text }))
                         .truncate()
                         .child(input_text),
                 )
                 .child(
-                    div()
-                        .id("one-workers-send-go")
-                        .flex_none()
-                        .cursor_pointer()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(10.))
-                        .text_color(hx(p.ok))
-                        .child("SEND")
+                    one_btn("one-workers-send-go", "Send", p.accent, true)
                         .on_click(cx.listener(|this, _, _, cx| this.workers_send_draft(cx))),
                 )
                 .child(
-                    div()
-                        .id("one-workers-send-cancel")
-                        .flex_none()
-                        .cursor_pointer()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(10.))
-                        .text_color(hx(p.dim))
-                        .child("ESC CANCEL")
+                    one_btn("one-workers-send-cancel", "Cancel", p.dim, false)
                         .on_click(cx.listener(|this, _, _, cx| this.workers_cancel_send(cx))),
                 )
-                .into_any_element()
-        });
-
-        let body: AnyElement = if rows.is_empty() {
-            div()
-                .w_full()
-                .py(px(MD))
-                .child(help_line(
-                    "No worker slots found. Slots come from the Freebuff chat list, the freecode lane runner log, the running local CLI processes and the flock PCs.",
-                ))
-                .into_any_element()
-        } else {
-            let mut list = div().flex().flex_col().gap(px(SM)).w_full().children(rows);
-            if let Some(bar) = send_bar {
-                list = list.child(bar);
-            }
-            list.into_any_element()
-        };
-        let mut card = unix_card(
-            "Slots",
-            "real sources only · one state pill per slot",
-            p.accent,
-            body,
-        );
-        if !snap.notes.is_empty() {
-            card = card.child(help_line(&format!("Notes: {}", snap.notes.join(" · "))));
+                .into_any_element();
+            // Keep the draft next to the row, even in a long list.
+            rows.insert(index + 1, send_bar);
         }
+
+        let mut list = div().flex().flex_col().w_full().font_family(FONT_UI);
+        if rows.is_empty() {
+            list = list.child(help_line(
+                "No workers to show. Check the reports from your PCs.",
+            ));
+        } else {
+            list = list.children(rows);
+        }
+        if !snap.notes.is_empty() {
+            list = list.child(help_line(&snap.notes.join(" · ")).pt(px(SM)));
+        }
+        let card = section_card(
+            "Workers by activity",
+            "Newest first",
+            p.accent,
+            list.into_any_element(),
+        );
 
         div()
             .id("one-workers-scroll")
@@ -462,15 +522,14 @@ impl AppView {
             .px(px(LG))
             .pt(px(MD))
             .pb(px(XL))
-            .child(unix_header(
-                "WORKERS",
-                "Worker slots on this PC and the flock PCs · newest state first",
-                p.accent,
+            .child(page_header(
+                "Workers",
+                "This PC and your other computers",
                 Some(head_right),
             ))
             .child(card)
             .child(help_line(
-                "Click a free row (SEND JOB), type the job text and press Enter; Esc cancels. A row with a job opens that job file. From a shell: `buffdeck ctl workers send <slot> <job text|job file>`. PC agents come from the flock folder; one free lane or CLI stays idle as the reserve, and nothing starts by itself.",
+                 "Choose Send job to type a task or Open job to read its file. The reserve stays idle.",
             ))
             .into_any_element()
     }
@@ -480,8 +539,8 @@ impl AppView {
 pub fn state_color(state: crate::workers::SlotState) -> u32 {
     let p = pal();
     match state {
-        crate::workers::SlotState::Busy => p.warn,
-        crate::workers::SlotState::Waiting => p.accent,
+        crate::workers::SlotState::Busy => p.accent,
+        crate::workers::SlotState::Waiting => p.warn,
         crate::workers::SlotState::Free => p.ok,
         crate::workers::SlotState::Unknown => p.dim,
         crate::workers::SlotState::NotInstalled => p.dim,
@@ -492,7 +551,7 @@ pub fn state_color(state: crate::workers::SlotState) -> u32 {
 mod tests {
     use super::{
         DraftAction, is_send_target, middle_title, opened_message, row_id, send_message, slot_line,
-        workers_draft_key,
+        summary, worker_detail, workers_draft_key,
     };
     use crate::workers::{SendResult, SlotKind, SlotState, WorkerSlot};
 
@@ -521,6 +580,44 @@ mod tests {
             pc: String::new(),
             pc_label: String::new(),
         }
+    }
+
+    #[test]
+    fn reserve_is_part_of_the_free_count_and_a_missing_report_is_unknown() {
+        let mut snap = crate::workers::WorkersSnapshot::default();
+        assert_eq!(summary(&snap), "Availability unknown");
+        let mut worker = slot("claude");
+        worker.reserve = true;
+        snap.reserve = Some(worker.name.clone());
+        snap.free = 1;
+        snap.slots.push(worker);
+        assert_eq!(
+            summary(&snap),
+            "0 busy · 1 free (1 in reserve · Claude Code)"
+        );
+    }
+
+    #[test]
+    fn waiting_is_not_counted_as_working_twice() {
+        let mut worker = slot("test");
+        worker.state = SlotState::Waiting;
+        let snap = crate::workers::WorkersSnapshot {
+            slots: vec![worker],
+            busy: 1,
+            ..Default::default()
+        };
+        assert!(summary(&snap).starts_with("0 busy · 1 waiting · 0 free"));
+    }
+
+    #[test]
+    fn missing_install_and_activity_facts_are_unknown() {
+        let mut worker = slot("claude");
+        worker.installed = None;
+        worker.active = None;
+        assert_eq!(
+            worker_detail(&worker),
+            "Installation unknown · activity unknown"
+        );
     }
 
     #[test]

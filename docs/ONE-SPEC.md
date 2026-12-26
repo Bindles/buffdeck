@@ -1,5 +1,9 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
+**Current ONE layout** follows [§20](#20-one-layout-and-reading-order) and
+the [look guide](LOOK.md). Earlier passes record the decisions at the time.
+The data and command contracts in §§16–19 still apply.
+
 Status: **spec v5 (2026-12-22, fifth pass)** — v4 plus the user's follow-up:
 the app must sustain free APIs so the user never worries about running out;
 control other PCs with one click; never overwhelm the user with the number
@@ -1206,10 +1210,13 @@ worth the cost" and nothing is built.
 ## 16. NEEDS YOU (P2, 2026-12-23)
 
 One view for anything that waits for Alexandra. Open it from the rail or with
-`Ctrl+Shift+N`. The rail shows a count badge while items wait.
+`Ctrl+Shift+N`. The rail shows a badge while items wait, capped at `99+`.
+The page heading keeps the full count.
 
 - **Queue items**: each item shows the source (project, chat or task title, PC),
-  one plain question, the options as buttons and the time it arrived.
+  one plain question, the options as buttons and the time it arrived. A blocked
+  job names its task in the question, so its header shows the project and PC
+  only and does not repeat the task title.
 - **Sources**: an open a2a `ask` for this agent, a pending remote approval and a
   blocked autonomy task. No source, no item.
 - **Keys**: `1..9` pick an option, `Enter` confirms, `Esc` dismisses, `↑`/`↓`
@@ -1219,7 +1226,7 @@ One view for anything that waits for Alexandra. Open it from the rail or with
   `resolve_remote_request` for an approval, `handle_task_reopen` /
   `handle_task_remove` for a blocked job, and `ctl answer <id> <choice>` for
   the Buffy loop. A second answer is refused (`already answered`).
-- **Empty state**: one calm line, `Nothing needs you.`, and nothing else.
+- **Empty state**: an inbox, `Nothing needs you.` and one short hint.
 - **Toast and cue**: a new item shows a toast with the source name, one line of
   the question and an OPEN button that opens NEEDS YOU on that item. The cue is
   the red panel, one short beep and the blinking title `● NEEDS YOU (N) ·
@@ -1239,10 +1246,9 @@ No number is invented: a source that is missing reads as `unknown`, never 0.
   the process list, and the flock jobs ledger `home/jobs/ledger.md` in the
   flock folder when it is present. The a2a reply/receipt path and `ctl answer`
   stay the answer path for NEEDS YOU items.
-- **Counts line**: plain words, for example `3 running · 0 waiting · 9 blocked
-  · 26 done today (unknown: Local CLIs)`. A missing source shows `running
-  unknown` and the like. A per-lane line follows (`Freebuff chats: 0 running ·
-  0 waiting · 17 done today · ...`).
+- **Counts** lead with the number, for example `3 running`. Source cards
+  keep running, waiting and done today together. Each missing count reads
+  `unknown`. The summary names sources with incomplete data.
 - **Who is working now**: running chats, busy freecode lanes, busy local CLIs
   and running flock jobs, each as `lane · work`.
 - **Stuck or blocked**: blocked and parked flock jobs with their reason,
@@ -1251,14 +1257,13 @@ No number is invented: a source that is missing reads as `unknown`, never 0.
   and `+N more stuck · buffdeck ctl agents`; the command prints the full list.
 - **Finished today**: done chats, lane runs and flock jobs with a timestamp
   today (local day). Local CLIs keep no run history, so their finished count
-  is `unknown` and the chart names them under `No finish times from:`.
+  is `unknown` and the chart names them under `Finish times unknown for`.
 - **Chart**: one small 24-bar chart of today's completions per local hour,
   scaled to the busiest hour, with hour marks 00, 06, 12, 18, 23. Its total
   equals `done today`; `unknown` when no source keeps finish times.
-- **NEEDS YOU cue**: when items wait, a red row at the top of the card shows
-  `NEEDS YOU · N`, `N waiting · <first question>` and an `OPEN NEEDS YOU`
-  button that opens the queue and marks it read. The row is absent when
-  nothing waits.
+- **Needs you** appears in Project steps above the tickets while questions
+  wait. The red row shows the count and first question. **Open Needs You**
+  opens the queue and marks it read.
 - **State file and ctl door**: the tick reads the real sources (2 s source
   cache), writes `agent_stats.json` in the control folder every tick (the P4
   agent view uses `agents.json`, see §18) and writes `working_now:`, `stuck:`
@@ -1278,7 +1283,7 @@ No number is invented: a source that is missing reads as `unknown`, never 0.
 
 ## 18. AGENT VIEW (P4, 2026-12-25)
 
-One screen (`AGENTS`, the 7th rail entry) and one state file `agents.json` show
+One screen (`AGENTS`, fifth in the rail) and one state file `agents.json` show
 every worker BuffDeck knows about, every tick, from real sources only. The
 drive guide is [docs/AGENT-DRIVE.md](AGENT-DRIVE.md); the P3 lane-stats state
 file is now `agent_stats.json`.
@@ -1300,13 +1305,10 @@ file is now `agent_stats.json`.
 - **Counts and chart**: `counts` come from the rows; `done_today` counts `done`
   rows finished today (a `HH:MM` since time up to now) and the 24 chart
   buckets use the same rule, so the chart total equals `done_today`.
-- **Screen**: counts line in plain words on top, unknown sources line, a
-  `BLOCKED OR FAILED` list, a small 280 px column with `DONE TODAY`, `N done
-  today` and 24 bars (marks 00, 06, 12, 18, 23; one line naming the hours with
-  finishes), then all rows grouped by PC in desk order (ASUS, AW, Legion, then
-  others), long names truncated, each with a state pill, age and `kind ·
-  detail`. Empty state: `No agents yet.`. A click on a row opens `AGENT
-  DETAIL` with the row fields plus STATE FILE, LAST LINE and JOB OR FILE.
+- **Screen** starts with Activity, then Agents by PC in desk order (ASUS,
+  AW, Legion, then others). Each row shows its name, kind, detail, state and
+  age. Select a row to see its full values, state file, last line and job
+  or file directly below it. An empty list reads `No agents yet.` See §20.
 - **ctl**: `buffdeck-msg ctl agents list` prints the counts line and one plain
   line per row read straight from `agents.json` (plus `unknown sources: ...`);
   `agents json` prints the file; `agents refresh` rebuilds from the sources and
@@ -1319,9 +1321,7 @@ file is now `agent_stats.json`.
   gives `fail: <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
 - **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) (~25 lines) is the
   cold-start round trip: state, list, open a screen, send, answer, verify.
-- **Saved for Astra (not built here)**: the final layout and hierarchy of the
-  agent view, any new chart shape, and any board or rail redesign. This card
-  keeps the ONE tokens, the current look and one small chart in the P3 shape.
+- The subsequent ONE layout pass is recorded in §20.
 - **Look**: ONE layout, shared style tokens and the active theme; day and
   night screenshots in `docs/screens/2026-12-25/` (`agents-view-day.png` in
   Daylight and `agents-view-night.png` in Midnight).
@@ -1400,14 +1400,45 @@ beyond start and stop; the style tokens and the P4 row format stay.
   paints in under a second with a stable size (no flash or jump); resize,
   minimize and restore, Ctrl+K command palette, night mode toggle and the ctl
   screen switches were checked on the running window.
-- **Saved for Astra (not built here)**: the final layout and hierarchy of the
-  agent view, any new chart shape (the 24-bar chart stays the P3 shape), any
-  board or rail redesign, the narrow-column agent badge on BOARD cards
-  (`AGENT · FREECODE LANES · RUNNING` wraps in a 7-column board), the NEEDS
-  YOU empty-panel composition, the topbar toast pill in night mode (a short
-  `ONE · <SCREEN>.` toast can wrap onto two lines when the BRAIN and NIGHT
-  pills share the bar) and the full list of old-screen polish.
+- The subsequent ONE layout pass is recorded in §20.
 - **Files**: `src/side_agents.rs`, `src/agent_view.rs`, `src/workers.rs`,
   `src/views_one/agents.rs`, `src/views_one/needs_you.rs`, `src/main.rs`,
   `src/buffy_ctl.rs`, `src/msg_cli/help.rs`, `docs/AGENT-DRIVE.md`,
   `docs/screens/2026-12-26/`.
+
+## 20. ONE layout and reading order
+
+The seven destinations stay in order. Needs you, Home, Board, Team, Agents,
+Workers and Settings share an 84 px rail. The current destination has a
+tinted background, border, icon and name. The rail scrolls in a short window.
+The top bar keeps its height as labels shorten and messages arrive.
+
+- **Home** pairs search with Open folder and Start a project with Assistant.
+  Freebuff chats and the Freecode queue align below. These pairs stack when
+  space is tight. An open tab is counted as a tab. Missing history, limits
+  or reset times read as unknown.
+- **Board** puts the folder and steps above the tickets. Seven equal columns
+  fit on a wide window. Smaller windows show at most four columns per row
+  in the same order. Each ticket keeps its ID, age and title together with
+  the worker and state on separate lines when present. The selected ticket
+  and note box stay on Board before Live agents.
+- **Team** shows availability, the scrollable Freecode queue and free sources
+  before model choices, roles and project settings. **Workers** separates
+  waiting from busy in the heading and identifies the reserve within the free
+  count. A draft stays beside its worker. **Settings** pairs accounts with
+  privacy, then shows appearance, models and access to the old screens.
+- **Agents** groups working, waiting, blocked and done today in one summary.
+  Counts describe reported states. Missing sources and blocked or failed work
+  stay visible. With only unknown rows the summary and chart show unknown.
+  On narrow windows the counts form two rows and the chart moves below them.
+  Each PC lists working agents first. Row details stack on small windows.
+- **Board and Agents** share a 24-hour chart. Each uses its existing source
+  and local-day rules. Nonzero single digits sit above the bars. If an hour
+  reaches ten, the chart adds a text key. Hover shows the exact hour and
+  count. The chart distinguishes missing history from a known empty day.
+- **Needs you** keeps the project and PC visible when the question already
+  names a blocked task. Options wrap and key help appears only with a queue.
+
+The [Windows gallery](LOOK.md#windows-gallery) covers both palettes and
+the empty and populated inbox. This pass changes presentation only. The
+existing answers, state files, commands, worker routing and gates stay in place.

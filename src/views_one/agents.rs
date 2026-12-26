@@ -1,17 +1,15 @@
-//! ONE AGENTS view (P4): every worker BuffDeck knows about, every tick, from
-//! the `agents.json` state file: counts top line, rows grouped by PC in desk
-//! order, one small finished-today chart, unknown sources named, and a click
-//! on a row opens its detail (state file, last line, job or file it runs).
-//!
-//! The final layout, hierarchy and any new chart shape are left for Astra;
-//! this view keeps the ONE style tokens and the current look.
+//! ONE AGENTS reads agents.json. The summary and the roster describe the
+//! same snapshot. Selecting an agent expands its full detail in place.
 
-use super::style::{BODY, CONTROL, LG, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal};
-use super::{help_line, pill, unix_card, unix_header};
-use crate::agent_view::{AgentRow, AgentView, CHART_HOURS, DESK_PCS};
+use super::style::{
+    BODY, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
+};
+use super::{help_line, page_header, pill, section_card};
+use crate::agent_view::{AgentRow, AgentView, DESK_PCS};
 use crate::app::AppView;
 use crate::theme::{hx, hxa};
-use crate::widgets::{FONT_MONO, section_label};
+use crate::widgets::{FONT_MONO, FONT_UI};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 /// Pill colour per agent state from the shared palette tokens.
@@ -26,8 +24,6 @@ pub fn state_color(state: &str) -> u32 {
     }
 }
 
-/// Rows grouped by PC in desk order: ASUS, AW, Legion, then any other PC in
-/// the order it shows up.
 /// Order of the states inside one PC group: what is up now comes first, then
 /// what is stuck, then the quiet rows, and finished work last.
 fn state_rank(state: &str) -> u8 {
@@ -42,7 +38,8 @@ fn state_rank(state: &str) -> u8 {
     }
 }
 
-pub fn grouped(view: &AgentView) -> Vec<(String, Vec<AgentRow>)> {
+/// PC groups in desk order, borrowing rows to avoid copying long chat histories.
+pub fn grouped(view: &AgentView) -> Vec<(String, Vec<&AgentRow>)> {
     let mut pcs: Vec<String> = Vec::new();
     for d in DESK_PCS {
         if view.agents.iter().any(|r| r.pc == d) {
@@ -56,8 +53,7 @@ pub fn grouped(view: &AgentView) -> Vec<(String, Vec<AgentRow>)> {
     }
     pcs.into_iter()
         .map(|pc| {
-            let mut rows: Vec<AgentRow> =
-                view.agents.iter().filter(|r| r.pc == pc).cloned().collect();
+            let mut rows: Vec<&AgentRow> = view.agents.iter().filter(|r| r.pc == pc).collect();
             // Stable: working rows (a side agent that is up, a lane that runs)
             // sit at the top of the group, done rows at the bottom.
             rows.sort_by_key(|r| state_rank(&r.state));
@@ -69,12 +65,22 @@ pub fn grouped(view: &AgentView) -> Vec<(String, Vec<AgentRow>)> {
 /// Plain line about the sources that could not be read this tick.
 pub fn unknown_line(view: &AgentView) -> String {
     if view.unknown_sources.is_empty() {
-        "All sources read this tick.".to_string()
+        "All sources reported.".to_string()
     } else {
-        format!(
-            "Unknown sources: {} · their rows read unknown, never zero.",
-            view.unknown_sources.join(", ")
-        )
+        let names = view
+            .unknown_sources
+            .iter()
+            .map(|s| match s.as_str() {
+                "workers/" => "workers",
+                "services/state.md" => "service status",
+                "jobs/ledger.md" => "job history",
+                "answers/" => "answers",
+                "notices.md" => "notices",
+                "pcs/" => "PC reports",
+                other => other,
+            })
+            .collect::<Vec<_>>();
+        format!("Unknown sources · {}", names.join(", "))
     }
 }
 
@@ -104,263 +110,358 @@ pub fn row_element_id(row: &AgentRow) -> String {
     )
 }
 
-/// Heights in px for the 24 finished-today bars (0 = no bar that hour).
-pub fn agent_chart_bars(chart: &[u32; CHART_HOURS]) -> [f32; CHART_HOURS] {
-    const MAX_PX: f32 = 40.;
-    let mut out = [0.0f32; CHART_HOURS];
-    let max = chart.iter().copied().max().unwrap_or(0);
-    if max == 0 {
-        return out;
-    }
-    for (i, &n) in chart.iter().enumerate() {
-        if n > 0 {
-            out[i] = ((n as f32 / max as f32) * MAX_PX).max(3.);
-        }
-    }
-    out
+/// All-unknown placeholders are not observations of zero activity. With a
+/// partial feed the totals still describe just the reported rows.
+fn has_reports(view: &AgentView) -> bool {
+    view.agents.iter().any(|r| r.state != "unknown")
 }
 
-/// `chat · turn: working` meta line under one row.
+fn readable(value: &str) -> &str {
+    match value.trim() {
+        "" | "-" => "Unknown",
+        _ => value,
+    }
+}
+
+/// Condense repeated sign-in facts in the summary. Detail keeps the full line.
+fn brief(detail: &str) -> String {
+    detail
+        .replace(
+            "not signed in · signed in no · needs sign-in",
+            "Sign in needed",
+        )
+        .replace(
+            "not signed in · sign-in expired · needs sign-in",
+            "Sign-in expired",
+        )
+        .replace("signed in yes", "signed in")
+        .replace(
+            "services/state.md not found in the flock home",
+            "Service status unavailable",
+        )
+        .replace("not listed in services/state.md", "No service report")
+}
+
+/// One short description for the table. Never shorten the underlying row key.
 pub fn meta_line(row: &AgentRow) -> String {
-    format!("{} · {}", row.kind, row.detail)
+    let detail = readable(&row.detail);
+    if row.kind == "cli" {
+        format!("Local tool · {}", brief(detail))
+    } else {
+        format!(
+            "{} · {}",
+            super::state_label(readable(&row.kind)),
+            detail.strip_prefix("turn: ").unwrap_or(detail)
+        )
+    }
+}
+
+fn summary(view: &AgentView, compact: bool, narrow: bool) -> Div {
+    let p = pal();
+    let known = has_reports(view);
+    let c = &view.counts;
+    let mut left = div()
+        .flex()
+        .flex_col()
+        .gap(px(SM))
+        .min_w_0()
+        .when(compact, |d| d.w_full())
+        .when(!compact, |d| d.flex_1());
+    if known {
+        let metrics = [
+            (c.working, "working", p.accent),
+            (c.waiting, "waiting", p.text),
+            (c.blocked, "blocked", p.bad),
+            (c.done_today, "done today", p.ok),
+        ];
+        left = left.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(SM))
+                .w_full()
+                .children(metrics.map(|(n, label, color)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(68.))
+                        .when(narrow, |d| d.flex_basis(relative(0.42)))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(TITLE))
+                                .line_height(px(HEADING))
+                                .text_color(hx(if n == 0 { p.dim } else { color }))
+                                .child(n.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(BODY))
+                                .text_color(hx(p.secondary))
+                                .child(label),
+                        )
+                })),
+        );
+    } else {
+        left = left.child(help_line("Activity unknown."));
+    }
+    if !view.unknown_sources.is_empty() {
+        left = left.child(
+            div()
+                .text_size(px(SMALL))
+                .text_color(hx(p.dim))
+                .whitespace_normal()
+                .child(unknown_line(view)),
+        );
+    }
+    let blocked = view.blocked_list();
+    if !blocked.is_empty() {
+        left = left.child(
+            div()
+                .w_full()
+                .border_t_1()
+                .border_color(hx(p.border))
+                .pt(px(SM))
+                .text_color(hx(p.bad))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} blocked or failed", blocked.len())),
+        );
+        for line in blocked.iter().take(6) {
+            let reason = if let Some((name, rest)) = line.rsplit_once(" (cli · ")
+                && let Some((pc, reason)) = rest.split_once("): ")
+            {
+                format!("{name} · {pc} · {}", brief(reason))
+            } else {
+                line.clone()
+            };
+            left = left.child(
+                div()
+                    .text_color(hx(p.secondary))
+                    .whitespace_normal()
+                    .child(reason),
+            );
+        }
+        if blocked.len() > 6 {
+            left = left.child(help_line(&format!(
+                "{} more in the list below.",
+                blocked.len() - 6
+            )));
+        }
+    }
+    let chart = super::chart::completions("one-agents-chart", known.then_some(&view.chart));
+    div()
+        .flex()
+        .items_start()
+        .w_full()
+        .gap(px(LG))
+        .when(compact, |d| d.flex_col())
+        .child(left)
+        .child(
+            div()
+                .flex_none()
+                .when(!compact, |d| d.w(px(280.)))
+                .when(compact, |d| d.w_full())
+                .child(chart),
+        )
+}
+
+/// The full values live in the selected row, even in a list of hundreds.
+fn detail(row: &AgentRow, now_ms: i64, narrow: bool) -> Div {
+    let p = pal();
+    let d = crate::agent_view::detail_for(row, now_ms);
+    let fields = [
+        ("Name", row.name.as_str()),
+        ("Detail", row.detail.as_str()),
+        ("Since", row.since.as_str()),
+        ("State file", d.state_file.as_str()),
+        ("Last line", d.last_line.as_str()),
+        ("Job or file", d.job_or_file.as_str()),
+    ];
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(XS))
+        .p(px(MD))
+        .bg(hx(p.hover))
+        .child(
+            div()
+                .text_size(px(SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hx(p.accent))
+                .child(format!("Agent detail · {} · {}", row.pc, row.kind)),
+        )
+        .children(fields.map(|(label, value)| {
+            div()
+                .flex()
+                .w_full()
+                .gap(px(XS))
+                .when(narrow, |d| d.flex_col())
+                .child(
+                    div()
+                        .w(px(92.))
+                        .flex_none()
+                        .text_size(px(SMALL))
+                        .text_color(hx(p.dim))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .when(narrow, |d| d.w_full())
+                        .when(!narrow, |d| d.flex_1())
+                        .text_color(hx(p.text))
+                        .whitespace_normal()
+                        .child(readable(value).to_string()),
+                )
+        }))
+}
+
+const STATE_W: f32 = 84.;
+const AGE_W: f32 = 66.;
+
+fn group_heading(pc: &str, count: usize, narrow: bool) -> Div {
+    let p = pal();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(SM))
+        .w_full()
+        .px(px(SM))
+        .py(px(SM))
+        .bg(hx(p.hover))
+        .rounded(px(CONTROL))
+        .text_color(hx(p.dim))
+        .text_size(px(SMALL))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(BODY))
+                .text_color(hx(p.text))
+                .child(format!("{}  ·  {count} listed", readable(pc))),
+        )
+        .when(!narrow, |d| {
+            d.child(div().w(px(STATE_W)).child("State"))
+                .child(div().w(px(AGE_W)).text_right().child("Age"))
+        })
 }
 
 impl AppView {
-    /// Select one AGENTS row to show its detail card.
     pub fn select_agent_row(&mut self, key: String, cx: &mut Context<Self>) {
         self.agents_selected = Some(key);
         cx.notify();
     }
 
-    /// AGENTS: counts top line, blocked list, chart, rows by PC, detail card.
-    pub fn render_one_agents(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_one_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        let width = f32::from(window.viewport_size().width);
+        // Allow for the rail, page and card insets, fixed state and age columns.
+        let compact = width < 860.;
+        let narrow = width < 560.;
+        let name_chars = if narrow {
+            ((width - 170.) / 8.) as usize
+        } else if compact {
+            ((width - 340.) / 8.) as usize
+        } else {
+            ((width - 340.) / 16.) as usize
+        }
+        .max(12);
         let now_ms = crate::util::now_ms();
         let view = crate::agent_view::state_or_scan(&crate::buffy_ctl::loop_dir(), now_ms);
-
-        let head_right = div()
-            .font_family(FONT_MONO)
-            .text_size(px(MONO))
-            .text_color(hx(p.dim))
-            .child("buffdeck-msg ctl agents list")
-            .into_any_element();
-
-        // Top: counts in plain words, unknown sources, blocked list; chart right.
-        let mut left = div().flex().flex_col().gap(px(SM)).flex_1().min_w(px(260.));
-        left = left.child(
-            div()
-                .font_family(FONT_MONO)
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(TITLE))
-                .text_color(hx(p.text))
-                .whitespace_normal()
-                .child(view.counts_line()),
-        );
-        left = left.child(help_line(&unknown_line(&view)));
-        let blocked = view.blocked_list();
-        left = left.child(section_label(
-            format!("BLOCKED OR FAILED · {}", blocked.len()),
-            p.dim,
-        ));
-        if blocked.is_empty() {
-            left = left.child(help_line("Nothing blocked or failed."));
-        } else {
-            for line in blocked.iter().take(6) {
-                left = left.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(XS))
-                        .w_full()
-                        .child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .mt(px(6.))
-                                .flex_none()
-                                .rounded(px(999.))
-                                .bg(hx(p.bad)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(FONT_MONO)
-                                .text_size(px(SMALL))
-                                .text_color(hx(p.warn))
-                                .whitespace_normal()
-                                .child(line.clone()),
-                        ),
-                );
-            }
-            if blocked.len() > 6 {
-                left = left.child(help_line(&format!(
-                    "+{} more · buffdeck-msg ctl agents list",
-                    blocked.len() - 6
-                )));
-            }
-        }
-
-        let chart = &view.chart;
-        let total: u32 = chart.iter().sum();
-        let mut chart_col = div().flex().flex_col().gap(px(XS)).w(px(280.)).flex_none();
-        chart_col = chart_col.child(section_label("DONE TODAY", p.dim));
-        chart_col = chart_col.child(
-            div()
-                .font_family(FONT_MONO)
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(BODY))
-                .text_color(hx(p.ok))
-                .child(format!("{} done today", total)),
-        );
-        let heights = agent_chart_bars(chart);
-        let bars = (0..CHART_HOURS).map(|h| {
-            let bar_h = heights[h];
-            let color = if bar_h > 0.0 { p.accent } else { p.border };
-            div().flex_1().h(px(42.)).flex().items_end().child(
-                div()
-                    .w_full()
-                    .h(px(if bar_h > 0.0 { bar_h } else { 2. }))
-                    .rounded(px(2.))
-                    .bg(hx(color)),
-            )
-        });
-        chart_col = chart_col
-            .child(
-                div()
-                    .id("one-agents-chart")
-                    .flex()
-                    .items_end()
-                    .gap(px(2.))
-                    .h(px(42.))
-                    .w_full()
-                    .children(bars),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .w_full()
-                    .font_family(FONT_MONO)
-                    .text_size(px(10.))
-                    .text_color(hx(p.dim))
-                    .child("00")
-                    .child("06")
-                    .child("12")
-                    .child("18")
-                    .child("23"),
-            );
-        let hours: Vec<String> = chart
-            .iter()
-            .enumerate()
-            .filter(|&(_, &n)| n > 0)
-            .map(|(h, n)| format!("{:02}:00 {}", h, n))
-            .collect();
-        if hours.is_empty() {
-            chart_col = chart_col.child(help_line("No completions yet today."));
-        } else {
-            chart_col = chart_col.child(help_line(&format!("Finished at: {}", hours.join(" · "))));
-        }
-
-        let summary = div()
-            .flex()
-            .items_start()
-            .gap(px(LG))
-            .w_full()
-            .flex_wrap()
-            .child(left)
-            .child(chart_col)
-            .into_any_element();
-
-        // Rows grouped by PC in desk order.
-        let selected = self.agents_selected.clone();
-        let mut rows_body = div().flex().flex_col().gap(px(SM)).w_full();
+        let mut rows_body = div().flex().flex_col().w_full();
         if let Some(line) = empty_line(&view) {
             rows_body = rows_body.child(help_line(line));
         }
+        let mut selected = self.agents_selected.as_deref();
         for (pc, rows) in grouped(&view) {
-            rows_body = rows_body.child(section_label(
-                format!("{} · {}", pc.to_uppercase(), rows.len()),
-                p.accent,
-            ));
-            for r in &rows {
+            rows_body = rows_body.child(group_heading(&pc, rows.len(), narrow));
+            for r in rows {
                 let key = crate::agent_view::row_key(r);
                 let color = state_color(&r.state);
-                let is_sel = selected.as_deref() == Some(key.as_str());
-                let click_key = key.clone();
+                let is_sel = selected == Some(key.as_str());
                 let age = crate::agent_view::age_text(r, now_ms);
+                let state = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(SM))
+                    .when(narrow, |d| d.w_full().justify_between())
+                    .child(div().w(px(STATE_W)).flex().child(pill(
+                        super::state_label(&r.pill()),
+                        color,
+                        0.10,
+                        color,
+                    )))
+                    .child(
+                        div()
+                            .w(px(AGE_W))
+                            .text_right()
+                            .font_family(FONT_MONO)
+                            .text_size(px(MONO))
+                            .text_color(hx(p.dim))
+                            .child(readable(&age).to_string()),
+                    );
+                let text = div()
+                    .flex()
+                    .min_w_0()
+                    .when(!narrow, |d| d.flex_1())
+                    .when(narrow, |d| d.w_full())
+                    .when(compact, |d| d.flex_col())
+                    .when(!compact, |d| d.items_center().gap(px(MD)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!compact, |d| d.flex_1())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hx(p.text))
+                            .truncate()
+                            .child(super::workers::middle_title(readable(&r.name), name_chars)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!compact, |d| d.flex_1())
+                            .text_size(px(SMALL))
+                            .text_color(hx(p.secondary))
+                            .truncate()
+                            .child(meta_line(r)),
+                    );
                 rows_body = rows_body.child(
                     div()
                         .id(format!("one-agent-row-{}", row_element_id(r)))
                         .w_full()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .px(px(MD))
+                        .items_center()
+                        .when(narrow, |d| d.flex_col())
+                        .gap(px(SM))
+                        .px(px(SM))
                         .py(px(SM))
-                        .rounded(px(CONTROL))
-                        .bg(if is_sel {
-                            hxa(p.accent, 0.14)
-                        } else {
-                            hx(p.inset)
-                        })
-                        .border_1()
-                        .border_color(if is_sel {
-                            hxa(p.accent, 0.7)
-                        } else {
-                            hxa(color, 0.28)
+                        .border_b_1()
+                        .border_color(hx(p.border))
+                        .when(is_sel, |d| {
+                            d.bg(hxa(p.accent, 0.10)).border_color(hx(p.accent))
                         })
                         .cursor_pointer()
                         .hover(move |s| s.bg(hx(p.hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_agent_row(click_key.clone(), cx);
+                            this.select_agent_row(key.clone(), cx);
                         }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(SM))
-                                .w_full()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(SMALL))
-                                        .text_color(hx(p.text))
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(r.name.clone()),
-                                )
-                                .child(pill(r.pill(), color, 0.12, color))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.))
-                                        .text_color(hx(p.dim))
-                                        .child(age),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .font_family(FONT_MONO)
-                                .text_size(px(MONO))
-                                .text_color(hx(p.secondary))
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(meta_line(r)),
-                        ),
+                        .child(text)
+                        .child(state),
                 );
+                if is_sel {
+                    rows_body = rows_body.child(detail(r, now_ms, narrow));
+                    selected = None;
+                }
             }
         }
 
-        let mut page = div()
+        div()
             .id("one-agents-scroll")
             .flex_1()
             .min_h_0()
@@ -372,128 +473,35 @@ impl AppView {
             .px(px(LG))
             .pt(px(MD))
             .pb(px(XL))
-            .child(unix_header(
-                "AGENTS",
-                &format!(
-                    "every worker BuffDeck knows about · real sources only · updated {}",
-                    view.at_clock()
-                ),
-                p.accent,
-                Some(head_right),
-            ))
-            .child(unix_card(
-                "Agent view",
-                "counts, blocked, chart and unknown sources from agents.json",
-                p.accent,
-                summary,
-            ))
-            .child(unix_card(
+            .font_family(FONT_UI)
+            .text_size(px(BODY))
+            .line_height(px(LINE))
+            .child(page_header(
                 "Agents",
-                "grouped by PC · click a row for its detail",
+                &format!("Updated {}", readable(&view.at_clock())),
+                None,
+            ))
+            .child(section_card(
+                "Activity",
+                "Reported states only",
+                p.accent,
+                summary(&view, compact, narrow).into_any_element(),
+            ))
+            .child(section_card(
+                "Agents by PC",
+                "Select an agent for details",
                 p.accent,
                 rows_body.into_any_element(),
-            ));
-
-        // Detail of the selected row: state file, last line, job or file.
-        let selected_row = selected.as_ref().and_then(|sel| {
-            view.agents
-                .iter()
-                .find(|r| &crate::agent_view::row_key(r) == sel)
-                .cloned()
-        });
-        if let Some(row) = selected_row {
-            let d = crate::agent_view::detail_for(&row, now_ms);
-            let color = state_color(&row.state);
-            let field = |label: &str, value: &str, c: u32| -> Div {
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(SM))
-                    .w_full()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .flex_none()
-                            .font_family(FONT_MONO)
-                            .text_size(px(10.))
-                            .text_color(hx(p.dim))
-                            .child(label.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(SMALL))
-                            .text_color(hx(c))
-                            .whitespace_normal()
-                            .child(value.to_string()),
-                    )
-            };
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap(px(XS))
-                .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(SM))
-                        .w_full()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(SECTION))
-                                .text_color(hx(p.text))
-                                .whitespace_normal()
-                                .child(row.name.clone()),
-                        )
-                        .child(pill(row.pill(), color, 0.12, color))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(FONT_MONO)
-                                .text_size(px(SMALL))
-                                .text_color(hx(p.dim))
-                                .child(format!(
-                                    "{} · {} · age {}",
-                                    row.kind,
-                                    row.pc,
-                                    crate::agent_view::age_text(&row, now_ms)
-                                )),
-                        ),
-                )
-                .child(field("DETAIL", &row.detail, p.text))
-                .child(field("SINCE", &row.since, p.secondary))
-                .child(field("STATE FILE", &d.state_file, p.secondary))
-                .child(field("LAST LINE", &d.last_line, p.secondary))
-                .child(field("JOB OR FILE", &d.job_or_file, p.secondary));
-            page = page.child(unix_card(
-                "Agent detail",
-                "state file · last line · job or file it runs",
-                p.highlight,
-                body.into_any_element(),
-            ));
-        }
-
-        page.child(help_line(
-            "Click a row to see its state file, last line and job or file. From a shell: `buffdeck-msg ctl agents list`, `agents json`, `agents refresh`; open this screen with `buffdeck-msg ctl \"show agents\"`. Unknown sources stay unknown, never zero.",
-        ))
-        .into_any_element()
+            ))
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_chart_bars, empty_line, grouped, meta_line, row_element_id, state_color, unknown_line,
+        brief, empty_line, grouped, has_reports, meta_line, row_element_id, state_color,
+        unknown_line,
     };
     use crate::agent_view::{AgentCounts, AgentRow, AgentView, CHART_HOURS};
 
@@ -577,32 +585,45 @@ mod tests {
     #[test]
     fn unknown_sources_are_named_on_screen() {
         let mut v = view(vec![row("Kiro", "cli", "ASUS", "unknown", "not listed")]);
-        assert_eq!(unknown_line(&v), "All sources read this tick.");
+        assert_eq!(unknown_line(&v), "All sources reported.");
         v.unknown_sources = vec!["services/state.md".into(), "workers/".into()];
         let line = unknown_line(&v);
-        assert!(line.contains("services/state.md"), "{line}");
-        assert!(line.contains("workers/"), "{line}");
-        assert!(line.contains("never zero"), "{line}");
+        assert!(line.contains("service status"), "{line}");
+        assert!(line.contains("workers"), "{line}");
+        assert!(!has_reports(&v));
     }
 
     #[test]
-    fn chart_bars_scale_today_completions() {
-        let mut chart = [0u32; CHART_HOURS];
-        assert_eq!(agent_chart_bars(&chart), [0.0f32; CHART_HOURS]);
-        chart[9] = 1;
-        chart[17] = 4;
-        let bars = agent_chart_bars(&chart);
-        assert_eq!(bars[17], 40.0);
-        assert_eq!(bars[9], 10.0);
-        assert_eq!(bars[0], 0.0);
-        assert_eq!(bars.iter().filter(|b| **b > 0.0).count(), 2);
+    fn partial_reports_keep_known_rows_without_counting_placeholder_rows() {
+        let mut v = view(vec![]);
+        assert!(!has_reports(&v));
+        v.unknown_sources.push("services/state.md".to_string());
+        v.agents.push(row("Kiro", "cli", "ASUS", "unknown", "-"));
+        assert!(!has_reports(&v));
+        v.agents
+            .push(row("j-22", "lane", "ASUS", "working", "hello"));
+        assert!(has_reports(&v));
+        assert_eq!(unknown_line(&v), "Unknown sources · service status");
+    }
+
+    #[test]
+    fn repeated_sign_in_details_are_condensed_for_the_summary() {
+        assert_eq!(
+            brief("not signed in · signed in no · needs sign-in · 1 lane"),
+            "Sign in needed · 1 lane"
+        );
+        assert_eq!(
+            brief("not signed in · sign-in expired · needs sign-in"),
+            "Sign-in expired"
+        );
+        assert_eq!(brief("signed in unknown"), "signed in unknown");
     }
 
     #[test]
     fn row_ids_meta_and_state_colors_are_plain() {
         let r = row("BuffDeck P2", "chat", "ASUS", "working", "turn: working");
         assert_eq!(row_element_id(&r), "chat-asus-buffdeck_p2");
-        assert_eq!(meta_line(&r), "chat · turn: working");
+        assert_eq!(meta_line(&r), "Chat · working");
         assert_eq!(r.pill(), "WORKING");
         let p = super::pal();
         assert_eq!(state_color("working"), p.accent);
