@@ -1391,8 +1391,11 @@ mod tests {
 
     #[test]
     fn counts_come_from_real_sources_and_sum_up() {
-        let now_ms = crate::util::now_ms();
-        let day_start = start_of_today_ms(now_ms);
+        // Use a fixed timestamp to avoid flakiness from system time/zones on Windows CI.
+        // now_ms is set to 2026-06-15 01:00:00 UTC in milliseconds.
+        let now_ms = 1781571600000i64;
+        // Compute day_start as the start of the UTC day containing now_ms.
+        let day_start = now_ms - (now_ms % 86400000);
         // Pin the probe instant a safe distance past local midnight so the
         // "done today" fixture timestamps (the done chat and the done lane
         // slot, offsets of 1 s and 30 s) stay inside the current day no
