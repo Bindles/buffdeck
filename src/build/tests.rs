@@ -82,7 +82,10 @@ fn create_build_makes_plan_task_and_validates_input() {
         assert_eq!(plan.stage, "plan");
         assert_eq!(plan.build_id, b.id);
         assert_eq!(plan.verify, "");
-        assert_eq!(plan.folder, work.to_string_lossy());
+        assert_eq!(
+            fs::canonicalize(&plan.folder).unwrap(),
+            fs::canonicalize(work).unwrap()
+        );
         assert_eq!(plan.tries, 0);
         assert_eq!(list(None).len(), 1);
         assert_eq!(get(&b.id).unwrap().title, "Self build");

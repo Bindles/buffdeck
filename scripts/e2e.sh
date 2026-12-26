@@ -533,10 +533,11 @@ int main(int argc, char **argv) {
            wl_pointer, so motion and button events wait in its queue instead of
            racing a fresh wl_pointer creation on every click. */
         char line[256];
+        unsigned x = 0, y = 0;
+        int dx = 0, dy = 0;
         printf("ready\n");
         fflush(stdout);
         while (fgets(line, sizeof line, stdin)) {
-            unsigned x = 0, y = 0;
             t += 500;
             if (sscanf(line, "move %u %u", &x, &y) == 2) {
                 zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
@@ -558,6 +559,26 @@ int main(int argc, char **argv) {
                 zwlr_virtual_pointer_v1_frame(vp);
                 if (wl_display_roundtrip(dpy) < 0) break;
                 usleep(60000);
+                printf("ok\n");
+                fflush(stdout);
+            } else if (sscanf(line, "scroll %u %u %d %d", &x, &y, &dx, &dy) == 4) {
+                /* Scroll the pointer at X,Y by DX/DY wheel notches. Positive
+                   DY scrolls the document down (content moves up). */
+                zwlr_virtual_pointer_v1_motion_absolute(vp, t, x, y, ext_w, ext_h);
+                zwlr_virtual_pointer_v1_frame(vp);
+                if (wl_display_roundtrip(dpy) < 0) break;
+                usleep(60000);
+                if (dy != 0) {
+                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 0, wl_fixed_from_double((double)dy));
+                    zwlr_virtual_pointer_v1_frame(vp);
+                    if (wl_display_roundtrip(dpy) < 0) break;
+                }
+                if (dx != 0) {
+                    zwlr_virtual_pointer_v1_axis(vp, t + 100, 1, wl_fixed_from_double((double)dx));
+                    zwlr_virtual_pointer_v1_frame(vp);
+                    if (wl_display_roundtrip(dpy) < 0) break;
+                }
+                usleep(100000);
                 printf("ok\n");
                 fflush(stdout);
             } else if (strncmp(line, "quit", 4) == 0) {
@@ -613,6 +634,11 @@ vptr_send() { # vptr_send <command>: one command to the live virtual pointer; wa
 
 click_at() { # click_at X Y: real mouse click at ${VPTR_W:-1280}x${VPTR_H:-720} screen coordinates via $VPTR
   vptr_send "click $1 $2" || return 1
+  sleep 0.35
+}
+
+scroll_at() { # scroll_at X Y DY: scroll DY wheel notches at screen coordinate X,Y (positive = document down)
+  vptr_send "scroll $1 $2 $3" || return 1
   sleep 0.35
 }
 
@@ -5851,11 +5877,25 @@ PY
     fail "could not build the virtual pointer helper for the build details click"
     return 1
   fi
-  retry_until 4 0 click_shot_round "$D/build-detail.png" "$D/visual.png" 1203 703 10000 0.5 || {
-    local brc=$?
-    [ "$brc" -eq 1 ] && fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
+  # The BUILD LOOP card sits below the tall AUTONOMY card, so its first TASKS
+  # button can land at the very bottom edge of the 1280x720 window where a click
+  # is easily missed. Scroll the overview down at screen centre so the first
+  # build row sits mid-screen with room below for the expanded task panel, then
+  # click its TASKS button.
+  scroll_at 640 360 300
+  # The first build row's TASKS button sits at a y that depends on the
+  # scroll/layout, so try the nearby vertical positions.
+  local cy click_ok=0
+  for cy in 450 350 400 500 550; do
+    if retry_until 1 0 click_shot_round "$D/build-detail.png" "$D/visual.png" 1203 "$cy" 10000 0.5; then
+      click_ok=1
+      break
+    fi
+  done
+  if [ "$click_ok" -ne 1 ]; then
+    fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
     return 1
-  }
+  fi
   if ! info="$(check_png "$D/build-detail.png" 5000 1280 720 2>&1)"; then
     fail "expanded build details screenshot is not usable: $info"
     return 1
@@ -6704,7 +6744,7 @@ code_mcp_confirm_rm() { # <repo>: click CONFIRM REMOVE, then poll for up to abou
 }
 
 code_term_click_round() { # <log>: click the TERMINAL tab, then wait for the shell start line
-  click_at 485 250
+  click_at 500 250
   retry_until 15 0.2 log_has "$1" "shell tab 1 started"
 }
 
