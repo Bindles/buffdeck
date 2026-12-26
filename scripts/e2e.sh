@@ -5883,11 +5883,19 @@ PY
   # build row sits mid-screen with room below for the expanded task panel, then
   # click its TASKS button.
   scroll_at 640 360 300
-  retry_until 4 0 click_shot_round "$D/build-detail.png" "$D/visual.png" 1203 450 10000 0.5 || {
-    local brc=$?
-    [ "$brc" -eq 1 ] && fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
+  # The first build row's TASKS button sits at a y that depends on the
+  # scroll/layout, so try the nearby vertical positions.
+  local cy click_ok=0
+  for cy in 450 350 400 500 550; do
+    if retry_until 1 0 click_shot_round "$D/build-detail.png" "$D/visual.png" 1203 "$cy" 10000 0.5; then
+      click_ok=1
+      break
+    fi
+  done
+  if [ "$click_ok" -ne 1 ]; then
+    fail "TASKS click did not change the Visual Overview screenshot (stale click coordinate?)"
     return 1
-  }
+  fi
   if ! info="$(check_png "$D/build-detail.png" 5000 1280 720 2>&1)"; then
     fail "expanded build details screenshot is not usable: $info"
     return 1
