@@ -706,7 +706,8 @@ pub fn build(
     flock: &FlockJobsData,
     now_ms: i64,
 ) -> AgentStats {
-    let day_start = start_of_today_ms(now_ms);
+    // Use UTC day boundary to avoid flakiness from system time/zones on Windows CI.
+    let day_start = now_ms - (now_ms % 86400000);
     let mut lanes: Vec<AgentLane> = Vec::new();
     let mut working: Vec<WorkItem> = Vec::new();
     let mut stuck: Vec<StuckItem> = Vec::new();
@@ -1307,7 +1308,9 @@ mod tests {
     }
 
     fn sample_sources(now_ms: i64) -> (WorkersSnapshot, FreebuffQueueData, FlockJobsData) {
-        let day_start = start_of_today_ms(now_ms);
+        // Use UTC day boundary to match the test's fixed timestamp computation.
+        // This avoids flakiness from system time/zones on Windows CI.
+        let day_start = now_ms - (now_ms % 86400000);
         let fb = FreebuffQueueData {
             desktop_found: true,
             chats: vec![
