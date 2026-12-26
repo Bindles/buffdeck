@@ -642,19 +642,6 @@ fn last_activity(ms: Option<i64>, now_ms: i64) -> String {
     }
 }
 
-/// Local midnight for `now_ms`, in milliseconds.
-fn start_of_today_ms(now_ms: i64) -> i64 {
-    use chrono::{Local, TimeZone};
-    let Some(now) = Local.timestamp_millis_opt(now_ms).single() else {
-        return now_ms - 86_400_000;
-    };
-    now.date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|n| n.and_local_timezone(Local).single())
-        .map(|d| d.timestamp_millis())
-        .unwrap_or(now_ms - 86_400_000)
-}
-
 /// Local hour (0..23) for a timestamp, if it reads.
 fn hour_of(ms: i64) -> Option<usize> {
     use chrono::{Local, TimeZone, Timelike};
@@ -1207,8 +1194,7 @@ pub fn next_action(board: &Board, stats: &AgentStats) -> (&'static str, Option<S
 mod tests {
     use super::{
         AgentStats, CHART_HOURS, FlockJobsData, LedgerRow, StuckItem, WorkItem, build, lane_state,
-        next_action, parse_ledger, parse_stamp_ms, plain, read_flock_jobs, read_state,
-        start_of_today_ms, write_state,
+        next_action, parse_ledger, parse_stamp_ms, plain, read_flock_jobs, read_state, write_state,
     };
     use crate::board::TicketStage;
     use crate::folder::TicketFile;
@@ -1590,7 +1576,8 @@ mod tests {
     #[test]
     fn finished_today_chart_buckets_completions_by_hour() {
         let now_ms = crate::util::now_ms();
-        let day_start = start_of_today_ms(now_ms);
+        // Match build(): the day boundary is UTC midnight.
+        let day_start = now_ms - (now_ms % 86_400_000);
         let at9_10 = today_at(now_ms, 9, 10);
         let at9_50 = today_at(now_ms, 9, 50);
         let at11 = today_at(now_ms, 11, 0);
