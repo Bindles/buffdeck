@@ -475,6 +475,10 @@ pub struct Facts {
     pub stuck: Option<String>,
     /// Finished today and the chart hours, in plain words.
     pub done_chart: Option<String>,
+    /// Agent view counts in plain words (`2 working · 3 waiting · ...`).
+    pub agents: Option<String>,
+    /// Sources the agent view could not read this tick (`none` when all read).
+    pub unknown_sources: Option<String>,
     /// What needs Alexandra right now, in plain words.
     pub needs_you: Option<String>,
     /// Next step label and card the open view shows now, if any.
@@ -533,6 +537,12 @@ pub fn snapshot_with(dir: &Path, st: &LoopState, now: &str, facts: Option<&Facts
         }
         if let Some(chart) = &f.done_chart {
             out.push_str(&format!("done_chart: {}\n", chart));
+        }
+        if let Some(agents) = &f.agents {
+            out.push_str(&format!("agents: {}\n", agents));
+        }
+        if let Some(unknown) = &f.unknown_sources {
+            out.push_str(&format!("unknown_sources: {}\n", unknown));
         }
         if let Some(needs) = &f.needs_you {
             out.push_str(&format!("needs_you: {}\n", needs));
@@ -933,11 +943,10 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<St
             ))
         }
         Command::Show(which) => match which.as_str() {
-            "home" | "board" | "team" | "settings" | "needs" | "workers" | "one" | "old" => {
-                Err(format!("{} needs BuffDeck running", which))
-            }
+            "home" | "board" | "team" | "agents" | "settings" | "needs" | "workers" | "one"
+            | "old" => Err(format!("{} needs BuffDeck running", which)),
             other => Err(format!(
-                "unknown screen: {} (home, board, team, workers, settings, needs, old, one)",
+                "unknown screen: {} (home, board, team, agents, workers, settings, needs, old, one)",
                 other
             )),
         },
@@ -1558,14 +1567,23 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
     }
     // Live agent stats: the state file the tick wrote while the app runs, else
     // a fresh read from the real sources (never the old file of a closed app).
+    // Live agent stats and the P4 agent view: the state files the tick wrote
+    // while the app runs, else a fresh read from the real sources (never the
+    // old file of a closed app).
     let now_ms = crate::util::now_ms();
     let agents = if view.app {
         crate::agent_stats::read_state(dir).unwrap_or_else(|| crate::agent_stats::scan(now_ms))
     } else {
         crate::agent_stats::scan(now_ms)
     };
+    let agent_view = if view.app {
+        crate::agent_view::read_state(dir).unwrap_or_else(|| crate::agent_view::scan(now_ms))
+    } else {
+        crate::agent_view::scan(now_ms)
+    };
     if let Some(obj) = out.as_object_mut() {
         obj.insert("agents".to_string(), agents.to_json(now_ms));
+        obj.insert("agent_view".to_string(), agent_view.to_json());
     }
     out
 }
@@ -1971,10 +1989,145 @@ fn ctl_workers(args: &[String]) -> i32 {
     }
 }
 
-const USAGE: &str = "usage: buffdeck ctl state | buffdeck ctl \"<command>\"\n\
-commands: refresh | open <project> | start <idea> | queue <item> | start next | stop | home | board | team | settings | needs | one | old | select <card> | ask <text> | note <text> | park <text> | answer <id> <choice>\n\
-agents: agents [--json] | state | state --json\n\
-workers: workers list | workers send <slot> <job text|job file> | get_work_queue | get_night_work_queue";
+const USAGE: &str = "usage: buffdeck-msg ctl <command>   (same as: buffdeck ctl <command>)\n\
+One command per line: command · needs · example · what the answer looks like.\n\
+\n\
+Read state:\n\
+  help | -h | --help · works closed · example: buffdeck-msg ctl help · answer: this list, exit 0\n\
+  state · works closed · example: buffdeck-msg ctl state · answer: state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
+  state --json · works closed · example: buffdeck-msg ctl state --json · answer: JSON with app, layout, screen, needs_you and agent_view {counts, agents, chart, unknown_sources}\n\
+  info [--json] · works closed · example: buffdeck-msg ctl info --json · answer: the same JSON snapshot as state --json\n\
+Agents (the agent view, agents.json):\n\
+  agents list · works closed, reads agents.json · example: buffdeck-msg ctl agents list · answer: \"2 working · 3 waiting · 3 blocked · 17 done today\" then one line per row \"- name | kind | pc | state | since HH:MM | detail\" and \"unknown sources: ...\" when a source is missing\n\
+  agents json · works closed, reads agents.json · example: buffdeck-msg ctl agents json · answer: the agents.json content (at, counts, agents, chart, unknown_sources)\n\
+  agents refresh · works closed, writes agents.json · example: buffdeck-msg ctl agents refresh · answer: \"ok: agents.json updated · 12 -> 13 agents · added: ... · working 1 -> 2 · at <tick>\" (or \"ok: agents.json created ...\"; a re-run with nothing new: \"ok: nothing changed\")\n\
+  agents [--json] · works closed · example: buffdeck-msg ctl agents · answer: \"agents: 3 running · ...\", lanes, working now, stuck, done today, needs you (lane stats the board shows; --json for the same as JSON)\n\
+  show agents · needs BuffDeck running · example: buffdeck-msg ctl \"show agents\" · answer: \"ok: view changed: BOARD -> AGENTS\" or \"ok: already on AGENTS (nothing changed)\"\n\
+NEEDS YOU:\n\
+  needs · works closed · example: buffdeck-msg ctl needs · answer: \"needs: 1 waiting\" then one line per item: id, kind, source, question, options, time\n\
+  answer <id> <choice> · needs BuffDeck running · example: buffdeck-msg ctl answer chat-m-1 1 · answer: \"ok: answered ...\" then \"changed: <id> answered \\\"<choice>\\\" · N item(s) still waiting\"\n\
+Workers:\n\
+  workers list · works closed · example: buffdeck-msg ctl workers list · answer: one line per slot (state, installed, active run)\n\
+  workers send <slot> <job text|job file> · works closed · example: buffdeck-msg ctl workers send OpenCode \"fix the login retry\" · answer: \"sent: OpenCode <- ... · \\\"fix the login retry\\\" · job stored ... · no run started\"\n\
+  get_work_queue · works closed · example: buffdeck-msg ctl get_work_queue · answer: open jobs from jobs.json or \"fail: <reason>\"\n\
+  get_night_work_queue · works closed · example: buffdeck-msg ctl get_night_work_queue · answer: night jobs or \"fail: <reason>\"\n\
+Loop and screens (typed into commands.md; need BuffDeck running):\n\
+  home | board | team | settings | needs | one | old · example: buffdeck-msg ctl board · answer: \"ok: view changed: HOME -> BOARD\" or \"ok: already on BOARD (nothing changed)\"\n\
+  show <screen> · example: buffdeck-msg ctl \"show agents\" · answer: \"ok: view changed: BOARD -> AGENTS\" (screens: home, board, team, agents, workers, settings, needs, old, one)\n\
+  refresh · example: buffdeck-msg ctl refresh · answer: \"ok: refreshed the view and state.md (BOARD)\"\n\
+  open <project> · example: buffdeck-msg ctl \"open demo-app\" · answer: \"ok: opened demo-app · view BOARD\"\n\
+  start <idea> · example: buffdeck-msg ctl \"start grocery list\" · answer: \"ok: started ... · card #001 in ... · view BOARD\"\n\
+  queue <item> · example: buffdeck-msg ctl \"queue fix login\" · answer: \"ok: queued card #001 in INBOX (1 cards on board)\"\n\
+  start next · example: buffdeck-msg ctl \"start next\" · answer: \"ok: loop running · next: WATCH BUILDING (card 001)\"\n\
+  stop · example: buffdeck-msg ctl stop · answer: \"ok: loop stopped (running: yes -> no)\" or \"ok: already stopped (nothing changed)\"\n\
+  select <card> · example: buffdeck-msg ctl \"select 001\" · answer: \"ok: selected card #001 on BOARD\"\n\
+  ask <text> · example: buffdeck-msg ctl \"ask what is next?\" · answer: \"ok: answered in assistant panel · saved to state.md: ...\" then \"answer: <text>\"\n\
+  note <text> · example: buffdeck-msg ctl \"note keep the loop small\" · answer: \"ok: note added to state.md and context.md: ...\"\n\
+  park <text> · example: buffdeck-msg ctl \"park try later\" · answer: \"ok: parked: try later\"\n\
+Every answer is one result line: \"ok: ...\" or \"fail: <reason>\" (exit 0 ok, 1 fail, 2 usage). A bad name or bad command gets \"fail: <reason>\", never silence. The same command twice changes nothing and says so.\n\
+Guide: docs/AGENT-DRIVE.md";
+
+/// Run one `ctl agents ...` subcommand against `dir`: the text to print on
+/// `Ok`, or the reason for `fail: <reason>`.
+pub fn agents_command(dir: &Path, args: &[String], now_ms: i64) -> Result<String, String> {
+    match args.first().map(String::as_str) {
+        None => {
+            let stats = live_agents(dir, now_ms);
+            let needs_line = needs_line_from_dir(dir);
+            Ok(agents_text(&stats, &needs_line))
+        }
+        Some("--json") if args.len() == 1 => {
+            let stats = live_agents(dir, now_ms);
+            let needs_line = needs_line_from_dir(dir);
+            let mut v = stats.to_json(now_ms);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("needs_you".to_string(), json!(needs_line));
+            }
+            Ok(format!(
+                "{}\n",
+                serde_json::to_string_pretty(&v).unwrap_or_default()
+            ))
+        }
+        Some("list") if args.len() == 1 => agents_list(dir),
+        Some("list") => Err(format!(
+            "agents list takes no extra words (example: buffdeck-msg ctl agents list): {}",
+            args[1..].join(" ")
+        )),
+        Some("json") if args.len() == 1 => agents_json(dir),
+        Some("json") => Err(format!(
+            "agents json takes no extra words (example: buffdeck-msg ctl agents json): {}",
+            args[1..].join(" ")
+        )),
+        Some("refresh") if args.len() == 1 => agents_refresh(dir, now_ms),
+        Some("refresh") => Err(format!(
+            "agents refresh takes no extra words (example: buffdeck-msg ctl agents refresh): {}",
+            args[1..].join(" ")
+        )),
+        Some(other) => Err(format!(
+            "unknown agents command: {} (list, json, refresh)",
+            other
+        )),
+    }
+}
+
+/// Read and validate `agents.json` in `dir`.
+fn read_agents_state(dir: &Path) -> Result<crate::agent_view::AgentView, String> {
+    let path = crate::agent_view::state_path(dir);
+    let text = fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "agents.json not found at {} · run: buffdeck-msg ctl agents refresh",
+            path.display()
+        )
+    })?;
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| format!("agents.json is not valid JSON: {}", e))?;
+    crate::agent_view::AgentView::from_json(&v).ok_or_else(|| {
+        "agents.json is missing required fields (at, counts, agents, chart, unknown_sources)"
+            .to_string()
+    })
+}
+
+/// `ctl agents list`: counts line, one plain line per row, read straight from
+/// `agents.json`.
+pub fn agents_list(dir: &Path) -> Result<String, String> {
+    let view = read_agents_state(dir)?;
+    Ok(crate::agent_view::list_text(&view))
+}
+
+/// `ctl agents json`: the `agents.json` content.
+pub fn agents_json(dir: &Path) -> Result<String, String> {
+    let _ = read_agents_state(dir)?;
+    let mut text = fs::read_to_string(crate::agent_view::state_path(dir))
+        .map_err(|e| format!("cannot read agents.json: {}", e))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// `ctl agents refresh`: rebuild `agents.json` now and return only after the
+/// file shows the new tick.
+pub fn agents_refresh(dir: &Path, now_ms: i64) -> Result<String, String> {
+    let view = crate::agent_view::scan_fresh(now_ms);
+    crate::agent_view::refresh_view(dir, &view)
+}
+
+fn ctl_agents(dir: &Path, args: &[String]) -> i32 {
+    let now_ms = crate::util::now_ms();
+    match agents_command(dir, args, now_ms) {
+        Ok(text) => {
+            print!("{}", text);
+            if !text.ends_with('\n') {
+                println!();
+            }
+            0
+        }
+        Err(e) => {
+            println!("fail: {}", e);
+            1
+        }
+    }
+}
 
 /// Live agent stats for the ctl door: the state file the tick writes while
 /// the app is running, else a fresh read from the real sources.
@@ -2169,21 +2322,7 @@ pub fn cli(args: &[String]) -> i32 {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             0
         }
-        Some("agents") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
-            let now_ms = crate::util::now_ms();
-            let stats = live_agents(&dir, now_ms);
-            let needs_line = needs_line_from_dir(&dir);
-            if args.len() == 2 {
-                let mut v = stats.to_json(now_ms);
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("needs_you".to_string(), json!(needs_line));
-                }
-                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-            } else {
-                print!("{}", agents_text(&stats, &needs_line));
-            }
-            0
-        }
+        Some("agents") => ctl_agents(&dir, &args[1..]),
         Some("needs") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
             let json_mode = args.len() == 2;
             match crate::needs_you::read_needs(&dir) {
@@ -2863,7 +3002,7 @@ mod tests {
         assert_eq!(status("v2"), "fail: select needs BuffDeck running");
         assert_eq!(
             status("v3"),
-            "fail: unknown screen: moon (home, board, team, workers, settings, needs, old, one)"
+            "fail: unknown screen: moon (home, board, team, agents, workers, settings, needs, old, one)"
         );
         assert_eq!(
             parse_command("show workers"),
@@ -2874,6 +3013,9 @@ mod tests {
         assert!(USAGE.contains("workers send <slot> <job text|job file>"));
         assert!(USAGE.contains("get_night_work_queue"));
         assert!(USAGE.contains("agents [--json]"));
+        assert!(USAGE.contains("agents list"));
+        assert!(USAGE.contains("agents json"));
+        assert!(USAGE.contains("agents refresh"));
         let _ = fs::remove_dir_all(work_root(&dir));
     }
 
@@ -3300,6 +3442,8 @@ mod tests {
             working_now: Some("Freecode lanes · j-21: Fix login".into()),
             stuck: Some("1 stuck: Flock · asus B2: needs Nick".into()),
             done_chart: Some("5 done today · 09:00 3 · 14:00 2".into()),
+            agents: Some("2 working · 1 waiting · 0 blocked · 5 done today".into()),
+            unknown_sources: Some("workers/, answers/".into()),
             needs_you: Some("2 waiting: chat-m-1, job-t-1".into()),
             next: Some("WATCH BUILDING (card 001)".into()),
         };
@@ -3524,6 +3668,509 @@ mod tests {
                 None => std::env::remove_var("BUFFDECK_LOOP_DIR"),
             }
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // -----------------------------------------------------------------------
+    // P4: the agent view drive surface (ctl agents, ctl help, round trip)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn ctl_help_lists_every_command_with_example_and_answer() {
+        let lines: Vec<&str> = USAGE.lines().collect();
+        let find = |prefix: &str| -> String {
+            let needle = format!("{} ·", prefix);
+            lines
+                .iter()
+                .find(|l| l.trim_start().starts_with(&needle))
+                .unwrap_or_else(|| panic!("help has no line for {}: {}", prefix, USAGE))
+                .to_string()
+        };
+        let mut checked = 0;
+        for cmd in [
+            "help | -h | --help",
+            "state",
+            "state --json",
+            "info [--json]",
+            "agents list",
+            "agents json",
+            "agents refresh",
+            "agents [--json]",
+            "show agents",
+            "needs",
+            "answer <id> <choice>",
+            "workers list",
+            "workers send <slot> <job text|job file>",
+            "get_work_queue",
+            "get_night_work_queue",
+            "show <screen>",
+            "refresh",
+            "open <project>",
+            "start <idea>",
+            "queue <item>",
+            "start next",
+            "stop",
+            "select <card>",
+            "ask <text>",
+            "note <text>",
+            "park <text>",
+        ] {
+            let line = find(cmd);
+            assert!(line.contains("example:"), "{} lacks example: {}", cmd, line);
+            assert!(line.contains("answer:"), "{} lacks answer: {}", cmd, line);
+            checked += 1;
+        }
+        let screens = lines
+            .iter()
+            .find(|l| l.contains("home | board | team"))
+            .expect("help lists the screen shortcuts");
+        assert!(screens.contains("example:") && screens.contains("answer:"));
+        checked += 1;
+        // Every loop command (v1 + v2) is named in the help.
+        for cmd in COMMANDS_V1.iter().chain(COMMANDS_V2.iter()) {
+            assert!(USAGE.contains(cmd), "help does not name {}", cmd);
+        }
+        assert_eq!(checked, 27);
+        assert!(USAGE.contains("Guide: docs/AGENT-DRIVE.md"));
+        assert!(USAGE.contains("fail: <reason>"));
+    }
+
+    #[test]
+    fn ctl_agents_reads_refresh_and_fails_loud() {
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "buffdeck-buffyctl-p4agents-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let dir = root.join("loop");
+        let empty_flock = root.join("flock");
+        let empty_fleet = root.join("fleet");
+        let home = root.join("home");
+        let desk = root.join("desk");
+        let cli = root.join("cli");
+        for p in [&dir, &empty_flock, &empty_fleet, &home, &desk, &cli] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let keys = [
+            "BUFFDECK_HOME",
+            "BUFFDECK_LOOP_DIR",
+            "BUFFDECK_FLOCK_DIR",
+            "BUFFDECK_FLEET_DIR",
+            "BUFFDECK_DESKTOP_HOME",
+            "BUFFDECK_CLI_HOME",
+        ];
+        let prev: Vec<Option<std::ffi::OsString>> = keys.iter().map(std::env::var_os).collect();
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe {
+            std::env::set_var("BUFFDECK_HOME", &home);
+            std::env::set_var("BUFFDECK_LOOP_DIR", &dir);
+            std::env::set_var("BUFFDECK_FLOCK_DIR", &empty_flock);
+            std::env::set_var("BUFFDECK_FLEET_DIR", &empty_fleet);
+            std::env::set_var("BUFFDECK_DESKTOP_HOME", &desk);
+            std::env::set_var("BUFFDECK_CLI_HOME", &cli);
+        }
+        let now_ms = crate::util::now_ms();
+        let list = vec!["list".to_string()];
+        let json_arg = vec!["json".to_string()];
+        let refresh = vec!["refresh".to_string()];
+
+        // Closed, no agents.json yet: fail loud with the fix.
+        let err = agents_command(&dir, &list, now_ms).unwrap_err();
+        assert!(err.contains("agents.json not found at"), "{}", err);
+        assert!(err.contains("buffdeck-msg ctl agents refresh"), "{}", err);
+        assert!(agents_command(&dir, &json_arg, now_ms).is_err());
+
+        // refresh builds agents.json from the real sources and returns only
+        // after the file shows the new tick.
+        let out = agents_command(&dir, &refresh, now_ms).unwrap();
+        assert!(out.starts_with("ok: agents.json created"), "{}", out);
+        assert!(out.contains(" agents · "), "{}", out);
+        let raw = fs::read_to_string(dir.join("agents.json")).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert!(out.contains(v["at"].as_str().unwrap()), "{}", out);
+        for key in ["at", "counts", "agents", "chart", "unknown_sources"] {
+            assert!(v.get(key).is_some(), "agents.json lacks {}: {}", key, raw);
+        }
+        let unknown = v["unknown_sources"].as_array().unwrap();
+        for name in [
+            "freebuff chats",
+            "freecode lanes",
+            "services/state.md",
+            "workers/",
+            "jobs/ledger.md",
+            "answers/",
+            "notices.md",
+            "pcs/",
+            "leader",
+        ] {
+            assert!(
+                unknown.iter().any(|u| u == name),
+                "missing source {} not named: {:?}",
+                name,
+                unknown
+            );
+        }
+        assert_eq!(v["chart"].as_array().unwrap().len(), 24);
+        // A missing source reads unknown, never zero.
+        let rows = v["agents"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().any(|r| r["state"] == "unknown"), "{}", raw);
+
+        // list reads straight from agents.json: counts line, one line per row,
+        // then the unknown sources line.
+        let parsed = crate::agent_view::AgentView::from_json(&v).unwrap();
+        let listed = agents_command(&dir, &list, now_ms).unwrap();
+        let mut it = listed.lines();
+        assert_eq!(it.next().unwrap(), parsed.counts_line());
+        let row_lines: Vec<&str> = listed.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(row_lines.len(), parsed.agents.len());
+        assert!(
+            listed.contains("unknown sources: ") && listed.contains("services/state.md"),
+            "{}",
+            listed
+        );
+        // json gives back the state file text.
+        let js = agents_command(&dir, &json_arg, now_ms).unwrap();
+        assert_eq!(js.trim(), raw.trim());
+
+        // A re-run with nothing new changes nothing and writes nothing.
+        let again = agents_command(&dir, &refresh, now_ms + 5000).unwrap();
+        assert!(again.starts_with("ok: nothing changed"), "{}", again);
+        assert_eq!(fs::read_to_string(dir.join("agents.json")).unwrap(), raw);
+        // A source change: updated, says before -> after and the new tick.
+        fs::create_dir_all(empty_flock.join("home/services")).unwrap();
+        fs::write(
+            empty_flock.join("home/services/state.md"),
+            "opencode | signed in: yes | lanes: 1 | test: -\n",
+        )
+        .unwrap();
+        let out2 = agents_command(&dir, &refresh, now_ms + 5000).unwrap();
+        assert!(out2.starts_with("ok: agents.json updated"), "{}", out2);
+        assert!(out2.contains("->") && out2.contains("agents"), "{}", out2);
+        assert!(out2.contains("changed rows: "), "{}", out2);
+        let after_unknown = out2
+            .split("unknown sources ")
+            .nth(1)
+            .and_then(|s| s.split(" -> ").nth(1))
+            .unwrap_or("");
+        assert!(out2.contains("unknown sources "), "{}", out2);
+        assert!(
+            !after_unknown.contains("services/state.md"),
+            "services/state.md is now read: {}",
+            out2
+        );
+        let raw2 = fs::read_to_string(dir.join("agents.json")).unwrap();
+        let v2: Value = serde_json::from_str(&raw2).unwrap();
+        assert_ne!(v["at"], v2["at"]);
+        assert!(out2.contains(v2["at"].as_str().unwrap()), "{}", out2);
+        let listed2 = agents_command(&dir, &list, now_ms).unwrap();
+        let oc = listed2
+            .lines()
+            .find(|l| l.starts_with("- OpenCode | cli | "))
+            .unwrap_or_else(|| panic!("no OpenCode row: {}", listed2));
+        assert!(!oc.contains("| unknown |"), "{}", oc);
+        let unk = listed2
+            .lines()
+            .find(|l| l.starts_with("unknown sources: "))
+            .unwrap_or("");
+        assert!(!unk.contains("services/state.md"), "{}", listed2);
+
+        // Bad files and bad words fail loud with a reason.
+        fs::write(dir.join("agents.json"), "not json").unwrap();
+        let err = agents_command(&dir, &list, now_ms).unwrap_err();
+        assert!(err.contains("agents.json is not valid JSON"), "{}", err);
+        fs::write(dir.join("agents.json"), r#"{"at":"x"}"#).unwrap();
+        let err = agents_command(&dir, &json_arg, now_ms).unwrap_err();
+        assert!(err.contains("missing required fields"), "{}", err);
+        let err = agents_command(&dir, &["bogus".to_string()], now_ms).unwrap_err();
+        assert_eq!(err, "unknown agents command: bogus (list, json, refresh)");
+        let err =
+            agents_command(&dir, &["list".to_string(), "extra".to_string()], now_ms).unwrap_err();
+        assert!(err.contains("takes no extra words"), "{}", err);
+
+        // The lane stats form still works: `agents` and `agents --json`.
+        let legacy = agents_command(&dir, &[], now_ms).unwrap();
+        assert!(legacy.starts_with("agents: "), "{}", legacy);
+        let legacy_json = agents_command(&dir, &["--json".to_string()], now_ms).unwrap();
+        let lv: Value = serde_json::from_str(&legacy_json).unwrap();
+        assert!(lv.get("needs_you").is_some(), "{}", legacy_json);
+
+        // SAFETY: serialized by TEST_ENV_LOCK.
+        unsafe {
+            for (k, v) in keys.iter().zip(prev.iter()) {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn drive_round_trip_from_the_doc_works_in_a_temp_loop_folder() {
+        use crate::agent_view::{AgentCounts, AgentRow, AgentView};
+        use crate::needs_you::{NeedKind, NeedSource, NeedsItem, NeedsState, TaskStats};
+        use chrono::TimeZone;
+
+        let _guard = crate::util::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_loop("drive-p4");
+        let root = dir.parent().unwrap().to_path_buf();
+        ensure_files(&dir).unwrap();
+        let now_ms = crate::util::now_ms();
+        let t0 = "2026-12-25 18:00:00";
+
+        // 1. state: the tick writes the agent counts and unknown sources into
+        //    state.md in plain words; ctl state works with BuffDeck closed.
+        let facts = Facts {
+            layout: Some("one".into()),
+            screen: Some("home".into()),
+            agents: Some("1 working · 0 waiting · 0 blocked · 0 done today".into()),
+            unknown_sources: Some("workers/, answers/".into()),
+            ..Facts::default()
+        };
+        let st = read_state(&dir);
+        write_state_facts(&dir, &st, t0, &facts).unwrap();
+        let state_text = fs::read_to_string(state_path(&dir)).unwrap();
+        assert!(
+            state_text.contains("agents: 1 working · 0 waiting · 0 blocked · 0 done today"),
+            "{}",
+            state_text
+        );
+        assert!(
+            state_text.contains("unknown_sources: workers/, answers/"),
+            "{}",
+            state_text
+        );
+        assert!(state_text.contains("screen: home"), "{}", state_text);
+
+        // 2. list: the app tick writes agents.json each tick; ctl agents list
+        //    reads straight from that file.
+        let view = AgentView {
+            at: "2026-12-25T18:00:00-05:00".into(),
+            counts: AgentCounts {
+                working: 1,
+                waiting: 0,
+                blocked: 0,
+                done_today: 0,
+            },
+            agents: vec![AgentRow {
+                name: "BuffDeck P2".into(),
+                kind: "chat".into(),
+                pc: "ASUS".into(),
+                state: "working".into(),
+                since: "17:59".into(),
+                detail: "turn: working".into(),
+            }],
+            chart: [0u32; 24],
+            unknown_sources: vec!["workers/".into(), "answers/".into()],
+        };
+        crate::agent_view::write_state(&dir, &view).unwrap();
+        let listed = agents_command(&dir, &["list".into()], now_ms).unwrap();
+        assert!(
+            listed.starts_with("1 working · 0 waiting · 0 blocked · 0 done today\n"),
+            "{}",
+            listed
+        );
+        assert!(
+            listed.contains("- BuffDeck P2 | chat | ASUS | working | since 17:59 | turn: working"),
+            "{}",
+            listed
+        );
+        assert!(
+            listed.contains("unknown sources: workers/, answers/"),
+            "{}",
+            listed
+        );
+
+        // 3. open a screen: `show agents` goes through commands.md; the app
+        //    tick applies it, writes state.md and records the result line.
+        let t1 = "2026-12-25 18:00:05";
+        let id = append_command(&dir, "show agents", t1).unwrap();
+        let pending = pending_commands(&dir).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].command, Command::Show("agents".into()));
+        let mut screen_facts = facts.clone();
+        screen_facts.screen = Some("agents".into());
+        write_state_facts(&dir, &st, t1, &screen_facts).unwrap();
+        let status = match verify_state(&dir, "screen: agents") {
+            Ok(()) => "ok: view changed: HOME -> AGENTS".to_string(),
+            Err(e) => format!("fail: {}", e),
+        };
+        record_result(&dir, &pending[0].id, t1, &status).unwrap();
+        let result = find_result(&dir, &id).unwrap();
+        assert!(
+            result.ends_with("| ok: view changed: HOME -> AGENTS"),
+            "{}",
+            result
+        );
+        assert!(pending_commands(&dir).unwrap().is_empty());
+        assert!(verify_state(&dir, "agents: 1 working").is_ok());
+        // Showing the same screen again changes nothing and says so.
+        let t2 = "2026-12-25 18:00:06";
+        let id2 = append_command(&dir, "show agents", t2).unwrap();
+        let p2 = pending_commands(&dir).unwrap();
+        record_result(
+            &dir,
+            &p2[0].id,
+            t2,
+            "ok: already on AGENTS (nothing changed)",
+        )
+        .unwrap();
+        assert!(
+            find_result(&dir, &id2)
+                .unwrap()
+                .ends_with("| ok: already on AGENTS (nothing changed)")
+        );
+
+        // 4. send: `workers send asus <text>` writes the job file in the flock
+        //    shared home (temp fleet and flock folders here).
+        let fleet = root.join("fleet");
+        let flock = root.join("flock");
+        fs::create_dir_all(flock.join("pcs")).unwrap();
+        fs::create_dir_all(&fleet).unwrap();
+        let hb = chrono::Local
+            .timestamp_millis_opt(now_ms - 60_000)
+            .single()
+            .unwrap()
+            .to_rfc3339();
+        fs::write(
+            flock.join("pcs/asus.txt"),
+            format!("{} listener=up job=idle\r\n", hb),
+        )
+        .unwrap();
+        let prev_fleet = std::env::var_os("BUFFDECK_FLEET_DIR");
+        let prev_flock = std::env::var_os("BUFFDECK_FLOCK_DIR");
+        // SAFETY: serialized by TEST_ENV_LOCK and restored below.
+        unsafe {
+            std::env::set_var("BUFFDECK_FLEET_DIR", &fleet);
+            std::env::set_var("BUFFDECK_FLOCK_DIR", &flock);
+        }
+        let snap = crate::workers::scan(now_ms);
+        let sent = crate::workers::send_job_text(
+            &fleet,
+            &flock,
+            &snap,
+            "asus",
+            "Fix the login retry\n\nDo it now.",
+            now_ms,
+        )
+        .unwrap();
+        assert!(
+            sent.job_file
+                .starts_with(&flock.join("jobs").to_string_lossy().to_string()),
+            "{}",
+            sent.job_file
+        );
+        let job_text = fs::read_to_string(&sent.job_file).unwrap();
+        assert!(job_text.contains("Fix the login retry"), "{}", job_text);
+        // SAFETY: serialized by TEST_ENV_LOCK.
+        unsafe {
+            match prev_fleet {
+                Some(v) => std::env::set_var("BUFFDECK_FLEET_DIR", v),
+                None => std::env::remove_var("BUFFDECK_FLEET_DIR"),
+            }
+            match prev_flock {
+                Some(v) => std::env::set_var("BUFFDECK_FLOCK_DIR", v),
+                None => std::env::remove_var("BUFFDECK_FLOCK_DIR"),
+            }
+        }
+
+        // 5. answer: `needs` lists the waiting item; `answer <id> <choice>` goes
+        //    through commands.md and the app clears it (same submit_answer and
+        //    needs.json write the tick uses).
+        let item = NeedsItem {
+            id: "chat-m-1".into(),
+            kind: NeedKind::Chat,
+            source: NeedSource {
+                project: "demo-app".into(),
+                chat: "Check in".into(),
+                pc: "ASUS".into(),
+            },
+            question: "buffy-1 asks: Can you read the shared folder?".into(),
+            options: vec!["On it".into(), "Done".into()],
+            arrived_ms: now_ms,
+            time: "2026-12-25 18:00:00".into(),
+        };
+        let stats = TaskStats {
+            running: Some(1),
+            waiting: Some(1),
+            done_today: Some(0),
+        };
+        crate::needs_you::write_state_files(&dir, std::slice::from_ref(&item), &stats, now_ms)
+            .unwrap();
+        let before = needs_text(&crate::needs_you::read_needs(&dir).unwrap());
+        assert!(before.starts_with("needs: 1 waiting\n"), "{}", before);
+        let t3 = "2026-12-25 18:00:10";
+        let id3 = append_command(&dir, "answer chat-m-1 1", t3).unwrap();
+        let pend = pending_commands(&dir).unwrap();
+        let ans = pend.iter().find(|p| p.id == id3).unwrap();
+        assert_eq!(
+            ans.command,
+            Command::Answer {
+                id: "chat-m-1".into(),
+                choice: "1".into()
+            }
+        );
+        let mut ns = NeedsState {
+            items: vec![item.clone()],
+            ..Default::default()
+        };
+        let (answered, effect, msg) =
+            crate::needs_you::submit_answer(&mut ns, "chat-m-1", "1", now_ms, |effect| {
+                Ok(effect.describe())
+            })
+            .unwrap();
+        crate::needs_you::write_state_files(&dir, &ns.items, &stats, now_ms).unwrap();
+        let status3 = format!(
+            "ok: answered {} — {} [{}]",
+            answered.id,
+            msg,
+            effect.describe()
+        );
+        record_result(&dir, &id3, t3, &status3).unwrap();
+        let after = needs_text(&crate::needs_you::read_needs(&dir).unwrap());
+        assert!(after.starts_with("needs: nothing waiting\n"), "{}", after);
+        assert!(
+            find_result(&dir, &id3)
+                .unwrap()
+                .contains("| ok: answered chat-m-1 — "),
+            "{}",
+            status3
+        );
+
+        // 6. verify: state.md, list and json agree; bad commands fail loud.
+        assert!(verify_state(&dir, "layout: one").is_ok());
+        assert!(verify_state(&dir, "screen: agents").is_ok());
+        let listed2 = agents_command(&dir, &["list".into()], now_ms).unwrap();
+        assert!(listed2.starts_with("1 working · 0 waiting · 0 blocked · 0 done today\n"));
+        let js = agents_command(&dir, &["json".into()], now_ms).unwrap();
+        let jv: Value = serde_json::from_str(&js).unwrap();
+        assert_eq!(jv["counts"]["working"], 1);
+        assert_eq!(jv["counts"]["done_today"], 0);
+        let err = agents_command(&dir, &["nope".into()], now_ms).unwrap_err();
+        assert!(err.starts_with("unknown agents command: nope"), "{}", err);
+        let bad = append_command(&dir, "explode now", "2026-12-25 18:00:11").unwrap();
+        let pend = pending_commands(&dir).unwrap();
+        let badp = pend.iter().find(|p| p.id == bad).unwrap();
+        assert!(
+            matches!(&badp.command, Command::Unknown(raw) if raw == "explode now"),
+            "{:?}",
+            badp.command
+        );
+        record_result(&dir, &bad, "2026-12-25 18:00:11", "fail: unknown command").unwrap();
+        assert!(
+            find_result(&dir, &bad)
+                .unwrap()
+                .ends_with("| fail: unknown command")
+        );
+        assert!(pending_commands(&dir).unwrap().is_empty());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

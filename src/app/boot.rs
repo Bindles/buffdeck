@@ -283,6 +283,8 @@ impl AppView {
             needs_attention_pending: false,
             workers_refresh_ms: 0,
             agents_state_text: String::new(),
+            agent_view_text: String::new(),
+            agents_selected: None,
             workers_send_to: None,
             workers_draft: String::new(),
             window_title_last: String::new(),

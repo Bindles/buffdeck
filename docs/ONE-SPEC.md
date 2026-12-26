@@ -1260,9 +1260,10 @@ No number is invented: a source that is missing reads as `unknown`, never 0.
   button that opens the queue and marks it read. The row is absent when
   nothing waits.
 - **State file and ctl door**: the tick reads the real sources (2 s source
-  cache), writes `agents.json` in the control folder every tick and writes
-  `working_now:`, `stuck:` and `done_chart:` lines into `state.md`; the BOARD
-  and TEAM views read `agents.json` (fresh read when it is missing), and the
+  cache), writes `agent_stats.json` in the control folder every tick (the P4
+  agent view uses `agents.json`, see §18) and writes `working_now:`, `stuck:`
+  and `done_chart:` lines into `state.md`; the BOARD and TEAM views read
+  `agent_stats.json` (fresh read when it is missing), and the
   tick repaints only when the state text changed. `buffdeck ctl agents`
   prints the current state (counts, lanes, working now, stuck, done today and
   chart, needs you) from that state file while the app runs and from a fresh
@@ -1274,3 +1275,57 @@ No number is invented: a source that is missing reads as `unknown`, never 0.
 - **Files**: `src/agent_stats.rs`, `src/views_one/mod.rs`,
   `src/app/tick/buffy.rs`, `src/app/view.rs`, `src/app/boot.rs`,
   `src/buffy_ctl.rs`, `src/msg_cli/help.rs`.
+
+## 18. AGENT VIEW (P4, 2026-12-25)
+
+One screen (`AGENTS`, the 7th rail entry) and one state file `agents.json` show
+every worker BuffDeck knows about, every tick, from real sources only. The
+drive guide is [docs/AGENT-DRIVE.md](AGENT-DRIVE.md); the P3 lane-stats state
+file is now `agent_stats.json`.
+
+- **One state file `agents.json`**: written in the control loop folder every
+  tick: `at` (RFC 3339 local with offset), `counts` (`working`, `waiting`,
+  `blocked`, `done_today`), `agents` (one row each: `name`, `kind` chat/lane/
+  cli/worker/twin, `pc`, `state` working/waiting/blocked/done/failed/unknown,
+  `since`, `detail`), `chart` (24 buckets `00`..`23` with `done`) and
+  `unknown_sources`. A source that is missing reads `unknown` on its rows and
+  is named in `unknown_sources`, never zero.
+- **Sources** (read-only): Freebuff chats (`freebuff_queue::scan`), freecode
+  lanes (workers snapshot lane state), local CLIs opencode, kilo, antigravity,
+  grok, copilot, cursor, kiro and ollama from `<flock home>/services/state.md`
+  plus the active process list, and the flock shared home (`workers/*.md`
+  name/pc/account/twin of, `jobs/ledger.md`, `answers/`, `notices.md`, `pcs/`,
+  `leader`). Twins with no worker file yet show as `twin` rows, state unknown.
+  NEEDS YOU stays the cue only.
+- **Counts and chart**: `counts` come from the rows; `done_today` counts `done`
+  rows finished today (a `HH:MM` since time up to now) and the 24 chart
+  buckets use the same rule, so the chart total equals `done_today`.
+- **Screen**: counts line in plain words on top, unknown sources line, a
+  `BLOCKED OR FAILED` list, a small 280 px column with `DONE TODAY`, `N done
+  today` and 24 bars (marks 00, 06, 12, 18, 23; one line naming the hours with
+  finishes), then all rows grouped by PC in desk order (ASUS, AW, Legion, then
+  others), long names truncated, each with a state pill, age and `kind ·
+  detail`. Empty state: `No agents yet.`. A click on a row opens `AGENT
+  DETAIL` with the row fields plus STATE FILE, LAST LINE and JOB OR FILE.
+- **ctl**: `buffdeck-msg ctl agents list` prints the counts line and one plain
+  line per row read straight from `agents.json` (plus `unknown sources: ...`);
+  `agents json` prints the file; `agents refresh` rebuilds from the sources and
+  returns only after the file shows the new tick, says before -> after (`N ->
+  M agents · added: ... · removed: ... · changed rows: N · working a -> b ... ·
+  at <tick>`), and a re-run with nothing new writes nothing and says `ok:
+  nothing changed`. `ctl state` and `state --json` carry `agents:` and
+  `unknown_sources:` and the JSON `agent_view`; `ctl help` lists every command
+  on one line with an example and the answer shape; a bad name or command
+  gives `fail: <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
+- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) (~25 lines) is the
+  cold-start round trip: state, list, open a screen, send, answer, verify.
+- **Saved for Astra (not built here)**: the final layout and hierarchy of the
+  agent view, any new chart shape, and any board or rail redesign. This card
+  keeps the ONE tokens, the current look and one small chart in the P3 shape.
+- **Look**: ONE layout, shared style tokens and the active theme; day and
+  night screenshots in `docs/screens/2026-12-25/` (`agents-view-day.png` in
+  Daylight and `agents-view-night.png` in Midnight).
+- **Files**: `src/agent_view.rs`, `src/views_one/agents.rs`,
+  `src/views_one/mod.rs`, `src/agent_stats.rs`, `src/app/tick/buffy.rs`,
+  `src/app/view.rs`, `src/app/boot.rs`, `src/buffy_ctl.rs`,
+  `src/msg_cli/help.rs`, `docs/AGENT-DRIVE.md`.

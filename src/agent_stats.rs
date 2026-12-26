@@ -266,7 +266,7 @@ impl AgentStats {
         })
     }
 
-    /// The live state as JSON (`agents.json`, written each tick).
+    /// The live state as JSON (`agent_stats.json`, written each tick).
     pub fn to_json(&self, now_ms: i64) -> Value {
         json!({
             "updated": crate::needs_you::local_stamp(now_ms),
@@ -310,7 +310,7 @@ impl AgentStats {
         })
     }
 
-    /// Read back `to_json` (the `agents.json` state file).
+    /// Read back `to_json` (the `agent_stats.json` state file).
     pub fn from_json(v: &Value) -> Option<AgentStats> {
         let lanes_v = v.get("lanes")?.as_array()?;
         let mut lanes = Vec::new();
@@ -491,9 +491,10 @@ pub struct FlockJobsData {
     pub rows: Vec<LedgerRow>,
 }
 
-/// Path of `agents.json` in the control folder.
+/// Path of `agent_stats.json` in the control folder. (P4 `agents.json` holds
+/// the agent view rows; this file holds the P3 lane stats the board reads.)
 pub fn state_path(dir: &Path) -> PathBuf {
-    dir.join("agents.json")
+    dir.join("agent_stats.json")
 }
 
 /// Parse `home/jobs/ledger.md`. Comments and bad rows are skipped; a row with
@@ -1137,18 +1138,18 @@ pub fn scan(now_ms: i64) -> AgentStats {
     stats
 }
 
-/// Write `agents.json` into the control folder; returns the JSON text written.
+/// Write `agent_stats.json` into the control folder; returns the JSON text written.
 pub fn write_state(dir: &Path, stats: &AgentStats, now_ms: i64) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let text = serde_json::to_string_pretty(&stats.to_json(now_ms))
-        .map_err(|e| format!("cannot encode agents.json: {}", e))?
+        .map_err(|e| format!("cannot encode agent_stats.json: {}", e))?
         + "\n";
     std::fs::write(state_path(dir), &text)
-        .map_err(|e| format!("cannot write agents.json: {}", e))?;
+        .map_err(|e| format!("cannot write agent_stats.json: {}", e))?;
     Ok(text)
 }
 
-/// Read `agents.json` from the control folder. Missing or bad data is `None`.
+/// Read `agent_stats.json` from the control folder. Missing or bad data is `None`.
 pub fn read_state(dir: &Path) -> Option<AgentStats> {
     let text = std::fs::read_to_string(state_path(dir)).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;

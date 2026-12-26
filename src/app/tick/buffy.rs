@@ -11,18 +11,25 @@ use std::path::{Path, PathBuf};
 impl AppView {
     /// Layout and screen the app is showing right now.
     fn buffy_facts(&self) -> Facts {
-        let stats = crate::agent_stats::scan(crate::util::now_ms());
-        self.buffy_facts_with(&stats)
+        let now_ms = crate::util::now_ms();
+        let stats = crate::agent_stats::scan(now_ms);
+        let view = crate::agent_view::scan(now_ms);
+        self.buffy_facts_with(&stats, &view)
     }
 
-    /// Live facts from the current agent stats (one scan per tick).
-    fn buffy_facts_with(&self, stats: &crate::agent_stats::AgentStats) -> Facts {
+    /// Live facts from the current agent stats and agent view (one scan per tick).
+    fn buffy_facts_with(
+        &self,
+        stats: &crate::agent_stats::AgentStats,
+        view: &crate::agent_view::AgentView,
+    ) -> Facts {
         let (layout, screen) = if self.settings.one_ui {
             let screen = match self.one.screen {
                 OneScreen::NeedsYou => "needs",
                 OneScreen::Home => "home",
                 OneScreen::Board => "board",
                 OneScreen::Team => "team",
+                OneScreen::Agents => "agents",
                 OneScreen::Workers => "workers",
                 OneScreen::Settings => "settings",
             };
@@ -57,6 +64,12 @@ impl AppView {
             working_now: Some(stats.working_line()),
             stuck: Some(stats.stuck_line()),
             done_chart: Some(stats.chart_line()),
+            agents: Some(view.counts_line()),
+            unknown_sources: Some(if view.unknown_sources.is_empty() {
+                "none".to_string()
+            } else {
+                view.unknown_sources.join(", ")
+            }),
             needs_you: Some(self.buffy_needs_line()),
             next,
         }
@@ -91,6 +104,7 @@ impl AppView {
                 OneScreen::Home => "HOME".to_string(),
                 OneScreen::Board => "BOARD".to_string(),
                 OneScreen::Team => "TEAM".to_string(),
+                OneScreen::Agents => "AGENTS".to_string(),
                 OneScreen::Workers => "WORKERS".to_string(),
                 OneScreen::Settings => "SETTINGS".to_string(),
             }
@@ -504,6 +518,7 @@ impl AppView {
                     "home" | "one" => OneScreen::Home,
                     "board" => OneScreen::Board,
                     "team" => OneScreen::Team,
+                    "agents" | "agent" => OneScreen::Agents,
                     "workers" => OneScreen::Workers,
                     "settings" => OneScreen::Settings,
                     "needs" | "needs-you" | "needs you" => OneScreen::NeedsYou,
@@ -527,7 +542,7 @@ impl AppView {
                     }
                     other => {
                         return Err(format!(
-                            "unknown screen: {} (home, board, team, workers, settings, needs, old, one)",
+                            "unknown screen: {} (home, board, team, agents, workers, settings, needs, old, one)",
                             other
                         ));
                     }
@@ -768,9 +783,11 @@ impl AppView {
         let mut st = buffy_ctl::read_state(&dir);
         // The open folder in the app is the truth; keep the snapshot in step.
         self.buffy_sync_cwd(&mut st);
-        // One stats read per tick (2 s cache); the view reads the state file.
+        // One stats read and one agent view read per tick (2 s source cache);
+        // the views read the state files the tick writes.
         let stats = crate::agent_stats::scan(now_ms);
-        let facts = self.buffy_facts_with(&stats);
+        let view = crate::agent_view::scan(now_ms);
+        let facts = self.buffy_facts_with(&stats, &view);
         let mut acted = false;
         if poll_due {
             for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
@@ -801,12 +818,23 @@ impl AppView {
             } else {
                 wrote_state = true;
             }
-            // agents.json every tick: the view reads this state file; a change
-            // repaints the board without a slow loop.
+            // agent_stats.json every tick: the BOARD and TEAM views read this
+            // state file; a change repaints without a slow loop.
             match crate::agent_stats::write_state(&dir, &stats, now_ms) {
                 Ok(text) => {
                     if text != self.agents_state_text {
                         self.agents_state_text = text;
+                        dirty = true;
+                    }
+                }
+                Err(e) => bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e),
+            }
+            // agents.json every tick: the AGENTS view reads this state file; a
+            // change repaints the screen without a slow loop.
+            match crate::agent_view::write_state(&dir, &view) {
+                Ok(text) => {
+                    if text != self.agent_view_text {
+                        self.agent_view_text = text;
                         dirty = true;
                     }
                 }

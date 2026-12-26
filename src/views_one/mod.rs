@@ -1,4 +1,4 @@
-//! ONE layout: 5 rail buttons (NEEDS YOU, HOME, BOARD, TEAM, SETTINGS), the folder-first
+//! ONE layout: 7 rail buttons (NEEDS YOU, HOME, BOARD, TEAM, AGENTS, WORKERS, SETTINGS), the folder-first
 //! BOARD, the start box, the factory list, the Assistant panel and the full
 //! TEAM and SETTINGS screens. The old screens stay one click away and are the
 //! default layout (v6 correction, 2026-12-22).
@@ -17,6 +17,7 @@ pub(crate) mod style;
 use style::{
     BODY, CARD, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
 };
+pub mod agents;
 pub mod factories;
 pub mod fallback;
 pub mod needs_you;
@@ -35,24 +36,26 @@ use crate::uptime::{EngineAction, EngineState};
 
 use crate::widgets::*;
 
-/// The 6 destinations of the ONE layout.
+/// The 7 destinations of the ONE layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OneScreen {
     NeedsYou,
     Home,
     Board,
     Team,
+    Agents,
     Workers,
     Settings,
 }
 
-/// Rail items, in order. Exactly 6: NEEDS YOU first, then HOME, BOARD, TEAM,
-/// WORKERS and SETTINGS.
-pub const ONE_NAV: [(OneScreen, &str, IconName); 6] = [
+/// Rail items, in order. Exactly 7: NEEDS YOU first, then HOME, BOARD, TEAM,
+/// AGENTS, WORKERS and SETTINGS.
+pub const ONE_NAV: [(OneScreen, &str, IconName); 7] = [
     (OneScreen::NeedsYou, "NEEDS YOU", IconName::BellDot),
     (OneScreen::Home, "HOME", IconName::Sparkles),
     (OneScreen::Board, "BOARD", IconName::FileText),
     (OneScreen::Team, "TEAM", IconName::Network),
+    (OneScreen::Agents, "AGENTS", IconName::Bot),
     (OneScreen::Workers, "WORKERS", IconName::Cpu),
     (OneScreen::Settings, "SETTINGS", IconName::Settings),
 ];
@@ -1053,7 +1056,7 @@ impl AppView {
             .into_any_element()
     }
 
-    /// ONE slice content: dispatch to the 6 screens.
+    /// ONE slice content: dispatch to the 7 screens.
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.one.screen != OneScreen::Workers {
             self.workers_send_to = None;
@@ -1064,6 +1067,7 @@ impl AppView {
             OneScreen::Home => self.render_one_home(window, cx),
             OneScreen::Board => self.render_one_board(window, cx),
             OneScreen::Team => self.render_one_team(window, cx),
+            OneScreen::Agents => self.render_one_agents(cx),
             OneScreen::Workers => self.render_one_workers(cx),
             OneScreen::Settings => self.render_one_settings(cx),
         }
@@ -3487,14 +3491,23 @@ mod tests {
     }
 
     #[test]
-    fn one_nav_has_exactly_six_destinations_with_needs_you_first() {
-        assert_eq!(ONE_NAV.len(), 6);
+    fn one_nav_has_exactly_seven_destinations_with_needs_you_first() {
+        assert_eq!(ONE_NAV.len(), 7);
         let labels: Vec<&str> = ONE_NAV.iter().map(|(_, l, _)| *l).collect();
         assert_eq!(
             labels,
-            ["NEEDS YOU", "HOME", "BOARD", "TEAM", "WORKERS", "SETTINGS"]
+            [
+                "NEEDS YOU",
+                "HOME",
+                "BOARD",
+                "TEAM",
+                "AGENTS",
+                "WORKERS",
+                "SETTINGS"
+            ]
         );
-        assert_eq!(ONE_NAV[4].0, OneScreen::Workers);
+        assert_eq!(ONE_NAV[4].0, OneScreen::Agents);
+        assert_eq!(ONE_NAV[5].0, OneScreen::Workers);
         assert_eq!(ONE_NAV[0].0, OneScreen::NeedsYou);
         assert_eq!(crate::views_one::needs_you::rail_badge(0), "");
         assert_eq!(crate::views_one::needs_you::rail_badge(1), "1");
