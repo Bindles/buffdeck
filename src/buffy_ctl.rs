@@ -2001,6 +2001,8 @@ Agents (the agent view, agents.json):\n\
   agents list · works closed, reads agents.json · example: buffdeck-msg ctl agents list · answer: \"2 working · 3 waiting · 3 blocked · 17 done today\" then one line per row \"- name | kind | pc | state | since HH:MM | detail\" and \"unknown sources: ...\" when a source is missing\n\
   agents json · works closed, reads agents.json · example: buffdeck-msg ctl agents json · answer: the agents.json content (at, counts, agents, chart, unknown_sources)\n\
   agents refresh · works closed, writes agents.json · example: buffdeck-msg ctl agents refresh · answer: \"ok: agents.json updated · 12 -> 13 agents · added: ... · working 1 -> 2 · at <tick>\" (or \"ok: agents.json created ...\"; a re-run with nothing new: \"ok: nothing changed\")\n\
+  agents start <lane> <job-file> · works closed, starts one hidden side agent · example: buffdeck-msg ctl agents start kilo jobs/pong.md · answer: \"ok: started kilo-1 · Kilo · \\\"<job title>\\\" · pid 1234 · hidden · side agents up: 0 -> 1 · log <path>\" (the row kilo-1 shows on AGENTS as working; only the free kilo lane is wired; a busy lane, unknown lane or paused freecode lane gets \"fail: <reason>\")\n\
+  agents stop <name> · works closed, stops it · example: buffdeck-msg ctl agents stop kilo-1 · answer: \"ok: stopped kilo-1 · kilo · \\\"<job title>\\\" · ran 12 s · pid 1234 stopped · side agents up: 1 -> 0\" (a name that is not up: \"fail: no side agent named ... is up · up now: ...\")\n\
   agents [--json] · works closed · example: buffdeck-msg ctl agents · answer: \"agents: 3 running · ...\", lanes, working now, stuck, done today, needs you (lane stats the board shows; --json for the same as JSON)\n\
   show agents · needs BuffDeck running · example: buffdeck-msg ctl \"show agents\" · answer: \"ok: view changed: BOARD -> AGENTS\" or \"ok: already on AGENTS (nothing changed)\"\n\
 NEEDS YOU:\n\
@@ -2063,8 +2065,47 @@ pub fn agents_command(dir: &Path, args: &[String], now_ms: i64) -> Result<String
             "agents refresh takes no extra words (example: buffdeck-msg ctl agents refresh): {}",
             args[1..].join(" ")
         )),
+        Some("start") => {
+            if args.len() < 3 {
+                Err(format!(
+                    "agents start needs a lane and a job file (example: buffdeck-msg ctl agents start kilo jobs/pong.md) · startable lanes on this PC: {}",
+                    crate::side_agents::STARTABLE
+                ))
+            } else {
+                let lane = args[1].as_str();
+                let job_file = args[2..].join(" ");
+                crate::side_agents::start(dir, lane, &job_file, now_ms)
+            }
+        }
+        Some("stop") => {
+            if args.len() < 2 {
+                Err(format!(
+                    "agents stop needs a side agent name (example: buffdeck-msg ctl agents stop kilo-1) · up now: {}",
+                    {
+                        let runs = crate::side_agents::live_runs(dir, now_ms);
+                        let up: Vec<String> = runs
+                            .iter()
+                            .filter(|r| r.state == "up")
+                            .map(|r| r.name.clone())
+                            .collect();
+                        if up.is_empty() {
+                            "none".to_string()
+                        } else {
+                            up.join(", ")
+                        }
+                    }
+                ))
+            } else if args.len() > 2 {
+                Err(format!(
+                    "agents stop takes one name (example: buffdeck-msg ctl agents stop kilo-1): {}",
+                    args[1..].join(" ")
+                ))
+            } else {
+                crate::side_agents::stop(dir, &args[1], now_ms)
+            }
+        }
         Some(other) => Err(format!(
-            "unknown agents command: {} (list, json, refresh)",
+            "unknown agents command: {} (list, json, refresh, start, stop)",
             other
         )),
     }
@@ -3886,7 +3927,22 @@ mod tests {
         let err = agents_command(&dir, &json_arg, now_ms).unwrap_err();
         assert!(err.contains("missing required fields"), "{}", err);
         let err = agents_command(&dir, &["bogus".to_string()], now_ms).unwrap_err();
-        assert_eq!(err, "unknown agents command: bogus (list, json, refresh)");
+        assert_eq!(
+            err,
+            "unknown agents command: bogus (list, json, refresh, start, stop)"
+        );
+        let err = agents_command(&dir, &["start".to_string()], now_ms).unwrap_err();
+        assert!(
+            err.starts_with("agents start needs a lane and a job file"),
+            "{}",
+            err
+        );
+        let err = agents_command(&dir, &["stop".to_string()], now_ms).unwrap_err();
+        assert!(
+            err.starts_with("agents stop needs a side agent name"),
+            "{}",
+            err
+        );
         let err =
             agents_command(&dir, &["list".to_string(), "extra".to_string()], now_ms).unwrap_err();
         assert!(err.contains("takes no extra words"), "{}", err);

@@ -282,7 +282,7 @@ impl AppView {
                     .font_family(FONT_MONO)
                     .text_size(px(MONO))
                     .text_color(hx(p.dim))
-                    .child("1–9 pick an option · ENTER confirm · ESC dismiss · ↑ ↓ change item"),
+                    .child(footer_hint(items.len())),
             )
             .when(!last.is_empty(), |el| {
                 el.child(
@@ -325,10 +325,25 @@ pub fn empty_line() -> &'static str {
     "Nothing needs you."
 }
 
+/// Footer line: the key help while items wait, one calm hint when none do.
+pub fn footer_hint(waiting: usize) -> &'static str {
+    if waiting == 0 {
+        "When a chat or an agent asks a question, it waits here for your answer."
+    } else {
+        "1–9 pick an option · ENTER confirm · ESC dismiss · ↑ ↓ change item"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{empty_line, rail_badge};
     use crate::needs_you::{NeedSources, NeedsState};
+
+    #[test]
+    fn footer_hint_is_calm_when_empty_and_key_help_when_items_wait() {
+        assert!(super::footer_hint(0).starts_with("When a chat or an agent asks"));
+        assert!(super::footer_hint(2).contains("ENTER confirm"));
+    }
 
     #[test]
     fn empty_state_is_one_calm_line_and_nothing_else() {

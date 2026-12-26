@@ -1329,3 +1329,85 @@ file is now `agent_stats.json`.
   `src/views_one/mod.rs`, `src/agent_stats.rs`, `src/app/tick/buffy.rs`,
   `src/app/view.rs`, `src/app/boot.rs`, `src/buffy_ctl.rs`,
   `src/msg_cli/help.rs`, `docs/AGENT-DRIVE.md`.
+## 19. SIDE AGENTS AND THE POLISH CARD (2026-12-26)
+
+The polish card runs on top of the P4 agent view: agents drive BuffDeck first
+(start and stop real side agents from the one door), then every ONE screen is
+walked in day and night from the real app and made clean. No new features
+beyond start and stop; the style tokens and the P4 row format stay.
+
+- **`ctl agents start <lane> <job-file>`**: starts one hidden side agent for a
+  job file (`workers::parse_job_file`: JSON `title`/`folder`/`prompt` or plain
+  text) in a worker lane. The startable lane on this PC is `kilo` (aliases
+  `Kilo`, `kilocode`, `kilo-code`): the run is `kilo run --model
+  kilo/kilo-auto/free <prompt>` with no window and no `--auto`, so the job
+  cannot change files without approval. One run per lane at a time. A busy lane
+  (`lane Kilo is busy: side agent kilo-1 is up ("<title>") · stop it first:
+  buffdeck-msg ctl agents stop kilo-1`), a freecode lane (`j-22`: paused
+  freecode terminal), a PC lane (`asus`), a Freebuff chat, an unknown lane, a
+  missing or empty job file, a missing job folder and a lane that is not
+  installed each get `fail: <reason>` (exit 1) and start nothing. Answer:
+  `ok: started kilo-1 · Kilo · "<job title>" · pid 1234 · hidden · side agents
+  up: 0 -> 1 · log <path>` in well under a second.
+- **`ctl agents stop <name>`**: stops one run by its name (`kilo-1`), or by
+  lane name when one run is up on that lane: kills the runner and its CLI child
+  (`taskkill /F /T` on Windows), waits until the process is gone, removes the
+  run and answers `ok: stopped kilo-1 · kilo · "<job title>" · ran 12 s · pid
+  1234 stopped · side agents up: 1 -> 0`. A name that is not up gives `fail: no
+  side agent named kilo-1 is up · up now: none`; a finished run gives `fail:
+  side agent kilo-1 is not up: it already finished · up now: ...`. Under a
+  second.
+- **Runs and rows**: `src/side_agents.rs` keeps runs in `<loop>/side-agents.json`
+  (name, lane, cli, title, job_file, folder, prompt, pid, log, state up/done/
+  failed, exit, started_ms, ended_ms); runner specs and logs live in
+  `<loop>/side-agents/<name>.run.json` and `<name>.log`. The run is carried out
+  by the same exe in runner mode (`buffdeck __side-run <spec>`): it starts the
+  CLI hidden with stdout and stderr to the log, waits, and writes the exit code
+  and state back (`done` on exit 0, `failed` with `exit <code>`, `-1` when the
+  program did not start). A run marked `up` whose runner is gone reads `failed`
+  (`process gone`); runs that ended on an earlier day are dropped. Each run is
+  one row in `agents.json`: name `kilo-1`, kind `cli`, pc this PC, state
+  `working` while it is up (`detail: side agent on Kilo · <job title>`), `done`
+  or `failed` after, `since` the start time. While a CLI has side-agent runs
+  listed, its fixed CLI row steps aside, so one run is counted once in the
+  counts line and the `done today` chart bucket. A stopped run is removed and
+  the fixed CLI row comes back.
+- **PATH fix (WORKERS screen)**: the workers snapshot now splits PATH on `;`
+  and drops quotes (`workers::path_dirs_from`), so a PATH value with one quoted
+  run of folders still finds `kilo.exe` in `~/.bun/bin` and `opencode` in the
+  pnpm shim folder; `WORKERS` no longer says `NOT INSTALLED` for an installed
+  CLI. `side_agents::find_program` uses the same split, accepts Git Bash
+  `/c/...` entries and also checks the bun, npm and pnpm bin folders.
+- **Polish pass on every ONE screen** (real app on the real home and loop,
+  release build, window 1134x1100; day in the Daylight theme, night with
+  NIGHT MODE on so the ONE frame uses Midnight without changing the saved
+  theme; one PNG each under `docs/screens/2026-12-26/`: `<screen>-day.png` and
+  `<screen>-night.png`): `home`, `chats` (HOME scrolled to the Freebuff Chats
+  and Freecode Workers cards), `queue` (HOME scrolled to the Freecode worker
+  rows), `needs-you`, `team`, `board` (the demo-app folder with 4 tickets),
+  `project` (BOARD with card #002 selected), `workers`, `settings`, `agents`;
+  plus `agents-side-agent-day.png` (AGENTS while a real `kilo-1` side agent is
+  up, at the top of the ASUS group, 4 working). The demo-app board is the
+  repo fixture folder opened through `ctl open demo-app`; the rest is the real
+  misc2 project and the real flock, lane and CLI sources. Fixes from the pass: AGENTS groups keep working rows first inside
+  each PC group (a side agent that is up is at the top of its group, done chats
+  last; `views_one::agents::grouped`), the NEEDS YOU footer shows key help only
+  while items wait and one calm hint when empty (`needs_you::footer_hint`), the
+  WORKERS installed labels are true, and the AGENTS counts line names the
+  working count that includes side agents. The AGENTS detail panel, chart,
+  blocked list, empty states and tokens are unchanged.
+- **First 3 seconds and basics** (release build, real app): window opens and
+  paints in under a second with a stable size (no flash or jump); resize,
+  minimize and restore, Ctrl+K command palette, night mode toggle and the ctl
+  screen switches were checked on the running window.
+- **Saved for Astra (not built here)**: the final layout and hierarchy of the
+  agent view, any new chart shape (the 24-bar chart stays the P3 shape), any
+  board or rail redesign, the narrow-column agent badge on BOARD cards
+  (`AGENT · FREECODE LANES · RUNNING` wraps in a 7-column board), the NEEDS
+  YOU empty-panel composition, the topbar toast pill in night mode (a short
+  `ONE · <SCREEN>.` toast can wrap onto two lines when the BRAIN and NIGHT
+  pills share the bar) and the full list of old-screen polish.
+- **Files**: `src/side_agents.rs`, `src/agent_view.rs`, `src/workers.rs`,
+  `src/views_one/agents.rs`, `src/views_one/needs_you.rs`, `src/main.rs`,
+  `src/buffy_ctl.rs`, `src/msg_cli/help.rs`, `docs/AGENT-DRIVE.md`,
+  `docs/screens/2026-12-26/`.

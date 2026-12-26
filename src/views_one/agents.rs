@@ -28,6 +28,20 @@ pub fn state_color(state: &str) -> u32 {
 
 /// Rows grouped by PC in desk order: ASUS, AW, Legion, then any other PC in
 /// the order it shows up.
+/// Order of the states inside one PC group: what is up now comes first, then
+/// what is stuck, then the quiet rows, and finished work last.
+fn state_rank(state: &str) -> u8 {
+    match state {
+        "working" => 0,
+        "blocked" => 1,
+        "waiting" => 2,
+        "unknown" => 3,
+        "failed" => 4,
+        "done" => 5,
+        _ => 6,
+    }
+}
+
 pub fn grouped(view: &AgentView) -> Vec<(String, Vec<AgentRow>)> {
     let mut pcs: Vec<String> = Vec::new();
     for d in DESK_PCS {
@@ -42,7 +56,11 @@ pub fn grouped(view: &AgentView) -> Vec<(String, Vec<AgentRow>)> {
     }
     pcs.into_iter()
         .map(|pc| {
-            let rows = view.agents.iter().filter(|r| r.pc == pc).cloned().collect();
+            let mut rows: Vec<AgentRow> =
+                view.agents.iter().filter(|r| r.pc == pc).cloned().collect();
+            // Stable: working rows (a side agent that is up, a lane that runs)
+            // sit at the top of the group, done rows at the bottom.
+            rows.sort_by_key(|r| state_rank(&r.state));
             (pc, rows)
         })
         .collect()
@@ -513,7 +531,9 @@ mod tests {
         let pcs: Vec<&str> = g.iter().map(|(pc, _)| pc.as_str()).collect();
         assert_eq!(pcs, ["ASUS", "AW", "Legion", "Pi"]);
         assert_eq!(g[0].1.len(), 2);
+        // Working rows come before done rows inside a PC group.
         assert_eq!(g[0].1[0].name, "j-21");
+        assert_eq!(g[0].1[1].name, "j-22");
         assert_eq!(g[1].1[0].pc, "AW");
         assert_eq!(g[3].1[0].pc, "Pi");
         // Empty view: no groups and the calm empty line.
@@ -521,6 +541,37 @@ mod tests {
         assert!(grouped(&empty).is_empty());
         assert_eq!(empty_line(&empty), Some("No agents yet."));
         assert_eq!(empty_line(&v), None);
+    }
+
+    #[test]
+    fn working_rows_come_first_inside_a_pc_group() {
+        let v = view(vec![
+            row("done-chat", "chat", "ASUS", "done", "finished"),
+            row("Copilot", "cli", "ASUS", "blocked", "not signed in"),
+            row(
+                "kilo-1",
+                "cli",
+                "ASUS",
+                "working",
+                "side agent on Kilo · Reply pong",
+            ),
+            row("waiting-chat", "chat", "ASUS", "waiting", "idle"),
+            row("gone", "cli", "ASUS", "failed", "exit 2"),
+            row("Kiro", "cli", "ASUS", "unknown", "not listed"),
+        ]);
+        let g = grouped(&v);
+        let names: Vec<&str> = g[0].1.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "kilo-1",
+                "Copilot",
+                "waiting-chat",
+                "Kiro",
+                "gone",
+                "done-chat"
+            ]
+        );
     }
 
     #[test]
