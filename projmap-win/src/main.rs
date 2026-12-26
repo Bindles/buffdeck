@@ -19,6 +19,7 @@ use stats::{
 };
 use std::collections::HashMap;
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 const BG: u32 = 0x11131a;
@@ -187,6 +188,7 @@ impl RemoveConfirm {
         self.name.clear();
     }
 
+    #[cfg(test)]
     fn take(&mut self) -> Option<(String, String)> {
         self.path.take().map(|path| {
             let name = std::mem::take(&mut self.name);
@@ -219,13 +221,35 @@ mod win {
         c.spawn()
     }
 
-    /// Open a folder or URL with `explorer.exe`, as one quoted argument.
+    /// Open a folder or URL with `explorer.exe`, minimized and without focus.
     pub fn open(target: &str) -> std::io::Result<Child> {
-        let mut c = Command::new("explorer.exe");
-        c.raw_arg(super::explorer_arg(target));
+        start_minimized("explorer.exe", &[super::explorer_arg(target)], None)
+    }
+
+    /// Start a program minimized (background) through a hidden PowerShell.
+    pub fn start_minimized(
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+    ) -> std::io::Result<Child> {
+        let quote = |s: &str| s.replace('\'', "''");
+        let mut script = format!(
+            "Start-Process -FilePath '{}' -WindowStyle Minimized",
+            quote(program)
+        );
+        if !args.is_empty() {
+            let list: Vec<String> = args.iter().map(|a| format!("'{}'", quote(a))).collect();
+            script.push_str(&format!(" -ArgumentList @({})", list.join(",")));
+        }
+        if let Some(dir) = cwd {
+            script.push_str(&format!(" -WorkingDirectory '{}'", quote(dir)));
+        }
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         c.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        c.creation_flags(CREATE_NO_WINDOW);
         c.spawn()
     }
 }
@@ -1617,21 +1641,23 @@ impl ProjMapApp {
                 }
             }
             _ => {
-                if !mods.control && !mods.alt && !mods.platform {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref() {
-                        if ch == "/" {
-                            self.start_search(window, cx);
-                        } else if ch == "?" {
-                            self.help = true;
-                            self.creating = false;
-                            self.searching = false;
-                            self.adding = false;
-                            self.palette = false;
-                            self.unlock = false;
-                            self.status.clear();
-                            self.status_bad = false;
-                            cx.notify();
-                        }
+                if !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && let Some(ch) = ev.keystroke.key_char.as_deref()
+                {
+                    if ch == "/" {
+                        self.start_search(window, cx);
+                    } else if ch == "?" {
+                        self.help = true;
+                        self.creating = false;
+                        self.searching = false;
+                        self.adding = false;
+                        self.palette = false;
+                        self.unlock = false;
+                        self.status.clear();
+                        self.status_bad = false;
+                        cx.notify();
                     }
                 }
             }
@@ -1644,10 +1670,10 @@ impl ProjMapApp {
         self.desk = freebuff_projects(&freebuff_state_path());
         self.desk_sizes.clear();
         self.recompute_stats();
-        if let Some(sel) = &self.selected {
-            if !self.registry.projects.iter().any(|p| &p.path == sel) {
-                self.selected = None;
-            }
+        if let Some(sel) = &self.selected
+            && !self.registry.projects.iter().any(|p| &p.path == sel)
+        {
+            self.selected = None;
         }
         self.unlock = false;
         self.celebrate = None;
@@ -1753,18 +1779,12 @@ impl ProjMapApp {
             // A real new Windows Terminal window runs the Freebuff CLI in the
             // project folder. Falls back to `cmd start freebuff` when Windows
             // Terminal is absent.
-            let wt = Command::new("wt.exe")
-                .args(wt_chat_args(&path))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            let wt = win::start_minimized("wt.exe", &wt_chat_args(&path), None);
             if wt.is_ok() {
                 self.set_status("Launched freebuff".into(), false, cx);
             } else {
                 self.spawn_detached("freebuff", vec![], Some(&path), cx);
             }
-            return;
         }
         #[cfg(not(windows))]
         self.spawn_detached(
@@ -1779,23 +1799,21 @@ impl ProjMapApp {
         self.registry.touch(&path);
         #[cfg(windows)]
         {
-            let wt = Command::new("wt.exe")
-                .args(wt_terminal_args(&path))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            let wt = win::start_minimized("wt.exe", &wt_terminal_args(&path), None);
             if wt.is_ok() {
                 self.set_status("Launched Windows Terminal".into(), false, cx);
             } else {
                 // `start "" cmd.exe /K cd /d "<path>"` with the path as its
-                // own arg, so Windows quotes paths with spaces.
-                match win::cmd(&cmd_terminal_args(&path), None) {
+                // own arg, so Windows quotes paths with spaces. Start minimized.
+                let mut args = cmd_terminal_args(&path);
+                if args.len() > 3 {
+                    args.insert(3, "/MIN".to_string());
+                }
+                match win::cmd(&args, None) {
                     Ok(_) => self.set_status("Launched cmd".into(), false, cx),
                     Err(e) => self.set_status(format!("Could not launch cmd: {e}"), true, cx),
                 }
             }
-            return;
         }
         #[cfg(not(windows))]
         self.spawn_detached("foot", vec!["-D".into(), path], None, cx);
@@ -1811,7 +1829,6 @@ impl ProjMapApp {
                 Ok(_) => self.set_status(format!("Opened {target}"), false, cx),
                 Err(e) => self.set_status(format!("Could not open {target}: {e}"), true, cx),
             }
-            return;
         }
         #[cfg(not(windows))]
         self.spawn_detached("xdg-open", vec![target], None, cx);
@@ -1829,13 +1846,18 @@ impl ProjMapApp {
             // `start "" <program> [args...]` returns at once; the empty
             // title arg keeps a quoted program name from being read as the
             // window title. Separate args make Windows quote paths with spaces.
-            let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            let res = win::cmd(&cmd_start_args(program, &arg_refs), cwd);
+            let mut start_args = cmd_start_args(
+                program,
+                &args.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            );
+            if start_args.len() > 3 {
+                start_args.insert(3, "/MIN".to_string());
+            }
+            let res = win::cmd(&start_args, cwd);
             match res {
                 Ok(_) => self.set_status(format!("Launched {program}"), false, cx),
                 Err(e) => self.set_status(format!("Could not run {program}: {e}"), true, cx),
             }
-            return;
         }
         #[cfg(not(windows))]
         {
@@ -2497,79 +2519,77 @@ impl Render for ProjMapApp {
             modal = Some(modal_backdrop().child(panel));
         }
 
-        if self.unlock {
-            if let Some(sel) = selected.as_deref() {
-                if let Some(p) = projects.iter().find(|p| p.path == sel) {
-                    let lock = freebuff_lock(Path::new(&p.path));
-                    let path_str = p.path.clone();
-                    let name_str = p.name.clone();
-                    let body = match &lock {
-                        Some(id) => format!(
-                            "This folder has .freebuff/project-id = {id}. That id ties the folder to a Freebuff Desktop project and account. Strip removes only .freebuff/project-id (and the .freebuff folder if it is empty). Desktop app data outside this folder is not changed."
+        if self.unlock
+            && let Some(sel) = selected.as_deref()
+            && let Some(p) = projects.iter().find(|p| p.path == sel)
+        {
+            let lock = freebuff_lock(Path::new(&p.path));
+            let path_str = p.path.clone();
+            let name_str = p.name.clone();
+            let body = match &lock {
+                Some(id) => format!(
+                    "This folder has .freebuff/project-id = {id}. That id ties the folder to a Freebuff Desktop project and account. Strip removes only .freebuff/project-id (and the .freebuff folder if it is empty). Desktop app data outside this folder is not changed."
+                ),
+                None => "No .freebuff/project-id found in this project. Nothing to strip.".into(),
+            };
+            let mut panel = modal_panel(600.0, YELLOW)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(label_dot(YELLOW, "HIDDEN · FREEBUFF ACCOUNT LOCK"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(DIM))
+                                .child("Ctrl+Shift+U closes"),
                         ),
-                        None => "No .freebuff/project-id found in this project. Nothing to strip."
-                            .into(),
-                    };
-                    let mut panel = modal_panel(600.0, YELLOW)
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .child(label_dot(YELLOW, "HIDDEN · FREEBUFF ACCOUNT LOCK"))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(DIM))
-                                        .child("Ctrl+Shift+U closes"),
-                                ),
+                                .text_sm()
+                                .text_color(rgb(TEXT))
+                                .child(format!("Project: {name_str}")),
                         )
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(TEXT))
-                                        .child(format!("Project: {name_str}")),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .text_color(rgb(DIM))
-                                        .child(path_str.clone()),
-                                ),
+                                .font_family(MONO_FONT)
+                                .text_xs()
+                                .text_color(rgb(DIM))
+                                .child(path_str.clone()),
+                        ),
+                )
+                .child(div().text_sm().text_color(rgb(TEXT)).child(body));
+            if lock.is_some() {
+                let p_strip = path_str.clone();
+                let n_strip = name_str.clone();
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            action_primary("strip-lock", "Strip .freebuff lock").on_click(
+                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.strip_lock(p_strip.clone(), n_strip.clone(), cx)
+                                }),
+                            ),
                         )
-                        .child(div().text_sm().text_color(rgb(TEXT)).child(body));
-                    if lock.is_some() {
-                        let p_strip = path_str.clone();
-                        let n_strip = name_str.clone();
-                        panel = panel.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    action_primary("strip-lock", "Strip .freebuff lock").on_click(
-                                        cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                            this.strip_lock(p_strip.clone(), n_strip.clone(), cx)
-                                        }),
-                                    ),
-                                )
-                                .child(action_plain("cancel-lock", "Cancel").on_click(
-                                    cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        this.unlock = false;
-                                        cx.notify();
-                                    }),
-                                )),
-                        );
-                    }
-                    modal = Some(modal_backdrop().child(panel));
-                }
+                        .child(action_plain("cancel-lock", "Cancel").on_click(cx.listener(
+                            |this, _: &ClickEvent, _w, cx| {
+                                this.unlock = false;
+                                cx.notify();
+                            },
+                        ))),
+                );
             }
+            modal = Some(modal_backdrop().child(panel));
         }
 
         if self.help {

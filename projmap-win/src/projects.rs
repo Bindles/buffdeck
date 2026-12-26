@@ -15,10 +15,10 @@ pub const MAP_FILE_NAME: &str = ".projmap.json";
 /// `USERPROFILE`, then to the current folder.
 pub fn home_dir() -> PathBuf {
     for key in ["HOME", "USERPROFILE"] {
-        if let Ok(v) = std::env::var(key) {
-            if !v.trim().is_empty() {
-                return PathBuf::from(v);
-            }
+        if let Ok(v) = std::env::var(key)
+            && !v.trim().is_empty()
+        {
+            return PathBuf::from(v);
         }
     }
     PathBuf::from(".")
@@ -97,10 +97,10 @@ impl Checks {
 }
 
 pub fn default_root() -> PathBuf {
-    if let Ok(r) = std::env::var("PROJMAP_ROOT") {
-        if !r.trim().is_empty() {
-            return PathBuf::from(r);
-        }
+    if let Ok(r) = std::env::var("PROJMAP_ROOT")
+        && !r.trim().is_empty()
+    {
+        return PathBuf::from(r);
     }
     home_dir().join("Projects")
 }
@@ -215,15 +215,15 @@ pub fn parse_origin_url(cfg: &str) -> String {
             in_origin = sec.eq_ignore_ascii_case("remote \"origin\"");
             continue;
         }
-        if let Some((k, v)) = l.split_once('=') {
-            if k.trim().eq_ignore_ascii_case("url") {
-                let u = v.trim().trim_matches('"').to_string();
-                if in_origin {
-                    return u;
-                }
-                if fallback.is_empty() {
-                    fallback = u;
-                }
+        if let Some((k, v)) = l.split_once('=')
+            && k.trim().eq_ignore_ascii_case("url")
+        {
+            let u = v.trim().trim_matches('"').to_string();
+            if in_origin {
+                return u;
+            }
+            if fallback.is_empty() {
+                fallback = u;
             }
         }
     }
@@ -349,10 +349,10 @@ fn count_branches(git_dir: &Path) -> u64 {
             if line.starts_with('#') || line.starts_with('^') {
                 continue;
             }
-            if let Some((_, r)) = line.split_once(' ') {
-                if let Some(b) = r.trim().strip_prefix("refs/heads/") {
-                    names.insert(b.to_string());
-                }
+            if let Some((_, r)) = line.split_once(' ')
+                && let Some(b) = r.trim().strip_prefix("refs/heads/")
+            {
+                names.insert(b.to_string());
             }
         }
     }
@@ -657,21 +657,21 @@ impl Registry {
         let mut removed: Vec<String> = Vec::new();
         let mut changed = false;
         let mut loaded = false;
-        if let Ok(text) = fs::read_to_string(&map_file) {
-            if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
-                projects = map.projects;
-                removed = map.removed;
-                loaded = true;
-            }
+        if let Ok(text) = fs::read_to_string(&map_file)
+            && let Ok(map) = serde_json::from_str::<MapFile>(&text)
+        {
+            projects = map.projects;
+            removed = map.removed;
+            loaded = true;
         }
         if !loaded {
             // Recover from the backup copy when the main map is missing or broken.
-            if let Ok(text) = fs::read_to_string(&backup_file) {
-                if let Ok(map) = serde_json::from_str::<MapFile>(&text) {
-                    projects = map.projects;
-                    removed = map.removed;
-                    changed = true;
-                }
+            if let Ok(text) = fs::read_to_string(&backup_file)
+                && let Ok(map) = serde_json::from_str::<MapFile>(&text)
+            {
+                projects = map.projects;
+                removed = map.removed;
+                changed = true;
             }
         }
 
@@ -965,6 +965,7 @@ fn pick_freebuff_state_path_for(candidates: &[PathBuf], default: &Path) -> PathB
         .unwrap_or_else(|| default.to_path_buf())
 }
 
+#[cfg(test)]
 fn pick_freebuff_state_path(candidates: &[PathBuf]) -> PathBuf {
     let default = candidates.first().cloned().unwrap_or_else(|| {
         home_dir()
@@ -1030,64 +1031,64 @@ pub fn freebuff_projects(state_path: &Path) -> Vec<FreebuffProject> {
         let text = fs::read_to_string(candidate).ok()?;
         serde_json::from_str::<serde_json::Value>(&text).ok()
     });
-    if let Some(value) = value {
-        if let Some(map) = value.get("projects").and_then(|p| p.as_object()) {
-            for (path, rec) in map {
-                let location = rec
-                    .get("location")
-                    .and_then(|l| l.as_str())
-                    .unwrap_or("local")
-                    .to_string();
-                let name = rec
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let name = if name.is_empty() {
-                    Path::new(path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("project")
-                        .to_string()
-                } else {
-                    name
-                };
-                if !seen.insert(path.clone()) {
-                    continue;
-                }
-                out.push(FreebuffProject {
-                    name,
-                    path: path.clone(),
-                    location,
-                });
+    if let Some(value) = value
+        && let Some(map) = value.get("projects").and_then(|p| p.as_object())
+    {
+        for (path, rec) in map {
+            let location = rec
+                .get("location")
+                .and_then(|l| l.as_str())
+                .unwrap_or("local")
+                .to_string();
+            let name = rec
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let name = if name.is_empty() {
+                Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("project")
+                    .to_string()
+            } else {
+                name
+            };
+            if !seen.insert(path.clone()) {
+                continue;
             }
+            out.push(FreebuffProject {
+                name,
+                path: path.clone(),
+                location,
+            });
         }
     }
     // Also scan the local-projects folder, so a missing or broken state.json
     // never hides a project folder.
-    if let Some(dir) = state_path.parent().map(|p| p.join("local-projects")) {
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let path = ent.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let path_str = path.to_string_lossy().to_string();
-                if !seen.insert(path_str.clone()) {
-                    continue;
-                }
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("project")
-                    .to_string();
-                out.push(FreebuffProject {
-                    name,
-                    path: path_str,
-                    location: "local".into(),
-                });
+    if let Some(dir) = state_path.parent().map(|p| p.join("local-projects"))
+        && let Ok(rd) = fs::read_dir(&dir)
+    {
+        for ent in rd.flatten() {
+            let path = ent.path();
+            if !path.is_dir() {
+                continue;
             }
+            let path_str = path.to_string_lossy().to_string();
+            if !seen.insert(path_str.clone()) {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("project")
+                .to_string();
+            out.push(FreebuffProject {
+                name,
+                path: path_str,
+                location: "local".into(),
+            });
         }
     }
     out.sort_by(|a, b| {
@@ -1117,10 +1118,10 @@ pub fn strip_freebuff_lock(path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     fs::remove_file(&file).map_err(|e| format!("Cannot remove .freebuff/project-id: {e}"))?;
-    if let Ok(mut rd) = fs::read_dir(&dir) {
-        if rd.next().is_none() {
-            let _ = fs::remove_dir(&dir);
-        }
+    if let Ok(mut rd) = fs::read_dir(&dir)
+        && rd.next().is_none()
+    {
+        let _ = fs::remove_dir(&dir);
     }
     Ok(true)
 }

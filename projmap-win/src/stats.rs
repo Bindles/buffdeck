@@ -758,10 +758,10 @@ pub fn dir_size(path: &Path, max_entries: usize) -> (u64, bool) {
             };
             if ft.is_dir() {
                 stack.push(ent.path());
-            } else if ft.is_file() {
-                if let Ok(m) = ent.metadata() {
-                    total += m.len();
-                }
+            } else if ft.is_file()
+                && let Ok(m) = ent.metadata()
+            {
+                total += m.len();
             }
         }
     }

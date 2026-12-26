@@ -17,6 +17,24 @@ release tags use semantic versioning (`vX.Y.Z`).
   for a `.cmd` launcher, the script-only error and the `MZ` check.
 
 ### Added
+- **Agent view drive surface (P4 AGENT-VIEW-1, 2026-12-25):** new
+  `src/agent_view.rs` writes `agents.json` in the control folder every tick
+  (`at`, `counts`, `agents` rows of name/kind/pc/state/since/detail, a 24-hour
+  `chart` and `unknown_sources`) from real sources only: Freebuff chats,
+  freecode lanes, local CLIs from `<flock home>/services/state.md` plus the
+  active process list, and the flock shared home (workers, twins, ledger,
+  answers, notices, pcs, leader). A missing source reads `unknown` and is
+  named in `unknown_sources`, never zero. The P3 lane-stats state file moved
+  from `agents.json` to `agent_stats.json`. New `AGENTS` ONE screen (7th rail
+  entry): plain counts line, unknown sources, `BLOCKED OR FAILED` list, small
+  finished-today chart, rows grouped by PC in desk order (ASUS, AW, Legion),
+  click a row for its detail (state file, last line, job or file it runs).
+  ctl adds `agents list`, `agents json` and `agents refresh` (waits for the
+  new tick, says before -> after, a re-run changes nothing); `ctl state` and
+  `state --json` carry the agent counts, unknown sources and `agent_view`;
+  `ctl help` lists every command on one line with example and answer; the
+  drive guide is `docs/AGENT-DRIVE.md`. Final layout and hierarchy, new chart
+  shape and board or rail redesign are saved for Astra.
 - **Start my tools on launch (E4 LOCAL-TOOLS-1, 2026-12-23):** Replaced the E3
   ssh bring-up with local tool start. New offline-tested `src/tools.rs` reads
   per-PC `tools` lists from `<buffdeck_home>/pcs.json` and starts the current

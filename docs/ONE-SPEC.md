@@ -1202,3 +1202,130 @@ worth the cost" and nothing is built.
 - F6 VIS-POLISH · Tab and Shift+Tab move between ONE controls. Amber marks keyboard focus. Pressed and hover feedback is immediate, including with reduced motion. Night mode uses Midnight without changing the saved theme. Windows check with temporary data and window messages, 1280×720 to 1024×640, minimize, restore and back. TEAM retained the scrolled Roles and Models section. Daylight and Midnight HOME and TEAM captures checked. No live overnight jobs started.
 
 - F7 VIS-DOCS · [ONE look guide and six release captures](LOOK.md) at 1360×900 with sample folders and workers. Windows release build passed with two existing tray warnings. Clippy passed with warnings denied. Full tests passed 1,114 with 7 ignored. Repository formatting still flags the original call at src/project/projmap.rs line 139. Group F left that protected file alone.
+
+## 16. NEEDS YOU (P2, 2026-12-23)
+
+One view for anything that waits for Alexandra. Open it from the rail or with
+`Ctrl+Shift+N`. The rail shows a count badge while items wait.
+
+- **Queue items**: each item shows the source (project, chat or task title, PC),
+  one plain question, the options as buttons and the time it arrived.
+- **Sources**: an open a2a `ask` for this agent, a pending remote approval and a
+  blocked autonomy task. No source, no item.
+- **Keys**: `1..9` pick an option, `Enter` confirms, `Esc` dismisses, `↑`/`↓`
+  change the selected item. One click on an option answers at once.
+- **Answer path**: an answered item leaves the view and its answer goes back
+  through the existing path: a2a reply/receipt for the chat that asked,
+  `resolve_remote_request` for an approval, `handle_task_reopen` /
+  `handle_task_remove` for a blocked job, and `ctl answer <id> <choice>` for
+  the Buffy loop. A second answer is refused (`already answered`).
+- **Empty state**: one calm line, `Nothing needs you.`, and nothing else.
+- **Toast and cue**: a new item shows a toast with the source name, one line of
+  the question and an OPEN button that opens NEEDS YOU on that item. The cue is
+  the red panel, one short beep and the blinking title `● NEEDS YOU (N) ·
+  BuffDeck` until the view is read. One cue per new item, no spam.
+- **Limits**: nothing is answered without a key or click. No auto-answer.
+- **Files**: `src/needs_you.rs`, `src/views_one/needs_you.rs`,
+  `src/app/tick/needs.rs`, `src/views_one/mod.rs`, `src/app/render/topbar.rs`,
+  `src/buffy_ctl.rs`.
+
+## 17. LIVE AGENTS (P3, 2026-12-25)
+
+The ONE BOARD has a `Live agents` card that reads real agent and lane state.
+No number is invented: a source that is missing reads as `unknown`, never 0.
+
+- **Sources** (read-only): Freebuff chat state (`freebuff_queue::scan`), the
+  freecode lane state files in the workers snapshot, local CLIs from PATH and
+  the process list, and the flock jobs ledger `home/jobs/ledger.md` in the
+  flock folder when it is present. The a2a reply/receipt path and `ctl answer`
+  stay the answer path for NEEDS YOU items.
+- **Counts line**: plain words, for example `3 running · 0 waiting · 9 blocked
+  · 26 done today (unknown: Local CLIs)`. A missing source shows `running
+  unknown` and the like. A per-lane line follows (`Freebuff chats: 0 running ·
+  0 waiting · 17 done today · ...`).
+- **Who is working now**: running chats, busy freecode lanes, busy local CLIs
+  and running flock jobs, each as `lane · work`.
+- **Stuck or blocked**: blocked and parked flock jobs with their reason,
+  failed lane runs, lanes waiting to start with their attempt, chats waiting
+  for an answer and CLI jobs not started yet. The card shows the first five
+  and `+N more stuck · buffdeck ctl agents`; the command prints the full list.
+- **Finished today**: done chats, lane runs and flock jobs with a timestamp
+  today (local day). Local CLIs keep no run history, so their finished count
+  is `unknown` and the chart names them under `No finish times from:`.
+- **Chart**: one small 24-bar chart of today's completions per local hour,
+  scaled to the busiest hour, with hour marks 00, 06, 12, 18, 23. Its total
+  equals `done today`; `unknown` when no source keeps finish times.
+- **NEEDS YOU cue**: when items wait, a red row at the top of the card shows
+  `NEEDS YOU · N`, `N waiting · <first question>` and an `OPEN NEEDS YOU`
+  button that opens the queue and marks it read. The row is absent when
+  nothing waits.
+- **State file and ctl door**: the tick reads the real sources (2 s source
+  cache), writes `agent_stats.json` in the control folder every tick (the P4
+  agent view uses `agents.json`, see §18) and writes `working_now:`, `stuck:`
+  and `done_chart:` lines into `state.md`; the BOARD and TEAM views read
+  `agent_stats.json` (fresh read when it is missing), and the
+  tick repaints only when the state text changed. `buffdeck ctl agents`
+  prints the current state (counts, lanes, working now, stuck, done today and
+  chart, needs you) from that state file while the app runs and from a fresh
+  read when it is closed; `--json` prints the same data. `ctl state --json`
+  carries the same `agents` object.
+- **Look**: ONE layout, the shared style tokens and the active theme; the day
+  and night screenshots are in `docs/screens/2026-12-25/` (`agents-board-day.png`
+  in Daylight and `agents-board-night.png` in Midnight).
+- **Files**: `src/agent_stats.rs`, `src/views_one/mod.rs`,
+  `src/app/tick/buffy.rs`, `src/app/view.rs`, `src/app/boot.rs`,
+  `src/buffy_ctl.rs`, `src/msg_cli/help.rs`.
+
+## 18. AGENT VIEW (P4, 2026-12-25)
+
+One screen (`AGENTS`, the 7th rail entry) and one state file `agents.json` show
+every worker BuffDeck knows about, every tick, from real sources only. The
+drive guide is [docs/AGENT-DRIVE.md](AGENT-DRIVE.md); the P3 lane-stats state
+file is now `agent_stats.json`.
+
+- **One state file `agents.json`**: written in the control loop folder every
+  tick: `at` (RFC 3339 local with offset), `counts` (`working`, `waiting`,
+  `blocked`, `done_today`), `agents` (one row each: `name`, `kind` chat/lane/
+  cli/worker/twin, `pc`, `state` working/waiting/blocked/done/failed/unknown,
+  `since`, `detail`), `chart` (24 buckets `00`..`23` with `done`) and
+  `unknown_sources`. A source that is missing reads `unknown` on its rows and
+  is named in `unknown_sources`, never zero.
+- **Sources** (read-only): Freebuff chats (`freebuff_queue::scan`), freecode
+  lanes (workers snapshot lane state), local CLIs opencode, kilo, antigravity,
+  grok, copilot, cursor, kiro and ollama from `<flock home>/services/state.md`
+  plus the active process list, and the flock shared home (`workers/*.md`
+  name/pc/account/twin of, `jobs/ledger.md`, `answers/`, `notices.md`, `pcs/`,
+  `leader`). Twins with no worker file yet show as `twin` rows, state unknown.
+  NEEDS YOU stays the cue only.
+- **Counts and chart**: `counts` come from the rows; `done_today` counts `done`
+  rows finished today (a `HH:MM` since time up to now) and the 24 chart
+  buckets use the same rule, so the chart total equals `done_today`.
+- **Screen**: counts line in plain words on top, unknown sources line, a
+  `BLOCKED OR FAILED` list, a small 280 px column with `DONE TODAY`, `N done
+  today` and 24 bars (marks 00, 06, 12, 18, 23; one line naming the hours with
+  finishes), then all rows grouped by PC in desk order (ASUS, AW, Legion, then
+  others), long names truncated, each with a state pill, age and `kind ·
+  detail`. Empty state: `No agents yet.`. A click on a row opens `AGENT
+  DETAIL` with the row fields plus STATE FILE, LAST LINE and JOB OR FILE.
+- **ctl**: `buffdeck-msg ctl agents list` prints the counts line and one plain
+  line per row read straight from `agents.json` (plus `unknown sources: ...`);
+  `agents json` prints the file; `agents refresh` rebuilds from the sources and
+  returns only after the file shows the new tick, says before -> after (`N ->
+  M agents · added: ... · removed: ... · changed rows: N · working a -> b ... ·
+  at <tick>`), and a re-run with nothing new writes nothing and says `ok:
+  nothing changed`. `ctl state` and `state --json` carry `agents:` and
+  `unknown_sources:` and the JSON `agent_view`; `ctl help` lists every command
+  on one line with an example and the answer shape; a bad name or command
+  gives `fail: <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
+- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) (~25 lines) is the
+  cold-start round trip: state, list, open a screen, send, answer, verify.
+- **Saved for Astra (not built here)**: the final layout and hierarchy of the
+  agent view, any new chart shape, and any board or rail redesign. This card
+  keeps the ONE tokens, the current look and one small chart in the P3 shape.
+- **Look**: ONE layout, shared style tokens and the active theme; day and
+  night screenshots in `docs/screens/2026-12-25/` (`agents-view-day.png` in
+  Daylight and `agents-view-night.png` in Midnight).
+- **Files**: `src/agent_view.rs`, `src/views_one/agents.rs`,
+  `src/views_one/mod.rs`, `src/agent_stats.rs`, `src/app/tick/buffy.rs`,
+  `src/app/view.rs`, `src/app/boot.rs`, `src/buffy_ctl.rs`,
+  `src/msg_cli/help.rs`, `docs/AGENT-DRIVE.md`.

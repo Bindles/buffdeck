@@ -87,6 +87,7 @@ BuffDeck has no backend server of its own and sends no usage or tracking data. I
 - [Windows port: gaps, delivery status, and limits](docs/WINDOWS-PORT.md)
 - [K wave Kanban board](docs/KANBAN.md)
 - [Project context and Astra 6.3 handoff](docs/PROJECT-CONTEXT.md)
+- [Drive BuffDeck from cold: the agent view and ctl](docs/AGENT-DRIVE.md)
 - [Agent rules](AGENTS.md)
 - [Provider research](docs/PROVIDER-RESEARCH.md)
 
