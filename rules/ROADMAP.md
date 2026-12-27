@@ -216,3 +216,10 @@ Group D hours: 10 of 10 done (FACT-WIRE, FACT-UI, ENG-1, TEAM-1, CREW-1, ORCH-1 
 - [x] F6 VIS-POLISH · Tab and Shift+Tab move between ONE controls. Amber marks keyboard focus. Pressed and hover feedback is immediate, including with reduced motion. Night mode uses Midnight without changing the saved theme. Windows check with temporary data and window messages, 1280×720 to 1024×640, minimize, restore and back. TEAM retained the scrolled Roles and Models section. Daylight and Midnight HOME and TEAM captures checked. No live overnight jobs started.
 
 - [x] F7 VIS-DOCS · [ONE look guide and six release captures](../docs/LOOK.md) at 1360×900 with sample folders and workers. Windows release build passed with two existing tray warnings. Clippy passed with warnings denied. Full tests passed 1,114 with 7 ignored. Repository formatting still flags the original call at src/project/projmap.rs line 139. Group F left that protected file alone.
+
+## Group G: Folder brain loop
+
+- [x] BRAIN-2: folder step prompts and spec files (1h)
+  Add `src/one/prompts.rs`: read step prompts from the project's `.agents/sequence/*.md` files, hand a crew member only the map path and the ticket, and write grill answers, the spec and tickets as files in the folder.
+  files: src/one/prompts.rs, src/one/mod.rs, docs/ONE-KANBAN.md, docs/ONE-SPEC.md, CHANGELOG.md, rules/ROADMAP.md, rules/TASKS.md
+  done when: `cargo test --bin buffdeck one::prompts` passes with temp-folder tests for prompt paths, quick fix, missing files, the kickoff line, grill answers, spec sections and ticket files; no hard-coded prompt text in UI; `cargo test --bin buffdeck`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` pass. (Done 2026-12-27 on the ASUS clone: 11 `one::prompts` tests; full test run 1222 passed / 0 failed / 7 ignored; fmt and clippy clean (one test-only lint `== false` → `!` fixed in the uncommitted `src/account_projects.rs`, left unstaged). No UI change, so no screenshot. The push was not done: local `main` and `origin/main` have diverged (ahead 6, behind 4) so a fast-forward push is not possible.)

@@ -1,3 +1,15 @@
+## Active: Group G
+
+Group G has one card, BRAIN-2, done below. No other safe card remains open: B2 SLICE-REL-1 and C1 WB8b need Nick; CLI-1 and ACCT-1 stay left alone. P2 NEEDS-1 (NEEDS YOU view) was already built and ticked before this card.
+
+## Done: BRAIN-2: folder step prompts and spec files
+
+- [x] Read rules/RULES.md, docs/ONE-SPEC.md §7 rule 4 and §9, docs/ONE-KANBAN.md BRAIN-2, `src/one/plan.rs`, `src/folder.rs` and the `tests/fixtures/one/demo-app` brain files.
+- [x] Added `src/one/prompts.rs` with `StepPrompt`, `GrillAnswer`, `sequence_file`, `prompt_file`, `read_prompt`, `kickoff_text`, `write_grill_answers`, `write_spec` and `write_tickets`; added `pub mod prompts;` in `src/one/mod.rs`.
+- [x] Wrote 11 temp-folder tests in `one::prompts` first (prompt read from the folder and has no built-in text, step-to-file map, quick fix and map prompts, missing/empty file reasons, kickoff pointers only, fixture demo-app read, grill answers file, spec section merge and ticket link, empty input refusals, ticket files with ids and TICKETS stage, spec required first); fixed the one test assertion to count TICKETS tickets by stage.
+- [x] Ran `cargo test --bin buffdeck one::prompts` (11 passed), full `cargo test --bin buffdeck` (1222 passed / 0 failed / 7 ignored; one unrelated one-second clock flake in `buffy_agent::tests::agent_http_view_matches_cli_json_and_section` failed first and passed alone and on the full rerun), `cargo fmt --check` (0) and `cargo clippy --all-targets -- -D warnings` (0, after a one-line test lint fix `== false` → `!` in the uncommitted `src/account_projects.rs`, left unstaged). No UI change, so no screenshot. Updated docs/ONE-KANBAN.md, docs/ONE-SPEC.md, CHANGELOG.md and ticked BRAIN-2 here and in rules/ROADMAP.md.
+- [x] Committed only the card files on `main`; left the uncommitted fleet/account/project/phone work and the protected ProjMap files unstaged. Push not done: local `main` is ahead 6 and behind 4 against `origin/main`, so a fast-forward push is not possible and force-push is not allowed.
+
 ## Active: Group E
 
 No Group E card remains. E1, E2, E3 and E4 are done below.

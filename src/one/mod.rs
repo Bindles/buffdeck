@@ -3,3 +3,4 @@
 pub mod crew;
 pub mod dir;
 pub mod plan;
+pub mod prompts;

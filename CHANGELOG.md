@@ -17,6 +17,15 @@ release tags use semantic versioning (`vX.Y.Z`).
   for a `.cmd` launcher, the script-only error and the `MZ` check.
 
 ### Added
+- **Folder step prompts (BRAIN-2, 2026-12-27):** new `src/one/prompts.rs`
+  reads step prompts from the project's `.agents/sequence/<step>.md` files
+  (Guide reads `AGENTS.md`, QuickFix uses `quickfix.md`, Done has no prompt)
+  and returns a short kickoff line with only the map path, the step file and
+  the ticket. It writes grill answers, the spec destination and acceptance
+  criteria into `docs/specs/NNN-*.md` (keeping other sections and linking the
+  spec on the ticket) and cuts the spec into ticket files in
+  `docs/tickets/` in the TICKETS stage. Missing files and empty input give
+  plain errors. 11 temp-folder tests in `one::prompts`.
 - **Agent drive: `buffy ctl <command>` on the ASUS (2026-12-27):** new
   `buffy` wrapper (installed by BuffDeck beside `buffdeck-msg`, also in
   `scripts/install.sh`) gives Buffy one typed door: `buffy ctl state` prints
