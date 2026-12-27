@@ -8621,10 +8621,30 @@ mod tests {
         // Whole view over HTTP is the same JSON as `buffdeck agent view`.
         let (status, body) = http_get(&ctl, "/ctl/agent/view");
         assert_eq!(status, 200, "{}", body);
-        assert_eq!(body, cli_json);
+        // time/state_age_s are sampled at render time; normalize so a second
+        // boundary between the two current_view() calls does not flake.
+        let mut cli_v: Value = serde_json::from_str(&cli_json).unwrap();
+        let mut http_v: Value = serde_json::from_str(&body).unwrap();
+        for v in [&mut cli_v, &mut http_v] {
+            assert!(
+                v.get("time")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() >= 16),
+                "time missing/malformed: {v}"
+            );
+            assert!(v.get("state_age_s").is_some(), "state_age_s missing: {v}");
+            v["time"] = json!("T");
+            v["state_age_s"] = json!(0);
+        }
+        assert_eq!(http_v, cli_v);
         let parsed: Value = serde_json::from_str(&body).unwrap();
-        let view = current_view(&dir);
-        assert_eq!(parsed, view);
+        let mut view = current_view(&dir);
+        let mut parsed_norm = parsed.clone();
+        for v in [&mut parsed_norm, &mut view] {
+            v["time"] = json!("T");
+            v["state_age_s"] = json!(0);
+        }
+        assert_eq!(parsed_norm, view);
         assert_eq!(parsed["cursor"], "c-1");
         // `?section=gate` is the same as `view --section gate`.
         let opts = ViewOptions {
