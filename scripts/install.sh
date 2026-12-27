@@ -186,6 +186,37 @@ EOF
 chmod 0755 "$TMP_WRAPPER"
 mv -f "$TMP_WRAPPER" "$WRAPPER"
 
+# buffy wrapper: `buffy ctl <command>` drives the running BuffDeck.
+BUFFY="$BIN_DIR/buffy"
+TMP_BUFFY="$BIN_DIR/.buffy.tmp.$$"
+cat > "$TMP_BUFFY" <<'EOF'
+#!/bin/sh
+# Buffy control entry point (installed by BuffDeck): buffy ctl <command>
+# Keep in sync with the wrapper in install_helper() in src/control/helper.rs.
+# Same typed door as `buffdeck-msg ctl`; finds buffdeck like buffdeck-msg.
+if [ "${1:-}" != "ctl" ]; then
+    echo "usage: buffy ctl <command>   (try: buffy ctl help)" >&2
+    exit 2
+fi
+shift
+if [ -n "${BUFFDECK_BIN:-}" ] && [ -x "$BUFFDECK_BIN" ]; then
+    exec "$BUFFDECK_BIN" ctl "$@"
+fi
+if command -v buffdeck >/dev/null 2>&1; then
+    exec buffdeck ctl "$@"
+fi
+self=$(command -v "$0" 2>/dev/null || true)
+[ -n "$self" ] || self=$0
+self_dir=$(CDPATH= cd -- "$(dirname -- "$self")" 2>/dev/null && pwd) || self_dir=
+if [ -n "$self_dir" ] && [ -x "$self_dir/buffdeck" ]; then
+    exec "$self_dir/buffdeck" ctl "$@"
+fi
+echo "buffy: buffdeck not found; set BUFFDECK_BIN or put buffdeck on PATH" >&2
+exit 127
+EOF
+chmod 0755 "$TMP_BUFFY"
+mv -f "$TMP_BUFFY" "$BUFFY"
+
 # Refresh desktop and icon caches for a normal per-user install only.
 if [ -n "${HOME:-}" ] && [ "$PREFIX" = "$HOME/.local" ]; then
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -199,6 +230,7 @@ fi
 echo "Installed BuffDeck:"
 echo "  binary   $BIN_DIR/buffdeck"
 echo "  helper   $WRAPPER"
+echo "  buffy    $BUFFY"
 echo "  desktop  $APPS_DIR/buffdeck.desktop"
 echo "  icon     $ICON_DIR/buffdeck.svg"
 if [ -n "$DOCS_SRC" ]; then

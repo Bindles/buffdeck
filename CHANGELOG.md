@@ -17,6 +17,31 @@ release tags use semantic versioning (`vX.Y.Z`).
   for a `.cmd` launcher, the script-only error and the `MZ` check.
 
 ### Added
+- **Agent drive: `buffy ctl <command>` on the ASUS (2026-12-27):** new
+  `buffy` wrapper (installed by BuffDeck beside `buffdeck-msg`, also in
+  `scripts/install.sh`) gives Buffy one typed door: `buffy ctl state` prints
+  a short block (app, updated, view, project, selected, running_now,
+  needs_you, next), `buffy ctl home|board|team|select <card>` drives the
+  running app through the live loopback door and prints `ok: <what changed>`
+  or `ok: already ... (nothing changed)`. `buffy ctl state --full` and
+  `state --json` keep the full outputs. UI commands (home, board, team,
+  settings, one, old, select, answer) print `BuffDeck is not running.
+  Nothing changed.` and write nothing when the app is closed. New
+  `docs/AGENT-DRIVE.md` lists the commands, exact output format and the
+  bridge (127.0.0.1 HTTP + token, event-driven live door on the app UI
+  thread, no window, no focus; `state.md` rewritten every app tick). Tests:
+  `buffy_ctl::tests` +3 (short state block running/closed, closed-app UI
+  guard writes nothing, command mapping), `control::helper::cmd_wrapper_tests`
+  +1 (buffy wrappers).
+- **Freebuff accounts → projects by PC (2026-12-27):** New FLEET card
+  `FREEBUFF ACCOUNTS · PROJECTS BY PC` reads the `accountId` on each project
+  in Freebuff Desktop's `state.json` on this PC (read-only), merges the same
+  `account_id`/`account_label` carried by BuffDeck's workspace index from
+  paired PCs, and lists each Freebuff account with its project names, folder
+  paths and PC. Project names now use the Freebuff Desktop display name when
+  the folder is named by an ID. Account names come from local logins when
+  known; other IDs show a short ID. `buffdeck-msg accounts` prints the same
+  read-only view. 3 `account_projects` tests and 1 desktop scan test.
 - **Start my tools on launch (E4 LOCAL-TOOLS-1, 2026-12-23):** Replaced the E3
   ssh bring-up with local tool start. New offline-tested `src/tools.rs` reads
   per-PC `tools` lists from `<buffdeck_home>/pcs.json` and starts the current
