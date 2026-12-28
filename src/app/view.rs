@@ -203,6 +203,9 @@ pub struct AppView {
     pub(crate) needs_task_stats: crate::needs_you::TaskStats,
     pub(crate) needs_last_scan_ms: i64,
     pub(crate) needs_sig: String,
+    /// Shared notice list watch: last scan time and byte position shown.
+    pub(crate) notice_last_scan_ms: i64,
+    pub(crate) notice_watch: crate::notices::NoticeWatch,
     /// Read-only flock status sections shown beside the queue.
     pub(crate) needs_status: crate::needs_you::FlockStatus,
     /// NEEDS YOU reply composer: item id being answered and the typed reply.

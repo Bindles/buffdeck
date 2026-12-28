@@ -8,6 +8,7 @@ mod commands;
 pub(crate) mod factories;
 mod finish;
 mod needs;
+mod notices;
 mod one;
 mod peers;
 mod scan;
@@ -55,6 +56,7 @@ impl AppView {
         dirty = self.tick_commands(cx, dirty);
         dirty = self.tick_buffy(now, cx, dirty);
         dirty = self.tick_needs_you(now, dirty);
+        dirty = self.tick_notices(now, dirty);
         // WORKERS reads live sources (process list, lane files, chats) every 2 s.
         if self.settings.one_ui
             && self.one.screen == crate::views_one::OneScreen::Workers

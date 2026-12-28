@@ -279,6 +279,8 @@ impl AppView {
             needs_task_stats: crate::needs_you::TaskStats::default(),
             needs_last_scan_ms: 0,
             needs_sig: String::new(),
+            notice_last_scan_ms: 0,
+            notice_watch: crate::notices::NoticeWatch::default(),
             needs_status: crate::needs_you::FlockStatus::default(),
             needs_answer_to: None,
             needs_answer_draft: String::new(),

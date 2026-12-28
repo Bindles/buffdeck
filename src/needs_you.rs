@@ -1501,12 +1501,9 @@ pub fn write_flock_reply(
     Err("cannot choose a free reply file name".to_string())
 }
 
-/// Header of the shared flock `home/notices.md` file.
-const NOTICES_HEADER: &str = "# fl0ck notices: time<TAB>pc<TAB>source<TAB>what<TAB>detail (UTC, newest first, one notice per line)";
-
 /// Add one notice line to `<root>/home/notices.md` for an answer BuffDeck wrote.
 /// The line names the row id, the sender and that BuffDeck wrote it; existing
-/// rows and comments stay in place and the new line goes first (newest first).
+/// rows and comments stay in place and the new line goes last (append only).
 /// The file keeps the flock's 5 tab fields: time, pc, source, what, detail.
 pub fn append_flock_notice(
     root: &Path,
@@ -1516,104 +1513,21 @@ pub fn append_flock_notice(
     reply_path: &Path,
 ) -> Result<(), String> {
     let home = root.join("home");
-    std::fs::create_dir_all(&home).map_err(|e| format!("cannot open {}: {}", home.display(), e))?;
-    let path = home.join("notices.md");
-    let lock = home.join("notices.md.lock");
-    let mut got = false;
-    for _ in 0..40 {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{}", std::process::id());
-                got = true;
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&lock)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .map(|d| d.as_secs() > 30)
-                    .unwrap_or(false);
-                if stale {
-                    let _ = std::fs::remove_file(&lock);
-                    continue;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(e) => return Err(format!("cannot lock {}: {}", path.display(), e)),
-        }
-    }
-    if !got {
-        return Err(format!("{} is locked", path.display()));
-    }
-    let result = (|| {
-        let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let pc = one_line(pc.trim(), 20).to_ascii_lowercase();
-        let pc = if pc.is_empty() {
-            "unknown".to_string()
-        } else {
-            pc
-        };
-        let row_id = one_line(row_id.trim(), 200);
-        let sender = one_line(sender.trim(), 80);
-        let what = one_line(
-            &format!(
-                "answered {} from {}: BuffDeck wrote the reply file",
-                row_id, sender
-            ),
-            300,
-        );
-        let rel = reply_path.strip_prefix(root).unwrap_or(reply_path);
-        let detail = one_line(&rel.to_string_lossy().replace('\\', "/"), 400);
-        let detail = if detail.is_empty() {
-            "-".to_string()
-        } else {
-            detail
-        };
-        let line = format!("{}\t{}\tworker\t{}\t{}", stamp, pc, what, detail);
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        let existing = existing.trim_start_matches('\u{feff}');
-        let mut head = String::new();
-        let mut body_lines: Vec<&str> = Vec::new();
-        for raw in existing.lines() {
-            let l = raw.trim_end_matches('\r');
-            if body_lines.is_empty() && (l.trim().is_empty() || l.trim_start().starts_with('#')) {
-                if !l.trim().is_empty() {
-                    head.push_str(l);
-                    head.push('\n');
-                }
-            } else if !l.trim().is_empty() {
-                body_lines.push(l);
-            }
-        }
-        if head.is_empty() {
-            head.push_str(NOTICES_HEADER);
-            head.push('\n');
-        }
-        let mut out = String::new();
-        out.push_str(&head);
-        out.push_str(&line);
-        out.push('\n');
-        for l in body_lines {
-            out.push_str(l);
-            out.push('\n');
-        }
-        let tmp = home.join(format!("notices.md.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, out.as_bytes())
-            .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
-        if std::fs::rename(&tmp, &path).is_err() {
-            std::fs::copy(&tmp, &path)
-                .map_err(|e| format!("cannot replace {}: {}", path.display(), e))?;
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(&lock);
-    result
+    let pc = one_line(pc.trim(), 20).to_ascii_lowercase();
+    let pc = if pc.is_empty() {
+        "unknown".to_string()
+    } else {
+        pc
+    };
+    let row_id = one_line(row_id.trim(), 200);
+    let sender = one_line(sender.trim(), 80);
+    let what = format!(
+        "answered {} from {}: BuffDeck wrote the reply file",
+        row_id, sender
+    );
+    let rel = reply_path.strip_prefix(root).unwrap_or(reply_path);
+    let detail = rel.to_string_lossy().replace('\\', "/");
+    crate::notices::append_notice(&home, &pc, "worker", &what, &detail).map(|_| ())
 }
 
 /// Write one reply file and report it in `home/notices.md`. The reply file is
@@ -3374,18 +3288,22 @@ mod tests {
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
             .collect();
         assert_eq!(data.len(), 2, "one new notice line: {notices}");
-        let fields: Vec<&str> = data[0].split('\t').collect();
-        assert_eq!(fields.len(), 5, "five tab fields: {}", data[0]);
-        assert!(data[0].starts_with("20") && data[0].contains("Z\tasus\tworker\t"));
-        assert!(data[0].contains(&item_id), "{}", data[0]);
-        assert!(data[0].contains("buffy-linux"), "{}", data[0]);
         assert!(
-            data[0].contains("BuffDeck wrote the reply file"),
-            "{}",
-            data[0]
+            data[0].contains("old row"),
+            "old notice is kept first: {notices}"
         );
-        assert!(data[0].ends_with(written[0].file_name().unwrap().to_str().unwrap()));
-        assert!(data[1].contains("old row"), "old notice is kept: {notices}");
+        let new_line = data[1];
+        let fields: Vec<&str> = new_line.split('\t').collect();
+        assert_eq!(fields.len(), 5, "five tab fields: {}", new_line);
+        assert!(new_line.starts_with("20") && new_line.contains("Z\tasus\tworker\t"));
+        assert!(new_line.contains(&item_id), "{}", new_line);
+        assert!(new_line.contains("buffy-linux"), "{}", new_line);
+        assert!(
+            new_line.contains("BuffDeck wrote the reply file"),
+            "{}",
+            new_line
+        );
+        assert!(new_line.ends_with(written[0].file_name().unwrap().to_str().unwrap()));
         assert!(!root.join("inbox/buffy-linux").join(ask_file).exists());
         assert!(state.items.is_empty());
         assert!(state.answered.contains_key(&item_id));

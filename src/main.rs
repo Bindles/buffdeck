@@ -58,6 +58,7 @@ mod memory;
 mod msg_cli;
 mod needs_you;
 mod night;
+mod notices;
 mod notify;
 mod onboarding;
 mod one;
@@ -183,6 +184,9 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("agent") {
         std::process::exit(buffy_agent::cli(&args[2..]));
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("notice") {
+        std::process::exit(notices::cli(&args[2..]));
     }
     // Hidden runner of one side agent started by `ctl agents start`.
     if args.get(1).map(|s| s.as_str()) == Some("__side-run") {
