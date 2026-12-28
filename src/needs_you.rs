@@ -4,6 +4,8 @@
 //! - `chat`: an open a2a `ask` addressed to this agent (answer: a2a reply or done receipt)
 //! - `approval`: a pending remote action request on this PC (answer: approve or deny)
 //! - `job`: a blocked autonomy task: failed or out of tries (answer: reopen or remove)
+//! - `flock ask`: a pending ask/needs file in the shared flock inbox (read-only here)
+//! - `flock blocked`: a blocked row in `jobs/ledger.md` or `jobs/queue.md` (read-only here)
 //!
 //! No source, no item. The queue is filtered by the ids already answered or
 //! dismissed, so one item can never be answered twice.
@@ -26,6 +28,8 @@ pub enum NeedKind {
     Chat,
     Approval,
     Job,
+    FlockAsk,
+    FlockBlocked,
 }
 
 impl NeedKind {
@@ -35,6 +39,8 @@ impl NeedKind {
             NeedKind::Chat => "chat",
             NeedKind::Approval => "approval",
             NeedKind::Job => "job",
+            NeedKind::FlockAsk => "flock-ask",
+            NeedKind::FlockBlocked => "flock-blocked",
         }
     }
 
@@ -44,6 +50,8 @@ impl NeedKind {
             NeedKind::Chat => "CHAT QUESTION",
             NeedKind::Approval => "PENDING APPROVAL",
             NeedKind::Job => "BLOCKED JOB",
+            NeedKind::FlockAsk => "FLOCK ASK",
+            NeedKind::FlockBlocked => "FLOCK BLOCKER",
         }
     }
 }
@@ -54,6 +62,8 @@ pub struct NeedSource {
     pub project: String,
     pub chat: String,
     pub pc: String,
+    /// Who sent the ask or owns the blocker. Missing stays `unknown`.
+    pub sender: String,
 }
 
 impl NeedSource {
@@ -65,6 +75,51 @@ impl NeedSource {
             .filter(|s| !s.is_empty())
             .collect();
         parts.join(" · ")
+    }
+
+    /// Source detail for one row: `PC <pc> · sender <sender> · age <age>`.
+    /// A missing fact is shown as `unknown`, never guessed.
+    pub fn detail(&self, age: &str) -> String {
+        let pc = if self.pc.trim().is_empty() {
+            "unknown"
+        } else {
+            self.pc.trim()
+        };
+        let sender = if self.sender.trim().is_empty() {
+            "unknown"
+        } else {
+            self.sender.trim()
+        };
+        format!("PC {} · sender {} · age {}", pc, sender, age)
+    }
+}
+
+/// Age label for a real arrival time. A missing timestamp stays `unknown`.
+pub fn age_text(arrived_ms: i64, now_ms: i64) -> String {
+    if arrived_ms <= 0 {
+        return "unknown".to_string();
+    }
+    let secs = now_ms.saturating_sub(arrived_ms).max(0) / 1000;
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m > 0 {
+            format!("{}h {}m", h, m)
+        } else {
+            format!("{}h", h)
+        }
+    } else {
+        let d = secs / 86_400;
+        let h = (secs % 86_400) / 3600;
+        if h > 0 {
+            format!("{}d {}h", d, h)
+        } else {
+            format!("{}d", d)
+        }
     }
 }
 
@@ -91,10 +146,50 @@ impl NeedsItem {
         one_line(&self.question, 88)
     }
 
+    /// Source name for a toast: project/chat plus PC and sender.
+    pub fn toast_source(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if !self.source.project.trim().is_empty() {
+            parts.push(self.source.project.trim());
+        }
+        if !self.source.chat.trim().is_empty() {
+            parts.push(self.source.chat.trim());
+        }
+        let pc = if self.source.pc.trim().is_empty() {
+            "PC unknown".to_string()
+        } else if self.source.pc.trim().starts_with("PC ") {
+            self.source.pc.trim().to_string()
+        } else {
+            format!("PC {}", self.source.pc.trim())
+        };
+        let sender = if self.source.sender.trim().is_empty() {
+            "sender unknown".to_string()
+        } else if self.source.sender.trim().starts_with("sender ") {
+            self.source.sender.trim().to_string()
+        } else {
+            format!("sender {}", self.source.sender.trim())
+        };
+        let tail = format!("{} · {}", pc, sender);
+        if parts.is_empty() {
+            tail
+        } else {
+            format!("{} · {}", parts.join(" · "), tail)
+        }
+    }
+
     /// `source — one line of the question`.
-    #[allow(dead_code)]
     pub fn toast_text(&self) -> String {
-        format!("{} — {}", self.source_label(), self.toast_line())
+        format!("{} — {}", self.toast_source(), self.toast_line())
+    }
+
+    /// Age label from the real arrival time.
+    pub fn age_text(&self, now_ms: i64) -> String {
+        age_text(self.arrived_ms, now_ms)
+    }
+
+    /// Row source line: `PC ... · sender ... · age ...`.
+    pub fn source_detail(&self, now_ms: i64) -> String {
+        self.source.detail(&self.age_text(now_ms))
     }
 
     /// `needs.json` item shape: id, kind, source, question, options, time.
@@ -106,6 +201,7 @@ impl NeedsItem {
                 "project": self.source.project,
                 "chat": self.source.chat,
                 "pc": self.source.pc,
+                "sender": self.source.sender,
             },
             "question": self.question,
             "options": self.options,
@@ -168,6 +264,7 @@ pub struct NeedSources {
     pub chat_asks: Vec<ChatAsk>,
     pub approvals: Vec<ApprovalAsk>,
     pub blocked_jobs: Vec<BlockedJob>,
+    pub flock: Vec<NeedsItem>,
     pub stats: TaskStats,
 }
 
@@ -310,6 +407,7 @@ fn chat_item(ask: &ChatAsk) -> NeedsItem {
             project: ask.project.clone(),
             chat: ask.chat_title.clone(),
             pc: ask.pc.clone(),
+            sender: ask.from.clone(),
         },
         question: ask.question.clone(),
         options: CHAT_OPTIONS.iter().map(|s| s.to_string()).collect(),
@@ -328,6 +426,7 @@ fn approval_item(ask: &ApprovalAsk) -> NeedsItem {
             project: ask.project.clone(),
             chat: ask.chat_title.clone(),
             pc: ask.pc.clone(),
+            sender: ask.peer.clone(),
         },
         question: format!(
             "{} ({}) asks to {} {}on {}. Approve or deny?",
@@ -357,6 +456,7 @@ fn job_item(job: &BlockedJob) -> NeedsItem {
             project: job.project.clone(),
             chat: job.title.clone(),
             pc: job.pc.clone(),
+            sender: "unknown".to_string(),
         },
         question: format!("Job \"{}\" {}. Retry it or remove it?", job.title, why),
         options: JOB_OPTIONS.iter().map(|s| s.to_string()).collect(),
@@ -394,6 +494,11 @@ pub fn queue_from_sources(
         let item = job_item(job);
         if !answered.contains(&item.id) && !dismissed.contains(&item.id) {
             out.push(item);
+        }
+    }
+    for item in &src.flock {
+        if !answered.contains(&item.id) && !dismissed.contains(&item.id) {
+            out.push(item.clone());
         }
     }
     out.sort_by(|a, b| {
@@ -479,15 +584,15 @@ impl NeedsToast {
 /// Key meaning on the NEEDS YOU view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NeedsKey {
-    Pick(usize),
-    Confirm,
-    Dismiss,
+    /// Open (select and expand) row `n` (1..=9).
+    Open(usize),
     Prev,
     Next,
     None,
 }
 
-/// Map one plain key (no Ctrl or Alt) to a NEEDS YOU action.
+/// Map one plain key (no Ctrl or Alt) to a NEEDS YOU action. Keys open and
+/// move rows only; this card adds no answer-by-key path.
 pub fn key_action(key: &str, ctrl: bool, alt: bool) -> NeedsKey {
     if ctrl || alt {
         return NeedsKey::None;
@@ -496,13 +601,11 @@ pub fn key_action(key: &str, ctrl: bool, alt: bool) -> NeedsKey {
     if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() {
         let n = (k.as_bytes()[0] - b'0') as usize;
         if (1..=9).contains(&n) {
-            return NeedsKey::Pick(n);
+            return NeedsKey::Open(n);
         }
         return NeedsKey::None;
     }
     match k.to_ascii_lowercase().as_str() {
-        "enter" | "return" => NeedsKey::Confirm,
-        "escape" | "esc" => NeedsKey::Dismiss,
         "up" | "arrowup" => NeedsKey::Prev,
         "down" | "arrowdown" => NeedsKey::Next,
         _ => NeedsKey::None,
@@ -539,7 +642,7 @@ impl NeedsState {
                 self.unread.insert(item.id.clone());
                 toasts.push(NeedsToast {
                     item_id: item.id.clone(),
-                    source: item.source_label(),
+                    source: item.toast_source(),
                     line: item.toast_line(),
                     at_ms: item.arrived_ms,
                 });
@@ -574,11 +677,14 @@ impl NeedsState {
         toasts
     }
 
+    #[cfg(test)]
     pub fn current(&self) -> Option<&NeedsItem> {
         self.items.get(self.selected)
     }
 
-    /// Pick option `n` (1..=9) on the selected item.
+    /// Pick option `n` (1..=9) on the selected item. Tests only: no key path
+    /// answers on this card.
+    #[cfg(test)]
     pub fn pick(&mut self, n: usize) -> bool {
         let Some(item) = self.current() else {
             return false;
@@ -594,6 +700,16 @@ impl NeedsState {
         if index < self.items.len() {
             self.selected = index;
             self.chosen = None;
+        }
+    }
+
+    /// Open row `index` (0-based) from the queue; a missing row changes nothing.
+    pub fn open_index(&mut self, index: usize) -> bool {
+        if index < self.items.len() {
+            self.select_index(index);
+            true
+        } else {
+            false
         }
     }
 
@@ -676,7 +792,8 @@ impl NeedsState {
         Ok((item, effect))
     }
 
-    /// Enter: answer the selected item with the picked option.
+    /// Enter: answer the selected item with the picked option. Tests only.
+    #[cfg(test)]
     pub fn confirm_selected(
         &mut self,
         now_ms: i64,
@@ -712,6 +829,8 @@ impl NeedsState {
     }
 
     /// Esc: drop the selected item from this session's queue without an answer.
+    /// Tests only: Esc is not bound to this on the NEEDS YOU view.
+    #[cfg(test)]
     pub fn dismiss_selected(&mut self) -> Option<NeedsItem> {
         if self.items.is_empty() {
             return None;
@@ -851,6 +970,9 @@ fn effect_for(item: &NeedsItem, idx: usize) -> AnswerEffect {
                 AnswerEffect::JobRemove { task_id }
             }
         }
+        NeedKind::FlockAsk | NeedKind::FlockBlocked => {
+            unreachable!("read-only flock item has no answer path")
+        }
     }
 }
 
@@ -978,6 +1100,447 @@ fn parse_arrival(date: &str, fallback: i64) -> i64 {
         return d.timestamp_millis();
     }
     fallback
+}
+
+/// Real flock accounts: machines and seat -> machine mapping.
+#[derive(Default)]
+struct FlockAccounts {
+    machines: BTreeSet<String>,
+    seats: BTreeMap<String, String>,
+}
+
+impl FlockAccounts {
+    fn machine_of(&self, name: &str) -> Option<String> {
+        let low = name.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            return None;
+        }
+        if let Some(m) = self.seats.get(&low) {
+            return Some(m.clone());
+        }
+        if self.machines.contains(&low) {
+            return Some(low);
+        }
+        let c = crate::pc_status::canonical_pc(&low);
+        if self.machines.is_empty() {
+            if matches!(c.as_str(), "asus" | "aw" | "legion") {
+                return Some(c);
+            }
+        } else if self.machines.contains(&c) {
+            return Some(c);
+        }
+        None
+    }
+}
+
+fn flock_accounts(root: &Path) -> FlockAccounts {
+    let mut out = FlockAccounts::default();
+    let Ok(text) = std::fs::read_to_string(root.join("home").join("accounts.json")) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return out;
+    };
+    if let Some(arr) = v.get("machines").and_then(Value::as_array) {
+        for m in arr.iter().filter_map(Value::as_str) {
+            let key = m.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                out.machines.insert(key);
+            }
+        }
+    }
+    if let Some(obj) = v.get("aliases").and_then(Value::as_object) {
+        for (seat, machine) in obj {
+            if let Some(m) = machine.as_str() {
+                let m = m.trim().to_ascii_lowercase();
+                if !seat.trim().is_empty() && !m.is_empty() {
+                    out.seats.insert(seat.trim().to_ascii_lowercase(), m);
+                }
+            }
+        }
+    }
+    if let Some(obj) = v.get("inboxes").and_then(Value::as_object) {
+        for (machine, seats) in obj {
+            let m = machine.trim().to_ascii_lowercase();
+            if let Some(arr) = seats.as_array() {
+                for seat in arr.iter().filter_map(Value::as_str) {
+                    let seat = seat.trim().to_ascii_lowercase();
+                    if !seat.is_empty() && !m.is_empty() {
+                        out.seats.entry(seat).or_insert_with(|| m.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// This PC's flock machine id (`asus`, `aw`, `legion`) when the name maps.
+fn local_flock_machine(this_pc: &str) -> Option<String> {
+    let desk = crate::agent_view::desk_pc(this_pc).to_ascii_lowercase();
+    if matches!(desk.as_str(), "asus" | "aw" | "legion") {
+        Some(desk)
+    } else {
+        None
+    }
+}
+
+fn pc_display(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("unknown") || t == "-" {
+        return "unknown".to_string();
+    }
+    let desk = crate::agent_view::desk_pc(t).to_ascii_lowercase();
+    if matches!(desk.as_str(), "asus" | "aw" | "legion") {
+        crate::pc_status::display_label(&desk)
+    } else {
+        t.to_ascii_uppercase()
+    }
+}
+
+fn parse_frontmatter(text: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let mut lines = text.lines();
+    if lines.next().unwrap_or("").trim() != "---" {
+        return map;
+    }
+    for line in lines {
+        let t = line.trim();
+        if t == "---" {
+            break;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let k = k.trim().to_ascii_lowercase();
+            if !k.is_empty() {
+                map.insert(k, v.trim().to_string());
+            }
+        }
+    }
+    map
+}
+
+fn body_first_line(text: &str) -> String {
+    let mut lines = text.lines();
+    if lines.next().unwrap_or("").trim() == "---" {
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
+            }
+        }
+    }
+    for line in lines {
+        let t = line.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
+fn parse_stamp_ms(raw: &str) -> Option<i64> {
+    use chrono::NaiveDateTime;
+    let t = raw.trim();
+    let upper = t.to_ascii_uppercase();
+    NaiveDateTime::parse_from_str(&upper, "%Y%m%dT%H%M%SZ")
+        .ok()
+        .map(|d| d.and_utc().timestamp_millis())
+}
+
+fn parse_iso_ms(raw: &str) -> Option<i64> {
+    let t = raw.trim();
+    if t.is_empty() || t == "-" {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(t)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+
+fn parse_inbox_file(path: &Path, seat: &str, accounts: &FlockAccounts) -> Option<NeedsItem> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let fm = parse_frontmatter(&text);
+    let kind = fm.get("type").map(|s| s.to_ascii_lowercase())?;
+    if kind != "ask" && kind != "needs" {
+        return None;
+    }
+    let sender = fm
+        .get("from")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown")
+        .to_string();
+    let subject = fm
+        .get("subject")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| body_first_line(&text));
+    let question = if subject.is_empty() {
+        "unknown".to_string()
+    } else {
+        one_line(&subject, 180)
+    };
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown");
+    let ts_prefix = stem.get(..16).and_then(parse_stamp_ms);
+    let arrived_ms = ts_prefix.unwrap_or(0);
+    let time = ts_prefix
+        .map(local_stamp)
+        .unwrap_or_else(|| "unknown".to_string());
+    let pc = fm
+        .get("pc")
+        .map(|s| pc_display(s))
+        .filter(|s| s != "unknown")
+        .or_else(|| {
+            accounts
+                .machine_of(&sender)
+                .map(|m| crate::pc_status::display_label(&m))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    Some(NeedsItem {
+        id: format!(
+            "flock-inbox-{}-{}",
+            seat.to_ascii_lowercase(),
+            stem.to_ascii_lowercase()
+        ),
+        kind: NeedKind::FlockAsk,
+        source: NeedSource {
+            project: format!("flock/inbox/{}", seat),
+            chat: String::new(),
+            pc,
+            sender,
+        },
+        question,
+        options: Vec::new(),
+        arrived_ms,
+        time,
+    })
+}
+
+fn collect_md(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in rd.flatten().map(|e| e.path()) {
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+            out.push(path);
+        }
+    }
+    out.sort();
+}
+
+fn flock_inbox_needs(
+    root: &Path,
+    accounts: &FlockAccounts,
+    local: Option<&str>,
+    filter_local: bool,
+) -> Vec<NeedsItem> {
+    let inbox = root.join("inbox");
+    let Ok(rd) = std::fs::read_dir(&inbox) else {
+        return Vec::new();
+    };
+    let mut seats: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    seats.sort();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for seat in seats {
+        if filter_local {
+            let machine = accounts.machine_of(&seat);
+            if machine.as_deref() != local {
+                continue;
+            }
+        }
+        let seat_dir = inbox.join(&seat);
+        let maildir = ["new", "doing", "done"]
+            .iter()
+            .any(|d| seat_dir.join(d).is_dir());
+        let mut files = Vec::new();
+        if maildir {
+            for sub in ["new", "doing"] {
+                collect_md(&seat_dir.join(sub), &mut files);
+            }
+        } else {
+            collect_md(&seat_dir, &mut files);
+        }
+        for path in files {
+            let Some(item) = parse_inbox_file(&path, &seat, accounts) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let stamp = parse_stamp_ms(stem.get(..16).unwrap_or(""))
+                .map(|ms| ms.to_string())
+                .unwrap_or_else(|| stem.clone());
+            let key = format!(
+                "{}\u{1f}{}\u{1f}{}",
+                seat.to_ascii_lowercase(),
+                stamp,
+                item.question
+            );
+            if seen.insert(key) {
+                out.push(item);
+            }
+        }
+    }
+    out
+}
+
+fn flock_ledger_needs(root: &Path, seen: &mut BTreeSet<String>) -> Vec<NeedsItem> {
+    let path = root.join("home").join("jobs").join("ledger.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (li, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = t.split('|').map(str::trim).collect();
+        if f.len() < 3 || !f[2].eq_ignore_ascii_case("blocked") {
+            continue;
+        }
+        let raw_id = f[0];
+        let id_key = if raw_id.is_empty() || raw_id == "-" {
+            format!("line-{}", li + 1)
+        } else {
+            raw_id.to_string()
+        };
+        seen.insert(id_key.to_ascii_lowercase());
+        let owner = f.get(1).copied().unwrap_or("");
+        let reason = f.get(3).copied().unwrap_or("");
+        let updated = f.get(4).copied().unwrap_or("");
+        let ts = parse_iso_ms(updated);
+        out.push(NeedsItem {
+            id: format!("flock-ledger-{}", id_key.to_ascii_lowercase()),
+            kind: NeedKind::FlockBlocked,
+            source: NeedSource {
+                project: "flock/jobs/ledger.md".to_string(),
+                chat: String::new(),
+                pc: pc_display(owner),
+                sender: "unknown".to_string(),
+            },
+            question: if reason.is_empty() || reason == "-" {
+                format!("{} — unknown reason", id_key)
+            } else {
+                format!("{} — {}", id_key, reason)
+            },
+            options: Vec::new(),
+            arrived_ms: ts.unwrap_or(0),
+            time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+        });
+    }
+    out
+}
+
+fn pc_from_owners(accounts: &FlockAccounts, owners: &str) -> String {
+    let mut machines = BTreeSet::new();
+    for token in owners.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(m) = accounts.machine_of(token) {
+            machines.insert(m);
+        }
+    }
+    if machines.len() == 1 {
+        crate::pc_status::display_label(machines.iter().next().unwrap())
+    } else {
+        "unknown".to_string()
+    }
+}
+
+fn flock_queue_needs(
+    root: &Path,
+    accounts: &FlockAccounts,
+    seen: &BTreeSet<String>,
+) -> Vec<NeedsItem> {
+    let path = root.join("home").join("jobs").join("queue.md");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut local_seen = BTreeSet::new();
+    for (li, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = t.split('|').map(str::trim).collect();
+        let head = f[0].trim_start_matches('#').trim();
+        let (raw_id, pc, title, ts) = if head.eq_ignore_ascii_case("blocked") && f.len() >= 4 {
+            let pc = pc_from_owners(accounts, f[2]);
+            let mut ts = None;
+            for field in f.iter().skip(4) {
+                if ts.is_none() {
+                    ts = parse_iso_ms(field);
+                }
+            }
+            (f[1], pc, f[3], ts)
+        } else if t.starts_with('#') {
+            continue;
+        } else if f.len() >= 4 && f[3].eq_ignore_ascii_case("blocked") {
+            let pc = pc_display(f[2]);
+            (
+                f[0],
+                pc,
+                f[1],
+                parse_iso_ms(f.get(4).copied().unwrap_or("")),
+            )
+        } else {
+            continue;
+        };
+        let id_key = if raw_id.is_empty() || raw_id == "-" {
+            format!("line-{}", li + 1)
+        } else {
+            raw_id.to_string()
+        };
+        let low = id_key.to_ascii_lowercase();
+        if seen.contains(&low) || !local_seen.insert(low.clone()) {
+            continue;
+        }
+        out.push(NeedsItem {
+            id: format!("flock-queue-{}", low),
+            kind: NeedKind::FlockBlocked,
+            source: NeedSource {
+                project: "flock/jobs/queue.md".to_string(),
+                chat: String::new(),
+                pc,
+                sender: "unknown".to_string(),
+            },
+            question: if title.is_empty() {
+                format!("{} — unknown", id_key)
+            } else {
+                format!("{} — {}", id_key, title)
+            },
+            options: Vec::new(),
+            arrived_ms: ts.unwrap_or(0),
+            time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+        });
+    }
+    out
+}
+
+/// Read pending flock inbox asks and blocked queue/ledger rows. Read-only:
+/// no file is changed. When `this_pc` maps to a known flock machine, only
+/// inbox seats on this PC are read. Missing facts stay `unknown`.
+pub fn flock_needs(root: &Path, this_pc: &str, _now_ms: i64) -> Vec<NeedsItem> {
+    let accounts = flock_accounts(root);
+    let local = local_flock_machine(this_pc);
+    let filter_local = local
+        .as_deref()
+        .is_some_and(|m| accounts.machines.contains(m));
+    let mut out = flock_inbox_needs(root, &accounts, local.as_deref(), filter_local);
+    let mut ledger_ids = BTreeSet::new();
+    out.extend(flock_ledger_needs(root, &mut ledger_ids));
+    out.extend(flock_queue_needs(root, &accounts, &ledger_ids));
+    out
 }
 
 #[cfg(test)]
@@ -1167,7 +1730,7 @@ mod tests {
     }
 
     #[test]
-    fn key_pick_enter_confirms_and_sends_answer_back_once() {
+    fn tap_answer_sends_once_and_refuses_a_second_answer() {
         let at = 1_766_540_400_000;
         let mut state = NeedsState::default();
         let src = NeedSources {
@@ -1302,16 +1865,25 @@ mod tests {
     }
 
     #[test]
-    fn key_mapping_is_one_to_nine_enter_escape_and_arrows_only() {
-        assert_eq!(key_action("1", false, false), NeedsKey::Pick(1));
-        assert_eq!(key_action("9", false, false), NeedsKey::Pick(9));
+    fn key_mapping_opens_rows_one_to_nine_and_moves_only() {
+        assert_eq!(key_action("1", false, false), NeedsKey::Open(1));
+        assert_eq!(key_action("9", false, false), NeedsKey::Open(9));
         assert_eq!(key_action("0", false, false), NeedsKey::None);
-        assert_eq!(key_action("enter", false, false), NeedsKey::Confirm);
-        assert_eq!(key_action("escape", false, false), NeedsKey::Dismiss);
+        assert_eq!(key_action("enter", false, false), NeedsKey::None);
+        assert_eq!(key_action("escape", false, false), NeedsKey::None);
         assert_eq!(key_action("down", false, false), NeedsKey::Next);
         assert_eq!(key_action("up", false, false), NeedsKey::Prev);
         assert_eq!(key_action("1", true, false), NeedsKey::None);
         assert_eq!(key_action("a", false, false), NeedsKey::None);
+        let mut state = NeedsState::default();
+        let at = 1_766_540_400_000;
+        state.absorb(&NeedSources {
+            chat_asks: vec![fake_chat_ask("m-a", at), fake_chat_ask("m-b", at + 1)],
+            ..Default::default()
+        });
+        assert!(state.open_index(1));
+        assert_eq!(state.current().unwrap().id, "chat-m-b");
+        assert!(state.items[1].options.len() == 2, "opening sends no answer");
     }
 
     #[test]
@@ -1377,10 +1949,13 @@ mod tests {
         assert_eq!(toasts.len(), 1);
         let toast = &toasts[0];
         assert_eq!(toast.item_id, "chat-m-t");
-        assert_eq!(toast.source, "demo-app · Check in · ASUS");
+        assert_eq!(
+            toast.source,
+            "demo-app · Check in · PC ASUS · sender buffy-1"
+        );
         assert_eq!(
             toast.text(),
-            "demo-app · Check in · ASUS — buffy-1 asks: Can you read the shared folder on the ASUS?"
+            "demo-app · Check in · PC ASUS · sender buffy-1 — buffy-1 asks: Can you read the shared folder on the ASUS?"
         );
         assert!(!toast.text().contains('\n'));
         // Seen items toast once, not on every tick.
@@ -1694,5 +2269,184 @@ mod tests {
         assert!(bad.unwrap_err().starts_with("unknown choice 'maybe'"));
         assert_eq!(calls, 0);
         assert_eq!(state.items.len(), 1);
+    }
+
+    fn write_fixture(path: &std::path::Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn flock_inbox_asks_filter_local_pc_dedupe_and_keep_unknowns() {
+        let root = temp_dir("flock-inbox");
+        write_fixture(
+            &root.join("home/accounts.json"),
+            r#"{"machines":["asus","aw","legion"],"inboxes":{"asus":["buffy-0","buffy-1"],"aw":["buffy-linux"]},"aliases":{"buffy-0":"asus","buffy-1":"asus","buffy-linux":"aw","buffy-legion":"legion"}}"#,
+        );
+        let ask = "---\nfrom: buffy-linux\nto: buffy-0\ntype: ask\nsubject: ASUS reader: run install-inbox-task.ps1\n---\n\n please run it.\n";
+        write_fixture(
+            &root.join("inbox/buffy-0/doing/20261228t055939z-buffy-linux-20261226.md"),
+            ask,
+        );
+        write_fixture(
+            &root.join("inbox/buffy-0/new/20261228t055939z-buffy-linux-999999.md"),
+            ask,
+        );
+        write_fixture(
+            &root.join("inbox/buffy-0/new/20261228t060710z-buffy-linux-20261229.md"),
+            "---\nfrom: buffy-linux\nto: buffy-0\ntype: needs\nsubject: Reminder: S4U task\n---\n",
+        );
+        write_fixture(
+            &root.join("inbox/buffy-0/new/20261228t060800z-buffy-linux-20261230.md"),
+            "---\nfrom: buffy-linux\nto: buffy-0\ntype: reply\nsubject: not an ask\n---\n",
+        );
+        write_fixture(
+            &root.join("inbox/buffy-linux/new/20261226t072229z-buffy-legion-000007.md"),
+            "---\nfrom: buffy-legion\nto: buffy-linux\ntype: ask\nsubject: other PC ask\n---\n",
+        );
+        write_fixture(
+            &root.join("inbox/buffy-1/20261228t061000z-buffy-0-000001.md"),
+            "---\nfrom: buffy-0\nto: buffy-1\ntype: ask\nsubject: Top level ask from asus\n---\n",
+        );
+        write_fixture(
+            &root.join("inbox/buffy-1/20261228t061500z-nofr.md"),
+            "---\ntype: needs\nto: buffy-1\n---\n\nPlease check this\n",
+        );
+        let now = parse_iso_ms("2026-12-28T06:20:00Z").unwrap();
+        let items = flock_needs(&root, "ASUS-TUF-Z790", now);
+        assert_eq!(items.len(), 4, "{items:#?}");
+        assert!(items.iter().all(|i| i.kind == NeedKind::FlockAsk));
+        assert!(items.iter().all(|i| i.options.is_empty()));
+        let first = items
+            .iter()
+            .find(|i| i.id.contains("055939z"))
+            .expect("recent ask");
+        assert_eq!(first.source.pc, "AW");
+        assert_eq!(first.source.sender, "buffy-linux");
+        assert_eq!(first.source.project, "flock/inbox/buffy-0");
+        assert_eq!(first.question, "ASUS reader: run install-inbox-task.ps1");
+        assert_eq!(
+            first.source_detail(now),
+            "PC AW · sender buffy-linux · age 20m"
+        );
+        assert_eq!(first.time.len(), 19);
+        let top = items
+            .iter()
+            .find(|i| i.question == "Top level ask from asus")
+            .expect("top level ask");
+        assert_eq!(top.source.pc, "ASUS");
+        assert_eq!(top.source.sender, "buffy-0");
+        let unknown = items
+            .iter()
+            .find(|i| i.question == "Please check this")
+            .expect("body question");
+        assert_eq!(unknown.source.pc, "unknown");
+        assert_eq!(unknown.source.sender, "unknown");
+        assert_eq!(
+            unknown.source_detail(now),
+            "PC unknown · sender unknown · age 5m"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.source.project.contains("buffy-linux")),
+            "other PC inbox seats stay out"
+        );
+        // A PC name that maps to no flock machine reads all pending inbox seats.
+        let all = flock_needs(&root, "SOME-OTHER-PC", now);
+        assert!(all.iter().any(|i| i.source.project.contains("buffy-linux")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flock_ledger_and_queue_blocked_rows_dedupe_and_keep_unknowns() {
+        let root = temp_dir("flock-jobs");
+        write_fixture(
+            &root.join("home/accounts.json"),
+            r#"{"machines":["asus","aw","legion"],"aliases":{"buffy-0":"asus","buffy-legion":"legion"}}"#,
+        );
+        write_fixture(
+            &root.join("home/jobs/ledger.md"),
+            "# flock jobs ledger: id | owner | state | reason | updated (UTC) | attempt | lease\nB2 | asus | blocked | needs Nick: walk build | 2026-12-28T06:18:59Z | attempt=0 | lease=-\nMT-2 | asus | blocked | needs Nick: check replies | 2026-12-28T06:18:59Z | attempt=0 | lease=-\nB5 | asus | blocked | needs Nick: no time |  | attempt=0 | lease=-\nKILO | asus | parked | reaped | 2026-12-28T06:14:47Z | attempt=0 | lease=-\n",
+        );
+        write_fixture(
+            &root.join("home/jobs/queue.md"),
+            "# fl0ck job queue: name | command | pc | state | changed | proof\n# blocked | MT-2 | buffy-0,buffy-1,asus | needs Nick: check replies | Project: C:/x\n# blocked | Q-9 | aw,legion | needs Nick: two owners | Project: C:/y\n# done | MT-1 | asus | done work | Project: C:/z\njob-block | some command | legion | blocked | 2026-12-28T06:10:00Z | proof\n",
+        );
+        let now = parse_iso_ms("2026-12-28T06:25:59Z").unwrap();
+        let items = flock_needs(&root, "ASUS-TUF-Z790", now);
+        assert_eq!(items.len(), 5, "{items:#?}");
+        let b2 = items.iter().find(|i| i.id == "flock-ledger-b2").unwrap();
+        assert_eq!(b2.kind, NeedKind::FlockBlocked);
+        assert!(b2.options.is_empty());
+        assert_eq!(b2.source.pc, "ASUS");
+        assert_eq!(b2.source.sender, "unknown");
+        assert_eq!(b2.source.project, "flock/jobs/ledger.md");
+        assert_eq!(b2.source_detail(now), "PC ASUS · sender unknown · age 7m");
+        assert!(!b2.question.contains("MT-2"));
+        assert!(b2.question.contains("needs Nick: walk build"));
+        let b5 = items.iter().find(|i| i.id == "flock-ledger-b5").unwrap();
+        assert_eq!(b5.time, "unknown");
+        assert_eq!(
+            b5.source_detail(now),
+            "PC ASUS · sender unknown · age unknown"
+        );
+        assert!(
+            !items.iter().any(|i| i.id == "flock-queue-mt-2"),
+            "ledger row wins over the queue duplicate"
+        );
+        let q9 = items.iter().find(|i| i.id == "flock-queue-q-9").unwrap();
+        assert_eq!(q9.source.project, "flock/jobs/queue.md");
+        assert_eq!(q9.source.pc, "unknown");
+        assert_eq!(q9.source.sender, "unknown");
+        assert_eq!(q9.time, "unknown");
+        assert_eq!(
+            q9.source_detail(now),
+            "PC unknown · sender unknown · age unknown"
+        );
+        let job = items
+            .iter()
+            .find(|i| i.id == "flock-queue-job-block")
+            .unwrap();
+        assert_eq!(job.source.pc, "LEGION");
+        assert_eq!(job.time.len(), 19);
+        assert!(!items.iter().any(|i| i.id.contains("kilo")));
+        // Flock rows join the queue as read-only items; no answer path exists.
+        let queue = queue_from_sources(
+            &NeedSources {
+                flock: items.clone(),
+                ..Default::default()
+            },
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(queue.len(), 5);
+        assert!(queue.iter().all(|i| i.options.is_empty()));
+        let mut state = NeedsState::default();
+        let toasts = state.absorb(&NeedSources {
+            flock: items,
+            ..Default::default()
+        });
+        assert_eq!(toasts.len(), 5, "one toast per new item");
+        assert!(
+            toasts[0].source.contains("PC ") && toasts[0].source.contains("sender "),
+            "{}",
+            toasts[0].source
+        );
+        let err = state.answer("flock-ledger-b2", "Done", now).unwrap_err();
+        assert!(err.starts_with("unknown choice"), "{}", err);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn age_text_reads_minutes_hours_days_and_unknown() {
+        let now = 1_766_540_400_000;
+        assert_eq!(age_text(0, now), "unknown");
+        assert_eq!(age_text(now - 10_000, now), "just now");
+        assert_eq!(age_text(now - 5 * 60_000, now), "5m");
+        assert_eq!(age_text(now - 2 * 3_600_000 - 3 * 60_000, now), "2h 3m");
+        assert_eq!(age_text(now - 3 * 86_400_000 - 4 * 3_600_000, now), "3d 4h");
     }
 }

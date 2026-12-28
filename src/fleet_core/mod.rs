@@ -262,6 +262,11 @@ pub(crate) fn needs(now: i64) -> Vec<NeedsItem> {
                         format!("from {}", e.origin)
                     },
                     pc: e.target.clone(),
+                    sender: if e.origin.trim().is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        e.origin.clone()
+                    },
                 },
                 question: e.text.strip_prefix("job ").unwrap_or(&e.text).to_owned(),
                 options: vec!["Done".into(), "Decline".into()],

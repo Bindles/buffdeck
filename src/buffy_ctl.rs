@@ -4254,6 +4254,7 @@ mod tests {
                 project: "demo-app".into(),
                 chat: "Check in".into(),
                 pc: "ASUS".into(),
+                sender: "buffy-1".into(),
             },
             question: "buffy-1 asks: Can you read the shared folder?".into(),
             options: vec!["On it".into(), "Done".into()],

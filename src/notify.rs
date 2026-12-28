@@ -314,7 +314,7 @@ pub fn notify(title: &str, body: &str) {
 
 /// Send the Needs You notice with the waiting item ID attached for a later
 /// click. The item ID is kept only for the tray balloon path; the Windows
-/// toast with the tray icon off stays display-only.
+/// toast with the tray icon off stays display-only, so a click does nothing.
 pub fn notify_needs(item_id: &str, title: &str, body: &str) {
     deliver(Some(item_id), title, body);
 }
@@ -418,10 +418,11 @@ pub fn powershell_encoded(script: &str) -> String {
 /// `BD_NOTIFY_TITLE_HEX` and `BD_NOTIFY_BODY_HEX` (UTF-8 hex). The script first
 /// tries a native Windows toast (WinRT `Windows.UI.Notifications`, AppId of
 /// Windows PowerShell 5.1) and falls back to a hidden WinForms balloon tip when
-/// any toast step fails. With `BD_NOTIFY_DRY=1` it builds the toast XML and
-/// notifier but never calls `Show`: it prints `toast-ok` or
-/// `toast-fail:<reason>` and exits (headless checks, no visible notification).
-/// `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it for real notices.
+/// any toast step fails. A real toast uses `duration="long"`, stays about
+/// 12 seconds, then calls `Hide` (when available). With `BD_NOTIFY_DRY=1` it
+/// builds the toast XML and notifier but never calls `Show`: it prints
+/// `toast-ok` or `toast-fail:<reason>` and exits (headless checks, no visible
+/// notification). `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_notify_script() -> &'static str {
     r#"$ErrorActionPreference='Stop'
@@ -441,7 +442,7 @@ try {
   [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
   $xml=New-Object Windows.Data.Xml.Dom.XmlDocument
-  $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">' + (BD-Esc $title) + '</text><text id="2">' + (BD-Esc $body) + '</text></binding></visual></toast>')
+  $xml.LoadXml('<toast duration="long"><visual><binding template="ToastText02"><text id="1">' + (BD-Esc $title) + '</text><text id="2">' + (BD-Esc $body) + '</text></binding></visual></toast>')
   $toast=New-Object Windows.UI.Notifications.ToastNotification $xml
   $appId='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
   $notifier=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
@@ -450,7 +451,8 @@ try {
     exit 0
   }
   $notifier.Show($toast)
-  Start-Sleep -Milliseconds 250
+  Start-Sleep -Milliseconds 12000
+  try { $notifier.Hide($toast) } catch {}
   exit 0
 } catch {
   if($dry){
@@ -466,8 +468,8 @@ $ni.Icon=[System.Drawing.SystemIcons]::Information
 $ni.BalloonTipTitle=$title
 $ni.BalloonTipText=$body
 $ni.Visible=$true
-$ni.ShowBalloonTip(5000)
-Start-Sleep -Milliseconds 5000
+$ni.ShowBalloonTip(12000)
+Start-Sleep -Milliseconds 12000
 $ni.Dispose()
 "#
 }
@@ -501,7 +503,7 @@ fn notify_windows(title: &str, body: &str) {
         return;
     };
     std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(9);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(16);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => break,
@@ -651,7 +653,11 @@ mod tests {
         assert!(script.contains("ToastNotificationManager"));
         assert!(script.contains("CreateToastNotifier"));
         assert!(script.contains("ToastText02"));
+        assert!(script.contains("duration=\"long\""));
         assert!(script.contains("WindowsPowerShell\\v1.0\\powershell.exe"));
+        assert!(script.contains("Start-Sleep -Milliseconds 12000"));
+        assert!(script.contains("$notifier.Hide($toast)"));
+        assert!(script.contains("ShowBalloonTip(12000)"));
         // Title and body are XML-escaped before LoadXml.
         assert!(script.contains("$xml.LoadXml("));
         assert!(script.contains(".Replace('&','&amp;')"));
@@ -669,6 +675,12 @@ mod tests {
             script.matches("$notifier.Show($toast)").count(),
             1,
             "Show is called in the toast path only"
+        );
+        let hide_at = script.find("$notifier.Hide($toast)").expect("toast Hide");
+        assert!(show_at < hide_at, "Hide comes after Show");
+        assert!(
+            script.contains("try { $notifier.Hide($toast) } catch {}"),
+            "a missing Hide must not fall through to the balloon"
         );
         // Malformed hex cannot abort the script before the fallback.
         assert!(script.contains("catch { $title=''; $body='' }"));

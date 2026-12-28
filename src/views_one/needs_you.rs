@@ -37,8 +37,8 @@ impl AppView {
         self.open_needs_you(window, cx);
     }
 
-    /// Keys on NEEDS YOU: 1..9 pick, Enter confirm, Esc dismiss, arrows change
-    /// the selected item. Ctrl and Alt keys belong to global shortcuts.
+    /// Keys on NEEDS YOU: 1..9 open row n, arrows change the open row. No key
+    /// answers anything. Ctrl and Alt keys belong to global shortcuts.
     pub fn needs_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
         let handled = self.needs_apply_key(
             &ks.key,
@@ -114,7 +114,7 @@ impl AppView {
                     .text_color(hx(p.dim))
                     .truncate()
                     .child(format!(
-                        "One click or one key. Answers go back to the chat that asked. · {} answered today",
+                        "Each row names its source. Open a row with 1–9 or a click. · {} answered today",
                         done_today
                     )),
             )
@@ -161,7 +161,15 @@ impl AppView {
                         NeedKind::Chat => p.accent,
                         NeedKind::Approval => p.bad,
                         NeedKind::Job => p.warn,
+                        NeedKind::FlockAsk => p.accent,
+                        NeedKind::FlockBlocked => p.warn,
                     };
+                    let row_number = if idx < 9 {
+                        format!("{}", idx + 1)
+                    } else {
+                        String::new()
+                    };
+                    let read_only = item.options.is_empty();
                     let mut options: Vec<AnyElement> = Vec::new();
                     for (oi, opt) in item.options.iter().enumerate() {
                         let clicked_id = item.id.clone();
@@ -170,7 +178,7 @@ impl AppView {
                         options.push(
                             one_btn(
                                 format!("needs-opt-{}-{}", item.id, oi),
-                                format!("{}  {}", oi + 1, opt),
+                                opt.clone(),
                                 if picked { accent } else { kind_color },
                                 picked,
                             )
@@ -184,7 +192,13 @@ impl AppView {
                         );
                     }
                     let kind_label = item.kind.label();
-                    let source = item.source_label();
+                    let source = item.source_detail(now);
+                    let detail = format!(
+                        "id {} · {} · since {}",
+                        item.id,
+                        item.source_label(),
+                        item.time
+                    );
                     let time = item.time.clone();
                     let question = item.question.clone();
                     div()
@@ -207,6 +221,28 @@ impl AppView {
                                 .flex()
                                 .items_center()
                                 .gap(px(SM))
+                                .child(
+                                    div()
+                                        .id(format!("needs-num-{}", idx + 1))
+                                        .flex_none()
+                                        .w(px(22.))
+                                        .h(px(18.))
+                                        .rounded(px(CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(hxa(accent, if is_selected { 0.35 } else { 0.14 }))
+                                        .border_1()
+                                        .border_color(hxa(
+                                            accent,
+                                            if is_selected { 0.8 } else { 0.4 },
+                                        ))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(10.))
+                                        .text_color(hx(if is_selected { p.text } else { accent }))
+                                        .child(row_number),
+                                )
                                 .child(
                                     div()
                                         .flex_none()
@@ -251,7 +287,28 @@ impl AppView {
                                 .text_color(hx(p.text))
                                 .child(question),
                         )
-                        .child(div().flex().items_center().gap(px(SM)).children(options))
+                        .when(is_selected, |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.dim))
+                                    .whitespace_normal()
+                                    .child(detail),
+                            )
+                        })
+                        .when(!read_only, |el| {
+                            el.child(div().flex().items_center().gap(px(SM)).children(options))
+                        })
+                        .when(read_only && is_selected, |el| {
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.dim))
+                                    .child("Read-only row · no answer action here yet"),
+                            )
+                        })
                         .into_any_element()
                 })
                 .collect();
@@ -331,7 +388,7 @@ pub fn footer_hint(waiting: usize) -> &'static str {
     if waiting == 0 {
         "When a chat or an agent asks a question, it waits here for your answer."
     } else {
-        "1–9 pick an option · ENTER confirm · ESC dismiss · ↑ ↓ change item"
+        "1–9 open item · ↑ ↓ change item · click a row to open it"
     }
 }
 
@@ -343,7 +400,7 @@ mod tests {
     #[test]
     fn footer_hint_is_calm_when_empty_and_key_help_when_items_wait() {
         assert!(super::footer_hint(0).starts_with("When a chat or an agent asks"));
-        assert!(super::footer_hint(2).contains("ENTER confirm"));
+        assert!(super::footer_hint(2).contains("1–9 open item"));
     }
 
     #[test]

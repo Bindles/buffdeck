@@ -1,9 +1,11 @@
 //! Tick phase: NEEDS YOU sources, queue, toasts, state files and answers.
 //!
-//! The queue is read from real sources every second: open a2a asks, pending
-//! remote approvals and blocked autonomy tasks. Answers go back through the
-//! existing paths (`a2a reply` / `a2a done`, `resolve_remote_request`,
-//! `handle_task_reopen` / `handle_task_remove`).
+//! The queue is read from real sources every two seconds: open a2a asks,
+//! pending remote approvals, blocked autonomy tasks, pending flock inbox asks
+//! and blocked rows in flock `jobs/ledger.md` and `jobs/queue.md`. Answers go
+//! back through the existing paths (`a2a reply` / `a2a done`,
+//! `resolve_remote_request`, `handle_task_reopen` / `handle_task_remove`).
+//! Flock rows are read-only here; keys open rows, never answer them.
 
 use super::super::*;
 use crate::buffy_ctl;
@@ -42,11 +44,13 @@ impl AppView {
         } else {
             (Vec::new(), TaskStats::default())
         };
+        let flock = needs_you::flock_needs(&crate::workers::flock_dir(), &pc, now_ms);
         NeedSources {
             fleet: crate::fleet_core::needs(now_ms),
             chat_asks,
             approvals,
             blocked_jobs,
+            flock,
             stats,
         }
     }
@@ -64,20 +68,19 @@ impl AppView {
     /// window title until read. The first open item stays in the bar.
     pub(super) fn tick_needs_you(&mut self, now_ms: i64, mut dirty: bool) -> bool {
         let scan_due =
-            self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 1000;
+            self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 2000;
         if scan_due {
             self.needs_last_scan_ms = now_ms;
             let src = self.needs_sources(now_ms);
             self.needs_task_stats = src.stats;
             let toasts = self.needs.absorb(&src);
-            if let Some(first) = toasts.first() {
+            if !toasts.is_empty() {
                 if !self.window_active && self.settings.notify_autonomy {
                     let count = self.needs.items.len();
-                    crate::notify::notify_needs(
-                        &first.item_id,
-                        &format!("BuffDeck · {count} waiting"),
-                        &first.text(),
-                    );
+                    let title = format!("NEEDS YOU · {count} waiting");
+                    for toast in &toasts {
+                        crate::notify::notify_needs(&toast.item_id, &title, &toast.text());
+                    }
                 }
                 dirty = true;
             }
@@ -108,8 +111,8 @@ impl AppView {
         dirty
     }
 
-    /// Answer one waiting item by id (view click, Enter, or `ctl answer`).
-    /// Refuses a second answer and keeps the item when sending fails.
+    /// Answer one waiting item by id (tap button or `ctl answer`). Refuses a
+    /// second answer and keeps the item when sending fails.
     pub fn needs_answer_by_id(
         &mut self,
         id: &str,
@@ -129,64 +132,11 @@ impl AppView {
         Ok(format!("{} — {} [{}]", item.id, msg, effect.describe()))
     }
 
-    /// Enter: confirm the picked option on the selected item.
-    pub fn needs_confirm_selected(&mut self, now_ms: i64) -> Result<Option<String>, String> {
-        let picked = match self.needs.confirm_selected(now_ms) {
-            Ok(v) => v,
-            Err(e) => {
-                self.needs.last_result = e.clone();
-                return Err(e);
-            }
-        };
-        let Some((item, effect)) = picked else {
-            return Ok(None);
-        };
-        let stats = self.needs_task_stats;
-        let sent = {
-            let sender = NeedsSender {
-                control: &self.control,
-            };
-            sender.send(&effect)
-        };
-        match sent {
-            Ok(msg) => {
-                self.needs.last_result = format!("Sent {}: {}", item.id, msg);
-                self.needs_write_files(&stats, now_ms);
-                Ok(Some(format!(
-                    "{} — {} [{}]",
-                    item.id,
-                    msg,
-                    effect.describe()
-                )))
-            }
-            Err(e) => {
-                self.needs.restore(item);
-                self.needs.last_result = format!("Not sent: {}", e);
-                Err(e)
-            }
-        }
-    }
-
-    /// Esc: dismiss the selected item for this session (no answer sent).
-    pub fn needs_dismiss_selected(&mut self, now_ms: i64) {
-        if self.needs.dismiss_selected().is_some() {
-            let stats = self.needs_task_stats;
-            self.needs_write_files(&stats, now_ms);
-        }
-    }
-
-    /// One key on the NEEDS YOU view. Returns true when the key was used.
-    pub fn needs_apply_key(&mut self, key: &str, ctrl: bool, alt: bool, now_ms: i64) -> bool {
+    /// One key on the NEEDS YOU view. 1..9 opens row n; arrows move the open
+    /// row. No key answers anything on this card. Returns true when used.
+    pub fn needs_apply_key(&mut self, key: &str, ctrl: bool, alt: bool, _now_ms: i64) -> bool {
         match needs_you::key_action(key, ctrl, alt) {
-            needs_you::NeedsKey::Pick(n) => self.needs.pick(n),
-            needs_you::NeedsKey::Confirm => {
-                let _ = self.needs_confirm_selected(now_ms);
-                true
-            }
-            needs_you::NeedsKey::Dismiss => {
-                self.needs_dismiss_selected(now_ms);
-                true
-            }
+            needs_you::NeedsKey::Open(n) => self.needs.open_index(n.saturating_sub(1)),
             needs_you::NeedsKey::Prev => {
                 self.needs.step(false);
                 true
