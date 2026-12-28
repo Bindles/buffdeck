@@ -289,6 +289,7 @@ impl AppView {
             agents_selected: None,
             workers_send_to: None,
             workers_draft: String::new(),
+            workers_selected: None,
             window_title_last: String::new(),
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),

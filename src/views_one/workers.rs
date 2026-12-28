@@ -223,6 +223,7 @@ impl AppView {
         let snap = crate::workers::scan(now);
         let send_to = self.workers_send_to.clone();
         let draft = self.workers_draft.clone();
+        let selected_row = self.workers_selected.clone();
         let summary = snap.summary_line();
         let head_right = div()
             .font_family(FONT_MONO)
@@ -249,15 +250,19 @@ impl AppView {
                     || send_to.as_deref() == Some(slot.name.as_str());
                 let hover_bg = hx(p.hover);
                 let hover_bg_send = hx(p.hover);
+                let rid = row_id(idx, slot);
+                let is_selected = selected_row.as_deref() == Some(rid.as_str());
                 let border_alpha = if armed {
                     0.95
+                } else if is_selected {
+                    0.8
                 } else if slot.reserve {
                     0.6
                 } else {
                     0.28
                 };
                 div()
-                    .id(row_id(idx, slot))
+                    .id(rid)
                     .w_full()
                     .flex()
                     .items_center()
@@ -265,7 +270,11 @@ impl AppView {
                     .px(px(MD))
                     .py(px(SM))
                     .rounded(px(CONTROL))
-                    .bg(hx(p.inset))
+                    .bg(if is_selected {
+                        hxa(p.accent, 0.12)
+                    } else {
+                        hx(p.inset)
+                    })
                     .border_1()
                     .border_color(hxa(color, border_alpha))
                     .when(has_job, |el| {

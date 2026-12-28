@@ -221,6 +221,8 @@ pub struct AppView {
     /// WORKERS send bar: armed slot id (None = closed) and the typed job text.
     pub workers_send_to: Option<String>,
     pub workers_draft: String,
+    /// Selected WORKERS row id (`one-workers-row-<n>-<lane>`).
+    pub workers_selected: Option<String>,
     pub(crate) window_title_last: String,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,

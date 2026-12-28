@@ -568,6 +568,7 @@ pub enum AnswerEffect {
     },
     /// Write one normal flock reply file in the ask's thread, with its own id.
     FlockReply {
+        row_id: String,
         ask_id: String,
         from_seat: String,
         to_seat: String,
@@ -1225,6 +1226,7 @@ impl NeedsState {
             return Err("reply text is empty".to_string());
         }
         let effect = AnswerEffect::FlockReply {
+            row_id: item.id.clone(),
             ask_id: thread.ask_id.clone(),
             from_seat: thread.from_seat.clone(),
             to_seat: thread.to_seat.clone(),
@@ -1497,6 +1499,146 @@ pub fn write_flock_reply(
         }
     }
     Err("cannot choose a free reply file name".to_string())
+}
+
+/// Header of the shared flock `home/notices.md` file.
+const NOTICES_HEADER: &str = "# fl0ck notices: time<TAB>pc<TAB>source<TAB>what<TAB>detail (UTC, newest first, one notice per line)";
+
+/// Add one notice line to `<root>/home/notices.md` for an answer BuffDeck wrote.
+/// The line names the row id, the sender and that BuffDeck wrote it; existing
+/// rows and comments stay in place and the new line goes first (newest first).
+/// The file keeps the flock's 5 tab fields: time, pc, source, what, detail.
+pub fn append_flock_notice(
+    root: &Path,
+    pc: &str,
+    row_id: &str,
+    sender: &str,
+    reply_path: &Path,
+) -> Result<(), String> {
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).map_err(|e| format!("cannot open {}: {}", home.display(), e))?;
+    let path = home.join("notices.md");
+    let lock = home.join("notices.md.lock");
+    let mut got = false;
+    for _ in 0..40 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut f) => {
+                let _ = writeln!(f, "{}", std::process::id());
+                got = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs() > 30)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(&lock);
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("cannot lock {}: {}", path.display(), e)),
+        }
+    }
+    if !got {
+        return Err(format!("{} is locked", path.display()));
+    }
+    let result = (|| {
+        let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let pc = one_line(pc.trim(), 20).to_ascii_lowercase();
+        let pc = if pc.is_empty() {
+            "unknown".to_string()
+        } else {
+            pc
+        };
+        let row_id = one_line(row_id.trim(), 200);
+        let sender = one_line(sender.trim(), 80);
+        let what = one_line(
+            &format!(
+                "answered {} from {}: BuffDeck wrote the reply file",
+                row_id, sender
+            ),
+            300,
+        );
+        let rel = reply_path.strip_prefix(root).unwrap_or(reply_path);
+        let detail = one_line(&rel.to_string_lossy().replace('\\', "/"), 400);
+        let detail = if detail.is_empty() {
+            "-".to_string()
+        } else {
+            detail
+        };
+        let line = format!("{}\t{}\tworker\t{}\t{}", stamp, pc, what, detail);
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let existing = existing.trim_start_matches('\u{feff}');
+        let mut head = String::new();
+        let mut body_lines: Vec<&str> = Vec::new();
+        for raw in existing.lines() {
+            let l = raw.trim_end_matches('\r');
+            if body_lines.is_empty() && (l.trim().is_empty() || l.trim_start().starts_with('#')) {
+                if !l.trim().is_empty() {
+                    head.push_str(l);
+                    head.push('\n');
+                }
+            } else if !l.trim().is_empty() {
+                body_lines.push(l);
+            }
+        }
+        if head.is_empty() {
+            head.push_str(NOTICES_HEADER);
+            head.push('\n');
+        }
+        let mut out = String::new();
+        out.push_str(&head);
+        out.push_str(&line);
+        out.push('\n');
+        for l in body_lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+        let tmp = home.join(format!("notices.md.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, out.as_bytes())
+            .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+        if std::fs::rename(&tmp, &path).is_err() {
+            std::fs::copy(&tmp, &path)
+                .map_err(|e| format!("cannot replace {}: {}", path.display(), e))?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&lock);
+    result
+}
+
+/// Write one reply file and report it in `home/notices.md`. The reply file is
+/// written once; a notice failure is logged and does not duplicate the reply.
+pub fn write_flock_answer(
+    root: &Path,
+    pc: &str,
+    row_id: &str,
+    sender: &str,
+    thread: &FlockAskThread,
+    body: &str,
+) -> Result<PathBuf, String> {
+    let path = write_flock_reply(root, thread, body)?;
+    if let Err(e) = append_flock_notice(root, pc, row_id, sender, &path) {
+        crate::log::log_line(
+            crate::log::Level::Info,
+            "needs",
+            &format!(
+                "reply written at {} but flock notice not written: {}",
+                path.display(),
+                e
+            ),
+        );
+    }
+    Ok(path)
 }
 
 fn resolve_choice(options: &[String], choice: &str) -> Option<usize> {
@@ -3156,6 +3298,10 @@ mod tests {
             r#"{"machines":["asus","aw","legion"],"inboxes":{"asus":["buffy-0","buffy-1"],"aw":["buffy-linux"]},"aliases":{"buffy-0":"asus","buffy-1":"asus","buffy-linux":"aw"}}"#,
         );
         write_fixture(&root.join("inbox/buffy-linux/new/.keep"), "");
+        write_fixture(
+            &root.join("home/notices.md"),
+            "# fl0ck notices: time<TAB>pc<TAB>source<TAB>what<TAB>detail (UTC, newest first, one notice per line)\n2026-12-28T07:14:09Z\tasus\tworker\told row\thome/status/reach.md\n",
+        );
         let ask_file = "20261228t055939z-buffy-linux-20261226.md";
         write_fixture(
             &root.join("inbox/buffy-0/doing").join(ask_file),
@@ -3183,6 +3329,7 @@ mod tests {
         let (answered, effect, path) =
             submit_flock_answer(&mut state, &item_id, reply, now, |effect| match effect {
                 AnswerEffect::FlockReply {
+                    row_id,
                     ask_id,
                     from_seat,
                     to_seat,
@@ -3195,7 +3342,8 @@ mod tests {
                         to_seat: to_seat.clone(),
                         subject: subject.clone(),
                     };
-                    write_flock_reply(&root, &t, body).map(|p| p.display().to_string())
+                    write_flock_answer(&root, "asus", row_id, to_seat, &t, body)
+                        .map(|p| p.display().to_string())
                 }
                 _ => Err("wrong effect".to_string()),
             })
@@ -3219,11 +3367,68 @@ mod tests {
         assert!(text.contains(&format!("in-reply-to: {ask_file}\n")));
         assert!(text.contains("subject: re: ASUS reader: run install-inbox-task.ps1\n"));
         assert!(text.ends_with(&format!("{reply}\n")));
+        // One notice line names the row id, sender and BuffDeck; old rows stay.
+        let notices = std::fs::read_to_string(root.join("home/notices.md")).unwrap();
+        let data: Vec<&str> = notices
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .collect();
+        assert_eq!(data.len(), 2, "one new notice line: {notices}");
+        let fields: Vec<&str> = data[0].split('\t').collect();
+        assert_eq!(fields.len(), 5, "five tab fields: {}", data[0]);
+        assert!(data[0].starts_with("20") && data[0].contains("Z\tasus\tworker\t"));
+        assert!(data[0].contains(&item_id), "{}", data[0]);
+        assert!(data[0].contains("buffy-linux"), "{}", data[0]);
+        assert!(
+            data[0].contains("BuffDeck wrote the reply file"),
+            "{}",
+            data[0]
+        );
+        assert!(data[0].ends_with(written[0].file_name().unwrap().to_str().unwrap()));
+        assert!(data[1].contains("old row"), "old notice is kept: {notices}");
         assert!(!root.join("inbox/buffy-linux").join(ask_file).exists());
         assert!(state.items.is_empty());
         assert!(state.answered.contains_key(&item_id));
         let again = state.answer_flock(&item_id, "second", now).unwrap_err();
         assert_eq!(again, format!("already answered: {item_id}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flock_notice_creates_the_header_and_leaves_no_lock_or_temp_file() {
+        let root = temp_dir("flock-notice");
+        let reply = root.join("inbox/buffy-linux/new/20261228t090000z-buffy-0-000001.md");
+        append_flock_notice(
+            &root,
+            "ASUS",
+            "flock-inbox-buffy-0-20261228t060710z-buffy-linux-20261229",
+            "buffy-linux",
+            &reply,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(root.join("home/notices.md")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("# fl0ck notices:"), "{}", text);
+        assert_eq!(lines.len(), 2, "header plus one notice: {}", text);
+        let fields: Vec<&str> = lines[1].split('\t').collect();
+        assert_eq!(fields.len(), 5, "{}", lines[1]);
+        assert_eq!(fields[1], "asus");
+        assert_eq!(fields[2], "worker");
+        assert!(fields[3].contains("flock-inbox-buffy-0-20261228t060710z-buffy-linux-20261229"));
+        assert!(fields[3].contains("buffy-linux"));
+        assert!(fields[3].contains("BuffDeck wrote"));
+        assert_eq!(
+            fields[4],
+            "inbox/buffy-linux/new/20261228t090000z-buffy-0-000001.md"
+        );
+        assert!(!root.join("home/notices.md.lock").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(root.join("home"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {:?}", leftovers);
         let _ = std::fs::remove_dir_all(&root);
     }
 

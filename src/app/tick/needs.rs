@@ -154,9 +154,10 @@ impl AppView {
             return self.needs_answer_flock_by_id(id, choice, now_ms);
         }
         let stats = self.needs_task_stats;
+        let pc = crate::agent_view::desk_pc(&self.settings.machine_name);
         let outcome = {
             let control = &self.control;
-            let app = NeedsSender { control };
+            let app = NeedsSender { control, pc: &pc };
             needs_you::submit_answer(&mut self.needs, id, choice, now_ms, |effect| {
                 app.send(effect)
             })
@@ -175,9 +176,10 @@ impl AppView {
         now_ms: i64,
     ) -> Result<String, String> {
         let stats = self.needs_task_stats;
+        let pc = crate::agent_view::desk_pc(&self.settings.machine_name);
         let outcome = {
             let control = &self.control;
-            let app = NeedsSender { control };
+            let app = NeedsSender { control, pc: &pc };
             needs_you::submit_flock_answer(&mut self.needs, id, body, now_ms, |effect| {
                 app.send(effect)
             })
@@ -237,6 +239,7 @@ impl AppView {
 /// the queue state is borrowed mutably.
 struct NeedsSender<'a> {
     control: &'a crate::control::Control,
+    pc: &'a str,
 }
 
 impl NeedsSender<'_> {
@@ -301,6 +304,7 @@ impl NeedsSender<'_> {
                 }
             }
             AnswerEffect::FlockReply {
+                row_id,
                 ask_id,
                 from_seat,
                 to_seat,
@@ -313,8 +317,15 @@ impl NeedsSender<'_> {
                     to_seat: to_seat.clone(),
                     subject: subject.clone(),
                 };
-                needs_you::write_flock_reply(&crate::workers::flock_dir(), &thread, body)
-                    .map(|p| p.display().to_string())
+                needs_you::write_flock_answer(
+                    &crate::workers::flock_dir(),
+                    self.pc,
+                    row_id,
+                    to_seat,
+                    &thread,
+                    body,
+                )
+                .map(|p| p.display().to_string())
             }
         }
     }

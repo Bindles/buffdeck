@@ -63,6 +63,10 @@ pub const COMMANDS_V2: &[&str] = &[
     "park <text>",
     "needs",
     "answer <id> <choice>",
+    "state",
+    "open team",
+    "open needs",
+    "open jobs",
 ];
 
 const STATE_HEADER: &str =
@@ -153,6 +157,8 @@ pub enum Command {
         id: String,
         choice: String,
     },
+    /// Live read-only snapshot of what is on screen now (`state`).
+    State,
     Unknown(String),
 }
 
@@ -173,6 +179,7 @@ impl Command {
             Command::Select(_) => "select",
             Command::Needs => "needs",
             Command::Answer { .. } => "answer",
+            Command::State => "state",
             Command::Unknown(_) => "unknown",
         }
     }
@@ -205,6 +212,9 @@ pub fn parse_command(text: &str) -> Command {
     if lower == "needs" || lower == "needs you" {
         return Command::Needs;
     }
+    if lower == "state" {
+        return Command::State;
+    }
     if t.split_whitespace().count() == 2 {
         let mut words = t.split_whitespace();
         if words
@@ -232,7 +242,14 @@ pub fn parse_command(text: &str) -> Command {
         None => (t, ""),
     };
     match word.to_ascii_lowercase().as_str() {
-        "open" => Command::Open(rest.to_string()),
+        "open" => {
+            let view = rest.trim().to_ascii_lowercase();
+            if matches!(view.as_str(), "team" | "needs" | "jobs") {
+                Command::Show(view)
+            } else {
+                Command::Open(rest.to_string())
+            }
+        }
         "ask" => Command::Ask(rest.to_string()),
         "note" => Command::Note(rest.to_string()),
         "park" => Command::Park(rest.to_string()),
@@ -333,13 +350,19 @@ pub fn result_ok(line: &str) -> bool {
 /// Plain reply when a UI command arrives and BuffDeck is not running.
 pub const NOT_RUNNING: &str = "BuffDeck is not running. Nothing changed.";
 
-/// True for commands that drive the live app window. These need BuffDeck
-/// running; the loop-folder commands (`open`, `note`, `ask`, `park`,
-/// `refresh`, `stop`, ...) still work with the app closed.
+/// True for commands that drive the live app window or read its live screen.
+/// These need BuffDeck running and write nothing when it is closed; the
+/// loop-folder commands (`open <project>`, `note`, `ask`, `park`, `stop`, ...)
+/// still work with the app closed.
 pub fn command_needs_app(cmd: &Command) -> bool {
     matches!(
         cmd,
-        Command::Show(_) | Command::Select(_) | Command::Needs | Command::Answer { .. }
+        Command::Refresh
+            | Command::Show(_)
+            | Command::Select(_)
+            | Command::Needs
+            | Command::Answer { .. }
+            | Command::State
     )
 }
 
@@ -956,22 +979,23 @@ fn execute(dir: &Path, root: &Path, parsed: &ParsedLine, now: &str) -> Result<St
             ))
         }
         Command::Show(which) => match which.as_str() {
-            "home" | "board" | "team" | "agents" | "settings" | "needs" | "workers" | "one"
-            | "old" => Err(format!("{} needs BuffDeck running", which)),
+            "home" | "board" | "team" | "agents" | "settings" | "needs" | "workers" | "jobs"
+            | "one" | "old" => Err(format!("{} needs BuffDeck running", which)),
             other => Err(format!(
-                "unknown screen: {} (home, board, team, agents, workers, settings, needs, old, one)",
+                "unknown screen: {} (home, board, team, agents, workers, jobs, settings, needs, old, one)",
                 other
             )),
         },
         Command::Select(id) => {
             if clean_text(id).is_empty() {
-                Err("select needs a card id".to_string())
+                Err("select needs a row id".to_string())
             } else {
                 Err("select needs BuffDeck running".to_string())
             }
         }
         Command::Needs => Err("needs needs BuffDeck running".to_string()),
         Command::Answer { .. } => Err("answer needs BuffDeck running".to_string()),
+        Command::State => Err("state needs BuffDeck running".to_string()),
     }
 }
 
@@ -1922,11 +1946,10 @@ pub fn append_command(dir: &Path, text: &str, now: &str) -> Result<String, Strin
     Ok(id)
 }
 
-/// Send one command through the running app's live door (loopback control
-/// port). Returns `None` when the control port cannot be reached (app closed),
-/// so the caller can use the loop-folder path. `Some(Ok(line))` and
-/// `Some(Err(reason))` mean the running app owned the command.
-fn live_door_command(text: &str, wait: Duration) -> Option<Result<String, String>> {
+/// Send one command over the loopback control port and return its JSON reply.
+/// `None` means the port could not be reached (app closed); `Some(Ok)` means
+/// the running app answered; `Some(Err)` is a plain error from the live door.
+fn live_door_request(text: &str, wait: Duration) -> Option<Result<Value, String>> {
     let env = fs::read_to_string(crate::control::ctl_env_path()).ok()?;
     let mut port = 0u16;
     let mut token = String::new();
@@ -1969,9 +1992,64 @@ fn live_door_command(text: &str, wait: Duration) -> Option<Result<String, String
     let text = String::from_utf8_lossy(&raw);
     let (_, b) = text.split_once("\r\n\r\n")?;
     let v: Value = serde_json::from_str(b.trim()).ok()?;
+    if v.get("result").is_some() || v.get("answer").is_some() {
+        return Some(Ok(v));
+    }
+    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+        return Some(Err(e.to_string()));
+    }
+    Some(Err(
+        "unexpected reply from the BuffDeck control port".to_string()
+    ))
+}
+
+/// Send one command through the running app's live door (loopback control
+/// port). Returns `None` when the control port cannot be reached (app closed),
+/// so the caller can use the loop-folder path. `Some(Ok(line))` and
+/// `Some(Err(reason))` mean the running app owned the command.
+fn live_door_command(text: &str, wait: Duration) -> Option<Result<String, String>> {
+    let v = match live_door_request(text, wait)? {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    if v.get("result").and_then(Value::as_str) == Some("state")
+        && let Some(answer) = v.get("answer").and_then(Value::as_str)
+        && !answer.is_empty()
+    {
+        return Some(Ok(answer.to_string()));
+    }
     if let Some(result) = v.get("result").and_then(|x| x.as_str()) {
         let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
         return Some(Ok(format!("{} · took {} ms (live)", result, ms)));
+    }
+    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+        return Some(Err(e.to_string()));
+    }
+    Some(Err(
+        "unexpected reply from the BuffDeck control port".to_string()
+    ))
+}
+
+/// Read the live screen snapshot (`state`) over the loopback control port.
+/// This path reads only: it never creates loop files and never sends a command
+/// that the app would record. `None` means BuffDeck is not reachable.
+fn live_state_request(wait: Duration) -> Option<Result<String, String>> {
+    let v = match live_door_request("state", wait)? {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    if let Some(answer) = v.get("answer").and_then(Value::as_str) {
+        if answer.is_empty() {
+            return Some(Err("BuffDeck returned an empty state".to_string()));
+        }
+        return Some(Ok(if answer.ends_with('\n') {
+            answer.to_string()
+        } else {
+            format!("{}\n", answer)
+        }));
+    }
+    if let Some(result) = v.get("result").and_then(Value::as_str) {
+        return Some(Ok(format!("{}\n", result)));
     }
     if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
         return Some(Err(e.to_string()));
@@ -2079,7 +2157,7 @@ One command per line: command · needs · example · what the answer looks like.
 \n\
 Read state:\n\
   help | -h | --help · works closed · example: buffdeck-msg ctl help · answer: this list, exit 0\n\
-  state · works closed · example: buffy ctl state · answer: short state block (app, updated, view, project, selected, running_now, needs_you, next; no window, no focus change)\n\
+  state · needs BuffDeck running, never writes · example: buffy ctl state · answer: live screen now: view, selected, counts (needs, board, agents, workers)\n\
   state --full · works closed · example: buffy ctl state --full · answer: full state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
   state --json · works closed · example: buffdeck-msg ctl state --json · answer: JSON with app, layout, screen, needs_you and agent_view {counts, agents, chart, unknown_sources}\n\
   info [--json] · works closed · example: buffdeck-msg ctl info --json · answer: the same JSON snapshot as state --json\n\
@@ -2106,11 +2184,13 @@ Loop and screens (typed into commands.md; need BuffDeck running):\n\
   home | board | team | settings | needs | one | old · example: buffdeck-msg ctl board · answer: \"ok: view changed: HOME -> BOARD\" or \"ok: already on BOARD (nothing changed)\"\n\
   show <screen> · example: buffdeck-msg ctl \"show agents\" · answer: \"ok: view changed: BOARD -> AGENTS\" (screens: home, board, team, agents, workers, settings, needs, old, one)\n\
   refresh · example: buffdeck-msg ctl refresh · answer: \"ok: refreshed the view and state.md (BOARD)\"\n\
+  open team | open needs | open jobs · needs BuffDeck running · example: buffdeck-msg ctl \"open needs\" · answer: \"ok: view changed: HOME -> NEEDS YOU\" (jobs opens WORKERS)\n\
   open <project> · example: buffdeck-msg ctl \"open demo-app\" · answer: \"ok: opened demo-app · view BOARD\"\n\
   start <idea> · example: buffdeck-msg ctl \"start grocery list\" · answer: \"ok: started ... · card #001 in ... · view BOARD\"\n\
   queue <item> · example: buffdeck-msg ctl \"queue fix login\" · answer: \"ok: queued card #001 in INBOX (1 cards on board)\"\n\
   start next · example: buffdeck-msg ctl \"start next\" · answer: \"ok: loop running · next: WATCH BUILDING (card 001)\"\n\
   stop · example: buffdeck-msg ctl stop · answer: \"ok: loop stopped (running: yes -> no)\" or \"ok: already stopped (nothing changed)\"\n\
+  select <row id> · needs BuffDeck running · example: buffdeck-msg ctl \"select flock-inbox-buffy-0-...\" · answer: \"ok: selected row ... on NEEDS YOU\" (or a board card id / worker row id)\n\
   select <card> · example: buffdeck-msg ctl \"select 001\" · answer: \"ok: selected card #001 on BOARD\"\n\
   ask <text> · example: buffdeck-msg ctl \"ask what is next?\" · answer: \"ok: answered in assistant panel · saved to state.md: ...\" then \"answer: <text>\"\n\
   note <text> · example: buffdeck-msg ctl \"note keep the loop small\" · answer: \"ok: note added to state.md and context.md: ...\"\n\
@@ -2428,12 +2508,25 @@ pub fn cli(args: &[String]) -> i32 {
             0
         }
         Some("state") if args.len() == 1 => {
-            if let Err(e) = ensure_files(&dir) {
-                eprintln!("buffdeck ctl: {}", e);
+            // Read-only live snapshot: no loop files are created or written.
+            if !app_running(&dir) {
+                println!("{}", NOT_RUNNING);
                 return 1;
             }
-            print!("{}", state_brief(&dir));
-            0
+            match live_state_request(Duration::from_millis(2500)) {
+                Some(Ok(text)) => {
+                    print!("{}", text);
+                    0
+                }
+                Some(Err(e)) => {
+                    println!("fail: {}", e);
+                    1
+                }
+                None => {
+                    println!("{}", NOT_RUNNING);
+                    1
+                }
+            }
         }
         Some("state") if args.len() == 2 && args[1] == "--full" => {
             if let Err(e) = ensure_files(&dir) {
@@ -3125,13 +3218,22 @@ mod tests {
         assert_eq!(parse_command("select 002"), Command::Select("002".into()));
         assert_eq!(parse_command("card 001"), Command::Select("001".into()));
         assert_eq!(parse_command("show moon"), Command::Show("moon".into()));
+        assert_eq!(parse_command("state"), Command::State);
+        assert_eq!(parse_command("open team"), Command::Show("team".into()));
+        assert_eq!(parse_command("open needs"), Command::Show("needs".into()));
+        assert_eq!(parse_command("open jobs"), Command::Show("jobs".into()));
+        assert_eq!(parse_command("open alpha"), Command::Open("alpha".into()));
         assert_eq!(
             parse_command("queue fix the login bug"),
             Command::Queue("fix the login bug".into())
         );
-        assert_eq!(COMMANDS_V2.len(), 18);
+        assert_eq!(COMMANDS_V2.len(), 22);
         assert!(COMMANDS_V2.contains(&"needs"));
         assert!(COMMANDS_V2.contains(&"answer <id> <choice>"));
+        assert!(COMMANDS_V2.contains(&"state"));
+        assert!(COMMANDS_V2.contains(&"open team"));
+        assert!(COMMANDS_V2.contains(&"open needs"));
+        assert!(COMMANDS_V2.contains(&"open jobs"));
 
         let dir = temp_loop("v2");
         ensure_files(&dir).unwrap();
@@ -3150,7 +3252,7 @@ mod tests {
         assert_eq!(status("v2"), "fail: select needs BuffDeck running");
         assert_eq!(
             status("v3"),
-            "fail: unknown screen: moon (home, board, team, agents, workers, settings, needs, old, one)"
+            "fail: unknown screen: moon (home, board, team, agents, workers, jobs, settings, needs, old, one)"
         );
         assert_eq!(
             parse_command("show workers"),
@@ -4390,7 +4492,15 @@ mod tests {
         ensure_files(&dir).unwrap();
         let before_cmds = fs::read_to_string(commands_path(&dir)).unwrap();
         let before_results = fs::read_to_string(results_path(&dir)).unwrap();
-        for text in ["home", "board", "select 001", "answer x Retry"] {
+        for text in [
+            "home",
+            "board",
+            "open needs",
+            "refresh",
+            "state",
+            "select 001",
+            "answer x Retry",
+        ] {
             let err = submit_checked(&dir, text, Duration::from_millis(50)).unwrap_err();
             assert_eq!(err, NOT_RUNNING, "text: {}", text);
         }
@@ -4422,14 +4532,19 @@ mod tests {
             "one",
             "old",
             "show workers",
+            "open team",
+            "open needs",
+            "open jobs",
+            "refresh",
+            "state",
             "select 001",
+            "select flock-ledger-b2",
             "needs",
             "answer a-1 Done",
         ] {
             assert!(command_needs_app(&parse_command(text)), "text: {}", text);
         }
         for text in [
-            "refresh",
             "open alpha",
             "stop",
             "start next",
