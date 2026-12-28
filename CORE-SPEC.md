@@ -50,8 +50,9 @@ Author: BuffDeck agent. Based on the user's directions of 2026-12-21.
 BuffDeck must keep AI coding work going all day without leaning on one free
 service.
 
-- Freebuff is the main free coding agent, but it can carry about **60%** of a
-  full day before usage limits stop it (user report, 2026-12-21).
+- Freebuff is the main free coding agent and stays human-started. It needs a
+  person present; there is no local unattended trigger and no exception.
+  A free Buffy schedule can run at most once every 15 minutes.
 - **freecode.sh** (the freecode Desktop app, CLI and web workspace by Freecode
   Inc.) is a second free coding agent. The user runs its Desktop app now to
   build a game. Freebuff + freecode.sh should give close to **100% uptime**.
@@ -61,8 +62,10 @@ service.
 - All of them must feel like **one desk**: one project list, one "what
   changed" view, one activity timeline, one task board, one way to send work.
 
-Freebuff stays the center workflow (D20) and stays human-started. This spec
-does not remove that rule.
+Freebuff stays the center workflow (D20) and stays human-started. A person
+starts Freebuff tabs and stays present; there is no local unattended trigger
+and no exception. A free scheduled worker with the OpenCode model answered a
+job with nobody logged in (job 0009, answer 64 at 23:22:41 on 2026-12-27).
 
 ## 2. User directions (2026-12-21)
 
@@ -92,7 +95,10 @@ does not remove that rule.
   engine: ready, working, cooling, limit reached, or unknown. Move work to an
   engine that has headroom. Never invent a limit that the vendor does not
   publish: show "limit status unknown" when it is not readable.
-  - Freebuff: about 60% of a day before limits (user report).
+  - Freebuff: human-started and person-present; limit status unknown unless
+    shown. Freebuff has no local unattended trigger and no exception. A free
+    Buffy schedule can run at most once every 15 minutes; a free scheduled
+    OpenCode worker answered a job with nobody logged in.
   - freecode.sh: a signed-in daily model window starts at the first request
     and lasts 24 h; Gemini Helium has a separate 7-day window; guests get 3
     prompts and a midnight UTC network reset (official docs, read 2026-12-21).
@@ -176,7 +182,7 @@ does not remove that rule.
 
 | Engine | What it is | In BuffDeck today | Limits and notes |
 | --- | --- | --- | --- |
-| Freebuff CLI | Free, ad-funded coding agent in the terminal (`freebuff`) | PTY tabs, human-started; chats read in History/VISUAL; handoffs load the composer | 1 CLI account per PC; about 60% of a full day before limits (user report); never auto-typed |
+| Freebuff CLI | Free, ad-funded coding agent in the terminal (`freebuff`) | PTY tabs, human-started; chats read in History/VISUAL; handoffs load the composer | 1 CLI account per PC; human-started, needs a person present, no local unattended trigger or exception; limit status unknown unless shown; never auto-typed |
 | Freebuff Desktop | Freebuff's desktop app (Electron) | Read-only monitor: project/thread data read from its state, never written; Desktop slot off by default | 1 Desktop account; never launched or signed out by BuffDeck; same account as CLI is fine |
 | freecode.sh (freecode) | Separate free coding agent by Freecode Inc.: web app, Desktop app (macOS Apple silicon, Windows x64, Linux x64), CLI `freecode` (`npm install -g freecode-sh`) | Installed on this Windows PC 2026-12-21: CLI `freecode 0.1.0-rc.1993` (npm) and Desktop `0.1.0-rc.2027` (`%LOCALAPPDATA%\Programs\freecode`, NSIS silent `/S`). Not signed in yet; reader is wired (`src/freecode.rs`, read-only SQLite) | No API key or card; sponsor/ads-funded; daily 24 h window, separate 7-day Gemini Helium window, guests 3 prompts; local folder projects or cloud projects; Desktop has "Ask for approval" / "Full access"; CLI is interactive only (docs: piping input or scripting unsupported; commands: `freecode [folder]`, `freecode chat`, `freecode -s <ID>`, `freecode login|logout|update`); automatic sends allowed per user, through a real PTY; terms license eligible sessions to AI-training partners (check before sensitive code) |
 | BuffDeck native tool loop | `src/toolcall/` + `src/computer/` + `hosted/tool_agent.mjs` on verified zero-price Kilo models | CLI: `buffdeck-msg tool run --allow-computer ...` (6 steps). In-app: "Use this PC" panel (24 steps, 10 min, STOP, model picker + fallback) | Free vision+tool models found in the live catalog on 2026-12-21: `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`; no live run yet |

@@ -58,10 +58,13 @@ Revisit this only when the user names another AI that can really use the
 computer.
 
 - **Core direction (2026-12-21, [CORE-SPEC.md](CORE-SPEC.md)):** many free
-  agents, one unified workflow. Freebuff (~60% of a day before limits, user
-  report) + freecode.sh (freecode by Freecode Inc., a separate product) aim
-  for 100% uptime, with BuffDeck's own free vision+tool models as the third
-  engine. Urgent needs: project and change tracking, one reading place for
+  agents, one unified workflow. Freebuff (human-started; needs a person
+  present, no local unattended trigger or exception) + freecode.sh (freecode
+  by Freecode Inc., a separate product) aim for 100% uptime, with BuffDeck's
+  own free vision+tool models as the third engine. A free Buffy schedule can
+  run at most once every 15 minutes; a free scheduled worker with the OpenCode
+  model answered job 0009 (answer 64 at 23:22:41 on 2026-12-27) with nobody
+  logged in. Urgent needs: project and change tracking, one reading place for
   Freebuff Desktop + Freebuff CLI + freecode.sh, and other PCs' projects and
   workflows as one unified workflow. Account rule: the same Freebuff account
   on Desktop + CLI is fine and shows no warning; a different account on each

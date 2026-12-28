@@ -163,7 +163,11 @@ Only the slot `credentials.json` paths are removed; no other files are touched.
 - Night mode ends by itself after **6 hours** (`NIGHT_MAX_MS`), when the brain
   is disabled, when the user clicks the chip, or when the brain chat ends.
 - Night/away automation for Freebuff requires both acknowledgements and is off
-  by default. For unattended work, use non-Freebuff providers
+  by default. Freebuff still needs a person present; there is no local
+  unattended trigger and no exception. A free Buffy schedule can run at most
+  once every 15 minutes. A free scheduled worker with the OpenCode model
+  answered job 0009 (answer 64 at 23:22:41 on 2026-12-27) with nobody logged
+  in. For unattended work, use non-Freebuff providers
   (OpenCode/Kilo/Antigravity/Junie/Local) where their own terms allow it.
 - Night mode never approves remote control and never changes account, fleet,
   pairing, or trust settings.

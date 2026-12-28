@@ -3366,7 +3366,7 @@ impl AppView {
             .child(row(
                 "Freebuff automatic sends",
                 if self.settings.freebuff_automation_ack {
-                    "On (opt-in). Automatic sends can break Freebuff terms; use non-Freebuff providers for away work."
+                    "On (opt-in). Automatic sends can break Freebuff terms. Freebuff still needs a person present; no local unattended trigger or exception. A free Buffy schedule runs at most once every 15 minutes; a free scheduled OpenCode worker answered job 0009 (answer 64) with nobody logged in on 2026-12-27."
                 } else {
                     "Off. Automatic sends to Freebuff stay blocked."
                 },
