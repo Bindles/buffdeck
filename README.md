@@ -1,3 +1,9 @@
+<!-- Nick: merge feat/buffdeck-batch-1, then close PRs #2, #3, #4. -->
+**Nick: merge `feat/buffdeck-batch-1`, then close PRs #2, #3, #4.**
+- PR #2 adds heartbeat age (stale after 45 min), STALE pill, and inbox unread count to the Fleet panel.
+- PR #3 fixes the `studio::builds` test on Windows by using `flowkit::python_command()`.
+- PR #4 adds a SEND NOTE box and per-machine SEND button to the Fleet panel (writes wire notes to a machine inbox).
+
 # BuffDeck
 
 BuffDeck is a native desktop workbench and control deck for coding agents on Linux and Windows. It runs the official CLIs of several providers (Freebuff, OpenCode, Kilo Code, Antigravity CLI, Junie Lite, and local/BYOK) in real terminal tabs, with strict Freebuff caps and safe defaults. It also reads local chat history, shows live work in one window, and links several PCs on the same local network (LAN) into one Fleet view.
