@@ -4519,7 +4519,11 @@ pub fn render(view: &Value, opts: &ViewOptions) -> Result<String, String> {
 
 fn section_list(view: &Value) -> String {
     view.as_object()
-        .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+        .map(|o| {
+            let mut ks: Vec<_> = o.keys().cloned().collect();
+            ks.sort();
+            ks.join(", ")
+        })
         .unwrap_or_default()
 }
 
