@@ -96,14 +96,45 @@ fn check(b: &Bundle) -> Result<usize> {
     for f in &b.files {
         let mut cmd = match f.name.rsplit('.').next().unwrap_or_default() {
             "py" => {
-                let mut c = Command::new("python3");
-                c.args([
-                    "-I",
-                    "-S",
-                    "-c",
-                    "import sys; compile(sys.stdin.read(), 'source.py', 'exec')",
-                ]);
-                c
+                if Command::new("python3")
+                    .arg("--version")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+                {
+                    let mut c = Command::new("python3");
+                    c.args([
+                        "-I",
+                        "-S",
+                        "-c",
+                        "import sys; compile(sys.stdin.read(), 'source.py', 'exec')",
+                    ]);
+                    c
+                } else if Command::new("python")
+                    .arg("--version")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+                {
+                    let mut c = Command::new("python");
+                    c.args([
+                        "-I",
+                        "-S",
+                        "-c",
+                        "import sys; compile(sys.stdin.read(), 'source.py', 'exec')",
+                    ]);
+                    c
+                } else {
+                    let mut c = Command::new("py");
+                    c.args([
+                        "-3",
+                        "-I",
+                        "-S",
+                        "-c",
+                        "import sys; compile(sys.stdin.read(), 'source.py', 'exec')",
+                    ]);
+                    c
+                }
             }
             "js" | "mjs" => {
                 let mut c = Command::new(

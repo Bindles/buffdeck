@@ -4519,7 +4519,11 @@ pub fn render(view: &Value, opts: &ViewOptions) -> Result<String, String> {
 
 fn section_list(view: &Value) -> String {
     view.as_object()
-        .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
+        .map(|o| {
+            let mut ks: Vec<_> = o.keys().cloned().collect();
+            ks.sort();
+            ks.join(", ")
+        })
         .unwrap_or_default()
 }
 
@@ -8621,10 +8625,25 @@ mod tests {
         // Whole view over HTTP is the same JSON as `buffdeck agent view`.
         let (status, body) = http_get(&ctl, "/ctl/agent/view");
         assert_eq!(status, 200, "{}", body);
-        assert_eq!(body, cli_json);
+        // The "time" field is wall-clock and changes between renders, so
+        // compare the JSON with "time" removed to avoid a 1 s race.
+        let strip_time = |v: &mut Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("time");
+            }
+        };
+        let mut body_v: Value = serde_json::from_str(&body).unwrap();
+        let mut cli_v: Value = serde_json::from_str(&cli_json).unwrap();
+        strip_time(&mut body_v);
+        strip_time(&mut cli_v);
+        assert_eq!(body_v, cli_v);
         let parsed: Value = serde_json::from_str(&body).unwrap();
         let view = current_view(&dir);
-        assert_eq!(parsed, view);
+        let mut parsed_n = parsed.clone();
+        let mut view_n = view.clone();
+        strip_time(&mut parsed_n);
+        strip_time(&mut view_n);
+        assert_eq!(parsed_n, view_n);
         assert_eq!(parsed["cursor"], "c-1");
         // `?section=gate` is the same as `view --section gate`.
         let opts = ViewOptions {
@@ -8634,6 +8653,7 @@ mod tests {
         let cli_gate = render(&view, &opts).unwrap();
         let (status, body) = http_get(&ctl, "/ctl/agent/view?section=gate");
         assert_eq!(status, 200, "{}", body);
+        // "time" lives only on the whole view, so the gate body compares directly.
         assert_eq!(body, cli_gate);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
