@@ -7,6 +7,7 @@
 //! (`OneUi`).
 
 mod board;
+mod pcs;
 fn supply_reset(reset: Option<i64>) -> String {
     reset
         .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
@@ -3214,10 +3215,11 @@ impl AppView {
             .pb(px(XL))
             .child(unix_header(
                 "TEAM",
-                "Workers, models and availability",
+                "PCs, workers, models and availability",
                 p.highlight,
                 None,
             ))
+            .child(pcs::pc_status_card(crate::util::now_ms()))
             .child(unix_card(
                 "Crew",
                 "Live engines",

@@ -63,6 +63,14 @@ impl AppView {
             self.workers_refresh_ms = now;
             dirty = true;
         }
+        // PC STATUS on TEAM reads small beat files only while that screen is open.
+        if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::Team
+            && now.saturating_sub(self.pc_status_refresh_ms) >= 2000
+        {
+            self.pc_status_refresh_ms = now;
+            dirty = true;
+        }
         dirty = self.tick_scan_results(now, dirty);
         let live_reqs = self.tick_live_requests(now);
         dirty = self.tick_terms(now, cx, dirty);

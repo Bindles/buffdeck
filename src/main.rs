@@ -60,6 +60,7 @@ mod notify;
 mod onboarding;
 mod one;
 mod panel;
+mod pc_status;
 mod peers;
 mod phone;
 mod plan;

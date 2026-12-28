@@ -205,6 +205,8 @@ pub struct AppView {
     pub(crate) needs_sig: String,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
+    /// Last PC STATUS refresh on TEAM (ms since epoch).
+    pub(crate) pc_status_refresh_ms: i64,
     /// Last `agent_stats.json` text this app wrote (a change repaints the board).
     pub(crate) agents_state_text: String,
     /// Last `agents.json` text this app wrote (the agent view state file).

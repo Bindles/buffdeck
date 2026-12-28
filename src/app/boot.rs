@@ -280,6 +280,7 @@ impl AppView {
             needs_last_scan_ms: 0,
             needs_sig: String::new(),
             workers_refresh_ms: 0,
+            pc_status_refresh_ms: 0,
             agents_state_text: String::new(),
             agent_view_text: String::new(),
             agents_selected: None,
