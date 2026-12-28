@@ -145,7 +145,7 @@ impl AppView {
         scroll = scroll.child(self.fleet_accounts_card(&project_view));
 
         // Flock system state from the shared flock folder (read-only).
-        scroll = scroll.child(self.flock_system_card());
+        scroll = scroll.child(self.flock_system_card(window, cx));
 
         // Live workers in the one terminal container, with FOCUS buttons.
         scroll = scroll.child(self.fleet_workers_card(cx));

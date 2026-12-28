@@ -38,6 +38,7 @@ mod factory;
 mod fallback;
 mod fleet;
 mod fleet_core;
+mod flock_send;
 mod flock_state;
 mod flowkit;
 mod folder;
