@@ -34,8 +34,10 @@ fn views_overview_visible_tabs_puts_pinned_first() {
 
 #[test]
 fn views_overview_layout_save_and_restore_round_trip() {
-    let mut ui = VisualUi::default();
-    ui.account_filter = Some(1);
+    let mut ui = VisualUi {
+        account_filter: Some(1),
+        ..Default::default()
+    };
     ui.pinned[2] = true;
     let saved = ui.snapshot_layout();
     let json = serde_json::to_string(&saved).unwrap();
