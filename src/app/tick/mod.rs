@@ -64,12 +64,16 @@ impl AppView {
             dirty = true;
         }
         // PC STATUS on TEAM reads small beat files only while that screen is open.
-        if self.settings.one_ui
-            && self.one.screen == crate::views_one::OneScreen::Team
-            && now.saturating_sub(self.pc_status_refresh_ms) >= 2000
-        {
-            self.pc_status_refresh_ms = now;
-            dirty = true;
+        if self.settings.one_ui && self.one.screen == crate::views_one::OneScreen::Team {
+            // Crown flash and rainbow row text repaint on the fast tick;
+            // reduce motion keeps the card static.
+            if !self.settings.reduce_motion {
+                dirty = true;
+            }
+            if now.saturating_sub(self.pc_status_refresh_ms) >= 2000 {
+                self.pc_status_refresh_ms = now;
+                dirty = true;
+            }
         }
         dirty = self.tick_scan_results(now, dirty);
         let live_reqs = self.tick_live_requests(now);

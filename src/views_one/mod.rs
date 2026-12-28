@@ -3219,7 +3219,10 @@ impl AppView {
                 p.highlight,
                 None,
             ))
-            .child(pcs::pc_status_card(crate::util::now_ms()))
+            .child(pcs::pc_status_card(
+                crate::util::now_ms(),
+                self.settings.reduce_motion,
+            ))
             .child(unix_card(
                 "Crew",
                 "Live engines",

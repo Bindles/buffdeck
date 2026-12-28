@@ -6,6 +6,11 @@ impl AppView {
     pub fn tick_interval_ms(&self) -> u64 {
         if self.live.iter().flatten().any(|l| l.working) {
             80
+        } else if self.settings.one_ui
+            && self.one.screen == crate::views_one::OneScreen::Team
+            && !self.settings.reduce_motion
+        {
+            150
         } else if self.live.iter().flatten().any(|l| l.session.alive())
             || self.wb_ui.running_count() > 0
         {
