@@ -63,6 +63,7 @@ pub(super) struct AuthSession {
 #[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub(super) struct StateUser {
+    pub(super) id: Option<String>,
     pub(super) email: Option<String>,
 }
 
@@ -71,6 +72,8 @@ pub(super) struct StateUser {
 pub(super) struct StateProject {
     pub(super) name: Option<String>,
     pub(super) location: Option<String>,
+    #[serde(rename = "accountId")]
+    pub(super) account_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Default)]

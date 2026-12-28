@@ -27,6 +27,7 @@ portable-pty = "0.9"
 vt100 = "0.18"
 libc = "0.2"
 socket2 = "0.6"
+tiny_http = "0.12"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]

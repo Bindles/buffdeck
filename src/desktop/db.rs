@@ -200,6 +200,16 @@ pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
     {
         data.email = email;
     }
+    for s in state.auth_sessions.values() {
+        let Some(u) = s.user.as_ref() else {
+            continue;
+        };
+        let id = u.id.as_deref().map(str::trim).unwrap_or("");
+        let email = u.email.as_deref().map(str::trim).unwrap_or("");
+        if !id.is_empty() && !email.is_empty() && !data.auth_accounts.iter().any(|(a, _)| a == id) {
+            data.auth_accounts.push((id.to_string(), email.to_string()));
+        }
+    }
 
     let projects_dir = home.join("projects");
     let mut threads: Vec<DesktopThread> = Vec::new();
@@ -300,6 +310,7 @@ pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
                 name,
                 chats,
                 updated_at: newest,
+                account_id: st.and_then(|p| p.account_id.clone()).unwrap_or_default(),
             });
         }
     } else {
@@ -323,6 +334,7 @@ pub fn scan_home(home: &Path, cache: &mut DesktopCache) -> DesktopData {
             name,
             chats: 0,
             updated_at: 0,
+            account_id: sp.account_id.clone().unwrap_or_default(),
         });
     }
 

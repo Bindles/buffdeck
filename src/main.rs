@@ -1,5 +1,6 @@
 mod a2a;
 mod account_limits;
+mod account_projects;
 mod actions;
 mod agent_mesh;
 mod agent_stats;
@@ -63,6 +64,7 @@ mod one;
 mod panel;
 mod peers;
 mod phone;
+mod phone_web;
 mod plan;
 mod platform;
 mod preview;
