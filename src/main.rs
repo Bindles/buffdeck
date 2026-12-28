@@ -189,6 +189,9 @@ fn main() {
     if args.get(1).map(|s| s.as_str()) == Some("notice") {
         std::process::exit(notices::cli(&args[2..]));
     }
+    if args.get(1).map(|s| s.as_str()) == Some("needs") {
+        std::process::exit(needs_you::cli(&args[2..]));
+    }
     // Hidden runner of one side agent started by `ctl agents start`.
     if args.get(1).map(|s| s.as_str()) == Some("__side-run") {
         std::process::exit(side_agents::runner_cli(&args[2..]));

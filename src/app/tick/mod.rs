@@ -55,7 +55,7 @@ impl AppView {
 
         dirty = self.tick_commands(cx, dirty);
         dirty = self.tick_buffy(now, cx, dirty);
-        dirty = self.tick_needs_you(now, dirty);
+        dirty = self.tick_needs_you(now, dirty, cx);
         dirty = self.tick_notices(now, cx, dirty);
         // WORKERS reads live sources (process list, lane files, chats) every 2 s.
         if self.settings.one_ui

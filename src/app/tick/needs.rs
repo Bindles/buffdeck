@@ -6,8 +6,9 @@
 //! back through the existing paths (`a2a reply` / `a2a done`,
 //! `resolve_remote_request`, `handle_task_reopen` / `handle_task_remove`).
 //! Flock asks with a real sender and thread are answered with one normal reply
-//! file; blocked flock rows stay read-only. Keys open rows, move, and `A`
-//! starts an answer for the selected flock ask. Enter and Esc never answer.
+//! file; blocked flock rows stay read-only. Arrows move, `1`–`9` pick an
+//! option, Enter opens a free-text reply, Esc closes it, `r` refreshes now.
+//! New items pop one drawn card with the source name, never a native toast.
 
 use super::super::*;
 use crate::buffy_ctl;
@@ -71,48 +72,17 @@ impl AppView {
 
     /// Poll sources, toast new items, write state files on change, blink the
     /// window title until read. The first open item stays in the bar.
-    pub(super) fn tick_needs_you(&mut self, now_ms: i64, mut dirty: bool) -> bool {
+    pub(super) fn tick_needs_you(
+        &mut self,
+        now_ms: i64,
+        mut dirty: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let scan_due =
             self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 2000;
         if scan_due {
             let first_scan = self.needs_last_scan_ms == 0;
-            self.needs_last_scan_ms = now_ms;
-            let src = self.needs_sources(now_ms);
-            self.needs_task_stats = src.stats;
-            self.needs_status = src.flock_status.clone();
-            let toasts = self.needs.absorb(&src);
-            if let Some(id) = self.needs_answer_to.clone()
-                && !self.needs.items.iter().any(|i| i.id == id)
-            {
-                self.needs_answer_to = None;
-                self.needs_answer_draft.clear();
-                dirty = true;
-            }
-            if !toasts.is_empty() {
-                // The first scan after a start is silent: rows already there
-                // when BuffDeck was closed only join the queue. Later groups
-                // of new items make one toast, not one helper per item.
-                if !first_scan
-                    && !self.window_active
-                    && self.settings.notify_autonomy
-                    && let Some(batch) = needs_you::toast_batch(&toasts)
-                {
-                    match batch.item_id.as_deref() {
-                        Some(id) => crate::notify::notify_needs(id, &batch.title, &batch.body),
-                        None => crate::notify::notify(&batch.title, &batch.body),
-                    }
-                }
-                dirty = true;
-            }
-            let sig = format!(
-                "{:?}|{:?}|{:?}",
-                self.needs.items, src.stats, src.flock_status
-            );
-            if sig != self.needs_sig {
-                self.needs_sig = sig;
-                self.needs_write_files(&src.stats, now_ms);
-                dirty = true;
-            }
+            dirty = self.needs_scan_now(now_ms, first_scan, dirty, cx);
         }
         #[cfg(windows)]
         if let Some(id) = crate::notify::take_needs_click() {
@@ -129,6 +99,62 @@ impl AppView {
             dirty = true;
         }
         if self.needs.tick_blink(now_ms) {
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// Read every source once now, absorb it, toast new items through the
+    /// drawn card window and write state files when the queue changes. The
+    /// first scan of a run is silent so a restart never replays old cards.
+    pub(super) fn needs_scan_now(
+        &mut self,
+        now_ms: i64,
+        first_scan: bool,
+        mut dirty: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.needs_last_scan_ms = now_ms;
+        let src = self.needs_sources(now_ms);
+        self.needs_task_stats = src.stats;
+        self.needs_status = src.flock_status.clone();
+        let toasts = self.needs.absorb(&src);
+        if let Some(id) = self.needs_answer_to.clone()
+            && !self.needs.items.iter().any(|i| i.id == id)
+        {
+            self.needs_answer_to = None;
+            self.needs_answer_draft.clear();
+            dirty = true;
+        }
+        if !toasts.is_empty() {
+            // One drawn card per new item. The title is the source PC and the
+            // line reads `AW asks: allow port 22?`. No native toast is used.
+            if !first_scan && self.settings.notify_autonomy {
+                let notices: Vec<crate::notices::Notice> = toasts
+                    .iter()
+                    .map(needs_you::NeedsToast::to_drawn_notice)
+                    .collect();
+                let reduce_motion = self.settings.reduce_motion;
+                self.notice_toast.update(cx, |toast, cx| {
+                    toast.set_reduce_motion(reduce_motion);
+                    toast.push(notices, cx);
+                });
+                for t in &toasts {
+                    bd_log!(info, "needs", "new item toast: {}", t.drawn_text);
+                }
+            }
+            dirty = true;
+        }
+        let sig = format!(
+            "{:?}|{:?}|{:?}|{}",
+            self.needs.items,
+            src.stats,
+            src.flock_status,
+            self.needs.answered.len()
+        );
+        if sig != self.needs_sig {
+            self.needs_sig = sig;
+            self.needs_write_files(&src.stats, now_ms);
             dirty = true;
         }
         dirty
@@ -189,38 +215,90 @@ impl AppView {
         Ok(format!("{} — {} [{}]", item.id, msg, effect.describe()))
     }
 
-    /// Start an answer for the selected flock ask (key `A`). Only a flock ask
-    /// with a real sender and thread can enter answer mode; read-only rows
-    /// show a plain note and open no composer.
+    /// Open the selected item: a free-text row opens the reply composer; an
+    /// options row shows a key hint; a read-only row shows a plain note.
     pub fn needs_begin_answer(&mut self) -> bool {
-        let Some(item) = self.needs.items.get(self.needs.selected) else {
+        let Some(item) = self.needs.items.get(self.needs.selected).cloned() else {
             return false;
         };
-        if !item.can_answer() {
-            if matches!(item.kind, NeedKind::FlockAsk | NeedKind::FlockBlocked) {
-                self.needs.last_result =
-                    "Read-only row · no reply path from its source".to_string();
-                return true;
-            }
-            return false;
+        if item.takes_text() {
+            let thread_note = item
+                .flock_thread
+                .as_ref()
+                .map(|t| format!(" · reply to inbox/{} in ask {}", t.to_seat, t.ask_id))
+                .unwrap_or_default();
+            self.needs_answer_to = Some(item.id.clone());
+            self.needs_answer_draft.clear();
+            self.needs.last_result = format!(
+                "Type your answer{} · Enter sends · Esc cancels",
+                thread_note
+            );
+            return true;
         }
-        let Some(thread) = item.flock_thread.clone() else {
-            return false;
-        };
-        self.needs_answer_to = Some(item.id.clone());
-        self.needs_answer_draft.clear();
-        self.needs.last_result = format!(
-            "Reply to {} in ask {} · type your answer · Ctrl+Enter sends · Esc cancels",
-            thread.to_seat, thread.ask_id
-        );
-        true
+        if !item.options.is_empty() {
+            self.needs.last_result = format!(
+                "Press 1–{} or tap an option to answer",
+                item.options.len().min(9)
+            );
+            return true;
+        }
+        if matches!(item.kind, NeedKind::FlockAsk | NeedKind::FlockBlocked) {
+            self.needs.last_result = "Read-only row · no reply path from its source".to_string();
+            return true;
+        }
+        false
     }
 
-    /// One key on the NEEDS YOU view. 1..9 open row n; arrows move; `A` starts
-    /// an answer for the selected flock ask. Enter and Esc answer nothing.
-    pub fn needs_apply_key(&mut self, key: &str, ctrl: bool, alt: bool, _now_ms: i64) -> bool {
+    /// One key on the NEEDS YOU view: arrows move, `1`–`9` answer with that
+    /// option, Enter opens the selected item, Esc closes it, `r` reads the
+    /// live sources now.
+    pub fn needs_apply_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        now_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match needs_you::key_action(key, ctrl, alt) {
-            needs_you::NeedsKey::Open(n) => self.needs.open_index(n.saturating_sub(1)),
+            needs_you::NeedsKey::Pick(n) => {
+                let Some(item) = self.needs.items.get(self.needs.selected).cloned() else {
+                    return true;
+                };
+                let Some(option) = item.options.get(n.saturating_sub(1)).cloned() else {
+                    self.needs.last_result = if item.takes_text() {
+                        "This item takes typed words · press Enter to type".to_string()
+                    } else {
+                        format!("No option {} on this row", n)
+                    };
+                    return true;
+                };
+                match self.needs_answer_by_id(&item.id, &option, now_ms) {
+                    Ok(msg) => self.toast(format!("Answered: {}", msg), pal().lime),
+                    Err(e) => {
+                        self.needs.last_result = format!("Not sent: {}", e);
+                        self.toast(format!("Not sent: {}", e), pal().amber);
+                    }
+                }
+                true
+            }
+            needs_you::NeedsKey::Open => self.needs_begin_answer(),
+            needs_you::NeedsKey::Close => {
+                self.needs_answer_to = None;
+                self.needs_answer_draft.clear();
+                self.needs.chosen = None;
+                self.needs.last_result = "Closed · item stays in the list".to_string();
+                true
+            }
+            needs_you::NeedsKey::Refresh => {
+                let first_scan = self.needs_last_scan_ms == 0;
+                let dirty = self.needs_scan_now(now_ms, first_scan, true, cx);
+                self.needs.mark_read();
+                if dirty {
+                    cx.notify();
+                }
+                true
+            }
             needs_you::NeedsKey::Answer => self.needs_begin_answer(),
             needs_you::NeedsKey::Prev => {
                 self.needs.step(false);

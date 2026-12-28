@@ -4360,6 +4360,7 @@ mod tests {
             },
             question: "buffy-1 asks: Can you read the shared folder?".into(),
             options: vec!["On it".into(), "Done".into()],
+            free_text: false,
             arrived_ms: now_ms,
             time: "2026-12-25 18:00:00".into(),
             flock_thread: None,

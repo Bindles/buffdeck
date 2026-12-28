@@ -356,6 +356,7 @@ impl AppView {
             desk_result: Arc::new(Mutex::new(None)),
             desk_inflight: false,
         };
+        app.needs.load_answered();
         app.record_window_bounds(window);
         app.seed_notify_seen();
         app.bounds_sub = Some(cx.observe_window_bounds(window, |this, window, _cx| {
@@ -374,9 +375,9 @@ impl AppView {
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
         // Drawn notice toast: one borderless no-focus window in this process.
-        if app.settings.notice_toast == crate::notices::NoticeToastPath::Drawn {
-            crate::notice_toast::open_window(app.notice_toast.clone(), cx);
-        }
+        // Needs-you toasts always use this drawn card path, so the window is
+        // opened for both notice settings; it stays hidden while no card is up.
+        crate::notice_toast::open_window(app.notice_toast.clone(), cx);
         // Start this PC's listed tools once, inside the existing startup path.
         crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to

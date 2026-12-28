@@ -1,14 +1,17 @@
 //! One shared flock notice list: `<live home>/notices.md`.
 //!
-//! The list is append only, newest last. Each notice is one line with tab
-//! fields used by the flock: `time<TAB>pc<TAB>kind<TAB>text<TAB>detail`.
-//! A small `<live home>/notices.seen` file keeps the byte position of the last
-//! line already shown, so a restart never shows an old line again.
+//! Each notice is one line with tab fields used by the flock:
+//! `time<TAB>pc<TAB>kind<TAB>text<TAB>detail`. Writers may append at the end or
+//! prepend at the top; the order does not matter. A small
+//! `<live home>/notices.seen` file keeps the fingerprints of the lines already
+//! shown, so a restart never shows an old line again and a new line at the top
+//! still shows once.
 //!
 //! `buffdeck notice add ...` appends one line with no window and no Freebuff.
 //! The app watcher turns each new line into one quiet desktop toast.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -48,11 +51,20 @@ impl Notice {
     }
 }
 
-/// Watch position for one app run. `None` means the seen file has not been
+/// Watch state for one app run. `None` means the seen file has not been
 /// loaded yet; the first poll either reads it or takes a baseline.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoticeWatch {
-    pub cursor: Option<u64>,
+    seen: Option<SeenState>,
+}
+
+/// Saved read state: file length at the last poll and the fingerprints of all
+/// notice lines already shown. A fingerprint set works for any file order, so
+/// a prepended line is new and old lines never replay after a restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SeenState {
+    bytes: u64,
+    lines: BTreeSet<u64>,
 }
 
 /// Flatten control characters and runs of spaces into one trimmed line.
@@ -210,21 +222,49 @@ pub fn seen_path(home: &Path) -> PathBuf {
     home.join(SEEN_FILE)
 }
 
-/// Read the saved byte position from `<home>/notices.seen`.
-pub fn load_seen(home: &Path) -> Option<u64> {
-    let text = fs::read_to_string(seen_path(home)).ok()?;
-    let text = text.trim();
-    if let Some(v) = text.strip_prefix("offset=") {
-        return v.trim().parse::<u64>().ok();
+fn line_fingerprint(line: &str) -> u64 {
+    // FNV-1a 64-bit: stable, small, and enough to identify one notice line.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in line.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
     }
-    text.parse::<u64>().ok()
+    hash
 }
 
-fn save_seen(home: &Path, offset: u64) -> Result<(), String> {
+/// Read the saved seen lines from `<home>/notices.seen`.
+/// The older byte-offset format cannot follow a prepended file, so it returns
+/// `None`; the next poll takes a fresh baseline with no old replay.
+fn load_seen(home: &Path) -> Option<SeenState> {
+    let text = fs::read_to_string(seen_path(home)).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "v2" {
+        return None;
+    }
+    let mut bytes = None;
+    let mut seen = BTreeSet::new();
+    for raw in lines {
+        let line = raw.trim();
+        if let Some(v) = line.strip_prefix("bytes=") {
+            bytes = v.trim().parse::<u64>().ok();
+        } else if !line.is_empty() {
+            seen.insert(u64::from_str_radix(line, 16).ok()?);
+        }
+    }
+    Some(SeenState {
+        bytes: bytes?,
+        lines: seen,
+    })
+}
+
+fn save_seen(home: &Path, state: &SeenState) -> Result<(), String> {
     let path = seen_path(home);
     let tmp = home.join(format!("{}.tmp.{}", SEEN_FILE, std::process::id()));
-    fs::write(&tmp, format!("offset={offset}\n"))
-        .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
+    let mut text = format!("v2\nbytes={}\n", state.bytes);
+    for hash in &state.lines {
+        text.push_str(&format!("{hash:016x}\n"));
+    }
+    fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
     if fs::rename(&tmp, &path).is_err() {
         let result = fs::copy(&tmp, &path)
             .map(|_| ())
@@ -235,60 +275,55 @@ fn save_seen(home: &Path, offset: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Read new complete notice lines after the saved position.
+/// Read new complete notice lines wherever they were added in the file.
 ///
-/// First poll with no `notices.seen`: take the current end of the list as the
-/// baseline and show nothing, so old lines never toast on first start.
-/// A file that shrank is treated the same way: old lines never replay.
+/// First poll with no `notices.seen`: record the current lines as the baseline
+/// and show nothing, so old lines never toast on first start.
+/// A line already shown never shows again; a new line at the top, middle or
+/// end shows once. A trailing partial line waits for its newline.
 pub fn poll_notices(home: &Path, watch: &mut NoticeWatch) -> Vec<Notice> {
     let path = home.join("notices.md");
-    let len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let offset = match watch.cursor {
-        Some(o) => o,
+    let raw = fs::read(&path).unwrap_or_default();
+    let len = raw.len() as u64;
+    let complete = match raw.iter().rposition(|b| *b == b'\n') {
+        Some(last_nl) => &raw[..=last_nl],
+        None => &raw[..0],
+    };
+    let text = String::from_utf8_lossy(complete);
+    let fresh_state = || SeenState {
+        bytes: len,
+        lines: text
+            .lines()
+            .filter(|line| parse_line(line).is_some())
+            .map(line_fingerprint)
+            .collect(),
+    };
+    let mut state = match watch.seen.take() {
+        Some(state) => state,
         None => match load_seen(home) {
-            Some(o) => o,
+            Some(state) => state,
             None => {
-                watch.cursor = Some(len);
-                let _ = save_seen(home, len);
+                let state = fresh_state();
+                let _ = save_seen(home, &state);
+                watch.seen = Some(state);
                 return Vec::new();
             }
         },
     };
-    if offset > len {
-        watch.cursor = Some(len);
-        let _ = save_seen(home, len);
-        return Vec::new();
-    }
-    if offset == len {
-        watch.cursor = Some(offset);
-        return Vec::new();
-    }
-    let mut file = match File::open(&path) {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
-    if file.seek(SeekFrom::Start(offset)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if file.read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n') else {
-        // Wait for the writer to finish the line.
-        return Vec::new();
-    };
-    let processed = &buf[..=last_nl];
-    let text = String::from_utf8_lossy(processed);
     let mut out = Vec::new();
     for line in text.lines() {
         if let Some(notice) = parse_line(line) {
-            out.push(notice);
+            let hash = line_fingerprint(line);
+            if state.lines.insert(hash) {
+                out.push(notice);
+            }
         }
     }
-    let new_offset = offset + processed.len() as u64;
-    watch.cursor = Some(new_offset);
-    let _ = save_seen(home, new_offset);
+    if state.bytes != len || !out.is_empty() {
+        state.bytes = len;
+        let _ = save_seen(home, &state);
+    }
+    watch.seen = Some(state);
     out
 }
 
@@ -445,8 +480,8 @@ mod tests {
         let mut watch = NoticeWatch::default();
         assert!(poll_notices(&home, &mut watch).is_empty());
         let len = fs::metadata(home.join("notices.md")).unwrap().len();
-        assert_eq!(watch.cursor, Some(len));
-        assert_eq!(load_seen(&home), Some(len));
+        assert_eq!(watch.seen.as_ref().map(|s| s.bytes), Some(len));
+        assert_eq!(load_seen(&home), watch.seen);
         assert!(seen_path(&home).is_file());
         let _ = fs::remove_dir_all(&home);
     }
@@ -468,7 +503,7 @@ mod tests {
         // A new app run loads the seen position from the live home.
         let mut restarted = NoticeWatch::default();
         assert!(poll_notices(&home, &mut restarted).is_empty());
-        assert_eq!(restarted.cursor, watch.cursor);
+        assert_eq!(restarted.seen, watch.seen);
         append_notice(&home, "legion", "test", "new three", "").unwrap();
         let got = poll_notices(&home, &mut restarted);
         assert_eq!(got.len(), 1);
@@ -496,10 +531,55 @@ mod tests {
         let got = poll_notices(&home, &mut watch);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].text, "half line");
-        // A replaced shorter file is treated as a new baseline, not replayed.
+        // A replaced shorter file does not replay lines already seen.
         fs::write(home.join("notices.md"), "# h\n").unwrap();
         assert!(poll_notices(&home, &mut watch).is_empty());
-        assert_eq!(load_seen(&home), Some(4));
+        assert_eq!(load_seen(&home).unwrap().bytes, 4);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn prepended_line_shows_once_and_old_offset_resets_cleanly() {
+        let home = temp_home("prepend");
+        let old_one = "2026-12-28T09:00:00Z\taw\talert\told one\t-";
+        let old_two = "2026-12-28T09:01:00Z\taw\talert\told two\t-";
+        fs::write(
+            home.join("notices.md"),
+            format!("# h\n{old_one}\n{old_two}\n"),
+        )
+        .unwrap();
+        let mut watch = NoticeWatch::default();
+        assert!(poll_notices(&home, &mut watch).is_empty());
+        // notify.py prepends the newest line above the old lines.
+        let fresh = "2026-12-28T09:02:00Z\taw\talert\tnew top\t-";
+        fs::write(
+            home.join("notices.md"),
+            format!("# h\n{fresh}\n{old_one}\n{old_two}\n"),
+        )
+        .unwrap();
+        let got = poll_notices(&home, &mut watch);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "new top");
+        assert_eq!(got[0].pc, "aw");
+        // The same file on a new run shows nothing again.
+        assert!(poll_notices(&home, &mut watch).is_empty());
+        let mut restarted = NoticeWatch::default();
+        assert!(poll_notices(&home, &mut restarted).is_empty());
+        // A new line in the middle still shows once, in file order.
+        let middle = "2026-12-28T09:03:00Z\tasus\tchat\tmiddle row\t-";
+        fs::write(
+            home.join("notices.md"),
+            format!("# h\n{fresh}\n{middle}\n{old_one}\n{old_two}\n"),
+        )
+        .unwrap();
+        let got = poll_notices(&home, &mut restarted);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "middle row");
+        // A legacy offset cursor takes a fresh baseline: no old replay.
+        fs::write(seen_path(&home), "offset=10\n").unwrap();
+        let mut legacy = NoticeWatch::default();
+        assert!(poll_notices(&home, &mut legacy).is_empty());
+        assert!(load_seen(&home).is_some());
         let _ = fs::remove_dir_all(&home);
     }
 

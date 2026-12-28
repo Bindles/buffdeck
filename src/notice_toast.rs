@@ -196,6 +196,11 @@ pub struct NoticeToastView {
     last_placed_cards: usize,
     last_visible: bool,
     attach_logged: bool,
+    /// Linux toast window handle while a card is active. Opened on demand and
+    /// closed when idle so no window maps at boot or takes focus.
+    window: Option<WindowHandle<NoticeToastView>>,
+    opening: bool,
+    retry_after_ms: i64,
 }
 
 impl NoticeToastView {
@@ -212,6 +217,9 @@ impl NoticeToastView {
             last_placed_cards: usize::MAX,
             last_visible: false,
             attach_logged: false,
+            window: None,
+            opening: false,
+            retry_after_ms: 0,
         }
     }
 
@@ -267,6 +275,7 @@ impl NoticeToastView {
         .detach();
     }
 
+    #[cfg(windows)]
     fn attach_window(&mut self) {
         let hwnd = win::find_toast_window();
         if hwnd == 0 {
@@ -286,9 +295,79 @@ impl NoticeToastView {
         }
     }
 
+    #[cfg(windows)]
+    fn place_native_window(&mut self, cards: usize, want_visible: bool) {
+        win::place(self.hwnd, cards, want_visible);
+    }
+
+    /// Linux: open the toast window only when a card is active, already
+    /// placed in the bottom-right corner. `WindowKind::PopUp` is an X11
+    /// override-redirect window, so the window manager never focuses it.
+    fn open_linux_window(&mut self, cx: &mut Context<Self>) {
+        if cfg!(windows) || self.window.is_some() || self.opening {
+            return;
+        }
+        self.opening = true;
+        let primary = cx.primary_display();
+        let bounds = match primary {
+            Some(display) => {
+                let b = display.visible_bounds();
+                bottom_right_bounds(b.origin.x + b.size.width, b.origin.y + b.size.height)
+            }
+            None => bottom_right_bounds(px(1920.0), px(1040.0)),
+        };
+        let toast = cx.entity();
+        let task = cx.open_window(toast_options(bounds), move |window, _cx| {
+            // Wayland can make the card click-through; X11 ignores this call.
+            window.set_input_region(Some(&[]));
+            toast.clone()
+        });
+        let this = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.opening = false;
+                match result {
+                    Ok(handle) => {
+                        view.window = Some(handle);
+                        crate::log::log_line(
+                            crate::log::Level::Info,
+                            "notice",
+                            "drawn toast window opened in the bottom-right corner (Linux, no focus)",
+                        );
+                        if !view.linux_wants_window() {
+                            view.close_linux_window(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Err(err) => {
+                        view.retry_after_ms = crate::util::now_ms() + 5_000;
+                        crate::log::log_line(
+                            crate::log::Level::Error,
+                            "notice",
+                            &format!("drawn toast window failed to open: {err}"),
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn linux_wants_window(&self) -> bool {
+        !self.quiet && !self.queue.active.is_empty()
+    }
+
+    fn close_linux_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     /// One animation step. Returns false when no card is active or waiting.
     fn advance(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.hwnd == 0 {
+        if cfg!(windows) && self.hwnd == 0 {
             self.attach_window();
         }
         let now = crate::util::now_ms();
@@ -319,11 +398,20 @@ impl NoticeToastView {
         } else {
             0
         };
-        if self.hwnd != 0 && (self.last_placed_cards != cards || self.last_visible != want_visible)
-        {
-            win::place(self.hwnd, cards, want_visible);
-            self.last_placed_cards = cards;
-            self.last_visible = want_visible;
+        if cfg!(windows) {
+            if self.hwnd != 0
+                && (self.last_placed_cards != cards || self.last_visible != want_visible)
+            {
+                self.place_native_window(cards, want_visible);
+                self.last_placed_cards = cards;
+                self.last_visible = want_visible;
+            }
+        } else if want_visible {
+            if self.window.is_none() && !self.opening && now >= self.retry_after_ms {
+                self.open_linux_window(cx);
+            }
+        } else {
+            self.close_linux_window(cx);
         }
         if !self.queue.active.is_empty() {
             cx.notify();
@@ -361,12 +449,17 @@ impl NoticeToastView {
         }
     }
 
-    fn card(&self, index: usize, card: &ActiveCard) -> AnyElement {
+    fn card(&self, index: usize, total: usize, card: &ActiveCard) -> AnyElement {
         let (alpha, slide) = card_pose(card.age_ms, card.dwell_ms, self.reduce_motion);
         let color = pc_color(&card.notice.pc);
         let title = pc_title(&card.notice.pc);
         let text = card.notice.text.clone();
-        let top = card_top(index) + slide;
+        let base_top = if cfg!(windows) {
+            card_top(index)
+        } else {
+            card_top_bottom(total, index)
+        };
+        let top = base_top + slide;
         div()
             .absolute()
             .left(px(PAD_LEFT))
@@ -445,27 +538,39 @@ impl NoticeToastView {
 
 impl Render for NoticeToastView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let total = self.queue.active.len();
         let cards: Vec<AnyElement> = self
             .queue
             .active
             .iter()
             .enumerate()
-            .map(|(i, card)| self.card(i, card))
+            .map(|(i, card)| self.card(i, total, card))
             .collect();
         div().relative().size_full().children(cards)
     }
 }
 
-/// Open the one drawn toast window in this same process: borderless pop-up,
-/// no focus, transparent background, tool window (not in Alt+Tab or the
-/// taskbar), topmost. Starts off-screen and shows only when a card is active.
-pub fn open_window(toast: Entity<NoticeToastView>, cx: &mut App) {
-    let (w, h) = window_size(0);
-    let bounds = Bounds {
-        origin: point(px(-32000.0), px(-32000.0)),
+/// Fixed bottom-right bounds for the Linux toast window. The window has room
+/// for three cards; cards anchor to the bottom so one or two cards sit in the
+/// same corner as on Windows.
+pub fn bottom_right_bounds(work_right: Pixels, work_bottom: Pixels) -> Bounds<Pixels> {
+    let (w, h) = window_size(MAX_CARDS);
+    Bounds {
+        origin: point(work_right - px(w), work_bottom - px(h)),
         size: size(px(w), px(h)),
-    };
-    let options = WindowOptions {
+    }
+}
+
+/// Top of card `index` when cards anchor to the bottom of the fixed-size
+/// Linux window. The bottom gap matches `window_size(cards)`.
+pub fn card_top_bottom(cards: usize, index: usize) -> f32 {
+    let (_, full_h) = window_size(MAX_CARDS);
+    let (_, stack_h) = window_size(cards);
+    card_top(index) + (full_h - stack_h)
+}
+
+fn toast_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
@@ -481,11 +586,27 @@ pub fn open_window(toast: Entity<NoticeToastView>, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: None,
         ..Default::default()
+    }
+}
+
+/// Open the one drawn toast window in this same process: borderless pop-up,
+/// no focus, transparent background, tool window (not in Alt+Tab or the
+/// taskbar), topmost. On Windows it starts off-screen and shows only when a
+/// card is active. On Linux the window is opened only while a card is active,
+/// already placed in the bottom-right corner, so nothing maps at boot.
+pub fn open_window(toast: Entity<NoticeToastView>, cx: &mut App) {
+    if !cfg!(windows) {
+        return;
+    }
+    let (w, h) = window_size(0);
+    let bounds = Bounds {
+        origin: point(px(-32000.0), px(-32000.0)),
+        size: size(px(w), px(h)),
     };
     // Open this view as the window's own root, NOT through `gpui_kit::open_window`:
     // that wrapper mounts the component Root plugin, which paints the light
     // theme background and window border, an opaque white box behind the cards.
-    cx.open_window(options, move |_window, _cx| toast.clone())
+    cx.open_window(toast_options(bounds), move |_window, _cx| toast.clone())
         .detach_and_log_err(cx);
 }
 
@@ -606,22 +727,14 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
-mod win {
-    pub fn find_toast_window() -> isize {
-        0
-    }
-    pub fn configure(_hwnd: isize) {}
-    pub fn place(_hwnd: isize, _cards: usize, _show: bool) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        APPEAR_MS, CARD_H, DWELL_LONG_MS, DWELL_MS, FADE_MS, LONG_TEXT_CHARS, Notice, PC_ASUS,
-        PC_AW, PC_LEGION, SLIDE_PX, ToastQueue, card_pose, card_top, dwell_for, pc_color, pc_title,
-        window_size,
+        APPEAR_MS, CARD_H, DWELL_LONG_MS, DWELL_MS, FADE_MS, LONG_TEXT_CHARS, MAX_CARDS, Notice,
+        PAD_BOTTOM, PC_ASUS, PC_AW, PC_LEGION, SLIDE_PX, ToastQueue, bottom_right_bounds,
+        card_pose, card_top, card_top_bottom, dwell_for, pc_color, pc_title, window_size,
     };
+    use gpui_kit::px;
 
     fn notice(pc: &str, text: &str) -> Notice {
         Notice {
@@ -664,6 +777,22 @@ mod tests {
         assert_eq!(card_top(2), 22.0 + 2.0 * 100.0);
         // Cards never overlap.
         assert!(card_top(1) - card_top(0) >= CARD_H);
+    }
+
+    #[test]
+    fn linux_window_starts_in_the_bottom_right_and_anchors_cards_to_the_bottom() {
+        let b = bottom_right_bounds(px(1920.0), px(1040.0));
+        let (w, h) = window_size(MAX_CARDS);
+        assert_eq!(b.origin.x, px(1920.0 - w));
+        assert_eq!(b.origin.y, px(1040.0 - h));
+        assert_eq!(b.size.width, px(w));
+        assert_eq!(b.size.height, px(h));
+        // With one or two cards the bottom card keeps the same 12 px gap.
+        for cards in 1..=MAX_CARDS {
+            let bottom = card_top_bottom(cards, cards - 1) + CARD_H;
+            assert!((bottom - (h - PAD_BOTTOM)).abs() < 0.01);
+            assert!(card_top_bottom(cards, 0) >= card_top(0));
+        }
     }
 
     #[test]

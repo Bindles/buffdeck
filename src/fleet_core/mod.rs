@@ -270,6 +270,7 @@ pub(crate) fn needs(now: i64) -> Vec<NeedsItem> {
                 },
                 question: e.text.strip_prefix("job ").unwrap_or(&e.text).to_owned(),
                 options: vec!["Done".into(), "Decline".into()],
+                free_text: false,
                 arrived_ms: e.at,
                 time: local_stamp(e.at),
                 flock_thread: None,
