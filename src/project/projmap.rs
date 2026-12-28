@@ -269,8 +269,10 @@ pub(super) fn projmap_window_rank(title: &str, class: &str) -> Option<u8> {
 }
 
 /// PowerShell fallback that asks the shell to activate ProjMap by PID.
-/// Exit code 0 = activated, 1 = not activated.
+/// Exit code 0 = activated, 1 = not activated. Kept for tests only; background
+/// open never activates ProjMap.
 #[cfg(any(windows, test))]
+#[allow(dead_code)]
 pub(super) fn ps_focus_script(pid: u32) -> String {
     format!(
         "$s = New-Object -ComObject WScript.Shell; if ($s.AppActivate({pid})) {{ exit 0 }} else {{ exit 1 }}"
@@ -343,23 +345,16 @@ fn find_projmap_window(pids: &[u32]) -> Option<isize> {
     ctx.best.map(|(_, h)| h)
 }
 
-/// Restore (if minimized) and bring one ProjMap window to the front.
+/// Show one ProjMap window without activating it (no focus steal).
 #[cfg(windows)]
 fn activate_projmap_window(raw: isize) -> bool {
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
     let h = raw as HWND;
-    let fg = unsafe {
-        if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
-        } else {
-            ShowWindow(h, SW_SHOW);
-        }
-        SetForegroundWindow(h)
-    };
-    fg != 0
+    unsafe {
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+    }
+    true
 }
 
 /// Bring an existing ProjMap window to the front on Windows by matching the
@@ -382,20 +377,8 @@ fn focus_projmap_windows(pids: &[u32]) -> bool {
 
 #[cfg(windows)]
 fn focus_projmap_window(pids: &[u32]) -> bool {
-    if focus_projmap_windows(pids) {
-        return true;
-    }
-    let Some(&pid) = pids.first() else {
-        return false;
-    };
-    let script = ps_focus_script(pid);
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    hide_console(&mut cmd);
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    // Background open only: never use AppActivate/SetForegroundWindow here.
+    focus_projmap_windows(pids)
 }
 
 #[cfg(unix)]
@@ -414,26 +397,46 @@ fn focus_projmap_window(_pids: &[u32]) {}
 
 fn spawn_projmap(bin: &Path) -> Result<(), String> {
     let home = crate::config::home_dir();
-    let mut cmd = Command::new(bin);
-    cmd.current_dir(&home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // GUI app: detach from the caller's console; the app opens its own window.
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(DETACHED_PROCESS);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let quote = |s: String| s.replace('\'', "''");
+        let script = format!(
+            "Start-Process -FilePath '{}' -WorkingDirectory '{}' -WindowStyle Minimized",
+            quote(bin.display().to_string()),
+            quote(home.display().to_string())
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let status = cmd
+            .status()
+            .map_err(|e| format!("Could not open ProjMap ({}): {e}", bin.display()))?;
+        if !status.success() {
+            return Err(format!("Could not open ProjMap ({})", bin.display()));
+        }
+        Ok(())
     }
-    cmd.spawn()
-        .map(|mut child| {
-            // Reap in the background so a closed ProjMap leaves no zombie.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        })
-        .map_err(|e| format!("Could not open ProjMap ({}): {e}", bin.display()))
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map(|mut child| {
+                // Reap in the background so a closed ProjMap leaves no zombie.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            })
+            .map_err(|e| format!("Could not open ProjMap ({}): {e}", bin.display()))
+    }
 }
 
 /// Open ProjMap, or focus its window when it is already running.

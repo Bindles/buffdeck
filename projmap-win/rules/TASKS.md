@@ -1,3 +1,9 @@
+## Done: PM-2 SEARCH-PATH
+
+- [x] Read rules/RULES.md, README test notes, `visible_projects_for` and `palette_results_for` in `projmap-win/src/main.rs`. Found the `/` search only matched the project name while Quick jump matched name or path.
+- [x] Added test `list_search_matches_windows_path_and_accented_folder` and made `visible_projects_for` match the query against the name or the lower-cased folder path, like Quick jump; README test note already claimed path search, so no text change was needed.
+- [x] Ran `cargo fmt --manifest-path projmap-win/Cargo.toml --check` (exit 0), `cargo clippy --manifest-path projmap-win/Cargo.toml --all-targets -- -D warnings` (exit 0), `cargo test --manifest-path projmap-win/Cargo.toml` (60 passed, 0 failed). Ticked PM-2 in ROADMAP.md and committed only projmap-win files and rules.
+
 ## Done: PM-1 fmt and clippy debt
 
 - [x] Read rules/RULES.md, ROADMAP.md and TASKS.md. Ran `cargo fmt --check` (failed, diffs in src/main.rs) and `cargo clippy --all-targets -- -D warnings` (20 errors: collapsible ifs in main.rs/projects.rs/stats.rs, unneeded returns in main.rs, `RemoveConfirm::take` and `pick_freebuff_state_path` unused in the bin target).

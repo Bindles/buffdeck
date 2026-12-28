@@ -1,5 +1,6 @@
 //! Top-level `buffdeck-msg` command dispatch (`cli`).
 
+mod accounts;
 mod brain;
 mod messaging;
 mod setup;
@@ -31,6 +32,7 @@ use super::worker::handoff_cli;
 use super::worker::worker_cli;
 use super::workflow::workflow_cli;
 use crate::config::MAX_PROFILES;
+use accounts::accounts_cli;
 use brain::brain_cli;
 use messaging::{
     cancel_cli, followup_cli, list_cli, pair_cli, pair_show_cli, reply_cli, retry_cli, send_cli,
@@ -96,6 +98,11 @@ pub fn cli(args: &[String]) -> i32 {
     // with BuffDeck closed.
     if cmd == "one" {
         return one_cli(rest);
+    }
+    // Freebuff account → project ownership reads each PC's state and cached
+    // peer indexes, so it works with BuffDeck closed.
+    if cmd == "accounts" {
+        return accounts_cli(rest);
     }
     // Native Buffy control (same as `buffdeck ctl ...`): drive the app and
     // read its state through the loop folder; read/note/ask work closed.

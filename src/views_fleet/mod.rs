@@ -1,12 +1,15 @@
 //! FLEET: provider machines and accounts, sharing, pairing, peer trust,
 //! remote actions, agent messages and the FLEET poll tick.
 
+mod accounts;
+mod flock;
 mod messages;
 mod pcs;
 mod prompt;
 mod render;
 mod strips;
 mod tick;
+mod workers;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -87,4 +90,10 @@ pub struct FleetUi {
     pub remote_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Result of the last wake sent from FLEET, shown in the PCs card.
     pub wake_result: Option<String>,
+    /// Last time the WORKERS tab reconcile ran (ms).
+    pub worker_tabs_ms: i64,
+    /// Cached Freebuff accounts → projects by PC view for the FLEET card.
+    pub account_projects: Option<crate::account_projects::AccountProjectsView>,
+    /// Last time the account projects view was built (ms).
+    pub account_projects_ms: i64,
 }

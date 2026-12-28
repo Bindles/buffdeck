@@ -69,6 +69,9 @@ pub(super) fn print_help() {
     );
     println!("  buffdeck-msg projmap                       open (or focus) the ProjMap app");
     println!(
+        "  buffdeck-msg accounts                      show every Freebuff account with its projects and PC (read-only)"
+    );
+    println!(
         "  buffdeck-msg send-to-pc <path>             put a file or folder on the Lan Mouse shared clipboard for the other PC"
     );
     println!(

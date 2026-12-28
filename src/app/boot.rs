@@ -576,6 +576,12 @@ impl AppView {
                 );
             }
         }
+        // Phone web door on the home LAN: show the ready link once on the PC.
+        if let Some(phone) = crate::phone_web::start() {
+            bd_log!(info, "phone", "ready: {}", phone.link);
+            println!("BuffDeck phone: {}", phone.link);
+            app.toast(format!("PHONE LINK · {}", phone.link), pal().amber);
+        }
         // A crash in the last run left a marker: tell the user where the log is.
         if let Some(crash) = log::take_crash_marker() {
             log::log_line(

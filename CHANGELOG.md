@@ -25,6 +25,40 @@ release tags use semantic versioning (`vX.Y.Z`).
   for a `.cmd` launcher, the script-only error and the `MZ` check.
 
 ### Added
+- **Folder step prompts (BRAIN-2, 2026-12-27):** new `src/one/prompts.rs`
+  reads step prompts from the project's `.agents/sequence/<step>.md` files
+  (Guide reads `AGENTS.md`, QuickFix uses `quickfix.md`, Done has no prompt)
+  and returns a short kickoff line with only the map path, the step file and
+  the ticket. It writes grill answers, the spec destination and acceptance
+  criteria into `docs/specs/NNN-*.md` (keeping other sections and linking the
+  spec on the ticket) and cuts the spec into ticket files in
+  `docs/tickets/` in the TICKETS stage. Missing files and empty input give
+  plain errors. 11 temp-folder tests in `one::prompts`.
+- **Agent drive: `buffy ctl <command>` on the ASUS (2026-12-27):** new
+  `buffy` wrapper (installed by BuffDeck beside `buffdeck-msg`, also in
+  `scripts/install.sh`) gives Buffy one typed door: `buffy ctl state` prints
+  a short block (app, updated, view, project, selected, running_now,
+  needs_you, next), `buffy ctl home|board|team|select <card>` drives the
+  running app through the live loopback door and prints `ok: <what changed>`
+  or `ok: already ... (nothing changed)`. `buffy ctl state --full` and
+  `state --json` keep the full outputs. UI commands (home, board, team,
+  settings, one, old, select, answer) print `BuffDeck is not running.
+  Nothing changed.` and write nothing when the app is closed. New
+  `docs/AGENT-DRIVE.md` lists the commands, exact output format and the
+  bridge (127.0.0.1 HTTP + token, event-driven live door on the app UI
+  thread, no window, no focus; `state.md` rewritten every app tick). Tests:
+  `buffy_ctl::tests` +3 (short state block running/closed, closed-app UI
+  guard writes nothing, command mapping), `control::helper::cmd_wrapper_tests`
+  +1 (buffy wrappers).
+- **Freebuff accounts → projects by PC (2026-12-27):** New FLEET card
+  `FREEBUFF ACCOUNTS · PROJECTS BY PC` reads the `accountId` on each project
+  in Freebuff Desktop's `state.json` on this PC (read-only), merges the same
+  `account_id`/`account_label` carried by BuffDeck's workspace index from
+  paired PCs, and lists each Freebuff account with its project names, folder
+  paths and PC. Project names now use the Freebuff Desktop display name when
+  the folder is named by an ID. Account names come from local logins when
+  known; other IDs show a short ID. `buffdeck-msg accounts` prints the same
+  read-only view. 3 `account_projects` tests and 1 desktop scan test.
 - **Side agents: start and stop from the one door (2026-12-26, polish card):**
   new `src/side_agents.rs` adds `buffdeck-msg ctl agents start <lane> <job-file>`
   and `buffdeck-msg ctl agents stop <name>`. `start` runs one hidden CLI side

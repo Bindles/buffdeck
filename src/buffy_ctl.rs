@@ -330,6 +330,19 @@ pub fn result_ok(line: &str) -> bool {
     line.split('|').nth(2).map(status_ok).unwrap_or(false)
 }
 
+/// Plain reply when a UI command arrives and BuffDeck is not running.
+pub const NOT_RUNNING: &str = "BuffDeck is not running. Nothing changed.";
+
+/// True for commands that drive the live app window. These need BuffDeck
+/// running; the loop-folder commands (`open`, `note`, `ask`, `park`,
+/// `refresh`, `stop`, ...) still work with the app closed.
+pub fn command_needs_app(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Show(_) | Command::Select(_) | Command::Needs | Command::Answer { .. }
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Files and loop state
 // ---------------------------------------------------------------------------
@@ -1621,6 +1634,69 @@ fn read_live_info(dir: &Path) -> Option<Value> {
     Some(v)
 }
 
+/// True when a live BuffDeck process wrote `info.json` for this loop folder.
+pub fn app_running(dir: &Path) -> bool {
+    read_live_info(dir).is_some()
+}
+
+/// First value of a top-level `key: value` line in `state.md` (`-` if absent).
+fn state_field(text: &str, key: &str) -> String {
+    let prefix = format!("{}:", key);
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix(&prefix) {
+            let v = v.trim();
+            return if v.is_empty() {
+                "-".to_string()
+            } else {
+                v.to_string()
+            };
+        }
+    }
+    "-".to_string()
+}
+
+/// Short plain block for `buffy ctl state`: app state, freshness, view,
+/// project, selected card, what is running, what needs Alexandra, next step.
+pub fn state_brief(dir: &Path) -> String {
+    let text = fs::read_to_string(state_path(dir)).unwrap_or_default();
+    let app = match read_live_info(dir) {
+        Some(v) => format!(
+            "running (pid {})",
+            v.get("pid").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        None => "closed".to_string(),
+    };
+    let layout = state_field(&text, "layout");
+    let screen = state_field(&text, "screen");
+    let view = if layout == "-" && screen == "-" {
+        "-".to_string()
+    } else {
+        format!("{} · {}", layout, screen)
+    };
+    let current = state_field(&text, "current");
+    let project = state_field(&text, "project");
+    let project_line = if project == "-" {
+        "-".to_string()
+    } else if current == "-" {
+        project
+    } else {
+        format!("{} ({})", current, project)
+    };
+    let mut out = String::new();
+    out.push_str(&format!("app: {}\n", app));
+    out.push_str(&format!("updated: {}\n", state_field(&text, "updated")));
+    out.push_str(&format!("view: {}\n", view));
+    out.push_str(&format!("project: {}\n", project_line));
+    out.push_str(&format!("selected: {}\n", state_field(&text, "selected")));
+    out.push_str(&format!(
+        "running_now: {}\n",
+        state_field(&text, "running_now")
+    ));
+    out.push_str(&format!("needs_you: {}\n", state_field(&text, "needs_you")));
+    out.push_str(&format!("next: {}\n", state_field(&text, "next")));
+    out
+}
+
 /// Full info for the CLI/HTTP callers: the live app's `info.json` when the
 /// app is running, else an offline snapshot from settings, disk and loop files.
 pub fn info_for_cli(dir: &Path) -> Value {
@@ -1922,6 +1998,15 @@ pub fn submit_and_wait(dir: &Path, text: &str, wait: Duration) -> Result<String,
     find_result(dir, &id).ok_or_else(|| format!("no result yet for {}", id))
 }
 
+/// Like [`submit_and_wait`], but a UI command stops here with a plain message
+/// when BuffDeck is not running, before anything is written to the loop folder.
+pub fn submit_checked(dir: &Path, text: &str, wait: Duration) -> Result<String, String> {
+    if command_needs_app(&parse_command(text)) && !app_running(dir) {
+        return Err(NOT_RUNNING.to_string());
+    }
+    submit_and_wait(dir, text, wait)
+}
+
 /// Append one command and wait for the running app tick to write its result.
 /// Never processes the command locally (used by the app's HTTP control route).
 pub fn submit_and_wait_http(
@@ -1989,12 +2074,13 @@ fn ctl_workers(args: &[String]) -> i32 {
     }
 }
 
-const USAGE: &str = "usage: buffdeck-msg ctl <command>   (same as: buffdeck ctl <command>)\n\
+const USAGE: &str = "usage: buffy ctl <command>   (same as: buffdeck-msg ctl <command>)\n\
 One command per line: command · needs · example · what the answer looks like.\n\
 \n\
 Read state:\n\
   help | -h | --help · works closed · example: buffdeck-msg ctl help · answer: this list, exit 0\n\
-  state · works closed · example: buffdeck-msg ctl state · answer: state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
+  state · works closed · example: buffy ctl state · answer: short state block (app, updated, view, project, selected, running_now, needs_you, next; no window, no focus change)\n\
+  state --full · works closed · example: buffy ctl state --full · answer: full state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
   state --json · works closed · example: buffdeck-msg ctl state --json · answer: JSON with app, layout, screen, needs_you and agent_view {counts, agents, chart, unknown_sources}\n\
   info [--json] · works closed · example: buffdeck-msg ctl info --json · answer: the same JSON snapshot as state --json\n\
   pc NAME status | pause | resume | job TASK · pc read ID · saved locally until BuffDeck delivers it\n\
@@ -2346,6 +2432,14 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("buffdeck ctl: {}", e);
                 return 1;
             }
+            print!("{}", state_brief(&dir));
+            0
+        }
+        Some("state") if args.len() == 2 && args[1] == "--full" => {
+            if let Err(e) = ensure_files(&dir) {
+                eprintln!("buffdeck ctl: {}", e);
+                return 1;
+            }
             match fs::read_to_string(state_path(&dir)) {
                 Ok(text) => {
                     print!("{}", text);
@@ -2391,7 +2485,7 @@ pub fn cli(args: &[String]) -> i32 {
             let id = args[1].trim();
             let choice = args[2..].join(" ");
             let text = format!("answer {} {}", id, choice);
-            match submit_and_wait(&dir, &text, Duration::from_millis(900)) {
+            match submit_checked(&dir, &text, Duration::from_millis(900)) {
                 Ok(line) => {
                     println!("{}", line);
                     if result_ok(&line) {
@@ -2403,6 +2497,10 @@ pub fn cli(args: &[String]) -> i32 {
                     } else {
                         1
                     }
+                }
+                Err(e) if e == NOT_RUNNING => {
+                    println!("{}", e);
+                    1
                 }
                 Err(e) => {
                     eprintln!("buffdeck ctl: {}", e);
@@ -2454,7 +2552,7 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("{}", USAGE);
                 return 2;
             }
-            match submit_and_wait(&dir, &text, Duration::from_millis(900)) {
+            match submit_checked(&dir, &text, Duration::from_millis(900)) {
                 Ok(line) => {
                     println!("{}", line);
                     let ok = result_ok(&line);
@@ -2465,6 +2563,10 @@ pub fn cli(args: &[String]) -> i32 {
                         println!("answer: {}", answer);
                     }
                     if ok { 0 } else { 1 }
+                }
+                Err(e) if e == NOT_RUNNING => {
+                    println!("{}", e);
+                    1
                 }
                 Err(e) => {
                     eprintln!("buffdeck ctl: {}", e);
@@ -4233,5 +4335,109 @@ mod tests {
         assert!(pending_commands(&dir).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn state_brief_is_a_short_block_and_marks_app_closed() {
+        let dir = temp_loop("brief");
+        ensure_files(&dir).unwrap();
+        let facts = Facts {
+            layout: Some("one".into()),
+            screen: Some("home".into()),
+            selected: Some("002".into()),
+            running_now: Some("1 running · 0 waiting".into()),
+            needs_you: Some("nothing waiting".into()),
+            next: Some("BUILD (card 001)".into()),
+            ..Facts::default()
+        };
+        write_state_facts(&dir, &LoopState::default(), "2026-12-27 10:00:00", &facts).unwrap();
+        let brief = state_brief(&dir);
+        assert!(brief.contains("app: closed\n"), "{}", brief);
+        assert!(
+            brief.contains("updated: 2026-12-27 10:00:00\n"),
+            "{}",
+            brief
+        );
+        assert!(brief.contains("view: one · home\n"), "{}", brief);
+        assert!(brief.contains("selected: 002\n"), "{}", brief);
+        assert!(
+            brief.contains("running_now: 1 running · 0 waiting\n"),
+            "{}",
+            brief
+        );
+        assert!(brief.contains("next: BUILD (card 001)\n"), "{}", brief);
+        assert!(brief.lines().count() <= 9, "{}", brief);
+        // A live app pid turns the first line into running.
+        fs::write(
+            info_path(&dir),
+            serde_json::json!({"app": "running", "pid": std::process::id()}).to_string(),
+        )
+        .unwrap();
+        let live = state_brief(&dir);
+        assert!(
+            live.starts_with(&format!("app: running (pid {})\n", std::process::id())),
+            "{}",
+            live
+        );
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn closed_app_ui_commands_say_not_running_and_write_nothing() {
+        let dir = temp_loop("closedui");
+        ensure_files(&dir).unwrap();
+        let before_cmds = fs::read_to_string(commands_path(&dir)).unwrap();
+        let before_results = fs::read_to_string(results_path(&dir)).unwrap();
+        for text in ["home", "board", "select 001", "answer x Retry"] {
+            let err = submit_checked(&dir, text, Duration::from_millis(50)).unwrap_err();
+            assert_eq!(err, NOT_RUNNING, "text: {}", text);
+        }
+        assert_eq!(
+            fs::read_to_string(commands_path(&dir)).unwrap(),
+            before_cmds
+        );
+        assert_eq!(
+            fs::read_to_string(results_path(&dir)).unwrap(),
+            before_results
+        );
+        // Offline loop commands still run with the app closed.
+        let line = submit_checked(&dir, "stop", Duration::from_millis(50)).unwrap();
+        assert!(
+            line.contains("| ok: already stopped (nothing changed)"),
+            "{}",
+            line
+        );
+        let _ = fs::remove_dir_all(work_root(&dir));
+    }
+
+    #[test]
+    fn command_needs_app_covers_only_ui_commands() {
+        for text in [
+            "home",
+            "board",
+            "team",
+            "settings",
+            "one",
+            "old",
+            "show workers",
+            "select 001",
+            "needs",
+            "answer a-1 Done",
+        ] {
+            assert!(command_needs_app(&parse_command(text)), "text: {}", text);
+        }
+        for text in [
+            "refresh",
+            "open alpha",
+            "stop",
+            "start next",
+            "note hi",
+            "park later",
+            "ask what is next",
+            "start idea",
+            "queue item",
+        ] {
+            assert!(!command_needs_app(&parse_command(text)), "text: {}", text);
+        }
     }
 }

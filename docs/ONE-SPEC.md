@@ -780,7 +780,10 @@ Rules:
 4. **The model navigates the prompts.** Step instructions live in
    `.agents/`; Buffy passes only the map path and the ticket. No hard-coded
    prompt text per step in UI code (flowkit becomes the seed for `.agents/`;
-   `flowkit/` stays as the standalone kit).
+   `flowkit/` stays as the standalone kit). `src/one/prompts.rs` (BRAIN-2)
+   reads `.agents/sequence/<step>.md` (`AGENTS.md` for Guide, `quickfix.md`
+   for QuickFix) and writes grill answers, the spec and ticket files back into
+   the folder.
 5. **Shared factory, one home PC.** Git syncs the folder; each factory has
    one home PC that runs its crew (§5.7), so another PC's crew never runs the
    same factory at the same time; the Linux stage build reads the same layout.

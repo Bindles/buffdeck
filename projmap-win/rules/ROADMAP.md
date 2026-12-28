@@ -155,3 +155,10 @@ Group D hours: 10 of 10 done (D1-D5 done; no safe card left, no Nick-needed card
   files: projmap-win/src/main.rs, projmap-win/src/projects.rs, projmap-win/src/stats.rs, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
   done when: `cargo fmt --manifest-path projmap-win/Cargo.toml --check` exits 0 and `cargo clippy --manifest-path projmap-win/Cargo.toml --all-targets -- -D warnings` exits 0; tests pass.
   done 2026-12-25 (ASUS, buffy-1): fmt check exit 0, clippy exit 0, 59 tests passed, 0 failed.
+
+- [x] PM-2 SEARCH-PATH: list search matches Windows folder paths like Quick jump (1h)
+  The `/` list search accepts full Windows paths after D5 and the README says fuzzy search covers full names and Windows paths, but `visible_projects_for` still matches only the project name (Quick jump also matches the path). Make the project list search match the folder path too, without losing name matches.
+  files: projmap-win/src/main.rs, projmap-win/README.md, projmap-win/rules/ROADMAP.md, projmap-win/rules/TASKS.md
+  closes: projmap-win/README.md lines 112-114 ("project list views, fuzzy search (full names and Windows paths), sort modes, palette ... frecency and status lines").
+  done when: a test covers the list search with a Windows path, an accented/punctuated folder path, a partial path, a no-match query and a name match; `cargo test --manifest-path projmap-win/Cargo.toml`, fmt check and clippy `-D warnings` pass.
+  done 2026-12-25 (ASUS, buffy-1): list search matches name or path; fmt check exit 0, clippy exit 0, 60 tests passed, 0 failed.
