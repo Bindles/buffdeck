@@ -206,6 +206,8 @@ pub struct AppView {
     /// Shared notice list watch: last scan time and byte position shown.
     pub(crate) notice_last_scan_ms: i64,
     pub(crate) notice_watch: crate::notices::NoticeWatch,
+    /// Drawn toast view (its own borderless window in the same process).
+    pub(crate) notice_toast: Entity<crate::notice_toast::NoticeToastView>,
     /// Read-only flock status sections shown beside the queue.
     pub(crate) needs_status: crate::needs_you::FlockStatus,
     /// NEEDS YOU reply composer: item id being answered and the typed reply.

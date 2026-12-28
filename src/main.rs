@@ -58,6 +58,7 @@ mod memory;
 mod msg_cli;
 mod needs_you;
 mod night;
+mod notice_toast;
 mod notices;
 mod notify;
 mod onboarding;

@@ -8,10 +8,22 @@
 //! `buffdeck notice add ...` appends one line with no window and no Freebuff.
 //! The app watcher turns each new line into one quiet desktop toast.
 
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Which desktop toast path a new notice uses. `Drawn` is the default: the
+/// hidden app draws a borderless click-through card stack in the bottom-right
+/// corner. `Native` keeps the old Windows native toast helper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeToastPath {
+    #[default]
+    Drawn,
+    Native,
+}
 
 /// Header used only when the notice list does not exist yet.
 pub const NOTICES_HEADER: &str = "# fl0ck notices: time<TAB>pc<TAB>source<TAB>what<TAB>detail (UTC, newest last, one notice per line)";
@@ -489,6 +501,19 @@ mod tests {
         assert!(poll_notices(&home, &mut watch).is_empty());
         assert_eq!(load_seen(&home), Some(4));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn toast_path_defaults_to_drawn_and_reads_native() {
+        assert_eq!(NoticeToastPath::default(), NoticeToastPath::Drawn);
+        let drawn: NoticeToastPath = serde_json::from_str("\"drawn\"").unwrap();
+        let native: NoticeToastPath = serde_json::from_str("\"native\"").unwrap();
+        assert_eq!(drawn, NoticeToastPath::Drawn);
+        assert_eq!(native, NoticeToastPath::Native);
+        assert_eq!(
+            serde_json::to_string(&NoticeToastPath::Drawn).unwrap(),
+            "\"drawn\""
+        );
     }
 
     #[test]

@@ -133,6 +133,8 @@ impl AppView {
             .saturating_add(1)
             .max(1);
         let a2a_first = Arc::new(crate::a2a::load());
+        let notice_toast =
+            cx.new(|_| crate::notice_toast::NoticeToastView::new(settings.reduce_motion));
         let mut app = Self {
             settings,
             profiles,
@@ -281,6 +283,7 @@ impl AppView {
             needs_sig: String::new(),
             notice_last_scan_ms: 0,
             notice_watch: crate::notices::NoticeWatch::default(),
+            notice_toast,
             needs_status: crate::needs_you::FlockStatus::default(),
             needs_answer_to: None,
             needs_answer_draft: String::new(),
@@ -370,6 +373,10 @@ impl AppView {
         app.sync_fleet_server();
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
+        // Drawn notice toast: one borderless no-focus window in this process.
+        if app.settings.notice_toast == crate::notices::NoticeToastPath::Drawn {
+            crate::notice_toast::open_window(app.notice_toast.clone(), cx);
+        }
         // Start this PC's listed tools once, inside the existing startup path.
         crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to

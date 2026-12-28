@@ -250,7 +250,10 @@ fn notification_state_allows(state: i32) -> bool {
     use windows_sys::Win32::UI::Shell::QUNS_ACCEPTS_NOTIFICATIONS;
     state == QUNS_ACCEPTS_NOTIFICATIONS
 }
-fn desktop_quiet() -> bool {
+/// True when desktop alerts must stay quiet: OS fullscreen/busy/lock/quiet
+/// state, unreadable process list, or a fullscreen game process. Shared by
+/// the native toast helper and the drawn notice toast.
+pub(crate) fn desktop_quiet() -> bool {
     #[cfg(windows)]
     let os_accepts = {
         use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
