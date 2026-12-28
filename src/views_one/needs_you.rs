@@ -34,12 +34,20 @@ impl AppView {
         if let Some(pos) = self.needs.items.iter().position(|i| i.id == item_id) {
             self.needs.select_index(pos);
         }
+        self.needs_answer_to = None;
+        self.needs_answer_draft.clear();
         self.open_needs_you(window, cx);
     }
 
-    /// Keys on NEEDS YOU: 1..9 open row n, arrows change the open row. No key
-    /// answers anything. Ctrl and Alt keys belong to global shortcuts.
+    /// Keys on NEEDS YOU: 1..9 open row n, arrows change the open row, `A`
+    /// starts an answer for the selected flock ask. While the reply composer
+    /// is open, printable keys edit the reply, Ctrl+Enter sends it, Esc cancels,
+    /// and plain Enter never answers. Ctrl and Alt keys belong to global
+    /// shortcuts unless handled here.
     pub fn needs_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.needs_answer_to.is_some() {
+            return self.needs_answer_key(ks, cx);
+        }
         let handled = self.needs_apply_key(
             &ks.key,
             ks.modifiers.control,
@@ -50,6 +58,90 @@ impl AppView {
             cx.notify();
         }
         handled
+    }
+
+    /// Cancel the reply composer without writing any file. Esc calls this.
+    pub fn needs_cancel_answer(&mut self, cx: &mut Context<Self>) {
+        self.needs_answer_to = None;
+        self.needs_answer_draft.clear();
+        self.needs.last_result = "Reply cancelled · nothing sent".to_string();
+        cx.notify();
+    }
+
+    /// Send the typed reply for the armed flock ask. An empty draft is refused
+    /// and writes no file. A failed write keeps the draft and the composer.
+    pub fn needs_send_answer(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.needs_answer_to.clone() else {
+            return;
+        };
+        let body = self.needs_answer_draft.trim().to_string();
+        if body.is_empty() {
+            self.needs.last_result =
+                "Type a reply first · Ctrl+Enter sends · Esc cancels".to_string();
+            cx.notify();
+            return;
+        }
+        let now = crate::util::now_ms();
+        match self.needs_answer_flock_by_id(&id, &body, now) {
+            Ok(msg) => {
+                self.needs_answer_to = None;
+                self.needs_answer_draft.clear();
+                self.toast(format!("Reply sent: {}", msg), pal().ok);
+            }
+            Err(e) => {
+                self.needs.last_result = format!("Not sent: {}", e);
+                self.toast(format!("Not sent: {}", e), pal().bad);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keys while the reply composer is open. Ctrl+Enter is the only keyboard
+    /// send; plain Enter and Esc never write a reply file.
+    fn needs_answer_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        let alt = ks.modifiers.alt;
+        if ctrl && ks.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let line = text.lines().next().unwrap_or("").trim();
+                if !line.is_empty() && !line.chars().any(|c| c.is_control()) {
+                    self.needs_answer_draft.push_str(line);
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        if ctrl && ks.key.eq_ignore_ascii_case("enter") {
+            self.needs_send_answer(cx);
+            return true;
+        }
+        if ctrl || alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => self.needs_cancel_answer(cx),
+            "enter" => {
+                // Plain Enter never sends a reply.
+            }
+            "backspace" => {
+                self.needs_answer_draft.pop();
+                cx.notify();
+            }
+            "space" => {
+                self.needs_answer_draft.push(' ');
+                cx.notify();
+            }
+            _ => {
+                if let Some(ch) = ks.key_char.as_deref()
+                    && !ch.is_empty()
+                    && !ch.chars().any(|c| c.is_control())
+                {
+                    self.needs_answer_draft.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+        true
     }
 
     /// The red NEEDS YOU panel: count, empty state, items, options, key help.
@@ -63,6 +155,9 @@ impl AppView {
         let chosen = self.needs.chosen;
         let last = self.needs.last_result.clone();
         let items: Vec<NeedsItem> = self.needs.items.clone();
+        let answer_to = self.needs_answer_to.clone();
+        let answer_draft = self.needs_answer_draft.clone();
+        let status = self.needs_status.clone();
 
         let count_text = if waiting == 0 {
             "0 WAITING".to_string()
@@ -114,7 +209,7 @@ impl AppView {
                     .text_color(hx(p.dim))
                     .truncate()
                     .child(format!(
-                        "Each row names its source. Open a row with 1–9 or a click. · {} answered today",
+                        "Each row names its source. 1–9 or a click opens; A answers a flock ask. · {} answered today",
                         done_today
                     )),
             )
@@ -169,7 +264,10 @@ impl AppView {
                     } else {
                         String::new()
                     };
-                    let read_only = item.options.is_empty();
+                    let has_options = !item.options.is_empty();
+                    let can_answer = item.can_answer();
+                    let answering = answer_to.as_deref() == Some(item.id.as_str());
+                    let row_id = item.id.clone();
                     let mut options: Vec<AnyElement> = Vec::new();
                     for (oi, opt) in item.options.iter().enumerate() {
                         let clicked_id = item.id.clone();
@@ -214,6 +312,10 @@ impl AppView {
                         .bg(hxa(accent, if is_selected { 0.10 } else { 0.035 }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.needs.select_index(idx);
+                            if this.needs_answer_to.as_deref() != Some(row_id.as_str()) {
+                                this.needs_answer_to = None;
+                                this.needs_answer_draft.clear();
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -297,16 +399,118 @@ impl AppView {
                                     .child(detail),
                             )
                         })
-                        .when(!read_only, |el| {
+                        .when(has_options, |el| {
                             el.child(div().flex().items_center().gap(px(SM)).children(options))
                         })
-                        .when(read_only && is_selected, |el| {
+                        .when(can_answer && is_selected && !answering, |el| {
+                            let hint = item
+                                .flock_thread
+                                .as_ref()
+                                .map(|t| {
+                                    format!(
+                                        "Press A to answer · reply goes to inbox/{} as a reply file with ask id {}",
+                                        t.to_seat, t.ask_id
+                                    )
+                                })
+                                .unwrap_or_default();
+                            el.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.))
+                                    .text_color(hx(p.accent))
+                                    .whitespace_normal()
+                                    .child(hint),
+                            )
+                        })
+                        .when(can_answer && is_selected && answering, |el| {
+                            let placeholder = "Type your reply…";
+                            let input_text = if answer_draft.is_empty() {
+                                placeholder.to_string()
+                            } else {
+                                answer_draft.clone()
+                            };
+                            let send_color = p.ok;
+                            let cancel_color = p.dim;
+                            let send_id = format!("needs-answer-send-{}", item.id);
+                            let cancel_id = format!("needs-answer-cancel-{}", item.id);
+                            el.child(
+                                div()
+                                    .id(format!("needs-answer-box-{}", item.id))
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(SM))
+                                    .p(px(SM))
+                                    .rounded(px(CONTROL))
+                                    .border_1()
+                                    .border_color(hxa(p.accent, 0.75))
+                                    .bg(hxa(p.inset, 0.8))
+                                    .child(
+                                        div()
+                                            .id("needs-answer-input")
+                                            .w_full()
+                                            .px(px(SM))
+                                            .py(px(6.))
+                                            .rounded(px(CONTROL))
+                                            .bg(hxa(p.background, 0.9))
+                                            .border_1()
+                                            .border_color(hxa(p.accent, 0.45))
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(12.))
+                                            .text_color(hx(if answer_draft.is_empty() { p.dim } else { p.text }))
+                                            .whitespace_normal()
+                                            .child(input_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(SM))
+                                            .child(
+                                                one_btn(
+                                                    send_id,
+                                                    "Send reply (Ctrl+Enter)".to_string(),
+                                                    send_color,
+                                                    true,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.needs_send_answer(cx);
+                                                })),
+                                            )
+                                            .child(
+                                                one_btn(
+                                                    cancel_id,
+                                                    "Cancel (Esc)".to_string(),
+                                                    cancel_color,
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.needs_cancel_answer(cx);
+                                                })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(9.))
+                                                    .text_color(hx(p.dim))
+                                                    .truncate()
+                                                    .child("Writes one reply file in the ask's thread"),
+                                            ),
+                                    ),
+                            )
+                        })
+                        .when(!has_options && !can_answer && is_selected, |el| {
                             el.child(
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(10.))
                                     .text_color(hx(p.dim))
-                                    .child("Read-only row · no answer action here yet"),
+                                    .whitespace_normal()
+                                    .child("Read-only row · cannot be answered here unless its source gives a reply path"),
                             )
                         })
                         .into_any_element()
@@ -329,6 +533,46 @@ impl AppView {
                 .children(rows)
         };
 
+        let status_col = div()
+            .id("one-needs-status")
+            .flex_none()
+            .w(px(340.))
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(SM))
+            .child(status_card("needs-status-power", "POWER", &status.power))
+            .child(status_card("needs-status-agents", "AGENTS", &status.agents))
+            .child(status_card("needs-status-usage", "USAGE", &status.usage))
+            .child(status_card("needs-status-reach", "REACH", &status.reach))
+            .child(status_card(
+                "needs-status-notices",
+                "NOTICES · newest",
+                &status.notices,
+            ));
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap(px(SM))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(panel),
+            )
+            .child(status_col);
+
+        let footer_hint_text = if answer_to.is_some() {
+            "Type reply · Ctrl+Enter sends · Esc cancels"
+        } else {
+            footer_hint(items.len())
+        };
         let footer = div()
             .flex()
             .items_center()
@@ -340,7 +584,7 @@ impl AppView {
                     .font_family(FONT_MONO)
                     .text_size(px(MONO))
                     .text_color(hx(p.dim))
-                    .child(footer_hint(items.len())),
+                    .child(footer_hint_text),
             )
             .when(!last.is_empty(), |el| {
                 el.child(
@@ -363,10 +607,46 @@ impl AppView {
             .px(px(PAGE_PAD_X))
             .py(px(PAGE_PAD_Y))
             .child(header)
-            .child(panel)
+            .child(body)
             .child(footer)
             .into_any_element()
     }
+}
+
+/// One small read-only status card. MISSING and UNKNOWN stay visible in the
+/// warning color; no value is ever filled in for them.
+fn status_card(id: &str, title: &str, body: &str) -> AnyElement {
+    let p = pal();
+    let missing = body == "MISSING" || body.contains("UNKNOWN") || body.contains("unknown");
+    div()
+        .id(id.to_string())
+        .flex_none()
+        .w_full()
+        .p(px(SM))
+        .rounded(px(CARD))
+        .border_1()
+        .border_color(hxa(p.dim, 0.35))
+        .bg(hxa(p.inset, 0.6))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(9.))
+                .text_color(hx(p.dim))
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.))
+                .text_color(hx(if missing { p.warn } else { p.text }))
+                .whitespace_normal()
+                .child(body.to_string()),
+        )
+        .into_any_element()
 }
 
 /// Plain rail badge text for NEEDS YOU: empty when nothing waits.
@@ -388,7 +668,7 @@ pub fn footer_hint(waiting: usize) -> &'static str {
     if waiting == 0 {
         "When a chat or an agent asks a question, it waits here for your answer."
     } else {
-        "1–9 open item · ↑ ↓ change item · click a row to open it"
+        "1–9 open item · A answer flock ask · ↑ ↓ change item · click a row to open it"
     }
 }
 

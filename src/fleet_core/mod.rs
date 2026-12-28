@@ -272,6 +272,7 @@ pub(crate) fn needs(now: i64) -> Vec<NeedsItem> {
                 options: vec!["Done".into(), "Decline".into()],
                 arrived_ms: e.at,
                 time: local_stamp(e.at),
+                flock_thread: None,
             }
         })
         .collect()

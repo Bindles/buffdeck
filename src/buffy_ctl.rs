@@ -4260,6 +4260,7 @@ mod tests {
             options: vec!["On it".into(), "Done".into()],
             arrived_ms: now_ms,
             time: "2026-12-25 18:00:00".into(),
+            flock_thread: None,
         };
         let stats = TaskStats {
             running: Some(1),

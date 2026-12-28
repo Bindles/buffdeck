@@ -4,7 +4,8 @@
 //! - `chat`: an open a2a `ask` addressed to this agent (answer: a2a reply or done receipt)
 //! - `approval`: a pending remote action request on this PC (answer: approve or deny)
 //! - `job`: a blocked autonomy task: failed or out of tries (answer: reopen or remove)
-//! - `flock ask`: a pending ask/needs file in the shared flock inbox (read-only here)
+//! - `flock ask`: a pending ask/needs file in the shared flock inbox; one with a
+//!   real sender and thread can be answered by a normal reply file in that thread
 //! - `flock blocked`: a blocked row in `jobs/ledger.md` or `jobs/queue.md` (read-only here)
 //!
 //! No source, no item. The queue is filtered by the ids already answered or
@@ -12,7 +13,8 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 /// Choices offered for a chat ask.
 pub const CHAT_OPTIONS: [&str; 2] = ["On it", "Done"];
@@ -123,8 +125,23 @@ pub fn age_text(arrived_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// The real thread of one flock ask: its own id, the seat that received it,
+/// the resolved sender inbox seat and the original subject.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlockAskThread {
+    /// The ask's own id: `id:` in its frontmatter, else its file name.
+    pub ask_id: String,
+    /// This seat (the ask's `to:` seat, else the inbox folder we read).
+    pub from_seat: String,
+    /// The sender's real inbox seat; the reply file goes to its `new/` folder.
+    pub to_seat: String,
+    /// The ask's own subject, used as `re: <subject>`.
+    pub subject: String,
+}
+
 /// One thing that needs Alexandra: id, source, one plain question, its
-/// options and arrival time.
+/// options and arrival time. A flock ask with a real sender and thread also
+/// carries `flock_thread` for the reply file path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeedsItem {
     pub id: String,
@@ -134,9 +151,20 @@ pub struct NeedsItem {
     pub options: Vec<String>,
     pub arrived_ms: i64,
     pub time: String,
+    pub flock_thread: Option<FlockAskThread>,
 }
 
 impl NeedsItem {
+    /// True only for a flock ask with a real sender inbox and real thread id.
+    pub fn can_answer(&self) -> bool {
+        self.kind == NeedKind::FlockAsk
+            && self.flock_thread.as_ref().is_some_and(|t| {
+                !t.ask_id.trim().is_empty()
+                    && !t.from_seat.trim().is_empty()
+                    && !t.to_seat.trim().is_empty()
+            })
+    }
+
     pub fn source_label(&self) -> String {
         self.source.label()
     }
@@ -266,6 +294,7 @@ pub struct NeedSources {
     pub blocked_jobs: Vec<BlockedJob>,
     pub flock: Vec<NeedsItem>,
     pub stats: TaskStats,
+    pub flock_status: FlockStatus,
 }
 
 /// Open a2a `ask` messages addressed to this agent that no task or build
@@ -413,6 +442,7 @@ fn chat_item(ask: &ChatAsk) -> NeedsItem {
         options: CHAT_OPTIONS.iter().map(|s| s.to_string()).collect(),
         arrived_ms: ask.arrived_ms,
         time: local_stamp(ask.arrived_ms),
+        flock_thread: None,
     }
 }
 
@@ -435,6 +465,7 @@ fn approval_item(ask: &ApprovalAsk) -> NeedsItem {
         options: APPROVAL_OPTIONS.iter().map(|s| s.to_string()).collect(),
         arrived_ms: ask.at_ms,
         time: local_stamp(ask.at_ms),
+        flock_thread: None,
     }
 }
 
@@ -462,6 +493,7 @@ fn job_item(job: &BlockedJob) -> NeedsItem {
         options: JOB_OPTIONS.iter().map(|s| s.to_string()).collect(),
         arrived_ms: job.updated_at,
         time: local_stamp(job.updated_at),
+        flock_thread: None,
     }
 }
 
@@ -534,6 +566,14 @@ pub enum AnswerEffect {
     JobRemove {
         task_id: String,
     },
+    /// Write one normal flock reply file in the ask's thread, with its own id.
+    FlockReply {
+        ask_id: String,
+        from_seat: String,
+        to_seat: String,
+        subject: String,
+        body: String,
+    },
 }
 
 impl AnswerEffect {
@@ -554,6 +594,9 @@ impl AnswerEffect {
             ),
             AnswerEffect::JobRetry { task_id } => format!("job {task_id}: Retry"),
             AnswerEffect::JobRemove { task_id } => format!("job {task_id}: Remove"),
+            AnswerEffect::FlockReply {
+                ask_id, to_seat, ..
+            } => format!("flock reply to {to_seat} in ask {ask_id}"),
         }
     }
 }
@@ -581,18 +624,373 @@ impl NeedsToast {
     }
 }
 
+/// One quiet desktop toast for a group of new items. A single new item keeps
+/// its item id for a click-through; a group has no single item id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsToastBatch {
+    pub title: String,
+    pub body: String,
+    pub item_id: Option<String>,
+}
+
+/// Collapse all new items from one scan into one toast. Several items that
+/// land together read `NEEDS YOU · N new asks`; one item keeps its source and
+/// question line. At most three item lines are listed, then `+N more`.
+pub fn toast_batch(toasts: &[NeedsToast]) -> Option<NeedsToastBatch> {
+    if toasts.is_empty() {
+        return None;
+    }
+    if toasts.len() == 1 {
+        let t = &toasts[0];
+        return Some(NeedsToastBatch {
+            title: "NEEDS YOU · new ask".to_string(),
+            body: t.text(),
+            item_id: Some(t.item_id.clone()),
+        });
+    }
+    let n = toasts.len();
+    let mut lines: Vec<String> = toasts
+        .iter()
+        .take(3)
+        .map(|t| one_line(&t.text(), 150))
+        .collect();
+    if n > 3 {
+        lines.push(format!("+{} more", n - 3));
+    }
+    Some(NeedsToastBatch {
+        title: format!("NEEDS YOU · {} new asks", n),
+        body: lines.join("\n"),
+        item_id: None,
+    })
+}
+
+/// Read-only flock status shown on NEEDS YOU. Each field is one small section
+/// of real lines; a missing file is `MISSING`, and an empty or missing value
+/// is `UNKNOWN`. No number is invented.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlockStatus {
+    pub power: String,
+    pub agents: String,
+    pub usage: String,
+    pub reach: String,
+    pub notices: String,
+}
+
+impl Default for FlockStatus {
+    fn default() -> Self {
+        Self {
+            power: "UNKNOWN".to_string(),
+            agents: "UNKNOWN".to_string(),
+            usage: "UNKNOWN".to_string(),
+            reach: "UNKNOWN".to_string(),
+            notices: "UNKNOWN".to_string(),
+        }
+    }
+}
+
+/// Read `home/status/{power,agents,usage,reach}.md` and the newest lines of
+/// `home/notices.md`. Read-only; a missing file or value never becomes a
+/// guessed number.
+pub fn read_flock_status(root: &Path) -> FlockStatus {
+    let home = root.join("home");
+    let status = home.join("status");
+    let read = |name: &str| std::fs::read_to_string(status.join(name)).ok();
+    FlockStatus {
+        power: format_power_status(read("power.md").as_deref()),
+        agents: format_agents_status(read("agents.md").as_deref()),
+        usage: format_usage_status(read("usage.md").as_deref()),
+        reach: format_reach_status(read("reach.md").as_deref()),
+        notices: format_notices_status(
+            std::fs::read_to_string(home.join("notices.md"))
+                .ok()
+                .as_deref(),
+        ),
+    }
+}
+
+fn data_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+fn format_power_status(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "MISSING".to_string();
+    };
+    let lines = data_lines(text);
+    if lines.is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    lines
+        .iter()
+        .take(3)
+        .map(|line| {
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            let head = parts.first().copied().unwrap_or("");
+            let (name, state) = match head.split_once('-') {
+                Some((n, s)) if !n.trim().is_empty() && !s.trim().is_empty() => {
+                    (n.trim(), s.trim())
+                }
+                _ => (if head.is_empty() { "UNKNOWN" } else { head }, "UNKNOWN"),
+            };
+            let value = |prefix: &str| {
+                parts
+                    .iter()
+                    .find_map(|p| p.strip_prefix(prefix))
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && *v != "-")
+                    .unwrap_or("UNKNOWN")
+            };
+            format!(
+                "{} {} · cpu {} · jobs 1h {} · queued {}",
+                name,
+                state,
+                value("cpu "),
+                value("jobs ran 1h:"),
+                value("queued:")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn short_utc(stamp: &str) -> String {
+    let t = stamp.trim();
+    if t.len() >= 20 && t.as_bytes().get(10) == Some(&b'T') && t.ends_with('Z') {
+        t[11..20].to_string()
+    } else if t.is_empty() || t == "-" {
+        "UNKNOWN".to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn format_agents_status(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "MISSING".to_string();
+    };
+    let lines = data_lines(text);
+    if lines.is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    let mut total = 0usize;
+    let mut ok = 0usize;
+    let mut unknown = 0usize;
+    let mut latest: Option<String> = None;
+    for line in lines {
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        total += 1;
+        let mut state = "UNKNOWN";
+        let mut beat = "UNKNOWN";
+        for part in parts.iter().skip(1) {
+            if let Some(v) = part.strip_prefix("state:") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    state = v;
+                }
+            }
+            if let Some(v) = part.strip_prefix("last beat:") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    beat = v;
+                }
+            }
+        }
+        match state.to_ascii_lowercase().as_str() {
+            "ok" => ok += 1,
+            "unknown" | "-" | "" => unknown += 1,
+            _ => {}
+        }
+        if parse_iso_ms(beat).is_some() && latest.as_deref().is_none_or(|old| beat > old) {
+            latest = Some(beat.to_string());
+        }
+    }
+    if total == 0 {
+        return "UNKNOWN".to_string();
+    }
+    let not_ok = total.saturating_sub(ok + unknown);
+    let last = latest
+        .as_deref()
+        .map(short_utc)
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+    format!(
+        "{} agents · ok {} · not ok {} · unknown {}\nlast beat {}",
+        total, ok, not_ok, unknown, last
+    )
+}
+
+fn format_usage_status(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "MISSING".to_string();
+    };
+    let lines = data_lines(text);
+    if lines.is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    let mut lanes: Vec<String> = Vec::new();
+    let mut next_tries: Vec<String> = Vec::new();
+    let mut hours: Vec<String> = Vec::new();
+    let mut next_missing = false;
+    let mut hours_missing = false;
+    for line in lines {
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        let head = parts.first().copied().unwrap_or("");
+        let (name, status) = match head.split_once('-') {
+            Some((n, s)) if !n.trim().is_empty() && !s.trim().is_empty() => (n.trim(), s.trim()),
+            _ => (if head.is_empty() { "UNKNOWN" } else { head }, "UNKNOWN"),
+        };
+        lanes.push(format!("{} {}", name, status));
+        let next = parts
+            .iter()
+            .find_map(|p| p.strip_prefix("next try:"))
+            .map(str::trim);
+        let left = parts
+            .iter()
+            .find_map(|p| p.strip_prefix("hours left:"))
+            .map(str::trim);
+        match next {
+            Some("") => next_missing = true,
+            Some("-") => {}
+            Some(v) => next_tries.push(format!("{} {}", name, v)),
+            None => next_missing = true,
+        }
+        match left {
+            Some("") => hours_missing = true,
+            Some(v) => hours.push(v.to_string()),
+            None => hours_missing = true,
+        }
+    }
+    let next_line = if next_missing {
+        "next try: UNKNOWN".to_string()
+    } else if next_tries.is_empty() {
+        "next try: -".to_string()
+    } else {
+        format!("next try: {}", next_tries.join(" · "))
+    };
+    let hours_line = if hours_missing || hours.is_empty() {
+        "hours left: UNKNOWN".to_string()
+    } else if hours.iter().all(|h| h.eq_ignore_ascii_case("unknown")) {
+        "hours left: unknown".to_string()
+    } else {
+        format!("hours left: {}", hours.join(" · "))
+    };
+    format!("{}\n{}\n{}", lanes.join(" · "), next_line, hours_line)
+}
+
+fn format_reach_status(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "MISSING".to_string();
+    };
+    let lines = data_lines(text);
+    if lines.is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    let mut links = 0usize;
+    let mut pass = 0usize;
+    let mut fail = 0usize;
+    let mut other = 0usize;
+    let mut last_run: Option<&str> = None;
+    let mut failed: Vec<String> = Vec::new();
+    for line in lines {
+        if let Some(v) = line.strip_prefix("last run:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                last_run = Some(v);
+            }
+            continue;
+        }
+        let Some((pair, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if !pair.contains("->") {
+            continue;
+        }
+        links += 1;
+        let state = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or("UNKNOWN")
+            .to_ascii_uppercase();
+        match state.as_str() {
+            "PASS" => pass += 1,
+            "FAIL" => {
+                fail += 1;
+                failed.push(pair.trim().to_string());
+            }
+            _ => other += 1,
+        }
+    }
+    let run = last_run
+        .map(short_utc)
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+    if links == 0 {
+        if last_run.is_none() {
+            return "UNKNOWN".to_string();
+        }
+        return format!("links UNKNOWN\nlast run {}", run);
+    }
+    let mut out = format!("{} links · PASS {} · FAIL {}", links, pass, fail);
+    if other > 0 {
+        out.push_str(&format!(" · unknown {}", other));
+    }
+    out.push_str(&format!("\nlast run {}", run));
+    if !failed.is_empty() {
+        out.push_str(&format!("\nFAIL: {}", one_line(&failed.join(", "), 60)));
+    }
+    out
+}
+
+fn format_notices_status(text: Option<&str>) -> String {
+    let Some(text) = text else {
+        return "MISSING".to_string();
+    };
+    let lines = data_lines(text);
+    if lines.is_empty() {
+        return "UNKNOWN".to_string();
+    }
+    lines
+        .iter()
+        .take(3)
+        .map(|line| {
+            let f: Vec<&str> = line.split('\t').map(str::trim).collect();
+            let field = |i: usize| {
+                f.get(i)
+                    .copied()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("UNKNOWN")
+            };
+            one_line(
+                &format!(
+                    "{} · {} · {} · {}",
+                    short_utc(field(0)),
+                    field(1),
+                    field(2),
+                    field(3)
+                ),
+                96,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Key meaning on the NEEDS YOU view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NeedsKey {
     /// Open (select and expand) row `n` (1..=9).
     Open(usize),
+    /// Start an answer for the selected flock ask (key `A`).
+    Answer,
     Prev,
     Next,
     None,
 }
 
-/// Map one plain key (no Ctrl or Alt) to a NEEDS YOU action. Keys open and
-/// move rows only; this card adds no answer-by-key path.
+/// Map one plain key (no Ctrl or Alt) to a NEEDS YOU action. `1`–`9` open
+/// rows, arrows move, and `A` starts an answer for the selected flock ask.
+/// Enter and Esc never answer.
 pub fn key_action(key: &str, ctrl: bool, alt: bool) -> NeedsKey {
     if ctrl || alt {
         return NeedsKey::None;
@@ -606,6 +1004,7 @@ pub fn key_action(key: &str, ctrl: bool, alt: bool) -> NeedsKey {
         return NeedsKey::None;
     }
     match k.to_ascii_lowercase().as_str() {
+        "a" => NeedsKey::Answer,
         "up" | "arrowup" => NeedsKey::Prev,
         "down" | "arrowdown" => NeedsKey::Next,
         _ => NeedsKey::None,
@@ -792,6 +1191,64 @@ impl NeedsState {
         Ok((item, effect))
     }
 
+    /// Answer one flock ask with reply text. Refused unless the row is a flock
+    /// ask with a real sender inbox and real thread id. Marks it answered at
+    /// once, so a second call cannot write a second reply file.
+    pub fn answer_flock(
+        &mut self,
+        id: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> Result<(NeedsItem, AnswerEffect), String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("answer needs an item id".to_string());
+        }
+        if self.answered.contains_key(id) {
+            return Err(format!("already answered: {}", id));
+        }
+        let Some(pos) = self.items.iter().position(|i| i.id == id) else {
+            if self.dismissed.contains(id) {
+                return Err(format!("{} was dismissed", id));
+            }
+            return Err(format!("{} is not waiting for you", id));
+        };
+        let item = self.items[pos].clone();
+        let Some(thread) = item.flock_thread.clone().filter(|_| item.can_answer()) else {
+            return Err(format!(
+                "{} is read-only here: its source gives no reply path",
+                id
+            ));
+        };
+        let body = body.trim();
+        if body.is_empty() {
+            return Err("reply text is empty".to_string());
+        }
+        let effect = AnswerEffect::FlockReply {
+            ask_id: thread.ask_id.clone(),
+            from_seat: thread.from_seat.clone(),
+            to_seat: thread.to_seat.clone(),
+            subject: thread.subject.clone(),
+            body: body.to_string(),
+        };
+        self.items.remove(pos);
+        self.answered.insert(
+            item.id.clone(),
+            Resolved {
+                choice: format!("Reply to {}", thread.to_seat),
+                at_ms: now_ms,
+                day: local_day(now_ms),
+            },
+        );
+        self.unread.remove(&item.id);
+        self.chosen = None;
+        if self.selected >= self.items.len() {
+            self.selected = self.items.len().saturating_sub(1);
+        }
+        self.last_result = format!("Sent reply in ask {}", thread.ask_id);
+        Ok((item, effect))
+    }
+
     /// Enter: answer the selected item with the picked option. Tests only.
     #[cfg(test)]
     pub fn confirm_selected(
@@ -914,6 +1371,134 @@ where
     }
 }
 
+/// Answer one flock ask and write its reply file. On write failure the item goes
+/// back into the queue and nothing is marked answered. The sink is a closure
+/// so tests can use a temporary flock root; the app passes the real writer.
+pub fn submit_flock_answer<F>(
+    state: &mut NeedsState,
+    id: &str,
+    body: &str,
+    now_ms: i64,
+    send: F,
+) -> Result<(NeedsItem, AnswerEffect, String), String>
+where
+    F: FnOnce(&AnswerEffect) -> Result<String, String>,
+{
+    let (item, effect) = state.answer_flock(id, body, now_ms)?;
+    match send(&effect) {
+        Ok(msg) => {
+            state.last_result = format!("Sent reply: {}", msg);
+            Ok((item, effect, msg))
+        }
+        Err(e) => {
+            state.restore(item);
+            state.last_result = format!("Not sent: {}", e);
+            Err(e)
+        }
+    }
+}
+
+fn safe_seat(seat: &str) -> bool {
+    !seat.is_empty()
+        && seat
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn next_reply_seq(dir: &Path) -> u32 {
+    let mut max = 0u32;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
+                continue;
+            };
+            if let Some((_, seq)) = stem.rsplit_once('-')
+                && let Ok(n) = seq.parse::<u32>()
+            {
+                max = max.max(n);
+            }
+        }
+    }
+    max.saturating_add(1)
+}
+
+/// Write one normal flock reply file into `inbox/<sender>/new/`. The file uses
+/// the real thread: `in-reply-to: <ask id>`, `subject: re: <ask subject>`,
+/// `from`, `to`, `type: reply` and the answer body. Only this one reply file
+/// is written; no flock script, ask file or other source file is changed.
+pub fn write_flock_reply(
+    root: &Path,
+    thread: &FlockAskThread,
+    body: &str,
+) -> Result<PathBuf, String> {
+    let ask_id = one_line(thread.ask_id.trim(), 200);
+    let subject = one_line(thread.subject.trim(), 300);
+    let body = body.trim();
+    if ask_id.is_empty() {
+        return Err("ask id is empty".to_string());
+    }
+    if subject.is_empty() {
+        return Err("ask subject is empty".to_string());
+    }
+    if body.is_empty() {
+        return Err("reply text is empty".to_string());
+    }
+    if !safe_seat(thread.from_seat.trim()) || !safe_seat(thread.to_seat.trim()) {
+        return Err("reply seat name is not valid".to_string());
+    }
+    let inbox = root.join("inbox").join(thread.to_seat.trim());
+    if !inbox.is_dir() {
+        return Err(format!(
+            "reply target inbox is missing: inbox/{}",
+            thread.to_seat.trim()
+        ));
+    }
+    let new_dir = inbox.join("new");
+    std::fs::create_dir_all(&new_dir)
+        .map_err(|e| format!("cannot open {}: {}", new_dir.display(), e))?;
+    let stamp = chrono::Utc::now()
+        .format("%Y%m%dT%H%M%SZ")
+        .to_string()
+        .to_ascii_lowercase();
+    let slug = thread.from_seat.trim().to_ascii_lowercase();
+    let subject_line = if subject.to_ascii_lowercase().starts_with("re:") {
+        subject
+    } else {
+        format!("re: {}", subject)
+    };
+    let mut seq = next_reply_seq(&new_dir);
+    for _ in 0..100 {
+        let name = format!("{}-{}-{:06}.md", stamp, slug, seq);
+        let path = new_dir.join(&name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                let text = format!(
+                    "---\nfrom: {}\nto: {}\ntype: reply\nin-reply-to: {}\nsubject: {}\n---\n\n{}\n",
+                    thread.from_seat.trim(),
+                    thread.to_seat.trim(),
+                    ask_id,
+                    subject_line,
+                    body
+                );
+                f.write_all(text.as_bytes())
+                    .and_then(|_| f.flush())
+                    .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                seq = seq.saturating_add(1);
+            }
+            Err(e) => return Err(format!("cannot create {}: {}", path.display(), e)),
+        }
+    }
+    Err("cannot choose a free reply file name".to_string())
+}
+
 fn resolve_choice(options: &[String], choice: &str) -> Option<usize> {
     let want = choice.trim().to_ascii_lowercase();
     if want.is_empty() {
@@ -971,7 +1556,7 @@ fn effect_for(item: &NeedsItem, idx: usize) -> AnswerEffect {
             }
         }
         NeedKind::FlockAsk | NeedKind::FlockBlocked => {
-            unreachable!("read-only flock item has no answer path")
+            unreachable!("flock answer goes through answer_flock, not an option")
         }
     }
 }
@@ -1107,9 +1692,41 @@ fn parse_arrival(date: &str, fallback: i64) -> i64 {
 struct FlockAccounts {
     machines: BTreeSet<String>,
     seats: BTreeMap<String, String>,
+    inboxes: BTreeMap<String, Vec<String>>,
 }
 
 impl FlockAccounts {
+    /// Resolve a real sender to a real inbox seat. A seat inbox must exist on
+    /// disk; a machine name resolves to its first real inbox seat. No inbox,
+    /// no reply path.
+    fn reply_target(&self, root: &Path, sender: &str) -> Option<String> {
+        let low = sender.trim().to_ascii_lowercase();
+        if low.is_empty() || low == "unknown" || low == "-" {
+            return None;
+        }
+        let inbox = root.join("inbox");
+        let exists = |seat: &str| inbox.join(seat).is_dir();
+        if exists(&low) {
+            return Some(low);
+        }
+        let machine = self.machine_of(&low)?;
+        if let Some(list) = self.inboxes.get(&machine)
+            && let Some(seat) = list.iter().find(|seat| exists(seat))
+        {
+            return Some(seat.clone());
+        }
+        let mut seats: Vec<String> = std::fs::read_dir(&inbox)
+            .ok()?
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        seats.sort();
+        seats
+            .into_iter()
+            .find(|seat| exists(seat) && self.machine_of(seat).as_deref() == Some(machine.as_str()))
+    }
+
     fn machine_of(&self, name: &str) -> Option<String> {
         let low = name.trim().to_ascii_lowercase();
         if low.is_empty() {
@@ -1166,7 +1783,11 @@ fn flock_accounts(root: &Path) -> FlockAccounts {
                 for seat in arr.iter().filter_map(Value::as_str) {
                     let seat = seat.trim().to_ascii_lowercase();
                     if !seat.is_empty() && !m.is_empty() {
-                        out.seats.entry(seat).or_insert_with(|| m.clone());
+                        out.seats.entry(seat.clone()).or_insert_with(|| m.clone());
+                        let list = out.inboxes.entry(m.clone()).or_default();
+                        if !list.contains(&seat) {
+                            list.push(seat);
+                        }
                     }
                 }
             }
@@ -1256,7 +1877,12 @@ fn parse_iso_ms(raw: &str) -> Option<i64> {
         .map(|d| d.timestamp_millis())
 }
 
-fn parse_inbox_file(path: &Path, seat: &str, accounts: &FlockAccounts) -> Option<NeedsItem> {
+fn parse_inbox_file(
+    root: &Path,
+    path: &Path,
+    seat: &str,
+    accounts: &FlockAccounts,
+) -> Option<NeedsItem> {
     let text = std::fs::read_to_string(path).ok()?;
     let fm = parse_frontmatter(&text);
     let kind = fm.get("type").map(|s| s.to_ascii_lowercase())?;
@@ -1269,17 +1895,17 @@ fn parse_inbox_file(path: &Path, seat: &str, accounts: &FlockAccounts) -> Option
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown")
         .to_string();
-    let subject = fm
+    let raw_subject = fm
         .get("subject")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| body_first_line(&text));
-    let question = if subject.is_empty() {
-        "unknown".to_string()
-    } else {
-        one_line(&subject, 180)
-    };
+        .map(str::to_string);
+    let fallback_subject = body_first_line(&text);
+    let question = raw_subject
+        .clone()
+        .or_else(|| (!fallback_subject.is_empty()).then_some(fallback_subject.clone()))
+        .map(|s| one_line(&s, 180))
+        .unwrap_or_else(|| "unknown".to_string());
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1289,6 +1915,30 @@ fn parse_inbox_file(path: &Path, seat: &str, accounts: &FlockAccounts) -> Option
     let time = ts_prefix
         .map(local_stamp)
         .unwrap_or_else(|| "unknown".to_string());
+    let ask_id = fm
+        .get("id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let real_subject = raw_subject
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!fallback_subject.is_empty()).then_some(fallback_subject))
+        .unwrap_or_default();
+    let flock_thread = accounts
+        .reply_target(root, &sender)
+        .filter(|_| !ask_id.is_empty() && !real_subject.is_empty())
+        .map(|to_seat| FlockAskThread {
+            ask_id,
+            from_seat: seat.to_string(),
+            to_seat,
+            subject: real_subject,
+        });
     let pc = fm
         .get("pc")
         .map(|s| pc_display(s))
@@ -1316,6 +1966,7 @@ fn parse_inbox_file(path: &Path, seat: &str, accounts: &FlockAccounts) -> Option
         options: Vec::new(),
         arrived_ms,
         time,
+        flock_thread,
     })
 }
 
@@ -1369,7 +2020,7 @@ fn flock_inbox_needs(
             collect_md(&seat_dir, &mut files);
         }
         for path in files {
-            let Some(item) = parse_inbox_file(&path, &seat, accounts) else {
+            let Some(item) = parse_inbox_file(root, &path, &seat, accounts) else {
                 continue;
             };
             let stem = path
@@ -1437,6 +2088,7 @@ fn flock_ledger_needs(root: &Path, seen: &mut BTreeSet<String>) -> Vec<NeedsItem
             options: Vec::new(),
             arrived_ms: ts.unwrap_or(0),
             time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+            flock_thread: None,
         });
     }
     out
@@ -1522,6 +2174,7 @@ fn flock_queue_needs(
             options: Vec::new(),
             arrived_ms: ts.unwrap_or(0),
             time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+            flock_thread: None,
         });
     }
     out
@@ -1874,7 +2527,12 @@ mod tests {
         assert_eq!(key_action("down", false, false), NeedsKey::Next);
         assert_eq!(key_action("up", false, false), NeedsKey::Prev);
         assert_eq!(key_action("1", true, false), NeedsKey::None);
-        assert_eq!(key_action("a", false, false), NeedsKey::None);
+        assert_eq!(key_action("a", false, false), NeedsKey::Answer);
+        assert_eq!(key_action("A", false, false), NeedsKey::Answer);
+        assert_eq!(key_action("a", true, false), NeedsKey::None);
+        assert_eq!(key_action("a", false, true), NeedsKey::None);
+        assert_eq!(key_action("enter", false, false), NeedsKey::None);
+        assert_eq!(key_action("escape", false, false), NeedsKey::None);
         let mut state = NeedsState::default();
         let at = 1_766_540_400_000;
         state.absorb(&NeedSources {
@@ -2448,5 +3106,243 @@ mod tests {
         assert_eq!(age_text(now - 5 * 60_000, now), "5m");
         assert_eq!(age_text(now - 2 * 3_600_000 - 3 * 60_000, now), "2h 3m");
         assert_eq!(age_text(now - 3 * 86_400_000 - 4 * 3_600_000, now), "3d 4h");
+    }
+
+    #[test]
+    fn toast_batch_groups_new_items_into_one_toast() {
+        let at = 1_766_540_400_000;
+        let mut state = NeedsState::default();
+        assert!(toast_batch(&[]).is_none());
+        let one = state.absorb(&NeedSources {
+            chat_asks: vec![fake_chat_ask("m-one", at)],
+            ..Default::default()
+        });
+        let batch = toast_batch(&one).unwrap();
+        assert_eq!(batch.title, "NEEDS YOU · new ask");
+        assert_eq!(batch.item_id.as_deref(), Some("chat-m-one"));
+        assert!(batch.body.contains("buffy-1 asks"));
+        let mut state = NeedsState::default();
+        let three = state.absorb(&NeedSources {
+            chat_asks: vec![
+                fake_chat_ask("m-a", at),
+                fake_chat_ask("m-b", at + 1),
+                fake_chat_ask("m-c", at + 2),
+            ],
+            ..Default::default()
+        });
+        let batch = toast_batch(&three).unwrap();
+        assert_eq!(batch.title, "NEEDS YOU · 3 new asks");
+        assert!(batch.item_id.is_none(), "a group has no single item id");
+        assert_eq!(batch.body.lines().count(), 3);
+        assert!(!batch.body.contains("+0 more"));
+        let mut state = NeedsState::default();
+        let five = state.absorb(&NeedSources {
+            chat_asks: (0..5)
+                .map(|i| fake_chat_ask(&format!("m-{i}"), at + i))
+                .collect(),
+            ..Default::default()
+        });
+        let batch = toast_batch(&five).unwrap();
+        assert_eq!(batch.title, "NEEDS YOU · 5 new asks");
+        assert_eq!(batch.body.lines().count(), 4);
+        assert!(batch.body.ends_with("+2 more"));
+    }
+
+    #[test]
+    fn flock_reply_file_uses_real_thread_id_sender_seat_and_answer() {
+        let root = temp_dir("flock-reply");
+        write_fixture(
+            &root.join("home/accounts.json"),
+            r#"{"machines":["asus","aw","legion"],"inboxes":{"asus":["buffy-0","buffy-1"],"aw":["buffy-linux"]},"aliases":{"buffy-0":"asus","buffy-1":"asus","buffy-linux":"aw"}}"#,
+        );
+        write_fixture(&root.join("inbox/buffy-linux/new/.keep"), "");
+        let ask_file = "20261228t055939z-buffy-linux-20261226.md";
+        write_fixture(
+            &root.join("inbox/buffy-0/doing").join(ask_file),
+            "---\nfrom: buffy-linux\nto: buffy-0\ntype: ask\nsubject: ASUS reader: run install-inbox-task.ps1\n---\n\n please run it.\n",
+        );
+        let now = parse_iso_ms("2026-12-28T06:20:00Z").unwrap();
+        let items = flock_needs(&root, "ASUS-TUF-Z790", now);
+        let item = items
+            .iter()
+            .find(|i| i.kind == NeedKind::FlockAsk)
+            .expect("real ask");
+        assert!(item.can_answer());
+        let thread = item.flock_thread.clone().unwrap();
+        assert_eq!(thread.ask_id, ask_file);
+        assert_eq!(thread.from_seat, "buffy-0");
+        assert_eq!(thread.to_seat, "buffy-linux");
+        assert_eq!(thread.subject, "ASUS reader: run install-inbox-task.ps1");
+        let item_id = item.id.clone();
+        let mut state = NeedsState::default();
+        state.absorb(&NeedSources {
+            flock: items,
+            ..Default::default()
+        });
+        let reply = "Not done yet. FlockInbox-Asus is still LogonType Interactive.";
+        let (answered, effect, path) =
+            submit_flock_answer(&mut state, &item_id, reply, now, |effect| match effect {
+                AnswerEffect::FlockReply {
+                    ask_id,
+                    from_seat,
+                    to_seat,
+                    subject,
+                    body,
+                } => {
+                    let t = FlockAskThread {
+                        ask_id: ask_id.clone(),
+                        from_seat: from_seat.clone(),
+                        to_seat: to_seat.clone(),
+                        subject: subject.clone(),
+                    };
+                    write_flock_reply(&root, &t, body).map(|p| p.display().to_string())
+                }
+                _ => Err("wrong effect".to_string()),
+            })
+            .unwrap();
+        assert_eq!(answered.id, item_id);
+        assert_eq!(
+            effect.describe(),
+            format!("flock reply to buffy-linux in ask {ask_file}")
+        );
+        let new_dir = root.join("inbox/buffy-linux/new");
+        let written: Vec<_> = std::fs::read_dir(&new_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .collect();
+        assert_eq!(written.len(), 1, "only one reply file is written");
+        assert!(path.ends_with(written[0].file_name().unwrap().to_str().unwrap()));
+        let text = std::fs::read_to_string(&written[0]).unwrap();
+        assert!(text.contains("---\nfrom: buffy-0\nto: buffy-linux\ntype: reply\n"));
+        assert!(text.contains(&format!("in-reply-to: {ask_file}\n")));
+        assert!(text.contains("subject: re: ASUS reader: run install-inbox-task.ps1\n"));
+        assert!(text.ends_with(&format!("{reply}\n")));
+        assert!(!root.join("inbox/buffy-linux").join(ask_file).exists());
+        assert!(state.items.is_empty());
+        assert!(state.answered.contains_key(&item_id));
+        let again = state.answer_flock(&item_id, "second", now).unwrap_err();
+        assert_eq!(again, format!("already answered: {item_id}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flock_reply_is_refused_for_read_only_rows_and_missing_sender() {
+        let root = temp_dir("flock-readonly");
+        write_fixture(
+            &root.join("home/accounts.json"),
+            r#"{"machines":["asus","aw","legion"],"inboxes":{"asus":["buffy-0"],"aw":["buffy-linux"]}}"#,
+        );
+        write_fixture(&root.join("inbox/buffy-linux/new/.keep"), "");
+        write_fixture(
+            &root.join("inbox/buffy-0/doing/20261228t060000z-ghost.md"),
+            "---\nfrom: ghost\nto: buffy-0\ntype: ask\nsubject: no such sender\n---\n\nhello\n",
+        );
+        write_fixture(
+            &root.join("home/jobs/ledger.md"),
+            "# id | owner | state | reason | updated\nB2 | asus | blocked | needs Nick: walk build | 2026-12-28T06:18:59Z\n",
+        );
+        let now = parse_iso_ms("2026-12-28T06:20:00Z").unwrap();
+        let items = flock_needs(&root, "ASUS-TUF-Z790", now);
+        let ghost_id = items
+            .iter()
+            .find(|i| i.kind == NeedKind::FlockAsk)
+            .map(|i| {
+                assert!(!i.can_answer());
+                assert!(i.flock_thread.is_none());
+                i.id.clone()
+            })
+            .unwrap();
+        let blocked = items.iter().find(|i| i.id == "flock-ledger-b2").unwrap();
+        assert!(!blocked.can_answer());
+        let mut state = NeedsState::default();
+        state.absorb(&NeedSources {
+            flock: items,
+            ..Default::default()
+        });
+        let err = state.answer_flock(&ghost_id, "hello", now).unwrap_err();
+        assert!(err.contains("read-only"), "{err}");
+        let err = state
+            .answer_flock("flock-ledger-b2", "hello", now)
+            .unwrap_err();
+        assert!(err.contains("read-only"), "{err}");
+        assert_eq!(state.items.len(), 2, "refused rows stay in the queue");
+        assert!(
+            !root
+                .join("inbox/buffy-linux/new")
+                .read_dir()
+                .unwrap()
+                .any(|e| {
+                    e.ok().is_some_and(|e| {
+                        e.path().extension().and_then(|x| x.to_str()) == Some("md")
+                    })
+                }),
+            "no reply file is written for refused rows"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flock_status_reads_real_sections_and_marks_missing_or_unknown() {
+        let root = temp_dir("flock-status");
+        let missing = read_flock_status(&root);
+        assert_eq!(missing.power, "MISSING");
+        assert_eq!(missing.agents, "MISSING");
+        assert_eq!(missing.usage, "MISSING");
+        assert_eq!(missing.reach, "MISSING");
+        assert_eq!(missing.notices, "MISSING");
+        write_fixture(&root.join("home/status/power.md"), "");
+        assert_eq!(read_flock_status(&root).power, "UNKNOWN");
+        write_fixture(
+            &root.join("home/status/power.md"),
+            "ASUS - working | cpu 8.3% | jobs ran 1h: 10 | idle 0m | queued: 1\nAW - working | cpu 1.4% | jobs ran 1h: 6 | idle 0m | queued: 2\n",
+        );
+        write_fixture(
+            &root.join("home/status/agents.md"),
+            "aw-inbox | pc=aw | last beat: 2026-12-28T07:12:00Z | state: ok\nbuffy-0 | pc=asus | last beat: 2026-12-28T07:13:00Z | state: ok\nlegion | pc=legion | last beat:  | state: stale\n",
+        );
+        write_fixture(
+            &root.join("home/status/usage.md"),
+            "opencode - ok | small jobs pass | next try: - | hours left: unknown\ngrok - out | free weekly usage limit reached | next try: 2026-12-31T05:28:00Z | hours left: unknown\n",
+        );
+        write_fixture(
+            &root.join("home/status/reach.md"),
+            "ASUS -> AW: PASS 2026-12-28T07:14:09Z\nAW -> ASUS: PASS 2026-12-28T07:14:09Z\nAW -> LEGION: FAIL 2026-12-28T07:14:09Z\nlast run: 2026-12-28T07:14:09Z\n",
+        );
+        write_fixture(
+            &root.join("home/notices.md"),
+            "# fl0ck notices: time<TAB>pc<TAB>source<TAB>what<TAB>detail (UTC, newest first)\n2026-12-28T07:14:09Z\tasus\tworker\treach: 1 changed: AW -> LEGION FAIL->PASS\thome/status/reach.md\n2026-12-28T07:13:30Z\tasus\tworker\treach: 1 changed: AW -> LEGION PASS->FAIL\thome/status/reach.md\n2026-12-28T07:12:00Z\taw\treader\tread one ask\thome/logs/x\n2026-12-28T07:11:00Z\taw\treader\tolder notice\thome/logs/y\n",
+        );
+        let got = read_flock_status(&root);
+        assert_eq!(
+            got.power,
+            "ASUS working · cpu 8.3% · jobs 1h 10 · queued 1\nAW working · cpu 1.4% · jobs 1h 6 · queued 2"
+        );
+        assert_eq!(
+            got.agents,
+            "3 agents · ok 2 · not ok 1 · unknown 0\nlast beat 07:13:00Z"
+        );
+        assert!(got.usage.contains("opencode ok · grok out"));
+        assert!(got.usage.contains("next try: grok 2026-12-31T05:28:00Z"));
+        assert!(got.usage.contains("hours left: unknown"));
+        assert!(got.reach.contains("3 links · PASS 2 · FAIL 1"));
+        assert!(got.reach.contains("FAIL: AW -> LEGION"));
+        assert!(got.reach.contains("last run 07:14:09Z"));
+        let notice_lines: Vec<&str> = got.notices.lines().collect();
+        assert_eq!(notice_lines.len(), 3);
+        assert!(notice_lines[0].starts_with("07:14:09Z · asus · worker"));
+        assert!(notice_lines[0].contains("reach: 1 changed"));
+        assert!(!got.notices.contains("older notice"));
+        // Missing fields inside a real file become UNKNOWN, not zero.
+        write_fixture(
+            &root.join("home/status/power.md"),
+            "ASUS - working | queued: 1\n",
+        );
+        let partial = read_flock_status(&root);
+        assert!(partial.power.contains("cpu UNKNOWN"));
+        assert!(partial.power.contains("jobs 1h UNKNOWN"));
+        assert!(partial.power.contains("queued 1"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

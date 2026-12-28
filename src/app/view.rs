@@ -203,6 +203,11 @@ pub struct AppView {
     pub(crate) needs_task_stats: crate::needs_you::TaskStats,
     pub(crate) needs_last_scan_ms: i64,
     pub(crate) needs_sig: String,
+    /// Read-only flock status sections shown beside the queue.
+    pub(crate) needs_status: crate::needs_you::FlockStatus,
+    /// NEEDS YOU reply composer: item id being answered and the typed reply.
+    pub needs_answer_to: Option<String>,
+    pub needs_answer_draft: String,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
     /// Last PC STATUS refresh on TEAM (ms since epoch).

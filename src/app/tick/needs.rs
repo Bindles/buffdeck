@@ -5,12 +5,14 @@
 //! and blocked rows in flock `jobs/ledger.md` and `jobs/queue.md`. Answers go
 //! back through the existing paths (`a2a reply` / `a2a done`,
 //! `resolve_remote_request`, `handle_task_reopen` / `handle_task_remove`).
-//! Flock rows are read-only here; keys open rows, never answer them.
+//! Flock asks with a real sender and thread are answered with one normal reply
+//! file; blocked flock rows stay read-only. Keys open rows, move, and `A`
+//! starts an answer for the selected flock ask. Enter and Esc never answer.
 
 use super::super::*;
 use crate::buffy_ctl;
 use crate::folder;
-use crate::needs_you::{self, AnswerEffect, NeedSources, TaskStats};
+use crate::needs_you::{self, AnswerEffect, NeedKind, NeedSources, TaskStats};
 use crate::views_one::OneScreen;
 
 impl AppView {
@@ -44,7 +46,9 @@ impl AppView {
         } else {
             (Vec::new(), TaskStats::default())
         };
-        let flock = needs_you::flock_needs(&crate::workers::flock_dir(), &pc, now_ms);
+        let flock_root = crate::workers::flock_dir();
+        let flock = needs_you::flock_needs(&flock_root, &pc, now_ms);
+        let flock_status = needs_you::read_flock_status(&flock_root);
         NeedSources {
             fleet: crate::fleet_core::needs(now_ms),
             chat_asks,
@@ -52,6 +56,7 @@ impl AppView {
             blocked_jobs,
             flock,
             stats,
+            flock_status,
         }
     }
 
@@ -70,21 +75,39 @@ impl AppView {
         let scan_due =
             self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 2000;
         if scan_due {
+            let first_scan = self.needs_last_scan_ms == 0;
             self.needs_last_scan_ms = now_ms;
             let src = self.needs_sources(now_ms);
             self.needs_task_stats = src.stats;
+            self.needs_status = src.flock_status.clone();
             let toasts = self.needs.absorb(&src);
+            if let Some(id) = self.needs_answer_to.clone()
+                && !self.needs.items.iter().any(|i| i.id == id)
+            {
+                self.needs_answer_to = None;
+                self.needs_answer_draft.clear();
+                dirty = true;
+            }
             if !toasts.is_empty() {
-                if !self.window_active && self.settings.notify_autonomy {
-                    let count = self.needs.items.len();
-                    let title = format!("NEEDS YOU · {count} waiting");
-                    for toast in &toasts {
-                        crate::notify::notify_needs(&toast.item_id, &title, &toast.text());
+                // The first scan after a start is silent: rows already there
+                // when BuffDeck was closed only join the queue. Later groups
+                // of new items make one toast, not one helper per item.
+                if !first_scan
+                    && !self.window_active
+                    && self.settings.notify_autonomy
+                    && let Some(batch) = needs_you::toast_batch(&toasts)
+                {
+                    match batch.item_id.as_deref() {
+                        Some(id) => crate::notify::notify_needs(id, &batch.title, &batch.body),
+                        None => crate::notify::notify(&batch.title, &batch.body),
                     }
                 }
                 dirty = true;
             }
-            let sig = format!("{:?}|{:?}", self.needs.items, src.stats);
+            let sig = format!(
+                "{:?}|{:?}|{:?}",
+                self.needs.items, src.stats, src.flock_status
+            );
             if sig != self.needs_sig {
                 self.needs_sig = sig;
                 self.needs_write_files(&src.stats, now_ms);
@@ -119,6 +142,17 @@ impl AppView {
         choice: &str,
         now_ms: i64,
     ) -> Result<String, String> {
+        if let Some(item) = self.needs.items.iter().find(|i| i.id == id)
+            && matches!(item.kind, NeedKind::FlockAsk | NeedKind::FlockBlocked)
+        {
+            if !item.can_answer() {
+                return Err(format!(
+                    "{} is read-only here: its source gives no reply path",
+                    id
+                ));
+            }
+            return self.needs_answer_flock_by_id(id, choice, now_ms);
+        }
         let stats = self.needs_task_stats;
         let outcome = {
             let control = &self.control;
@@ -132,11 +166,60 @@ impl AppView {
         Ok(format!("{} — {} [{}]", item.id, msg, effect.describe()))
     }
 
-    /// One key on the NEEDS YOU view. 1..9 opens row n; arrows move the open
-    /// row. No key answers anything on this card. Returns true when used.
+    /// Answer one flock ask with text: write one normal reply file in its
+    /// thread and drop it from NEEDS YOU. Read-only rows are refused.
+    pub fn needs_answer_flock_by_id(
+        &mut self,
+        id: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> Result<String, String> {
+        let stats = self.needs_task_stats;
+        let outcome = {
+            let control = &self.control;
+            let app = NeedsSender { control };
+            needs_you::submit_flock_answer(&mut self.needs, id, body, now_ms, |effect| {
+                app.send(effect)
+            })
+        };
+        let (item, effect, msg) = outcome?;
+        self.needs_write_files(&stats, now_ms);
+        Ok(format!("{} — {} [{}]", item.id, msg, effect.describe()))
+    }
+
+    /// Start an answer for the selected flock ask (key `A`). Only a flock ask
+    /// with a real sender and thread can enter answer mode; read-only rows
+    /// show a plain note and open no composer.
+    pub fn needs_begin_answer(&mut self) -> bool {
+        let Some(item) = self.needs.items.get(self.needs.selected) else {
+            return false;
+        };
+        if !item.can_answer() {
+            if matches!(item.kind, NeedKind::FlockAsk | NeedKind::FlockBlocked) {
+                self.needs.last_result =
+                    "Read-only row · no reply path from its source".to_string();
+                return true;
+            }
+            return false;
+        }
+        let Some(thread) = item.flock_thread.clone() else {
+            return false;
+        };
+        self.needs_answer_to = Some(item.id.clone());
+        self.needs_answer_draft.clear();
+        self.needs.last_result = format!(
+            "Reply to {} in ask {} · type your answer · Ctrl+Enter sends · Esc cancels",
+            thread.to_seat, thread.ask_id
+        );
+        true
+    }
+
+    /// One key on the NEEDS YOU view. 1..9 open row n; arrows move; `A` starts
+    /// an answer for the selected flock ask. Enter and Esc answer nothing.
     pub fn needs_apply_key(&mut self, key: &str, ctrl: bool, alt: bool, _now_ms: i64) -> bool {
         match needs_you::key_action(key, ctrl, alt) {
             needs_you::NeedsKey::Open(n) => self.needs.open_index(n.saturating_sub(1)),
+            needs_you::NeedsKey::Answer => self.needs_begin_answer(),
             needs_you::NeedsKey::Prev => {
                 self.needs.step(false);
                 true
@@ -216,6 +299,22 @@ impl NeedsSender<'_> {
                         .unwrap_or("the job is no longer blocked")
                         .to_string())
                 }
+            }
+            AnswerEffect::FlockReply {
+                ask_id,
+                from_seat,
+                to_seat,
+                subject,
+                body,
+            } => {
+                let thread = needs_you::FlockAskThread {
+                    ask_id: ask_id.clone(),
+                    from_seat: from_seat.clone(),
+                    to_seat: to_seat.clone(),
+                    subject: subject.clone(),
+                };
+                needs_you::write_flock_reply(&crate::workers::flock_dir(), &thread, body)
+                    .map(|p| p.display().to_string())
             }
         }
     }
