@@ -29,8 +29,17 @@ release tags use semantic versioning (`vX.Y.Z`).
   `buffy_agent::run_do_with_voice` now waits for the new view with the time
   left in the caller's timeout, not a fixed 1 s window, so a slow tick scan
   no longer drops `proof.project` or `proof.running`. The simulated app-tick
-  tests in `buffy_agent::tests` use `write_view_with_chats(..., &[])` and   no longer scan the real Freebuff Desktop; the full suite passes with 8
+  tests in `buffy_agent::tests` use `write_view_with_chats(..., &[])` and
+  no longer scan the real Freebuff Desktop; the full suite passes with 8
   ignored.
+- **Notice toast verification on the release exe (2026-12-28):**
+  `scripts/verify-notices.ps1` runs the release `buffdeck.exe` on isolated
+  temp homes with `BUFFDECK_START_HIDDEN=1` and checks `toast-hidden-at-boot`,
+  `notice-seen-once` (FNV-64 hash in `notices.seen`), `toast-visible-or-held`
+  (visible + one `toast:` log when the desktop accepts alerts; hidden by
+  design while a fullscreen app makes QUNS busy), `notice-shows-once` and
+  `notice-no-replay-after-restart`. `docs/FLEET-CORE.md` has the command and
+  check names. Ran on the 2026-12-28 release exe: 5 passed, 0 failed.
 - **Polish card: WORKERS installed labels, AGENTS order, NEEDS YOU footer (2026-12-26):**
   the workers snapshot splits a PATH value on `;` and drops quotes
   (`workers::path_dirs_from`), so a quoted run of folders no longer hides
