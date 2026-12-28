@@ -73,7 +73,11 @@ impl AppView {
             if let Some(first) = toasts.first() {
                 if !self.window_active && self.settings.notify_autonomy {
                     let count = self.needs.items.len();
-                    crate::notify::notify(&format!("BuffDeck · {count} waiting"), &first.text());
+                    crate::notify::notify_needs(
+                        &first.item_id,
+                        &format!("BuffDeck · {count} waiting"),
+                        &first.text(),
+                    );
                 }
                 dirty = true;
             }
@@ -85,10 +89,12 @@ impl AppView {
             }
         }
         #[cfg(windows)]
-        if crate::notify::take_needs_click() && !self.needs.items.is_empty() {
+        if let Some(id) = crate::notify::take_needs_click() {
+            // A real click opens NEEDS YOU. Only a still-open matching item is
+            // selected; a stale click never moves to another job or answers.
             self.settings.one_ui = true;
             self.one.screen = OneScreen::NeedsYou;
-            self.needs.select_index(0);
+            let _ = self.needs.select_by_id(&id);
             dirty = true;
         }
         // The open NEEDS YOU view counts as read; the title stops blinking.

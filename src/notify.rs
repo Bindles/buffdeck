@@ -218,11 +218,20 @@ pub fn should_notify(window_focused: bool, enabled: bool) -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) static NEEDS_CLICK: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static NEEDS_CLICK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Record the waiting item ID from a deliberate Needs You notice click.
 #[cfg(windows)]
-pub(crate) fn take_needs_click() -> bool {
-    NEEDS_CLICK.swap(false, std::sync::atomic::Ordering::AcqRel)
+pub(crate) fn record_needs_click(item_id: &str) {
+    if !item_id.trim().is_empty() {
+        *NEEDS_CLICK.lock().unwrap_or_else(|e| e.into_inner()) = Some(item_id.to_string());
+    }
+}
+
+/// Take the item ID of the last clicked Needs You notice, if any.
+#[cfg(windows)]
+pub(crate) fn take_needs_click() -> Option<String> {
+    NEEDS_CLICK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 fn game_active(names: &std::collections::BTreeSet<String>) -> bool {
     names.iter().any(|name| {
@@ -233,21 +242,26 @@ fn game_active(names: &std::collections::BTreeSet<String>) -> bool {
             )
     })
 }
+fn quiet_for(os_state_accepts: bool, scan_ok: bool, game: bool) -> bool {
+    !os_state_accepts || !scan_ok || game
+}
+#[cfg(windows)]
+fn notification_state_allows(state: i32) -> bool {
+    use windows_sys::Win32::UI::Shell::QUNS_ACCEPTS_NOTIFICATIONS;
+    state == QUNS_ACCEPTS_NOTIFICATIONS
+}
 fn desktop_quiet() -> bool {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Shell::{
-            QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
-        };
+    let os_accepts = {
+        use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
         let mut state = 0;
-        if unsafe { SHQueryUserNotificationState(&mut state) } != 0
-            || state != QUNS_ACCEPTS_NOTIFICATIONS
-        {
-            return true;
-        }
-    }
+        unsafe { SHQueryUserNotificationState(&mut state) == 0 && notification_state_allows(state) }
+    };
+    #[cfg(not(windows))]
+    let os_accepts = true;
     let scan = crate::workers::running_processes();
-    !scan.ok || game_active(&scan.names)
+    let game = scan.ok && game_active(&scan.names);
+    quiet_for(os_accepts, scan.ok, game)
 }
 #[test]
 fn game_alerts_stay_inside_buffdeck() {
@@ -257,10 +271,54 @@ fn game_alerts_stay_inside_buffdeck() {
     assert!(game_active(&["skyrimse".into()].into()));
     assert!(!game_active(&["buffdeck".into()].into()));
 }
+#[test]
+fn native_delivery_stays_quiet_in_games_and_non_accepting_desktop() {
+    assert!(!quiet_for(true, true, false));
+    assert!(quiet_for(false, true, false));
+    assert!(quiet_for(true, false, false));
+    assert!(quiet_for(true, true, true));
+}
+#[cfg(windows)]
+#[test]
+fn windows_notification_state_only_allows_normal_desktop() {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_QUIET_TIME,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    assert!(notification_state_allows(QUNS_ACCEPTS_NOTIFICATIONS));
+    for state in [
+        QUNS_NOT_PRESENT,
+        QUNS_BUSY,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+        QUNS_QUIET_TIME,
+    ] {
+        assert!(!notification_state_allows(state));
+    }
+}
+#[cfg(windows)]
+#[test]
+fn needs_click_keeps_the_item_id_once() {
+    let _ = take_needs_click();
+    record_needs_click("fleet-abc");
+    assert_eq!(take_needs_click().as_deref(), Some("fleet-abc"));
+    assert_eq!(take_needs_click(), None);
+    record_needs_click("  ");
+    assert_eq!(take_needs_click(), None);
+}
 
 /// Send one desktop notification. Never blocks the caller: the command is
 /// spawned and not waited for. Failures are ignored.
 pub fn notify(title: &str, body: &str) {
+    deliver(None, title, body);
+}
+
+/// Send the Needs You notice with the waiting item ID attached for a later
+/// click. The item ID is kept only for the tray balloon path; the Windows
+/// toast with the tray icon off stays display-only.
+pub fn notify_needs(item_id: &str, title: &str, body: &str) {
+    deliver(Some(item_id), title, body);
+}
+fn deliver(item_id: Option<&str>, title: &str, body: &str) {
     if let Ok(cmd) = std::env::var("BUFFDECK_NOTIFY_CMD") {
         let cmd = cmd.trim();
         if !cmd.is_empty() {
@@ -268,42 +326,50 @@ pub fn notify(title: &str, body: &str) {
             return;
         }
     }
+    let item_id = item_id.map(str::to_owned);
     let (title, body) = (title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
         if !desktop_quiet() {
-            send_native(&title, &body)
+            send_native(item_id.as_deref(), &title, &body)
         }
     });
 }
-fn send_native(title: &str, body: &str) {
+fn send_native(item_id: Option<&str>, title: &str, body: &str) {
     #[cfg(windows)]
     {
-        if crate::tray::show(title, body) {
+        let shown = match item_id {
+            Some(id) => crate::tray::show_needs(id, title, body),
+            None => crate::tray::show(title, body),
+        };
+        if shown {
             return;
         }
         notify_windows(title, body);
     }
     #[cfg(not(windows))]
-    let _ = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.Notifications",
-            "--object-path",
-            "/org/freedesktop/Notifications",
-            "--method",
-            "org.freedesktop.Notifications.Notify",
-            "BuffDeck",
-            "0",
-            "",
-            title,
-            body,
-            "[]",
-            "{}",
-            "5000",
-        ])
-        .spawn();
+    {
+        let _ = item_id;
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+                "--object-path",
+                "/org/freedesktop/Notifications",
+                "--method",
+                "org.freedesktop.Notifications.Notify",
+                "BuffDeck",
+                "0",
+                "",
+                title,
+                body,
+                "[]",
+                "{}",
+                "5000",
+            ])
+            .spawn();
+    }
 }
 
 /// UTF-8 bytes as lowercase hex. Used to pass notification text to PowerShell

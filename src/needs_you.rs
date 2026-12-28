@@ -597,6 +597,22 @@ impl NeedsState {
         }
     }
 
+    /// Select the waiting item with this ID. A missing item (answered,
+    /// dismissed or reordered away) changes no selection and sends no answer.
+    pub fn select_by_id(&mut self, id: &str) -> bool {
+        match self.items.iter().position(|item| item.id == id) {
+            Some(index) => {
+                self.selected = index;
+                self.chosen = None;
+                true
+            }
+            None => {
+                self.chosen = None;
+                false
+            }
+        }
+    }
+
     pub fn step(&mut self, down: bool) {
         if self.items.is_empty() {
             return;
@@ -1314,6 +1330,39 @@ mod tests {
         assert_eq!(state.items.len(), 1, "badge drops to 1");
         state.dismiss_selected();
         assert_eq!(state.items.len(), 0, "badge clears");
+    }
+
+    #[test]
+    fn clicked_item_id_survives_reorder_and_never_selects_a_different_job() {
+        let at = 1_766_540_400_000;
+        let mut state = NeedsState::default();
+        state.absorb(&NeedSources {
+            chat_asks: vec![fake_chat_ask("m-a", at), fake_chat_ask("m-b", at + 1000)],
+            ..Default::default()
+        });
+        assert!(state.select_by_id("chat-m-b"));
+        assert_eq!(state.current().unwrap().id, "chat-m-b");
+        // A new item arrives ahead of the clicked one: the selected ID stays.
+        state.absorb(&NeedSources {
+            chat_asks: vec![
+                fake_chat_ask("m-0", at - 1000),
+                fake_chat_ask("m-a", at),
+                fake_chat_ask("m-b", at + 1000),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(state.items[0].id, "chat-m-0");
+        assert_eq!(state.current().unwrap().id, "chat-m-b");
+        // A stale click for a gone item changes no selection and answers nothing.
+        assert!(!state.select_by_id("chat-gone"));
+        assert_eq!(state.current().unwrap().id, "chat-m-b");
+        assert!(state.answered.is_empty());
+        assert!(state.chosen.is_none());
+        // A clicked item that was answered is gone and cannot be selected again.
+        state.answer("chat-m-a", "Done", at).unwrap();
+        assert!(!state.select_by_id("chat-m-a"));
+        assert_eq!(state.current().unwrap().id, "chat-m-b");
+        assert_eq!(state.answered.len(), 1);
     }
 
     #[test]
