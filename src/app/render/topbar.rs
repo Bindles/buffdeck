@@ -275,8 +275,9 @@ impl AppView {
                         820.
                     }))
                     .min_w_0()
-                    .h(px(30.))
+                    .min_h(px(30.))
                     .px(px(10.))
+                    .py(px(4.))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
@@ -292,8 +293,10 @@ impl AppView {
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
+                            .line_height(px(18.))
                             .text_color(hx(p.rose))
-                            .truncate()
+                            .whitespace_normal()
+                            .line_clamp(2)
                             .child(t.text()),
                     )
                     .child(

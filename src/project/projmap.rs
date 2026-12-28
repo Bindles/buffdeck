@@ -139,12 +139,7 @@ pub fn projmap_bin() -> Option<PathBuf> {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let path_var = std::env::var("PATH").ok();
-    projmap_bin_in_dirs(
-        env,
-        &home,
-        path_var.as_deref(),
-        exe_dir.as_deref(),
-    )
+    projmap_bin_in_dirs(env, &home, path_var.as_deref(), exe_dir.as_deref())
 }
 
 /// Parse `tasklist /FI "IMAGENAME eq projmap.exe" /FO CSV /NH` output and

@@ -3,6 +3,7 @@ mod account_limits;
 mod actions;
 mod agent_mesh;
 mod agent_stats;
+mod agent_view;
 mod app;
 mod attachments;
 mod autonomy;
@@ -34,6 +35,7 @@ mod engine;
 mod factory;
 mod fallback;
 mod fleet;
+mod fleet_core;
 mod flock_state;
 mod flowkit;
 mod folder;
@@ -75,6 +77,7 @@ mod rules;
 mod scale;
 mod scan;
 mod scan_bench;
+mod side_agents;
 mod snapshots;
 mod spellfix;
 mod stats;
@@ -177,6 +180,10 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("agent") {
         std::process::exit(buffy_agent::cli(&args[2..]));
+    }
+    // Hidden runner of one side agent started by `ctl agents start`.
+    if args.get(1).map(|s| s.as_str()) == Some("__side-run") {
+        std::process::exit(side_agents::runner_cli(&args[2..]));
     }
     if args.get(1).map(|s| s.as_str()) == Some("--scan-bench") {
         let n = args

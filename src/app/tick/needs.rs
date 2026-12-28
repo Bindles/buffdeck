@@ -43,6 +43,7 @@ impl AppView {
             (Vec::new(), TaskStats::default())
         };
         NeedSources {
+            fleet: crate::fleet_core::needs(now_ms),
             chat_asks,
             approvals,
             blocked_jobs,
@@ -70,8 +71,10 @@ impl AppView {
             self.needs_task_stats = src.stats;
             let toasts = self.needs.absorb(&src);
             for toast in toasts {
-                needs_you::beep();
-                self.needs_attention_pending = true;
+                if !toast.item_id.starts_with("fleet-") {
+                    needs_you::beep();
+                    self.needs_attention_pending = true;
+                }
                 self.needs_toasts.push_back((toast, now_ms));
                 dirty = true;
             }
@@ -206,6 +209,7 @@ struct NeedsSender<'a> {
 impl NeedsSender<'_> {
     fn send(&self, effect: &AnswerEffect) -> Result<String, String> {
         match effect {
+            AnswerEffect::Fleet { id, reply } => crate::fleet_core::answer(id, reply),
             AnswerEffect::Chat { message_id, option } => {
                 let snap = crate::a2a::load();
                 let Some(hub) = snap.hub.clone() else {

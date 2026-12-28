@@ -22,6 +22,7 @@ pub const JOB_OPTIONS: [&str; 2] = ["Retry", "Remove"];
 /// Where a queue item came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NeedKind {
+    Fleet,
     Chat,
     Approval,
     Job,
@@ -30,6 +31,7 @@ pub enum NeedKind {
 impl NeedKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            NeedKind::Fleet => "fleet",
             NeedKind::Chat => "chat",
             NeedKind::Approval => "approval",
             NeedKind::Job => "job",
@@ -38,6 +40,7 @@ impl NeedKind {
 
     pub fn label(self) -> &'static str {
         match self {
+            NeedKind::Fleet => "FLEET JOB",
             NeedKind::Chat => "CHAT QUESTION",
             NeedKind::Approval => "PENDING APPROVAL",
             NeedKind::Job => "BLOCKED JOB",
@@ -161,6 +164,7 @@ pub struct TaskStats {
 /// the job list is unknown (no data file).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NeedSources {
+    pub fleet: Vec<NeedsItem>,
     pub chat_asks: Vec<ChatAsk>,
     pub approvals: Vec<ApprovalAsk>,
     pub blocked_jobs: Vec<BlockedJob>,
@@ -368,7 +372,12 @@ pub fn queue_from_sources(
     answered: &BTreeSet<String>,
     dismissed: &BTreeSet<String>,
 ) -> Vec<NeedsItem> {
-    let mut out: Vec<NeedsItem> = Vec::new();
+    let mut out: Vec<NeedsItem> = src
+        .fleet
+        .iter()
+        .filter(|i| !answered.contains(&i.id) && !dismissed.contains(&i.id))
+        .cloned()
+        .collect();
     for ask in &src.chat_asks {
         let item = chat_item(ask);
         if !answered.contains(&item.id) && !dismissed.contains(&item.id) {
@@ -398,14 +407,28 @@ pub fn queue_from_sources(
 /// What the app must do to send one answer back through the existing path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswerEffect {
+    Fleet {
+        id: String,
+        reply: String,
+    },
     /// Reply in the a2a thread (`option` = "On it") or mark done ("Done").
-    Chat { message_id: String, option: String },
+    Chat {
+        message_id: String,
+        option: String,
+    },
     /// Approve or deny a pending remote request.
-    Approval { request_id: String, approve: bool },
+    Approval {
+        request_id: String,
+        approve: bool,
+    },
     /// Reopen a blocked task.
-    JobRetry { task_id: String },
+    JobRetry {
+        task_id: String,
+    },
     /// Remove a blocked task.
-    JobRemove { task_id: String },
+    JobRemove {
+        task_id: String,
+    },
 }
 
 impl AnswerEffect {
@@ -413,6 +436,7 @@ impl AnswerEffect {
     #[allow(dead_code)]
     pub fn describe(&self) -> String {
         match self {
+            AnswerEffect::Fleet { id, .. } => format!("Fleet job {id}"),
             AnswerEffect::Chat { message_id, option } => {
                 format!("chat {message_id}: {option}")
             }
@@ -774,6 +798,10 @@ fn resolve_choice(options: &[String], choice: &str) -> Option<usize> {
 
 fn effect_for(item: &NeedsItem, idx: usize) -> AnswerEffect {
     match item.kind {
+        NeedKind::Fleet => AnswerEffect::Fleet {
+            id: item.id.trim_start_matches("fleet-").into(),
+            reply: item.options[idx].clone(),
+        },
         NeedKind::Chat => {
             let message_id = item
                 .id

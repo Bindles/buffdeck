@@ -22,7 +22,7 @@ impl AppView {
         }
         let now = now_ms();
         self.flush_drafts(false);
-        let mut dirty = false;
+        let mut dirty = crate::fleet_core::tick(&self.control, self.settings.share_fleet, now);
         if self.code_poll(cx) {
             dirty = true;
         }

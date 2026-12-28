@@ -1137,6 +1137,26 @@ pub fn find_cli_bin(
     None
 }
 
+/// Folders of a PATH value. On Windows the value is split on `;` even when a
+/// tool quoted a whole run of folders (`"C:\a;D:\b"`), and quotes are
+/// dropped, so a mangled PATH still finds the CLIs that are installed.
+pub fn path_dirs_from(value: &std::ffi::OsStr) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        value
+            .to_string_lossy()
+            .split(';')
+            .map(|part| part.trim().trim_matches('"').trim().to_string())
+            .filter(|part| !part.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::split_paths(value).collect()
+    }
+}
+
 pub fn path_exts() -> Vec<String> {
     #[cfg(windows)]
     {
@@ -1703,7 +1723,7 @@ pub fn scan(now_ms: i64) -> WorkersSnapshot {
     }
     let fb = crate::freebuff_queue::scan();
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
+        .map(|p| path_dirs_from(&p))
         .unwrap_or_default();
     let exts = path_exts();
     let procs = running_processes();
@@ -2461,6 +2481,24 @@ mod tests {
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
     const NOW: i64 = 1_800_000_000_000;
+
+    #[cfg(windows)]
+    #[test]
+    fn path_dirs_split_a_quoted_run_of_folders() {
+        // A tool wrote one quoted block with many folders in PATH; the .bun bin
+        // folder inside it still has to be found.
+        let value = std::ffi::OsStr::new("\"C:\\a;D:\\b;E:\\Users\\x\\.bun\\bin\";C:\\tools");
+        let dirs = path_dirs_from(value);
+        let texts: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        assert!(
+            texts.iter().any(|t| t.ends_with(".bun\\bin")),
+            "{:?}",
+            texts
+        );
+        assert!(texts.iter().any(|t| t == "C:\\tools"), "{:?}", texts);
+        assert!(dirs.iter().all(|d| !d.to_string_lossy().contains(';')));
+        assert!(path_dirs_from(std::ffi::OsStr::new(";\"\"; ")).is_empty());
+    }
 
     fn temp_fleet(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

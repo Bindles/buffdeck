@@ -8,6 +8,14 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Fixed
+- **Polish card: WORKERS installed labels, AGENTS order, NEEDS YOU footer (2026-12-26):**
+  the workers snapshot splits a PATH value on `;` and drops quotes
+  (`workers::path_dirs_from`), so a quoted run of folders no longer hides
+  installed CLIs: `WORKERS` shows `Kilo` and `OpenCode` as installed when
+  `kilo.exe` / the pnpm shim exist. The AGENTS screen keeps working rows first
+  inside each PC group (stuck next, done last), so a side agent that is up is
+  at the top of its group. The NEEDS YOU footer shows key help only while
+  items wait and one calm hint when empty. Tests cover each fix.
 - **Windows a2a lookup picks a real binary (E2 A2A-WIN-1, 2026-12-23):**
   `src/a2a/hub.rs` and `src/a2a/cli.rs` now try `a2a.exe`, `a2a.cmd` and
   `a2a.bat` in each `PATH` folder before an extensionless file. On Windows an
@@ -51,6 +59,45 @@ release tags use semantic versioning (`vX.Y.Z`).
   the folder is named by an ID. Account names come from local logins when
   known; other IDs show a short ID. `buffdeck-msg accounts` prints the same
   read-only view. 3 `account_projects` tests and 1 desktop scan test.
+- **Side agents: start and stop from the one door (2026-12-26, polish card):**
+  new `src/side_agents.rs` adds `buffdeck-msg ctl agents start <lane> <job-file>`
+  and `buffdeck-msg ctl agents stop <name>`. `start` runs one hidden CLI side
+  agent for a job file on a worker lane (the startable lane on this PC is the
+  free `kilo` lane: `kilo run --model kilo/kilo-auto/free <prompt>`, no
+  `--auto`, one run per lane at a time) through the same exe in runner mode
+  (`buffdeck __side-run <spec>`), logs stdout and stderr to
+  `<loop>/side-agents/<name>.log` and records the exit code and state in
+  `<loop>/side-agents.json`; `stop` kills the runner and its CLI child and
+  removes the run. Each run is one `agents.json` row (`kilo-1`, kind `cli`,
+  `working` while up, `done`/`failed` with `exit <code>` after, `process gone`
+  when the runner vanished); the fixed CLI row steps aside while its runs are
+  listed so the counts line and `done today` chart count each run once. Busy
+  lane, freecode lane (`j-22`, the freecode terminal is paused), PC lane,
+  Freebuff chat, unknown lane, missing or empty job file, missing folder and
+  an uninstalled CLI all fail loud with a plain reason and start nothing. Both
+  commands answer in about 0.04-0.16 s. `ctl help`, `src/msg_cli/help.rs` and
+  `docs/AGENT-DRIVE.md` list the commands and the real-app round trip;
+  `docs/ONE-SPEC.md` §19 records the design. 7 side-agent tests plus one agent
+  view test; day and night captures of every ONE screen are in
+  `docs/screens/2026-12-26/`.
+- **Agent view drive surface (P4 AGENT-VIEW-1, 2026-12-25):** new
+  `src/agent_view.rs` writes `agents.json` in the control folder every tick
+  (`at`, `counts`, `agents` rows of name/kind/pc/state/since/detail, a 24-hour
+  `chart` and `unknown_sources`) from real sources only: Freebuff chats,
+  freecode lanes, local CLIs from `<flock home>/services/state.md` plus the
+  active process list, and the flock shared home (workers, twins, ledger,
+  answers, notices, pcs, leader). A missing source reads `unknown` and is
+  named in `unknown_sources`, never zero. The P3 lane-stats state file moved
+  from `agents.json` to `agent_stats.json`. New `AGENTS` ONE screen (7th rail
+  entry): plain counts line, unknown sources, `BLOCKED OR FAILED` list, small
+  finished-today chart, rows grouped by PC in desk order (ASUS, AW, Legion),
+  click a row for its detail (state file, last line, job or file it runs).
+  ctl adds `agents list`, `agents json` and `agents refresh` (waits for the
+  new tick, says before -> after, a re-run changes nothing); `ctl state` and
+  `state --json` carry the agent counts, unknown sources and `agent_view`;
+  `ctl help` lists every command on one line with example and answer; the
+  drive guide is `docs/AGENT-DRIVE.md`. Final layout and hierarchy, new chart
+  shape and board or rail redesign are saved for Astra.
 - **Start my tools on launch (E4 LOCAL-TOOLS-1, 2026-12-23):** Replaced the E3
   ssh bring-up with local tool start. New offline-tested `src/tools.rs` reads
   per-PC `tools` lists from `<buffdeck_home>/pcs.json` and starts the current
