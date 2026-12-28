@@ -1679,6 +1679,13 @@ fn state_field(text: &str, key: &str) -> String {
     "-".to_string()
 }
 
+/// `buffy ctl state` body: ensure the loop files and return the short block.
+/// Works with BuffDeck open or closed, and never waits on the app.
+pub fn ctl_state(dir: &Path) -> Result<String, String> {
+    ensure_files(dir).map_err(|e| format!("cannot prepare loop folder: {}", e))?;
+    Ok(state_brief(dir))
+}
+
 /// Short plain block for `buffy ctl state`: app state, freshness, view,
 /// project, selected card, what is running, what needs Alexandra, next step.
 pub fn state_brief(dir: &Path) -> String {
@@ -2507,27 +2514,16 @@ pub fn cli(args: &[String]) -> i32 {
             println!("{}", USAGE);
             0
         }
-        Some("state") if args.len() == 1 => {
-            // Read-only live snapshot: no loop files are created or written.
-            if !app_running(&dir) {
-                println!("{}", NOT_RUNNING);
-                return 1;
+        Some("state") if args.len() == 1 => match ctl_state(&dir) {
+            Ok(text) => {
+                print!("{}", text);
+                0
             }
-            match live_state_request(Duration::from_millis(2500)) {
-                Some(Ok(text)) => {
-                    print!("{}", text);
-                    0
-                }
-                Some(Err(e)) => {
-                    println!("fail: {}", e);
-                    1
-                }
-                None => {
-                    println!("{}", NOT_RUNNING);
-                    1
-                }
+            Err(e) => {
+                eprintln!("buffdeck ctl: {}", e);
+                1
             }
-        }
+        },
         Some("state") if args.len() == 2 && args[1] == "--full" => {
             if let Err(e) = ensure_files(&dir) {
                 eprintln!("buffdeck ctl: {}", e);
@@ -4440,6 +4436,34 @@ mod tests {
         assert!(pending_commands(&dir).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ctl_state_works_closed_fast_and_keeps_eight_plain_lines() {
+        let dir = temp_loop("stateclosed");
+        let started = Instant::now();
+        let out = ctl_state(&dir).unwrap();
+        let took = started.elapsed();
+        assert!(out.starts_with("app: closed\n"), "{}", out);
+        assert_eq!(out.lines().count(), 8, "{}", out);
+        for key in [
+            "updated:",
+            "view:",
+            "project:",
+            "selected:",
+            "running_now:",
+            "needs_you:",
+            "next:",
+        ] {
+            assert!(
+                out.lines().any(|l| l.starts_with(key)),
+                "missing {}: {}",
+                key,
+                out
+            );
+        }
+        assert!(took < Duration::from_secs(1), "took {:?}", took);
+        let _ = fs::remove_dir_all(work_root(&dir));
     }
 
     #[test]

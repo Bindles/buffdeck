@@ -17,6 +17,20 @@ release tags use semantic versioning (`vX.Y.Z`).
   (`...\system\fleet\target\release\buffdeck.exe`), the check command and
   the delete/re-add steps when the exe moves. `phone_web::tests` covers the
   message text and the bound/closed port probe.
+- **`buffy ctl state` works closed and always answers fast (2026-12-28):**
+  `buffy ctl state` now prints the documented eight-line block (`app`,
+  `updated`, `view`, `project`, `selected`, `running_now`, `needs_you`,
+  `next`) with `app: closed` when BuffDeck is not running, instead of
+  returning the not-running line with exit 1. `ctl_state` only reads
+  `state.md` + `info.json` and never waits on the app; the live `state`
+  command returns the same block. New test covers the closed path, the eight
+  keys and the sub-second answer.
+- **Agent proof waits on the slow PC and tests stay isolated (2026-12-28):**
+  `buffy_agent::run_do_with_voice` now waits for the new view with the time
+  left in the caller's timeout, not a fixed 1 s window, so a slow tick scan
+  no longer drops `proof.project` or `proof.running`. The simulated app-tick
+  tests in `buffy_agent::tests` use `write_view_with_chats(..., &[])` and   no longer scan the real Freebuff Desktop; the full suite passes with 8
+  ignored.
 - **Polish card: WORKERS installed labels, AGENTS order, NEEDS YOU footer (2026-12-26):**
   the workers snapshot splits a PATH value on `;` and drops quotes
   (`workers::path_dirs_from`), so a quoted run of folders no longer hides
