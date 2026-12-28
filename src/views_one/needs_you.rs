@@ -157,6 +157,7 @@ impl AppView {
                     let is_selected = idx == selected;
                     let accent = p.bad;
                     let kind_color = match item.kind {
+                        NeedKind::Fleet => p.warn,
                         NeedKind::Chat => p.accent,
                         NeedKind::Approval => p.bad,
                         NeedKind::Job => p.warn,

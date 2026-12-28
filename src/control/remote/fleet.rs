@@ -30,6 +30,7 @@ impl Control {
                 | "/worker-send"
                 | "/worker-list"
                 | "/worker-cancel"
+                | "/fleet-pulse"
                 | "/workspace-index"
                 | "/factory-action"
         ) {
@@ -40,6 +41,7 @@ impl Control {
                     "/task-assign" => "remote task assign needs trust agent",
                     "/worker-send" => "remote worker jobs need trust agent",
                     "/worker-list" => "remote worker status needs trust agent",
+                    "/fleet-pulse" => "fleet sync needs trust agent",
                     "/workspace-index" => "remote workspace index needs trust agent",
                     "/factory-action" => "remote factory actions need trust agent",
                     _ => "remote worker cancel needs trust agent",
@@ -75,6 +77,11 @@ impl Control {
                         g.worker_rate.entry(peer.clone()).or_default(),
                         REMOTE_WORKER_PER_MIN,
                         "remote worker jobs",
+                    ),
+                    "/fleet-pulse" => (
+                        g.pulse_rate.entry(peer.clone()).or_default(),
+                        24,
+                        "fleet updates",
                     ),
                     // Read-only index pull shares the worker-admin bucket (30/min).
                     "/workspace-index" => (
@@ -120,6 +127,7 @@ impl Control {
             "/worker-send" => self.handle_remote_worker_send(&peer, body),
             "/worker-list" => self.handle_remote_worker_list(&peer, body),
             "/worker-cancel" => self.handle_remote_worker_cancel(&peer, body),
+            "/fleet-pulse" => crate::fleet_core::receive(&peer, body),
             "/workspace-index" => self.handle_remote_workspace_index(&peer, body),
             "/factory-action" => self.handle_remote_factory_action(&peer, body),
             "/ctl-action" => self.handle_remote_action(&peer, body),

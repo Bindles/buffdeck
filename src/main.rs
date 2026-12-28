@@ -35,6 +35,7 @@ mod engine;
 mod factory;
 mod fallback;
 mod fleet;
+mod fleet_core;
 mod flowkit;
 mod folder;
 mod freebuff_queue;
