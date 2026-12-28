@@ -1,6 +1,7 @@
 //! FLOCK SYSTEM card: read-only view of the shared flock folder.
 
 use super::*;
+use crate::flock_send::send_wire_note;
 use crate::flock_state::{BusyState, FlockState, read_flock};
 use crate::workers::flock_dir;
 
@@ -25,7 +26,11 @@ fn join_or_unknown(items: &[String]) -> String {
 impl AppView {
     /// FLOCK SYSTEM: machines, presence, load, accounts, jobs and leader from
     /// the shared flock folder. Display only; it never writes to the flock.
-    pub(super) fn flock_system_card(&self) -> AnyElement {
+    pub(super) fn flock_system_card(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let root = flock_dir();
         let st: FlockState = read_flock(&root);
@@ -204,6 +209,98 @@ impl AppView {
             job_box = job_box.child(text_line(line, color, 10.));
         }
         body = body.child(job_box);
+
+        // Send a short wire note to a machine (capped at 500 chars).
+        let (note_text, note_focus) = match self.inputs.get("flocknote") {
+            Some(st) => (st.text.clone(), st.focus.clone()),
+            None => (String::new(), self.focus_root.clone()),
+        };
+        let note_for_value = note_text.clone();
+        let input_box = div()
+            .id("flock-note-input")
+            .track_focus(&note_focus)
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .bg(hx(p.bg_deep))
+            .border_1()
+            .border_color(hxa(p.cyan, 0.35))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseDownEvent, window, cx| {
+                    this.focus_input("flocknote", window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.input_key("flocknote", ev, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .when(note_text.is_empty(), |el| {
+                        el.text_color(hx(p.faint))
+                            .child("type a short note (max 500 chars)".to_string())
+                    })
+                    .when(!note_text.is_empty(), |el| {
+                        el.text_color(hx(p.text)).child(note_for_value)
+                    }),
+            );
+        let mut send_row = div().flex().flex_wrap().gap_1().w_full().items_center();
+        for m in &st.machines {
+            let key = m.key.to_string();
+            let btn = row_action(format!("flock-send-{}", key), "SEND", p.cyan).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    let text = this
+                        .inputs
+                        .get("flocknote")
+                        .map(|s| s.text.clone())
+                        .unwrap_or_default();
+                    if let Err(e) = crate::flock_send::validate_note(&text) {
+                        this.toast(e, pal().rose);
+                        cx.notify();
+                        return;
+                    }
+                    let root = flock_dir();
+                    let script = root.join("flock.py");
+                    match send_wire_note(&root, &key, &text, &this.settings.machine_name, &script) {
+                        Ok(r) => {
+                            if let Some(s) = this.inputs.get_mut("flocknote") {
+                                s.text.clear();
+                            }
+                            this.toast(format!("sent to {}", r.seat), pal().lime);
+                        }
+                        Err(e) => {
+                            this.toast(e, pal().rose);
+                        }
+                    }
+                    cx.notify();
+                }),
+            );
+            send_row = send_row.child(btn);
+        }
+        let note_box = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .p(px(8.))
+            .rounded(px(9.))
+            .bg(hxa(p.bg_deep, 0.6))
+            .border_1()
+            .border_color(hx(p.border))
+            .child(section_label("SEND NOTE", p.cyan))
+            .child(input_box)
+            .child(send_row);
+        body = body.child(note_box);
 
         crate::views_common::card(
             "FLOCK SYSTEM · read-only",

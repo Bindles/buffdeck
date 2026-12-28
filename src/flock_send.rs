@@ -197,6 +197,17 @@ pub fn resolve_machine(name: &str, acc: &Accounts) -> Option<String> {
     None
 }
 
+/// Validate a note before sending: non-empty and at most 500 chars.
+pub fn validate_note(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("note is empty".into());
+    }
+    if text.chars().count() > 500 {
+        return Err("note too long (max 500 chars)".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireNoteResult {
     pub file: String,
@@ -387,5 +398,29 @@ mod tests {
         let r = send_wire_note(tmp.path(), "asus", "ping", "buffdeck", &script).unwrap();
         assert_eq!(r.seat, "buffy-0");
         assert_eq!(r.machine, "asus");
+    }
+
+    #[test]
+    fn validate_note_rejects_empty() {
+        assert!(validate_note("").is_err());
+        assert!(validate_note("   ").is_err());
+    }
+
+    #[test]
+    fn validate_note_rejects_too_long() {
+        let long = "a".repeat(501);
+        assert!(validate_note(&long).is_err());
+        let ok = "a".repeat(500);
+        assert!(validate_note(&ok).is_ok());
+    }
+
+    #[test]
+    fn error_text_surfaced_on_failure() {
+        let tmp = TempDir::new("fx");
+        make_fixture(tmp.path());
+        let script = tmp.path().join("flock.py"); // missing
+        let r = send_wire_note(tmp.path(), "aw", "hello", "buffdeck", &script);
+        assert!(r.is_err());
+        assert!(r.unwrap_err().contains("flock.py"));
     }
 }
