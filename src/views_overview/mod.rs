@@ -6,6 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{AppView, Nav};
 use crate::config::{MAX_CHAT_TABS, MAX_PROFILES, account_tabs, tab_account};
@@ -42,6 +43,8 @@ pub struct VisualUi {
     pub build_detail_id: Option<String>,
     /// Whether each tab's window is pinned (keeps it fixed in the layout).
     pub pinned: Vec<bool>,
+    /// Per-account filter for the window grid: `None` shows every account.
+    pub account_filter: Option<usize>,
 }
 
 impl Default for VisualUi {
@@ -55,8 +58,75 @@ impl Default for VisualUi {
             build_cancel_armed: None,
             build_detail_id: None,
             pinned: vec![false; MAX_CHAT_TABS],
+            account_filter: None,
         }
     }
+}
+
+/// A saved VISUAL OVERVIEW layout: the per-account filter and pinned windows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualLayout {
+    #[serde(default)]
+    pub account_filter: Option<usize>,
+    #[serde(default)]
+    pub pinned: Vec<bool>,
+}
+
+impl VisualLayout {
+    /// Clamp the filter to a real account and fit the pin list to all tabs.
+    pub fn normalized(&self) -> VisualLayout {
+        let account_filter = self.account_filter.filter(|a| *a < MAX_PROFILES);
+        let mut pinned = vec![false; MAX_CHAT_TABS];
+        for (i, p) in self.pinned.iter().take(MAX_CHAT_TABS).enumerate() {
+            pinned[i] = *p;
+        }
+        VisualLayout {
+            account_filter,
+            pinned,
+        }
+    }
+}
+
+impl VisualUi {
+    /// Capture the current layout (filter + pinned windows) for saving.
+    pub fn snapshot_layout(&self) -> VisualLayout {
+        VisualLayout {
+            account_filter: self.account_filter,
+            pinned: self.pinned.clone(),
+        }
+        .normalized()
+    }
+
+    /// Restore a saved layout (filter + pinned windows).
+    pub fn apply_layout(&mut self, layout: &VisualLayout) {
+        let layout = layout.normalized();
+        self.account_filter = layout.account_filter;
+        self.pinned = layout.pinned;
+    }
+}
+
+/// Tabs for the chosen account filter; `None` shows every account.
+pub fn filter_tabs(tabs: &[usize], account_filter: Option<usize>) -> Vec<usize> {
+    match account_filter {
+        None => tabs.to_vec(),
+        Some(account) => tabs
+            .iter()
+            .copied()
+            .filter(|t| tab_account(*t) == account)
+            .collect(),
+    }
+}
+
+/// Keep pinned windows first, in their original order.
+pub fn order_pinned_tabs(tabs: &[usize], pinned: &[bool]) -> Vec<usize> {
+    let mut out = tabs.to_vec();
+    out.sort_by_key(|t| !pinned.get(*t).copied().unwrap_or(false));
+    out
+}
+
+/// The visible window tabs: apply the account filter, then put pinned first.
+pub fn visible_tabs(tabs: &[usize], account_filter: Option<usize>, pinned: &[bool]) -> Vec<usize> {
+    order_pinned_tabs(&filter_tabs(tabs, account_filter), pinned)
 }
 
 fn kpi_card(label: &str, value: String, sub: String, color: u32) -> Div {

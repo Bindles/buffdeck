@@ -73,6 +73,7 @@ pub(super) fn sanitize_visual_settings(s: &mut Settings) {
     if !matches!(s.visual_default_mode.trim(), "overview" | "chat") {
         s.visual_default_mode = "overview".into();
     }
+    s.saved_visual_layout = s.saved_visual_layout.take().map(|l| l.normalized());
 }
 
 /// Migrate old sidebar layouts and drop unknown panel ids.

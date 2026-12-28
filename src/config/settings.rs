@@ -125,6 +125,9 @@ pub struct Settings {
     /// (<buffdeck_home>/prompt_queue_recovery.json).
     #[serde(default)]
     pub queue_recovery_path: String,
+    /// Saved VISUAL OVERVIEW layout: per-account filter and pinned windows.
+    #[serde(default)]
+    pub saved_visual_layout: Option<crate::views_overview::VisualLayout>,
     /// The 8 provider slots (CLI, Desktop monitor, OpenCode, Kilo,
     /// Antigravity, Junie Lite, Local/BYOK, Reserved). Holds no secrets.
     #[serde(default)]
@@ -288,6 +291,7 @@ impl Default for Settings {
             more_accounts: false,
             visual_default_mode: default_visual_mode(),
             queue_recovery_path: String::new(),
+            saved_visual_layout: None,
             provider_slots: crate::providers::default_slots(),
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,

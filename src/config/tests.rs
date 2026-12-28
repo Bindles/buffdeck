@@ -599,3 +599,21 @@ fn config_queue_recovery_path_uses_setting() {
         buffdeck_home().join("custom/recovery.json")
     );
 }
+
+#[test]
+fn config_saved_visual_layout_round_trips() {
+    let mut s = Settings::default();
+    assert!(s.saved_visual_layout.is_none());
+    s.saved_visual_layout = Some(crate::views_overview::VisualLayout {
+        account_filter: Some(2),
+        pinned: vec![false, true],
+    });
+    sanitize_visual_settings(&mut s);
+    let l = s.saved_visual_layout.as_ref().unwrap();
+    assert_eq!(l.account_filter, Some(2));
+    assert_eq!(l.pinned.len(), MAX_CHAT_TABS);
+    assert!(l.pinned[1]);
+    let json = serde_json::to_string(&s).unwrap();
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.saved_visual_layout, s.saved_visual_layout);
+}
