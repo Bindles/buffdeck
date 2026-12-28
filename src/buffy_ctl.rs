@@ -2164,7 +2164,7 @@ One command per line: command · needs · example · what the answer looks like.
 \n\
 Read state:\n\
   help | -h | --help · works closed · example: buffdeck-msg ctl help · answer: this list, exit 0\n\
-  state · needs BuffDeck running, never writes · example: buffy ctl state · answer: live screen now: view, selected, counts (needs, board, agents, workers)\n\
+  state · works closed, never writes · example: buffy ctl state · answer: 8 short lines: app, updated, view, project, selected, running_now, needs_you, next\n\
   state --full · works closed · example: buffy ctl state --full · answer: full state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
   state --json · works closed · example: buffdeck-msg ctl state --json · answer: JSON with app, layout, screen, needs_you and agent_view {counts, agents, chart, unknown_sources}\n\
   info [--json] · works closed · example: buffdeck-msg ctl info --json · answer: the same JSON snapshot as state --json\n\

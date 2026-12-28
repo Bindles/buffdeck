@@ -23,7 +23,8 @@ release tags use semantic versioning (`vX.Y.Z`).
   `next`) with `app: closed` when BuffDeck is not running, instead of
   returning the not-running line with exit 1. `ctl_state` only reads
   `state.md` + `info.json` and never waits on the app; the live `state`
-  command returns the same block. New test covers the closed path, the eight
+  command returns the same block. `ctl help` now says `state` works closed
+  and lists the same eight lines. New test covers the closed path, the eight
   keys and the sub-second answer.
 - **Agent proof waits on the slow PC and tests stay isolated (2026-12-28):**
   `buffy_agent::run_do_with_voice` now waits for the new view with the time
