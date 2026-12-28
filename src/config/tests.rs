@@ -587,11 +587,13 @@ fn config_queue_recovery_path_defaults_to_home_file() {
 
 #[test]
 fn config_queue_recovery_path_uses_setting() {
-    let s = settings_from(r#"{"queue_recovery_path":"/tmp/x/recovery.json"}"#);
-    assert_eq!(
-        s.queue_recovery_path(),
-        std::path::PathBuf::from("/tmp/x/recovery.json")
-    );
+    let absolute = if cfg!(windows) {
+        "C:/tmp/x/recovery.json"
+    } else {
+        "/tmp/x/recovery.json"
+    };
+    let s = settings_from(&format!(r#"{{"queue_recovery_path":"{absolute}"}}"#));
+    assert_eq!(s.queue_recovery_path(), std::path::PathBuf::from(absolute));
     // A relative path resolves under the BuffDeck home.
     let s = settings_from(r#"{"queue_recovery_path":"custom/recovery.json"}"#);
     assert_eq!(
