@@ -1,3 +1,4 @@
+#![allow(clippy::missing_const_for_thread_local)]
 use gpui_kit::*;
 use std::sync::{OnceLock, RwLock};
 

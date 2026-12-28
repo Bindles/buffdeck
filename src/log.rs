@@ -1,3 +1,4 @@
+#![allow(clippy::missing_const_for_thread_local)]
 //! BuffDeck log file: time, level, area, and message; rotation; panic hook.
 //!
 //! The log lives at `<buffdeck_home>/logs/buffdeck.log`. Rotation keeps three

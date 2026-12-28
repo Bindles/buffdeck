@@ -1,3 +1,4 @@
+#![allow(clippy::missing_const_for_thread_local)]
 //! Passive cross-account mail: a small local mailbox shared by the accounts on
 //! this PC and synced to paired PCs over signed LAN requests.
 //!

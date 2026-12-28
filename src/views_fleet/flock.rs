@@ -127,6 +127,22 @@ impl AppView {
             };
             detail.push(format!("accounts {}", accounts));
 
+            let heartbeat_line = match m.heartbeat_age_minutes {
+                Some(age) => format!(
+                    "heartbeat {}m{}",
+                    age,
+                    if m.heartbeat_stale { " (stale)" } else { "" }
+                ),
+                None => "heartbeat missing".to_string(),
+            };
+            detail.push(heartbeat_line);
+            if m.inbox_unread > 0 {
+                detail.push(format!("inbox unread {}", m.inbox_unread));
+            } else {
+                detail.push("inbox clear".to_string());
+            }
+            detail.push(format!("accounts {}", accounts));
+
             let mut row_box = div()
                 .flex()
                 .flex_col()
@@ -153,6 +169,10 @@ impl AppView {
                             .text_color(hx(p.text))
                             .child(format!("{} ({})", m.label, m.key)),
                     )
+                    .child(pill(label, color, 0.12, color))
+                    .when(m.heartbeat_stale, |el| {
+                        el.child(pill("STALE", p.rose, 0.12, p.rose))
+                    })
                     .child(pill(label, color, 0.12, color))
                     .child(text_line(status, p.text, 10.5)),
             );

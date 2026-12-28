@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlockPaths {
@@ -81,10 +82,12 @@ fn read_text(path: &Path) -> Option<String> {
 
 /// Resolve paths: defaults, then `etc/flock.conf` when it exists.
 pub fn load_paths(root: &Path) -> FlockPaths {
-    match read_text(&root.join("etc/flock.conf")) {
-        Some(t) => parse_flock_conf(&t),
-        None => FlockPaths::default(),
+    for rel in ["home/etc/flock.conf", "etc/flock.conf"] {
+        if let Some(t) = read_text(&root.join(rel)) {
+            return parse_flock_conf(&t);
+        }
     }
+    FlockPaths::default()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -298,6 +301,9 @@ pub struct MachineState {
     pub card: String,
     pub accounts: Vec<String>,
     pub missing: Vec<String>,
+    pub heartbeat_age_minutes: Option<u64>,
+    pub heartbeat_stale: bool,
+    pub inbox_unread: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -648,6 +654,37 @@ pub fn read_flock(root: &Path) -> FlockState {
             .cloned()
             .unwrap_or_else(|| st.accounts.clone());
         m.accounts = accounts;
+
+        // Heartbeat age from home/status/<pc>.txt.
+        let hb_name = if key == "chicken" { "aw" } else { key };
+        let hb_path = p(&paths.status_dir).join(format!("{}.txt", hb_name));
+        let hb_modified = fs::metadata(&hb_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok());
+        let now = SystemTime::now();
+        let hb_age = heartbeat_age_minutes(now, hb_modified);
+        m.heartbeat_age_minutes = hb_age;
+        m.heartbeat_stale = heartbeat_stale(hb_age);
+
+        // Unread notes in inbox/<seat>/new.
+        let inbox_new = root.join("inbox").join(agent).join("new");
+        m.inbox_unread = fs::read_dir(&inbox_new)
+            .ok()
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().is_file())
+                    .filter(|e| {
+                        e.path()
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+                            && !e.file_name().to_string_lossy().starts_with('.')
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+
         st.machines.push(m);
     }
 
@@ -683,6 +720,21 @@ pub fn read_flock(root: &Path) -> FlockState {
     }
     st.jobs = jobs;
     st
+}
+
+pub const HEARTBEAT_STALE_MINUTES: u64 = 45;
+
+pub fn heartbeat_age_minutes(now: SystemTime, modified: Option<SystemTime>) -> Option<u64> {
+    let modified = modified?;
+    let age = now.duration_since(modified).ok()?;
+    Some(age.as_secs() / 60)
+}
+
+pub fn heartbeat_stale(age: Option<u64>) -> bool {
+    match age {
+        Some(a) => a > HEARTBEAT_STALE_MINUTES,
+        None => true,
+    }
 }
 
 #[cfg(test)]
@@ -921,6 +973,38 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(before.len(), after.len());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn heartbeat_age_minutes_returns_elapsed_minutes() {
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::now();
+        let modified = now.checked_sub(Duration::from_secs(90)).unwrap();
+        assert_eq!(heartbeat_age_minutes(now, Some(modified)), Some(1));
+        assert_eq!(heartbeat_age_minutes(now, None), None);
+        let future = now.checked_add(Duration::from_secs(60)).unwrap();
+        assert_eq!(heartbeat_age_minutes(now, Some(future)), None);
+    }
+
+    #[test]
+    fn heartbeat_stale_marks_missing_or_old_heartbeats() {
+        assert!(heartbeat_stale(None));
+        assert!(!heartbeat_stale(Some(44)));
+        assert!(!heartbeat_stale(Some(45)));
+        assert!(heartbeat_stale(Some(46)));
+    }
+
+    #[test]
+    fn reads_heartbeat_age_and_inbox_unread() {
+        let root = temp_flock("heartbeat");
+        put(&root.join("status/asus.txt"), "ok\n");
+        put(&root.join("inbox/buffy-0/new/note.md"), "x\n");
+        let st = read_flock(&root);
+        let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
+        assert!(asus.heartbeat_age_minutes.is_some());
+        assert!(!asus.heartbeat_stale);
+        assert_eq!(asus.inbox_unread, 1);
         let _ = fs::remove_dir_all(&root);
     }
 }
