@@ -1,11 +1,13 @@
 //! `settings.json` load cache, save and account helpers.
 
 use std::fs;
+use std::path::PathBuf;
 
 use super::identity::hostname;
 use super::paths::{buffdeck_home, settings_path};
 use super::sanitize::{
     migrate_layout, sanitize_account_settings, sanitize_autonomy_limits, sanitize_brain_settings,
+    sanitize_visual_settings,
 };
 use super::settings::Settings;
 use super::tabs::{DEFAULT_FLEET_PORT, MAX_PROFILES};
@@ -44,6 +46,7 @@ pub fn load_settings() -> Settings {
         sanitize_brain_settings(&mut s);
         sanitize_autonomy_limits(&mut s);
         sanitize_account_settings(&mut s);
+        sanitize_visual_settings(&mut s);
         migrate_layout(&mut s, had_layout_version);
         s
     })
@@ -58,6 +61,29 @@ impl Settings {
     /// True when an on account slot is locked.
     pub fn account_locked(&self, slot: usize) -> bool {
         self.account_on(slot) && self.locked_account == Some(slot)
+    }
+
+    /// The default Visual screen mode, safe for missing or invalid values.
+    pub fn visual_mode(&self) -> crate::views_overview::VisualMode {
+        match self.visual_default_mode.trim() {
+            "chat" => crate::views_overview::VisualMode::Chat,
+            _ => crate::views_overview::VisualMode::Overview,
+        }
+    }
+
+    /// The queue recovery file path: the configured path when set,
+    /// otherwise the default under the BuffDeck home.
+    pub fn queue_recovery_path(&self) -> PathBuf {
+        let raw = self.queue_recovery_path.trim();
+        if raw.is_empty() {
+            return buffdeck_home().join(crate::queue::RECOVERY_FILE);
+        }
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            path
+        } else {
+            buffdeck_home().join(path)
+        }
     }
 }
 

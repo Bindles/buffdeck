@@ -1,5 +1,7 @@
 use super::cli::cli_bin_in;
-use super::sanitize::{migrate_layout, sanitize_account_settings, sanitize_brain_settings};
+use super::sanitize::{
+    migrate_layout, sanitize_account_settings, sanitize_brain_settings, sanitize_visual_settings,
+};
 use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -554,4 +556,46 @@ fn layout_v2_keeps_hidden_message_hidden() {
         vec!["queue", "message", "now", "agents", "pulse"]
     );
     assert!(s.layout.collapsed.iter().any(|c| c == "queue"));
+}
+
+#[test]
+fn config_visual_default_mode_defaults_to_overview() {
+    let s = Settings::default();
+    assert_eq!(s.visual_default_mode, "overview");
+    assert_eq!(s.visual_mode(), crate::views_overview::VisualMode::Overview);
+}
+
+#[test]
+fn config_visual_default_mode_accepts_chat_and_clamps_invalid() {
+    let mut s = settings_from(r#"{"visual_default_mode":"chat"}"#);
+    assert_eq!(s.visual_mode(), crate::views_overview::VisualMode::Chat);
+    s.visual_default_mode = "bogus".into();
+    sanitize_visual_settings(&mut s);
+    assert_eq!(s.visual_default_mode, "overview");
+    assert_eq!(s.visual_mode(), crate::views_overview::VisualMode::Overview);
+}
+
+#[test]
+fn config_queue_recovery_path_defaults_to_home_file() {
+    let s = Settings::default();
+    assert!(s.queue_recovery_path.is_empty());
+    assert_eq!(
+        s.queue_recovery_path(),
+        buffdeck_home().join(crate::queue::RECOVERY_FILE)
+    );
+}
+
+#[test]
+fn config_queue_recovery_path_uses_setting() {
+    let s = settings_from(r#"{"queue_recovery_path":"/tmp/x/recovery.json"}"#);
+    assert_eq!(
+        s.queue_recovery_path(),
+        std::path::PathBuf::from("/tmp/x/recovery.json")
+    );
+    // A relative path resolves under the BuffDeck home.
+    let s = settings_from(r#"{"queue_recovery_path":"custom/recovery.json"}"#);
+    assert_eq!(
+        s.queue_recovery_path(),
+        buffdeck_home().join("custom/recovery.json")
+    );
 }

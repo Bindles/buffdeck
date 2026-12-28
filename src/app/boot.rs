@@ -83,6 +83,7 @@ impl AppView {
                     }
                 }
                 "machine" => settings.machine_name.clone(),
+                "recoverypath" => settings.queue_recovery_path.clone(),
                 "port" => settings.fleet_port.to_string(),
                 _ if id.starts_with("profile") => id[7..]
                     .parse::<usize>()
@@ -123,8 +124,7 @@ impl AppView {
             &config::buffdeck_home().join(crate::queue::QUEUE_FILE),
             MAX_CHAT_TABS,
         );
-        let queue_recovery =
-            crate::queue::load_recovery(&config::buffdeck_home().join(crate::queue::RECOVERY_FILE));
+        let queue_recovery = crate::queue::load_recovery(&settings.queue_recovery_path());
         let next_recovery_batch = queue_recovery
             .iter()
             .map(|e| e.batch)
@@ -133,6 +133,8 @@ impl AppView {
             .saturating_add(1)
             .max(1);
         let a2a_first = Arc::new(crate::a2a::load());
+        // The saved Visual default mode seeds the Visual screen's first mode.
+        let visual_default_mode = settings.visual_mode();
         let mut app = Self {
             settings,
             profiles,
@@ -170,7 +172,10 @@ impl AppView {
             prompt_queues,
             queue_ui: Default::default(),
             prompts_ui: Default::default(),
-            visual_ui: Default::default(),
+            visual_ui: crate::views_overview::VisualUi {
+                mode: visual_default_mode,
+                ..Default::default()
+            },
             snapshot_ui: std::array::from_fn(|_| Default::default()),
             code_ui: Default::default(),
             wb_ui: crate::views_workbench::WorkbenchUi::new(cx.focus_handle()),

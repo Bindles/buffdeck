@@ -14,7 +14,9 @@ impl AppView {
     }
 
     pub(super) fn queue_recovery_path() -> std::path::PathBuf {
-        config::buffdeck_home().join(crate::queue::RECOVERY_FILE)
+        // The setting may point the recovery file elsewhere; empty means the
+        // default under the BuffDeck home.
+        config::load_settings().queue_recovery_path()
     }
 
     pub fn save_queues(&self) {

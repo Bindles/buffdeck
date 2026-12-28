@@ -40,6 +40,8 @@ pub struct VisualUi {
     pub build_cancel_armed: Option<String>,
     /// Build id whose task details are expanded in the BUILD LOOP card.
     pub build_detail_id: Option<String>,
+    /// Whether each tab's window is pinned (keeps it fixed in the layout).
+    pub pinned: Vec<bool>,
 }
 
 impl Default for VisualUi {
@@ -52,6 +54,7 @@ impl Default for VisualUi {
             chat_seen_working: false,
             build_cancel_armed: None,
             build_detail_id: None,
+            pinned: vec![false; MAX_CHAT_TABS],
         }
     }
 }
@@ -143,3 +146,6 @@ fn memory_kind_color(kind: &str, p: &crate::theme::Palette) -> u32 {
         _ => p.blue,
     }
 }
+
+#[cfg(test)]
+mod tests;
