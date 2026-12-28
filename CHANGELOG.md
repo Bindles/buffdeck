@@ -8,6 +8,15 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Fixed
+- **Phone page blocked message and firewall rule (2026-12-28):** when the LAN
+  phone port (default TCP 8792) answers nothing, the app logs and prints a
+  clear line that names the blocked port, the LAN address and the exact
+  Administrator PowerShell `netsh advfirewall firewall add rule` command to
+  allow inbound TCP 8792 on Private for LocalSubnet for the current exe.
+  `docs/IPHONE.md` now has the exact rule for the ASUS release exe
+  (`...\system\fleet\target\release\buffdeck.exe`), the check command and
+  the delete/re-add steps when the exe moves. `phone_web::tests` covers the
+  message text and the bound/closed port probe.
 - **Polish card: WORKERS installed labels, AGENTS order, NEEDS YOU footer (2026-12-26):**
   the workers snapshot splits a PATH value on `;` and drops quotes
   (`workers::path_dirs_from`), so a quoted run of folders no longer hides
