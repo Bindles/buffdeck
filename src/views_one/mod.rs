@@ -1698,7 +1698,7 @@ impl AppView {
                     ),
             )
             .child(help_line(if crate::fleet_core::enabled() {
-                "Work on <project> · Create <project> · answer <job ID> <reply>"
+                "Work on <project> · pc <name> job <task> · answer <ID> <reply>"
             } else {
                 "Start or open a project, explain a step, or catch up."
             }));

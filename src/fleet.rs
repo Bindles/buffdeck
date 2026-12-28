@@ -286,6 +286,13 @@ impl FleetServer {
     ) -> Result<FleetServer, String> {
         let listener = TcpListener::bind(("0.0.0.0", port))
             .map_err(|e| format!("cannot listen on port {}: {}", port, e))?;
+        Self::serve(listener, ctl)
+    }
+
+    pub(crate) fn serve(
+        listener: TcpListener,
+        ctl: Option<Arc<crate::control::Control>>,
+    ) -> Result<FleetServer, String> {
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("listener: {}", e))?;

@@ -200,11 +200,9 @@ pub struct AppView {
     pub toast: Option<(String, u32, i64)>,
     /// NEEDS YOU queue, new-item toasts and attention state.
     pub needs: crate::needs_you::NeedsState,
-    pub needs_toasts: VecDeque<(crate::needs_you::NeedsToast, i64)>,
     pub(crate) needs_task_stats: crate::needs_you::TaskStats,
     pub(crate) needs_last_scan_ms: i64,
     pub(crate) needs_sig: String,
-    pub(crate) needs_attention_pending: bool,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
     /// Last `agent_stats.json` text this app wrote (a change repaints the board).

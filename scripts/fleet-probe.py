@@ -65,7 +65,7 @@ def probe(root, theme, capture=None):
     inbox.mkdir()
     project = root / "Workshop"
     (project / "docs/tickets").mkdir(parents=True)
-    settings = dict(machine_name="Studio", share_fleet=False, auto_pair=False,
+    settings = dict(machine_name="Studio", share_fleet=False, auto_pair=False, notify_autonomy=False,
                     one_ui=True, theme=theme, last_cwd=str(project),
                     known_dirs=[dict(root=str(project))])
     (home / "settings.json").write_text(json.dumps(settings))
@@ -123,7 +123,7 @@ def probe(root, theme, capture=None):
         wait_for(pending)
         print(f"{job} accepted {picked:.3f}s, needs {time.monotonic()-start:.3f}s", flush=True)
         if capture:
-            time.sleep(.4)
+            time.sleep(8)
             capture(hwnd, "toast")
             ctl("show needs")
             time.sleep(.6)

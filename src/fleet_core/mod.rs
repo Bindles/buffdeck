@@ -1,5 +1,8 @@
 //! BuffDeck's direct, signed fleet exchange. No model, shell or UI automation.
+pub(crate) mod commands;
 mod journal;
+#[cfg(test)]
+mod live_test;
 mod runtime;
 pub(crate) mod talk;
 #[cfg(test)]
@@ -58,6 +61,8 @@ struct Wake {
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Profile {
+    #[serde(default)]
+    paused: bool,
     desktop: Option<bool>,
     tools: BTreeSet<String>,
     work_until_ms: Option<i64>,
@@ -96,6 +101,7 @@ impl View {
     fn ready(&self, pc: &str, tools: &[String], now: i64) -> bool {
         self.nodes.get(pc).is_some_and(|n| {
             n.alive(now)
+                && !n.profile.paused
                 && n.profile.desktop == Some(true)
                 && n.profile.work_until_ms.is_none_or(|end| end > now)
                 && tools.iter().all(|t| n.profile.tools.contains(t))
@@ -146,6 +152,22 @@ impl View {
         if talk::parse(&j.request).is_some() {
             return "Waiting for reply";
         }
+        if j.request.text.starts_with("control ") {
+            return "Waiting for confirmation";
+        }
+        if node.profile.paused {
+            return "Paused by request";
+        }
+        if j.request.text.starts_with("job ") {
+            return if j.request.origin == self.local
+                && pc != &self.local
+                && node.ack < j.request.seq
+            {
+                "Sending"
+            } else {
+                "Needs you"
+            };
+        }
         if node.profile.desktop == Some(false) {
             return "Paused · Freebuff closed";
         }
@@ -188,6 +210,13 @@ pub(crate) fn command(
     if let Some(rest) = text.strip_prefix("answer ") {
         let (id, reply) = rest.split_once(' ').unwrap_or_default();
         return Some(answer(id, reply));
+    }
+    if let Some(rest) = text.strip_prefix("pc ") {
+        return Some(
+            commands::queue(rest)
+                .map(|id| format!("Saved {}. Follow it on BOARD.", &id[..8]))
+                .map_err(|e| e.to_string()),
+        );
     }
     let project = project_name(text)?;
     let fallback = owner(project);
@@ -234,7 +263,7 @@ pub(crate) fn needs(now: i64) -> Vec<NeedsItem> {
                     },
                     pc: e.target.clone(),
                 },
-                question: e.text.clone(),
+                question: e.text.strip_prefix("job ").unwrap_or(&e.text).to_owned(),
                 options: vec!["Done".into(), "Decline".into()],
                 arrived_ms: e.at,
                 time: local_stamp(e.at),
@@ -282,6 +311,7 @@ pub(crate) fn summaries(board: bool, now: i64) -> Vec<(String, String, bool)> {
             let state = match (live, n.profile.desktop) {
                 (false, _) if n.seen == 0 => "Last seen unknown",
                 (false, _) => "PC unreachable",
+                (true, _) if n.profile.paused => "Queue paused",
                 (true, Some(true)) => "Freebuff open · Buffy unknown",
                 (true, Some(false)) => "Freebuff closed",
                 _ => "Freebuff unknown",

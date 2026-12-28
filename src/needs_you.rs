@@ -555,6 +555,7 @@ impl NeedsState {
                 .unwrap_or(false),
             _ => false,
         };
+        self.unread.retain(|id| queue.iter().any(|i| i.id == *id));
         self.items = queue;
         let mut keep_chosen = false;
         if let Some(id) = old_id
@@ -914,19 +915,6 @@ pub fn read_stats(dir: &Path) -> Value {
         "waiting": get("waiting"),
         "done_today": get("done_today"),
     })
-}
-
-/// Attention sound for a new NEEDS YOU item: one short system beep.
-/// No-op on other platforms and in tests.
-pub fn beep() {
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn MessageBeep(u_type: u32) -> i32;
-        }
-        let _ = unsafe { MessageBeep(0x0000_0040) };
-    }
 }
 
 /// Collapse whitespace to one line and cut at `max` chars with `…`.

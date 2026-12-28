@@ -112,6 +112,7 @@ pub(super) fn receive(db: &mut Connection, peer: &str, events: &[Event]) -> Resu
         last = e.seq;
     }
     tx.commit()?;
+    super::runtime::changed();
     Ok(())
 }
 pub(super) fn submit(
@@ -138,6 +139,7 @@ pub(super) fn submit(
         },
     )?;
     tx.commit()?;
+    super::runtime::changed();
     Ok(id)
 }
 pub(super) fn answer(
@@ -172,6 +174,7 @@ pub(super) fn answer(
         },
     )?;
     tx.commit()?;
+    super::runtime::changed();
     Ok(())
 }
 
@@ -246,5 +249,6 @@ pub(super) fn import(
         )?;
     }
     tx.commit()?;
+    super::runtime::changed();
     Ok(())
 }

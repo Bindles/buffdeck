@@ -217,6 +217,47 @@ pub fn should_notify(window_focused: bool, enabled: bool) -> bool {
     enabled && !window_focused
 }
 
+#[cfg(windows)]
+pub(crate) static NEEDS_CLICK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+pub(crate) fn take_needs_click() -> bool {
+    NEEDS_CLICK.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+fn game_active(names: &std::collections::BTreeSet<String>) -> bool {
+    names.iter().any(|name| {
+        name.starts_with("fortniteclient")
+            || matches!(
+                name.as_str(),
+                "skyrimse" | "tesv" | "gamescope" | "gamemoderun"
+            )
+    })
+}
+fn desktop_quiet() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{
+            QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
+        };
+        let mut state = 0;
+        if unsafe { SHQueryUserNotificationState(&mut state) } != 0
+            || state != QUNS_ACCEPTS_NOTIFICATIONS
+        {
+            return true;
+        }
+    }
+    let scan = crate::workers::running_processes();
+    !scan.ok || game_active(&scan.names)
+}
+#[test]
+fn game_alerts_stay_inside_buffdeck() {
+    assert!(game_active(
+        &["fortniteclient-win64-shipping".into()].into()
+    ));
+    assert!(game_active(&["skyrimse".into()].into()));
+    assert!(!game_active(&["buffdeck".into()].into()));
+}
+
 /// Send one desktop notification. Never blocks the caller: the command is
 /// spawned and not waited for. Failures are ignored.
 pub fn notify(title: &str, body: &str) {
@@ -227,6 +268,14 @@ pub fn notify(title: &str, body: &str) {
             return;
         }
     }
+    let (title, body) = (title.to_owned(), body.to_owned());
+    std::thread::spawn(move || {
+        if !desktop_quiet() {
+            send_native(&title, &body)
+        }
+    });
+}
+fn send_native(title: &str, body: &str) {
     #[cfg(windows)]
     {
         if crate::tray::show(title, body) {

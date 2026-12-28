@@ -1997,6 +1997,7 @@ Read state:\n\
   state · works closed · example: buffdeck-msg ctl state · answer: state.md text (updated, loop, screen, needs_you, running_now, agents, unknown_sources)\n\
   state --json · works closed · example: buffdeck-msg ctl state --json · answer: JSON with app, layout, screen, needs_you and agent_view {counts, agents, chart, unknown_sources}\n\
   info [--json] · works closed · example: buffdeck-msg ctl info --json · answer: the same JSON snapshot as state --json\n\
+  pc NAME status | pause | resume | job TASK · pc read ID · saved locally until BuffDeck delivers it\n\
 Agent messages (works closed, no model calls):\n\
   talk ask FROM TO[@PC] [#project] QUESTION | talk inbox NAME [#project] | talk reply NAME ID ANSWER | talk read NAME ID\n\
 Agents (the agent view, agents.json):\n\
@@ -2365,6 +2366,7 @@ pub fn cli(args: &[String]) -> i32 {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             0
         }
+        Some("pc") => crate::fleet_core::commands::cli(&args[1..]),
         Some("talk") => crate::fleet_core::talk::cli(&args[1..]),
         Some("agents") => ctl_agents(&dir, &args[1..]),
         Some("needs") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {

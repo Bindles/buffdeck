@@ -29,7 +29,7 @@ fn label(raw: &str) -> Result<String> {
     Ok(key(raw))
 }
 
-fn run(
+pub(super) fn run(
     db: &mut Connection,
     local: &str,
     peers: &BTreeSet<String>,

@@ -8615,15 +8615,28 @@ mod tests {
         let (dir, voice, info) = sample_dir("http_view");
         let gate = Gate::default();
         write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
-        let cli_json = render(&current_view(&dir), &ViewOptions::default()).unwrap();
+        let mut before = current_view(&dir);
         let old = set_loop_env(&dir);
         let ctl = test_ctl();
         // Whole view over HTTP is the same JSON as `buffdeck agent view`.
         let (status, body) = http_get(&ctl, "/ctl/agent/view");
         assert_eq!(status, 200, "{}", body);
-        assert_eq!(body, cli_json);
         let parsed: Value = serde_json::from_str(&body).unwrap();
-        let view = current_view(&dir);
+        let mut view = current_view(&dir);
+        // Each closed-app read samples the clock. Check the HTTP sample
+        // against the bracketing CLI reads, then compare all other fields.
+        let stamp = |v: &Value| {
+            chrono::NaiveDateTime::parse_from_str(v["time"].as_str().unwrap(), "%Y-%m-%d %H:%M:%S")
+                .unwrap()
+        };
+        assert!((stamp(&before)..=stamp(&view)).contains(&stamp(&parsed)));
+        let age = |v: &Value| v["state_age_s"].as_u64().unwrap();
+        assert!((age(&before)..=age(&view)).contains(&age(&parsed)));
+        for field in ["time", "state_age_s"] {
+            before[field] = parsed[field].clone();
+            view[field] = parsed[field].clone();
+        }
+        assert_eq!(body, render(&before, &ViewOptions::default()).unwrap());
         assert_eq!(parsed, view);
         assert_eq!(parsed["cursor"], "c-1");
         // `?section=gate` is the same as `view --section gate`.

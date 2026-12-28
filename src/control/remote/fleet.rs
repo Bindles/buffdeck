@@ -80,7 +80,7 @@ impl Control {
                     ),
                     "/fleet-pulse" => (
                         g.pulse_rate.entry(peer.clone()).or_default(),
-                        24,
+                        120,
                         "fleet updates",
                     ),
                     // Read-only index pull shares the worker-admin bucket (30/min).

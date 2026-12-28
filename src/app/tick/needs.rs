@@ -61,7 +61,7 @@ impl AppView {
     }
 
     /// Poll sources, toast new items, write state files on change, blink the
-    /// window title until the view is read, and clear toasts after 7 s.
+    /// window title until read. The first open item stays in the bar.
     pub(super) fn tick_needs_you(&mut self, now_ms: i64, mut dirty: bool) -> bool {
         let scan_due =
             self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 1000;
@@ -70,16 +70,12 @@ impl AppView {
             let src = self.needs_sources(now_ms);
             self.needs_task_stats = src.stats;
             let toasts = self.needs.absorb(&src);
-            for toast in toasts {
-                if !toast.item_id.starts_with("fleet-") {
-                    needs_you::beep();
-                    self.needs_attention_pending = true;
+            if let Some(first) = toasts.first() {
+                if !self.window_active && self.settings.notify_autonomy {
+                    let count = self.needs.items.len();
+                    crate::notify::notify(&format!("BuffDeck · {count} waiting"), &first.text());
                 }
-                self.needs_toasts.push_back((toast, now_ms));
                 dirty = true;
-            }
-            while self.needs_toasts.len() > 5 {
-                self.needs_toasts.pop_front();
             }
             let sig = format!("{:?}|{:?}", self.needs.items, src.stats);
             if sig != self.needs_sig {
@@ -88,10 +84,11 @@ impl AppView {
                 dirty = true;
             }
         }
-        let before = self.needs_toasts.len();
-        self.needs_toasts
-            .retain(|(_, shown)| now_ms.saturating_sub(*shown) < 7000);
-        if self.needs_toasts.len() != before {
+        #[cfg(windows)]
+        if crate::notify::take_needs_click() && !self.needs.items.is_empty() {
+            self.settings.one_ui = true;
+            self.one.screen = OneScreen::NeedsYou;
+            self.needs.select_index(0);
             dirty = true;
         }
         // The open NEEDS YOU view counts as read; the title stops blinking.
@@ -122,7 +119,6 @@ impl AppView {
             })
         };
         let (item, effect, msg) = outcome?;
-        self.needs_toasts.retain(|(t, _)| t.item_id != item.id);
         self.needs_write_files(&stats, now_ms);
         Ok(format!("{} — {} [{}]", item.id, msg, effect.describe()))
     }
@@ -149,7 +145,6 @@ impl AppView {
         match sent {
             Ok(msg) => {
                 self.needs.last_result = format!("Sent {}: {}", item.id, msg);
-                self.needs_toasts.retain(|(t, _)| t.item_id != item.id);
                 self.needs_write_files(&stats, now_ms);
                 Ok(Some(format!(
                     "{} — {} [{}]",
@@ -168,9 +163,8 @@ impl AppView {
 
     /// Esc: dismiss the selected item for this session (no answer sent).
     pub fn needs_dismiss_selected(&mut self, now_ms: i64) {
-        if let Some(item) = self.needs.dismiss_selected() {
+        if self.needs.dismiss_selected().is_some() {
             let stats = self.needs_task_stats;
-            self.needs_toasts.retain(|(t, _)| t.item_id != item.id);
             self.needs_write_files(&stats, now_ms);
         }
     }

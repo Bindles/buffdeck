@@ -40,6 +40,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Hidden tray window handle, 0 when the thread is not running.
 static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
 /// Notices shown this run (part of the tooltip).
+static NEEDS_BALLOON: AtomicBool = AtomicBool::new(false);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 /// Serializes `set_enabled`.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
@@ -115,6 +116,10 @@ fn drain(hwnd: HWND) {
     };
     for (title, body) in items {
         let n = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
+        NEEDS_BALLOON.store(
+            title.starts_with("BuffDeck · ") && title.ends_with(" waiting"),
+            Ordering::Release,
+        );
         let ok = balloon(hwnd, &title, &body, n);
         let head: String = super::clean_text(&title).chars().take(60).collect();
         log(&format!("balloon shown ok={} title={}", ok, head));
@@ -166,7 +171,12 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TRAY_CALLBACK => {
             let ev = (lparam as u32) & 0xFFFF;
-            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+            if ev == windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK {
+                if NEEDS_BALLOON.swap(false, Ordering::AcqRel) {
+                    crate::notify::NEEDS_CLICK.store(true, Ordering::Release);
+                }
+                focus_main();
+            } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                 focus_main();
             }
             0

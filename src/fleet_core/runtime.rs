@@ -17,6 +17,10 @@ struct Pulse {
     events: Vec<journal::Event>,
 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static URGENT: AtomicBool = AtomicBool::new(false);
+pub(super) fn changed() {
+    URGENT.store(true, Ordering::Release);
+}
 static LAST: AtomicI64 = AtomicI64::new(0);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static DIRTY: AtomicBool = AtomicBool::new(false);
@@ -78,23 +82,27 @@ fn profile(policy: &Policy) -> Profile {
         }
     }
     Profile {
+        paused: false,
         desktop,
         tools,
         work_until_ms: policy.work_until_ms,
     }
 }
-fn held(pc: &str) -> bool {
-    matches!(key(pc).as_str(), "aw" | "chicken")
+fn wake_blocked(pc: &str) -> bool {
+    matches!(
+        key(pc).as_str(),
+        "aw" | "chicken" | "bindles-alienware-aurorar13"
+    )
 }
 fn may_wake(v: &View, pc: &str, now: i64) -> bool {
-    !held(pc)
+    !wake_blocked(pc)
         && pc != v.local
         && v.policy.wake.get(pc).is_some_and(|w| w.work_until_ms > now)
         && v.nodes.get(pc).is_some_and(|n| {
             n.seen > 0 && now - n.seen >= STALE && n.profile.work_until_ms.is_some_and(|t| t > now)
         })
         && v.jobs.iter().any(|j| {
-            talk::parse(&j.request).is_none()
+            project_name(&j.request.text).is_some()
                 && j.answer.is_none()
                 && j.request.origin == v.local
                 && j.request.target == pc
@@ -156,17 +164,27 @@ fn round(control: &Arc<Control>, now: i64, network: bool) -> Result<()> {
     let local = key(&sender);
     let policy: Policy = serde_json::from_slice(&fs::read(home().join("fleet-core.json"))?)?;
     let mut db = database()?;
-    let mut allowed: BTreeSet<_> = crate::peers::load_peers()
+    let paired = crate::peers::load_peers();
+    let mut allowed: BTreeSet<_> = paired
         .iter()
         .filter(|p| {
             network && policy.peers.contains(&key(&p.name)) && p.trust.allows_chat() && !p.auto
         })
         .map(|p| key(&p.name))
         .collect();
+    let controllers = paired
+        .iter()
+        .filter(|p| {
+            !p.auto
+                && p.trust == crate::peers::TrustLevel::Control
+                && allowed.contains(&key(&p.name))
+        })
+        .map(|p| key(&p.name))
+        .collect();
     allowed.insert(local.clone());
     let previous = view().nodes.get(&local).cloned().unwrap_or_default();
     static SCANNED: AtomicI64 = AtomicI64::new(0);
-    let info = if now - SCANNED.load(Ordering::Relaxed) >= 20_000 || previous.seen == 0 {
+    let mut info = if now - SCANNED.load(Ordering::Relaxed) >= 20_000 || previous.seen == 0 {
         SCANNED.store(now, Ordering::Relaxed);
         profile(&policy)
     } else {
@@ -175,6 +193,7 @@ fn round(control: &Arc<Control>, now: i64, network: bool) -> Result<()> {
             ..previous.profile
         }
     };
+    info.paused = commands::apply(&mut db, &local, &controllers, now)?;
     let mut v = {
         let mut v = view();
         v.local = local.clone();
@@ -206,7 +225,7 @@ fn round(control: &Arc<Control>, now: i64, network: bool) -> Result<()> {
         if may_wake(&v, pc, now)
             && crate::wake::normalize_mac(&wake.mac).is_some()
             && let Some(job) = v.jobs.iter().find(|j| {
-                talk::parse(&j.request).is_none()
+                project_name(&j.request.text).is_some()
                     && j.request.origin == local
                     && j.request.target == *pc
             })
@@ -223,7 +242,7 @@ fn round(control: &Arc<Control>, now: i64, network: bool) -> Result<()> {
         let Some(node) = v.nodes.get(&pc) else {
             continue;
         };
-        if held(&pc) || pc == local {
+        if pc == local {
             continue;
         }
         let pulse = Pulse {
@@ -245,12 +264,19 @@ fn round(control: &Arc<Control>, now: i64, network: bool) -> Result<()> {
 pub(crate) fn tick(control: &Arc<Control>, enabled: bool, now: i64) -> bool {
     let dirty = DIRTY.swap(false, Ordering::Relaxed);
 
-    if (0..4000).contains(&(now - LAST.load(Ordering::Relaxed)))
+    // Coalesce a burst, but don't make new work wait an idle heartbeat.
+    let interval = if URGENT.load(Ordering::Acquire) {
+        500
+    } else {
+        4000
+    };
+    if (0..interval).contains(&(now - LAST.load(Ordering::Relaxed)))
         || BUSY.swap(true, Ordering::AcqRel)
     {
         return dirty;
     }
     LAST.store(now, Ordering::Relaxed);
+    URGENT.store(false, Ordering::Release);
     let on = home().join("fleet-core.json").is_file();
     if !on {
         ACTIVE.store(false, Ordering::Release);
@@ -326,13 +352,17 @@ mod tests {
             },
         );
         assert!(!may_wake(&v, "b", 20000));
-        journal::submit(&mut db, "a", "b", "demo", 10).unwrap();
+        journal::submit(&mut db, "a", "b", "work on demo", 10).unwrap();
         v.jobs = journal::jobs(&db).unwrap();
         assert!(!may_wake(&v, "b", 20000));
         v.nodes.get_mut("b").unwrap().profile.work_until_ms = Some(29000);
         assert!(may_wake(&v, "b", 20000));
         assert!(!may_wake(&v, "b", 29000));
-        assert!(held("AW") && held("chicken"));
+        assert!(
+            wake_blocked("AW")
+                && wake_blocked("chicken")
+                && wake_blocked("bindles-alienware-aurorar13")
+        );
         assert!(journal::reserve_wake(&db, "b", "job", 20000).unwrap());
         assert!(!journal::reserve_wake(&db, "b", "job", 21000).unwrap());
     }
