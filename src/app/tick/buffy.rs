@@ -59,7 +59,7 @@ impl AppView {
         Facts {
             layout: Some(layout.to_string()),
             screen: Some(screen),
-            selected: self.one.selected_ticket.clone(),
+            selected: self.buffy_selected_row(),
             running_now: Some(stats.running_line()),
             working_now: Some(stats.working_line()),
             stuck: Some(stats.stuck_line()),
@@ -94,6 +94,68 @@ impl AppView {
             String::new()
         };
         format!("{} waiting: {}{}", n, ids.join(", "), more)
+    }
+
+    /// Selected row on the view that is open now (None when nothing is selected).
+    fn buffy_selected_row(&self) -> Option<String> {
+        if self.settings.one_ui {
+            match self.one.screen {
+                OneScreen::NeedsYou => self
+                    .needs
+                    .items
+                    .get(self.needs.selected)
+                    .map(|i| i.id.clone()),
+                OneScreen::Board => self.one.selected_ticket.clone(),
+                OneScreen::Agents => self.agents_selected.clone(),
+                OneScreen::Workers => self.workers_selected.clone(),
+                OneScreen::Home | OneScreen::Team | OneScreen::Settings => None,
+            }
+        } else {
+            self.one.selected_ticket.clone()
+        }
+    }
+
+    /// Read-only live snapshot for `state`: what is on screen now (view,
+    /// selected row, counts). It never writes loop, settings or state files.
+    pub(crate) fn live_state_text(&self) -> String {
+        let now_ms = crate::util::now_ms();
+        let view = crate::agent_view::scan(now_ms);
+        let (view_label, selected) = if self.settings.one_ui {
+            let label = match self.one.screen {
+                OneScreen::NeedsYou => "needs",
+                OneScreen::Home => "home",
+                OneScreen::Board => "board",
+                OneScreen::Team => "team",
+                OneScreen::Agents => "agents",
+                OneScreen::Workers => "workers",
+                OneScreen::Settings => "settings",
+            };
+            (label.to_string(), self.buffy_selected_row())
+        } else {
+            (
+                format!("old · {}", self.nav.key()),
+                self.buffy_selected_row(),
+            )
+        };
+        let board_cards = {
+            let cwd = self.settings.last_cwd.trim();
+            let path = PathBuf::from(cwd);
+            if cwd.is_empty() || !path.is_dir() {
+                0
+            } else {
+                crate::board::board_from_folder(&path).tickets.len()
+            }
+        };
+        let workers = crate::workers::scan(now_ms);
+        format!(
+            "view: {}\nselected: {}\ncounts: needs {} waiting · board {} cards · agents {} · workers {}\n",
+            view_label,
+            selected.as_deref().filter(|s| !s.is_empty()).unwrap_or("-"),
+            self.needs.items.len(),
+            board_cards,
+            view.counts_line(),
+            workers.summary_line()
+        )
     }
 
     /// Plain name of the view the app is showing now.
@@ -280,6 +342,7 @@ impl AppView {
                 buffy_ctl::record_unsorted(dir, now, raw)?;
                 Err("unknown command".to_string())
             }
+            Command::State => Ok(self.live_state_text().trim_end().to_string()),
             Command::Open(name) => {
                 let name = buffy_ctl::clean_text(name);
                 if name.is_empty() {
@@ -519,7 +582,7 @@ impl AppView {
                     "board" => OneScreen::Board,
                     "team" => OneScreen::Team,
                     "agents" | "agent" => OneScreen::Agents,
-                    "workers" => OneScreen::Workers,
+                    "workers" | "jobs" => OneScreen::Workers,
                     "settings" => OneScreen::Settings,
                     "needs" | "needs-you" | "needs you" => OneScreen::NeedsYou,
                     "old" => {
@@ -542,7 +605,7 @@ impl AppView {
                     }
                     other => {
                         return Err(format!(
-                            "unknown screen: {} (home, board, team, agents, workers, settings, needs, old, one)",
+                            "unknown screen: {} (home, board, team, agents, workers, jobs, settings, needs, old, one)",
                             other
                         ));
                     }
@@ -565,16 +628,79 @@ impl AppView {
                 }
             }
             Command::Select(id) => {
+                let want = buffy_ctl::clean_text(id);
+                if want.is_empty() {
+                    return Err("select needs a row id".to_string());
+                }
+                // NEEDS YOU row id: select that row and show NEEDS YOU.
+                if self.needs.items.iter().any(|i| i.id == want) {
+                    let was = self.settings.one_ui
+                        && self.one.screen == OneScreen::NeedsYou
+                        && self
+                            .needs
+                            .items
+                            .get(self.needs.selected)
+                            .map(|i| i.id.as_str())
+                            == Some(want.as_str());
+                    self.settings.one_ui = true;
+                    self.one.screen = OneScreen::NeedsYou;
+                    let _ = self.needs.select_by_id(&want);
+                    self.save_settings();
+                    self.toast(format!("Selected row {}.", want), pal().cyan);
+                    self.buffy_write_now(dir, st, now)?;
+                    buffy_ctl::verify_state(dir, &format!("selected: {}", want))?;
+                    return Ok(if was {
+                        format!(
+                            "already selected row {} on NEEDS YOU (nothing changed)",
+                            want
+                        )
+                    } else {
+                        format!("selected row {} on NEEDS YOU", want)
+                    });
+                }
+                // WORKERS row id (`one-workers-row-<n>-<lane>`): select the
+                // slot by row id, slot id or slot name and show WORKERS.
+                let worker_view = self.settings.one_ui && self.one.screen == OneScreen::Workers;
+                if worker_view || want.starts_with("one-workers-row-") {
+                    let snap = crate::workers::scan(crate::util::now_ms());
+                    let found = snap.slots.iter().enumerate().find_map(|(i, slot)| {
+                        let rid = crate::views_one::workers::row_id(i, slot);
+                        if rid.eq_ignore_ascii_case(&want)
+                            || slot.id.eq_ignore_ascii_case(&want)
+                            || slot.name.eq_ignore_ascii_case(&want)
+                        {
+                            Some((rid, slot.name.clone()))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((rid, name)) = found {
+                        let was =
+                            worker_view && self.workers_selected.as_deref() == Some(rid.as_str());
+                        self.settings.one_ui = true;
+                        self.one.screen = OneScreen::Workers;
+                        self.workers_selected = Some(rid.clone());
+                        self.save_settings();
+                        self.toast(format!("Selected worker row {}.", rid), pal().cyan);
+                        self.buffy_write_now(dir, st, now)?;
+                        buffy_ctl::verify_state(dir, &format!("selected: {}", rid))?;
+                        return Ok(if was {
+                            format!("already selected row {} on WORKERS (nothing changed)", rid)
+                        } else {
+                            format!("selected row {} on WORKERS ({})", rid, name)
+                        });
+                    }
+                    if want.starts_with("one-workers-row-") {
+                        return Err(format!("row not found: {}", want));
+                    }
+                }
+                // BOARD card id.
                 let path = st
                     .project
                     .clone()
                     .filter(|p| p.is_dir())
                     .ok_or_else(|| "no project open".to_string())?;
                 let board = crate::board::board_from_folder(&path);
-                let want = buffy_ctl::clean_text(id);
-                if want.is_empty() {
-                    return Err("select needs a card id".to_string());
-                }
                 let needle = want.to_ascii_lowercase();
                 let found = board
                     .tickets
@@ -617,6 +743,17 @@ impl AppView {
         text: &str,
         cx: &mut Context<Self>,
     ) -> crate::control::LiveReply {
+        let parsed_cmd = buffy_ctl::parse_command(text);
+        // `state` is read-only: answer from the live app screen and return
+        // before taking the loop lock or writing any file.
+        if matches!(&parsed_cmd, Command::State) {
+            return crate::control::LiveReply {
+                ok: true,
+                line: "state".to_string(),
+                answer: Some(self.live_state_text()),
+                error: None,
+            };
+        }
         let dir = buffy_ctl::loop_dir();
         let fail = |e: String| crate::control::LiveReply {
             ok: false,
@@ -638,7 +775,7 @@ impl AppView {
             id: id.clone(),
             time: now.clone(),
             text: buffy_ctl::clean_text(text),
-            command: buffy_ctl::parse_command(text),
+            command: parsed_cmd,
         };
         let applied = self.apply_buffy_command(&parsed, &dir, &mut st, &now, cx);
         let (ok, status) = match &applied {

@@ -192,6 +192,8 @@ pub struct DesktopProject {
     pub name: String,
     pub chats: u32,
     pub updated_at: i64,
+    /// Owning Freebuff account ID from the desktop state file (empty when none).
+    pub account_id: String,
 }
 
 /// Everything BuffDeck reads from the Freebuff desktop app on this PC.
@@ -200,6 +202,8 @@ pub struct DesktopData {
     pub found: bool,
     pub home: String,
     pub email: String,
+    /// Signed-in desktop accounts on this PC: (account id, email).
+    pub auth_accounts: Vec<(String, String)>,
     pub projects: Vec<DesktopProject>,
     pub threads: Vec<DesktopThread>,
     /// Project keys whose database could not be read during this scan.

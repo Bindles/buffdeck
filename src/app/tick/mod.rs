@@ -8,6 +8,7 @@ mod commands;
 pub(crate) mod factories;
 mod finish;
 mod needs;
+mod notices;
 mod one;
 mod peers;
 mod scan;
@@ -22,7 +23,7 @@ impl AppView {
         }
         let now = now_ms();
         self.flush_drafts(false);
-        let mut dirty = false;
+        let mut dirty = crate::fleet_core::tick(&self.control, self.settings.share_fleet, now);
         if self.code_poll(cx) {
             dirty = true;
         }
@@ -54,7 +55,8 @@ impl AppView {
 
         dirty = self.tick_commands(cx, dirty);
         dirty = self.tick_buffy(now, cx, dirty);
-        dirty = self.tick_needs_you(now, dirty);
+        dirty = self.tick_needs_you(now, dirty, cx);
+        dirty = self.tick_notices(now, cx, dirty);
         // WORKERS reads live sources (process list, lane files, chats) every 2 s.
         if self.settings.one_ui
             && self.one.screen == crate::views_one::OneScreen::Workers
@@ -62,6 +64,18 @@ impl AppView {
         {
             self.workers_refresh_ms = now;
             dirty = true;
+        }
+        // PC STATUS on TEAM reads small beat files only while that screen is open.
+        if self.settings.one_ui && self.one.screen == crate::views_one::OneScreen::Team {
+            // Crown flash and rainbow row text repaint on the fast tick;
+            // reduce motion keeps the card static.
+            if !self.settings.reduce_motion {
+                dirty = true;
+            }
+            if now.saturating_sub(self.pc_status_refresh_ms) >= 2000 {
+                self.pc_status_refresh_ms = now;
+                dirty = true;
+            }
         }
         dirty = self.tick_scan_results(now, dirty);
         let live_reqs = self.tick_live_requests(now);

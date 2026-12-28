@@ -50,6 +50,10 @@ pub struct Settings {
     /// notices as balloons from that icon (own process, no PowerShell helper).
     #[serde(default)]
     pub notify_tray: bool,
+    /// Which desktop toast path new flock notices use: `drawn` (default,
+    /// the hidden app draws the card stack) or `native` (Windows toast).
+    #[serde(default)]
+    pub notice_toast: crate::notices::NoticeToastPath,
     /// Named teams for `@name` targets (`buffdeck-msg team`).
     #[serde(default)]
     pub teams: Vec<crate::teams::Team>,
@@ -269,6 +273,7 @@ impl Default for Settings {
             notify_desktop: true,
             notify_autonomy: true,
             notify_tray: false,
+            notice_toast: crate::notices::NoticeToastPath::Drawn,
             teams: Vec::new(),
             budgets: Default::default(),
             ui_scale: Default::default(),

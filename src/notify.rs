@@ -217,9 +217,111 @@ pub fn should_notify(window_focused: bool, enabled: bool) -> bool {
     enabled && !window_focused
 }
 
+#[cfg(windows)]
+static NEEDS_CLICK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Record the waiting item ID from a deliberate Needs You notice click.
+#[cfg(windows)]
+pub(crate) fn record_needs_click(item_id: &str) {
+    if !item_id.trim().is_empty() {
+        *NEEDS_CLICK.lock().unwrap_or_else(|e| e.into_inner()) = Some(item_id.to_string());
+    }
+}
+
+/// Take the item ID of the last clicked Needs You notice, if any.
+#[cfg(windows)]
+pub(crate) fn take_needs_click() -> Option<String> {
+    NEEDS_CLICK.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+fn game_active(names: &std::collections::BTreeSet<String>) -> bool {
+    names.iter().any(|name| {
+        name.starts_with("fortniteclient")
+            || matches!(
+                name.as_str(),
+                "skyrimse" | "tesv" | "gamescope" | "gamemoderun"
+            )
+    })
+}
+fn quiet_for(os_state_accepts: bool, scan_ok: bool, game: bool) -> bool {
+    !os_state_accepts || !scan_ok || game
+}
+#[cfg(windows)]
+fn notification_state_allows(state: i32) -> bool {
+    use windows_sys::Win32::UI::Shell::QUNS_ACCEPTS_NOTIFICATIONS;
+    state == QUNS_ACCEPTS_NOTIFICATIONS
+}
+/// True when desktop alerts must stay quiet: OS fullscreen/busy/lock/quiet
+/// state, unreadable process list, or a fullscreen game process. Shared by
+/// the native toast helper and the drawn notice toast.
+pub(crate) fn desktop_quiet() -> bool {
+    #[cfg(windows)]
+    let os_accepts = {
+        use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
+        let mut state = 0;
+        unsafe { SHQueryUserNotificationState(&mut state) == 0 && notification_state_allows(state) }
+    };
+    #[cfg(not(windows))]
+    let os_accepts = true;
+    let scan = crate::workers::running_processes();
+    let game = scan.ok && game_active(&scan.names);
+    quiet_for(os_accepts, scan.ok, game)
+}
+#[test]
+fn game_alerts_stay_inside_buffdeck() {
+    assert!(game_active(
+        &["fortniteclient-win64-shipping".into()].into()
+    ));
+    assert!(game_active(&["skyrimse".into()].into()));
+    assert!(!game_active(&["buffdeck".into()].into()));
+}
+#[test]
+fn native_delivery_stays_quiet_in_games_and_non_accepting_desktop() {
+    assert!(!quiet_for(true, true, false));
+    assert!(quiet_for(false, true, false));
+    assert!(quiet_for(true, false, false));
+    assert!(quiet_for(true, true, true));
+}
+#[cfg(windows)]
+#[test]
+fn windows_notification_state_only_allows_normal_desktop() {
+    use windows_sys::Win32::UI::Shell::{
+        QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_QUIET_TIME,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    assert!(notification_state_allows(QUNS_ACCEPTS_NOTIFICATIONS));
+    for state in [
+        QUNS_NOT_PRESENT,
+        QUNS_BUSY,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+        QUNS_QUIET_TIME,
+    ] {
+        assert!(!notification_state_allows(state));
+    }
+}
+#[cfg(windows)]
+#[test]
+fn needs_click_keeps_the_item_id_once() {
+    let _ = take_needs_click();
+    record_needs_click("fleet-abc");
+    assert_eq!(take_needs_click().as_deref(), Some("fleet-abc"));
+    assert_eq!(take_needs_click(), None);
+    record_needs_click("  ");
+    assert_eq!(take_needs_click(), None);
+}
+
 /// Send one desktop notification. Never blocks the caller: the command is
 /// spawned and not waited for. Failures are ignored.
 pub fn notify(title: &str, body: &str) {
+    deliver(None, title, body);
+}
+
+/// Send the Needs You notice with the waiting item ID attached for a later
+/// click. The item ID is kept only for the tray balloon path; the Windows
+/// toast with the tray icon off stays display-only, so a click does nothing.
+pub fn notify_needs(item_id: &str, title: &str, body: &str) {
+    deliver(Some(item_id), title, body);
+}
+fn deliver(item_id: Option<&str>, title: &str, body: &str) {
     if let Ok(cmd) = std::env::var("BUFFDECK_NOTIFY_CMD") {
         let cmd = cmd.trim();
         if !cmd.is_empty() {
@@ -227,34 +329,50 @@ pub fn notify(title: &str, body: &str) {
             return;
         }
     }
+    let item_id = item_id.map(str::to_owned);
+    let (title, body) = (title.to_owned(), body.to_owned());
+    std::thread::spawn(move || {
+        if !desktop_quiet() {
+            send_native(item_id.as_deref(), &title, &body)
+        }
+    });
+}
+fn send_native(item_id: Option<&str>, title: &str, body: &str) {
     #[cfg(windows)]
     {
-        if crate::tray::show(title, body) {
+        let shown = match item_id {
+            Some(id) => crate::tray::show_needs(id, title, body),
+            None => crate::tray::show(title, body),
+        };
+        if shown {
             return;
         }
         notify_windows(title, body);
     }
     #[cfg(not(windows))]
-    let _ = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.Notifications",
-            "--object-path",
-            "/org/freedesktop/Notifications",
-            "--method",
-            "org.freedesktop.Notifications.Notify",
-            "BuffDeck",
-            "0",
-            "",
-            title,
-            body,
-            "[]",
-            "{}",
-            "5000",
-        ])
-        .spawn();
+    {
+        let _ = item_id;
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+                "--object-path",
+                "/org/freedesktop/Notifications",
+                "--method",
+                "org.freedesktop.Notifications.Notify",
+                "BuffDeck",
+                "0",
+                "",
+                title,
+                body,
+                "[]",
+                "{}",
+                "5000",
+            ])
+            .spawn();
+    }
 }
 
 /// UTF-8 bytes as lowercase hex. Used to pass notification text to PowerShell
@@ -303,10 +421,11 @@ pub fn powershell_encoded(script: &str) -> String {
 /// `BD_NOTIFY_TITLE_HEX` and `BD_NOTIFY_BODY_HEX` (UTF-8 hex). The script first
 /// tries a native Windows toast (WinRT `Windows.UI.Notifications`, AppId of
 /// Windows PowerShell 5.1) and falls back to a hidden WinForms balloon tip when
-/// any toast step fails. With `BD_NOTIFY_DRY=1` it builds the toast XML and
-/// notifier but never calls `Show`: it prints `toast-ok` or
-/// `toast-fail:<reason>` and exits (headless checks, no visible notification).
-/// `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it for real notices.
+/// any toast step fails. A real toast uses `duration="long"`, stays about
+/// 12 seconds, then calls `Hide` (when available). With `BD_NOTIFY_DRY=1` it
+/// builds the toast XML and notifier but never calls `Show`: it prints
+/// `toast-ok` or `toast-fail:<reason>` and exits (headless checks, no visible
+/// notification). `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_notify_script() -> &'static str {
     r#"$ErrorActionPreference='Stop'
@@ -326,7 +445,7 @@ try {
   [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
   $xml=New-Object Windows.Data.Xml.Dom.XmlDocument
-  $xml.LoadXml('<toast><visual><binding template="ToastText02"><text id="1">' + (BD-Esc $title) + '</text><text id="2">' + (BD-Esc $body) + '</text></binding></visual></toast>')
+  $xml.LoadXml('<toast duration="long"><visual><binding template="ToastText02"><text id="1">' + (BD-Esc $title) + '</text><text id="2">' + (BD-Esc $body) + '</text></binding></visual></toast>')
   $toast=New-Object Windows.UI.Notifications.ToastNotification $xml
   $appId='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
   $notifier=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
@@ -335,7 +454,8 @@ try {
     exit 0
   }
   $notifier.Show($toast)
-  Start-Sleep -Milliseconds 250
+  Start-Sleep -Milliseconds 12000
+  try { $notifier.Hide($toast) } catch {}
   exit 0
 } catch {
   if($dry){
@@ -351,8 +471,8 @@ $ni.Icon=[System.Drawing.SystemIcons]::Information
 $ni.BalloonTipTitle=$title
 $ni.BalloonTipText=$body
 $ni.Visible=$true
-$ni.ShowBalloonTip(5000)
-Start-Sleep -Milliseconds 5000
+$ni.ShowBalloonTip(12000)
+Start-Sleep -Milliseconds 12000
 $ni.Dispose()
 "#
 }
@@ -386,7 +506,7 @@ fn notify_windows(title: &str, body: &str) {
         return;
     };
     std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(9);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(16);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => break,
@@ -536,7 +656,11 @@ mod tests {
         assert!(script.contains("ToastNotificationManager"));
         assert!(script.contains("CreateToastNotifier"));
         assert!(script.contains("ToastText02"));
+        assert!(script.contains("duration=\"long\""));
         assert!(script.contains("WindowsPowerShell\\v1.0\\powershell.exe"));
+        assert!(script.contains("Start-Sleep -Milliseconds 12000"));
+        assert!(script.contains("$notifier.Hide($toast)"));
+        assert!(script.contains("ShowBalloonTip(12000)"));
         // Title and body are XML-escaped before LoadXml.
         assert!(script.contains("$xml.LoadXml("));
         assert!(script.contains(".Replace('&','&amp;')"));
@@ -554,6 +678,12 @@ mod tests {
             script.matches("$notifier.Show($toast)").count(),
             1,
             "Show is called in the toast path only"
+        );
+        let hide_at = script.find("$notifier.Hide($toast)").expect("toast Hide");
+        assert!(show_at < hide_at, "Hide comes after Show");
+        assert!(
+            script.contains("try { $notifier.Hide($toast) } catch {}"),
+            "a missing Hide must not fall through to the balloon"
         );
         // Malformed hex cannot abort the script before the fallback.
         assert!(script.contains("catch { $title=''; $body='' }"));

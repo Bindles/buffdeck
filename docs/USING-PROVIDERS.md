@@ -65,8 +65,12 @@ bar. Full cost policy: [`docs/COST.md`](COST.md).
 - **Automatic sends are blocked by default** (away, night, auto-dispatch,
   prompt queues, Fleet/agent injections). Enabling the separate Freebuff
   automation opt-in accepts the ban risk; leave it off unless you understand
-  the risk. Prefer OpenCode/Kilo/Antigravity/Junie/Local for unattended work:
-  the provider worker queue below sends prompts to enabled non-Freebuff
+  the risk. Freebuff still needs a person present; there is no local
+  unattended trigger and no exception. A free Buffy schedule can run at most
+  once every 15 minutes. A free scheduled worker with the OpenCode model
+  answered a job with nobody logged in (job 0009, answer 64 at 23:22:41 on
+  2026-12-27). The provider worker queue below sends prompts to enabled
+  non-Freebuff
   providers with Freebuff acks OFF. Away/night/autonomy auto-dispatch and task
   dispatch route to those worker slots when Freebuff automation is off or has
   no idle signed-in worker; Freebuff automation stays blocked unless both
@@ -253,6 +257,10 @@ buffdeck-msg mesh sync [<peer>]   # pull LAN bus/mesh events now (needs app runn
 
 - Night mode turns itself off after at most **6 hours**.
 - Freebuff automation requires both acknowledgements and is off by default.
+  Freebuff still needs a person present; there is no local unattended trigger
+  and no exception. A free Buffy schedule can run at most once every 15
+  minutes. A free scheduled worker with the OpenCode model answered job 0009
+  (answer 64 at 23:22:41 on 2026-12-27) with nobody logged in.
 - For unattended prompts on non-Freebuff providers, use `buffdeck-msg worker`
   or `buffdeck-msg task dispatch`; away/night/autonomy auto-dispatch routes to
   enabled non-Freebuff worker slots when Freebuff automation is off. Freebuff

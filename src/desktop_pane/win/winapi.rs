@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetSystemMetrics, GetWindow,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, IsZoomed, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOWNOACTIVATE,
+    IsIconic, IsWindowVisible, IsZoomed, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_CAPTION,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -157,7 +157,8 @@ pub(super) unsafe fn work_area(anchor: HWND) -> (i32, i32, i32, i32) {
 
 pub(super) unsafe fn place(h: HWND, r: (i32, i32, i32, i32)) {
     if IsIconic(h) != 0 || IsZoomed(h) != 0 {
-        ShowWindow(h, SW_RESTORE);
+        // Restore without activating so a background open does not steal focus.
+        ShowWindow(h, SW_SHOWNOACTIVATE);
     }
     if IsWindowVisible(h) == 0 {
         ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -178,13 +179,29 @@ fn sleep_ms(ms: u64) {
 }
 
 pub(super) fn launch(app: &Path) -> Result<(), String> {
-    Command::new(app)
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let quote = |s: String| s.replace('\'', "''");
+    let script = format!(
+        "Start-Process -FilePath '{}' -WindowStyle Minimized",
+        quote(app.display().to_string())
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start {}: {e}", app.display()))
+        .status()
+        .map(|s| {
+            if s.success() {
+                Ok(())
+            } else {
+                Err(format!("could not start {}", app.display()))
+            }
+        })
+        .map_err(|e| format!("could not start {}: {e}", app.display()))??;
+    Ok(())
 }
 
 pub(super) fn wait_for_desktop(cfg: &PaneConfig) -> (Vec<W>, bool, u64) {
@@ -223,7 +240,7 @@ pub(super) fn launch_second(app: &Path) -> Result<(), String> {
     // CLI run of `desk2` returns at once.
     let quote = |s: String| s.replace('\'', "''");
     let script = format!(
-        "Start-Process -FilePath '{}' -ArgumentList '{}' -WorkingDirectory '{}'",
+        "Start-Process -FilePath '{}' -ArgumentList '{}' -WorkingDirectory '{}' -WindowStyle Minimized",
         quote(app.display().to_string()),
         quote(format!("--user-data-dir={}", userdata.display())),
         quote(cwd)

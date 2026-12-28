@@ -42,6 +42,35 @@ fn desktop_home_uses_appdata_folder_on_windows_when_it_has_state() {
 }
 
 #[test]
+fn desktop_scan_reads_project_owner_and_signed_in_accounts() {
+    let base = std::env::temp_dir().join(format!(
+        "bd_desktop_owner_{}_{}",
+        std::process::id(),
+        crate::util::now_ms()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("state.json"),
+        r#"{
+          "authSessions": {"https://www.codebuff.com": {"user": {"id": "acc-1", "email": "me@example.com"}}},
+          "projects": {"/work/a": {"name": "Alpha", "location": "local", "accountId": "acc-1"}}
+        }"#,
+    )
+    .unwrap();
+    let mut cache = DesktopCache::default();
+    let data = scan_home(&base, &mut cache);
+    assert_eq!(
+        data.auth_accounts,
+        vec![("acc-1".to_string(), "me@example.com".to_string())]
+    );
+    assert_eq!(data.projects.len(), 1);
+    assert_eq!(data.projects[0].name, "Alpha");
+    assert_eq!(data.projects[0].account_id, "acc-1");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
 fn activity_between_tracks_new_working_and_finished_threads() {
     let t = |id: &str, title: &str, state: &str, outcome: &str, at: i64| DesktopThread {
         thread_id: id.into(),

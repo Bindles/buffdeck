@@ -135,6 +135,8 @@ impl AppView {
         let a2a_first = Arc::new(crate::a2a::load());
         // The saved Visual default mode seeds the Visual screen's first mode.
         let visual_default_mode = settings.visual_mode();
+        let notice_toast =
+            cx.new(|_| crate::notice_toast::NoticeToastView::new(settings.reduce_motion));
         let mut app = Self {
             settings,
             profiles,
@@ -281,17 +283,23 @@ impl AppView {
             last_mail_counts_ms: 0,
             toast: None,
             needs: crate::needs_you::NeedsState::default(),
-            needs_toasts: VecDeque::new(),
             needs_task_stats: crate::needs_you::TaskStats::default(),
             needs_last_scan_ms: 0,
             needs_sig: String::new(),
-            needs_attention_pending: false,
+            notice_last_scan_ms: 0,
+            notice_watch: crate::notices::NoticeWatch::default(),
+            notice_toast,
+            needs_status: crate::needs_you::FlockStatus::default(),
+            needs_answer_to: None,
+            needs_answer_draft: String::new(),
             workers_refresh_ms: 0,
+            pc_status_refresh_ms: 0,
             agents_state_text: String::new(),
             agent_view_text: String::new(),
             agents_selected: None,
             workers_send_to: None,
             workers_draft: String::new(),
+            workers_selected: None,
             window_title_last: String::new(),
             cli_install_msg: Arc::new(Mutex::new(None)),
             cli_installing: Arc::new(AtomicBool::new(false)),
@@ -353,6 +361,7 @@ impl AppView {
             desk_result: Arc::new(Mutex::new(None)),
             desk_inflight: false,
         };
+        app.needs.load_answered();
         app.record_window_bounds(window);
         app.seed_notify_seen();
         app.bounds_sub = Some(cx.observe_window_bounds(window, |this, window, _cx| {
@@ -370,6 +379,10 @@ impl AppView {
         app.sync_fleet_server();
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
+        // Drawn notice toast: one borderless no-focus window in this process.
+        // Needs-you toasts always use this drawn card path, so the window is
+        // opened for both notice settings; it stays hidden while no card is up.
+        crate::notice_toast::open_window(app.notice_toast.clone(), cx);
         // Start this PC's listed tools once, inside the existing startup path.
         crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to
@@ -581,6 +594,12 @@ impl AppView {
                     crate::tray::is_active()
                 );
             }
+        }
+        // Phone web door on the home LAN: show the ready link once on the PC.
+        if let Some(phone) = crate::phone_web::start() {
+            bd_log!(info, "phone", "ready: {}", phone.link);
+            println!("BuffDeck phone: {}", phone.link);
+            app.toast(format!("PHONE LINK · {}", phone.link), pal().amber);
         }
         // A crash in the last run left a marker: tell the user where the log is.
         if let Some(crash) = log::take_crash_marker() {

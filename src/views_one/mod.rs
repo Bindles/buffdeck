@@ -7,6 +7,7 @@
 //! (`OneUi`).
 
 mod board;
+mod pcs;
 fn supply_reset(reset: Option<i64>) -> String {
     reset
         .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
@@ -35,6 +36,71 @@ use crate::uptime::EngineStatus;
 use crate::uptime::{EngineAction, EngineState};
 
 use crate::widgets::*;
+
+fn fleet_rows(board: bool) -> Option<Div> {
+    let rows = crate::fleet_core::summaries(board, crate::util::now_ms());
+    if rows.is_empty() {
+        return None;
+    }
+    let p = pal();
+    let mut list = div()
+        .id("fleet-list")
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_h(px(148.))
+        .overflow_y_scroll();
+    for (name, line, warning) in rows {
+        let color = if warning { p.warn } else { p.ok };
+        list = list.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(MD))
+                .py(px(SM))
+                .px(px(MD))
+                .border_t_1()
+                .border_color(hx(p.border))
+                .child(div().size(px(7.)).rounded(px(4.)).bg(hx(color)).flex_none())
+                .child(
+                    div()
+                        .w(px(186.))
+                        .font_family(FONT_MONO)
+                        .text_size(px(SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_normal()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(BODY))
+                        .text_color(hx(if warning { p.warn } else { p.secondary }))
+                        .whitespace_normal()
+                        .child(line),
+                ),
+        );
+    }
+    Some(
+        div()
+            .flex_none()
+            .rounded(px(CARD))
+            .bg(hx(p.inset))
+            .border_1()
+            .border_color(hx(p.border))
+            .child(
+                div()
+                    .px(px(MD))
+                    .py(px(SM))
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(SECTION))
+                    .child(if board { "Fleet jobs" } else { "Computers" }),
+            )
+            .child(list),
+    )
+}
 
 /// The 7 destinations of the ONE layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -897,6 +963,40 @@ impl AppView {
             cx.notify();
             return;
         }
+        if crate::fleet_core::enabled()
+            && let Some(result) = crate::fleet_core::command(&raw, |name| {
+                let (local, _, peers) = self.one_peer_ui();
+                let mut roots = self.settings.known_dirs.iter().filter(|d| {
+                    !d.archived
+                        && std::path::Path::new(&d.root)
+                            .file_name()
+                            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(name))
+                });
+                if let Some(dir) = roots.next() {
+                    if roots.next().is_none() {
+                        self.one_factory_home(&dir.root, &peers, &local)
+                    } else {
+                        String::new()
+                    }
+                } else if raw.to_ascii_lowercase().starts_with("create ") {
+                    local
+                } else {
+                    String::new()
+                }
+            })
+        {
+            let (message, color) = match result {
+                Ok(msg) => {
+                    self.clear_input("oneask");
+                    (msg, pal().ok)
+                }
+                Err(e) => (e, pal().bad),
+            };
+            self.one.assistant_reply = message.clone();
+            self.toast(message, color);
+            cx.notify();
+            return;
+        }
         let intent = assistant_intent(&raw);
         let (reply, color) = match intent {
             AssistantIntent::Start(idea) => match self.one_start_idea(&idea, cx) {
@@ -1598,9 +1698,11 @@ impl AppView {
                         )),
                     ),
             )
-            .child(help_line(
-                "Start or open a project, explain a step, or catch up.",
-            ));
+            .child(help_line(if crate::fleet_core::enabled() {
+                "Work on <project> · pc <name> job <task> · answer <ID> <reply>"
+            } else {
+                "Start or open a project, explain a step, or catch up."
+            }));
 
         let pair = |left: Div, right: Div| {
             let wrap = |v| {
@@ -1644,6 +1746,7 @@ impl AppView {
                     .child(div().flex_1().h(px(1.)).bg(hx(p.border)))
                     .child(pill(format!("{running} running"), p.accent, 0.1, p.accent)),
             )
+            .children(fleet_rows(false))
             .child(projects_body.id("one-factories").flex_none())
             .child(pair(
                 unix_card("Start a project", "", p.ok, start_body),
@@ -1689,7 +1792,7 @@ impl AppView {
 
     fn render_one_empty_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let body = div()
+        let body = div().children(fleet_rows(true))
             .flex()
             .flex_col()
             .gap(px(SM))
@@ -1935,6 +2038,7 @@ impl AppView {
             .flex_col()
             .gap(px(SM))
             .w_full()
+            .children(fleet_rows(true))
             .child(ribbon_row)
             .child(help_line(&plan.line()))
             .when(
@@ -3111,9 +3215,13 @@ impl AppView {
             .pb(px(XL))
             .child(unix_header(
                 "TEAM",
-                "Workers, models and availability",
+                "PCs, workers, models and availability",
                 p.highlight,
                 None,
+            ))
+            .child(pcs::pc_status_card(
+                crate::util::now_ms(),
+                self.settings.reduce_motion,
             ))
             .child(unix_card(
                 "Crew",
@@ -3263,7 +3371,7 @@ impl AppView {
             .child(row(
                 "Freebuff automatic sends",
                 if self.settings.freebuff_automation_ack {
-                    "On (opt-in). Automatic sends can break Freebuff terms; use non-Freebuff providers for away work."
+                    "On (opt-in). Automatic sends can break Freebuff terms. Freebuff still needs a person present; no local unattended trigger or exception. A free Buffy schedule runs at most once every 15 minutes; a free scheduled OpenCode worker answered job 0009 (answer 64) with nobody logged in on 2026-12-27."
                 } else {
                     "Off. Automatic sends to Freebuff stay blocked."
                 },

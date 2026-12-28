@@ -54,6 +54,7 @@ pub(crate) struct Inner {
     pub(crate) worker_rate: HashMap<String, Vec<i64>>,
     /// Recent `/worker-list` and `/worker-cancel` arrivals per peer (30/min).
     pub(crate) worker_admin_rate: HashMap<String, Vec<i64>>,
+    pub(crate) pulse_rate: HashMap<String, Vec<i64>>,
     /// Local task ids and updated_at values already published to peers.
     pub(crate) task_published: BTreeMap<String, i64>,
     pub(crate) task_published_loaded: bool,

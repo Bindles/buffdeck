@@ -204,7 +204,7 @@ impl AppView {
                                 .text_size(px(9.))
                                 .text_color(hx(p.muted))
                                 .whitespace_normal()
-                                .child("Off by default. Away/night, auto-dispatch, prompt queue and agent/remote prompt injection to Freebuff stay blocked unless this is ON and the fair-use box is acknowledged. Leave it OFF; use Kilo, OpenCode, Junie or Local/BYOK for unattended work. Night/away window is capped at 6 hours."),
+                                .child("Off by default. Away/night, auto-dispatch, prompt queue and agent/remote prompt injection to Freebuff stay blocked unless this is ON and the fair-use box is acknowledged. Leave it OFF. A person still starts Freebuff tabs and stays present; there is no local unattended trigger and no exception. A free Buffy schedule can run at most once every 15 minutes. A free scheduled worker with the OpenCode model answered a job with nobody logged in (job 0009, answer 64 at 23:22:41 on 2026-12-27). Night/away window is capped at 6 hours."),
                         ),
                 ),
         );
@@ -545,7 +545,7 @@ impl AppView {
         self.save_settings();
         self.toast(
             if on {
-                "Freebuff automation ON (ban risk). Freebuff can now receive background/remote prompts. Prefer non-Freebuff providers for away mode."
+                "Freebuff automation ON (ban risk). Freebuff can now receive background/remote prompts. Freebuff still needs a person present; no local unattended trigger or exception. A free Buffy schedule runs at most once every 15 minutes; a free scheduled OpenCode worker answered job 0009 (answer 64) with nobody logged in on 2026-12-27."
             } else {
                 "Freebuff automation off. Freebuff is manual-only again."
             },

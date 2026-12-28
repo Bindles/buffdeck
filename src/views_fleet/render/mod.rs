@@ -132,6 +132,24 @@ impl AppView {
         // Sharing strip.
         scroll = scroll.child(self.share_strip(cx));
 
+        // Freebuff accounts → projects by PC (this PC plus cached peers).
+        let now = now_ms();
+        if self.fleet_ui.account_projects.is_none()
+            || now.saturating_sub(self.fleet_ui.account_projects_ms)
+                >= crate::account_projects::REFRESH_MS
+        {
+            self.fleet_ui.account_projects = Some(crate::account_projects::load_view(now));
+            self.fleet_ui.account_projects_ms = now;
+        }
+        let project_view = self.fleet_ui.account_projects.clone().unwrap_or_default();
+        scroll = scroll.child(self.fleet_accounts_card(&project_view));
+
+        // Flock system state from the shared flock folder (read-only).
+        scroll = scroll.child(self.flock_system_card());
+
+        // Live workers in the one terminal container, with FOCUS buttons.
+        scroll = scroll.child(self.fleet_workers_card(cx));
+
         // Saved PCs on this LAN with wake-on-LAN rows and a typed box.
         scroll = scroll.child(self.fleet_pcs_card(window, cx));
 

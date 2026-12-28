@@ -412,8 +412,8 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
-        // NEEDS YOU keys: 1..9 pick, Enter confirm, Esc dismiss, arrows move.
-        // Ctrl and Alt keys fall through to the global shortcut registry.
+        // NEEDS YOU keys: 1..9 open row n, arrows move the open row. No key
+        // answers anything; Ctrl and Alt keys fall through to global shortcuts.
         if self.settings.one_ui
             && self.one.screen == crate::views_one::OneScreen::NeedsYou
             && !self.palette_open

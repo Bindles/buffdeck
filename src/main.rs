@@ -1,5 +1,6 @@
 mod a2a;
 mod account_limits;
+mod account_projects;
 mod actions;
 mod agent_mesh;
 mod agent_stats;
@@ -35,6 +36,8 @@ mod engine;
 mod factory;
 mod fallback;
 mod fleet;
+mod fleet_core;
+mod flock_state;
 mod flowkit;
 mod folder;
 mod freebuff_queue;
@@ -55,12 +58,16 @@ mod memory;
 mod msg_cli;
 mod needs_you;
 mod night;
+mod notice_toast;
+mod notices;
 mod notify;
 mod onboarding;
 mod one;
 mod panel;
+mod pc_status;
 mod peers;
 mod phone;
+mod phone_web;
 mod plan;
 mod platform;
 mod preview;
@@ -75,6 +82,7 @@ mod rules;
 mod scale;
 mod scan;
 mod scan_bench;
+mod side_agents;
 mod snapshots;
 mod spellfix;
 mod stats;
@@ -118,6 +126,7 @@ mod wake;
 mod widgets;
 mod workbench;
 mod worker_queue;
+mod worker_tabs;
 mod workers;
 mod workspace_sync;
 mod xpc;
@@ -176,6 +185,16 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("agent") {
         std::process::exit(buffy_agent::cli(&args[2..]));
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("notice") {
+        std::process::exit(notices::cli(&args[2..]));
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("needs") {
+        std::process::exit(needs_you::cli(&args[2..]));
+    }
+    // Hidden runner of one side agent started by `ctl agents start`.
+    if args.get(1).map(|s| s.as_str()) == Some("__side-run") {
+        std::process::exit(side_agents::runner_cli(&args[2..]));
     }
     if args.get(1).map(|s| s.as_str()) == Some("--scan-bench") {
         let n = args
@@ -249,6 +268,16 @@ fn main() {
                 origin: point(px(rect.x), px(rect.y)),
                 size: size(px(rect.w), px(rect.h)),
             };
+            // BUFFDECK_START_HIDDEN=1 opens the window hidden and unfocused so
+            // a background start never puts a window on top or steals focus.
+            let start_hidden = std::env::var("BUFFDECK_START_HIDDEN")
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+                .unwrap_or(false);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -257,6 +286,8 @@ fn main() {
                 }),
                 app_id: Some("buffdeck".into()),
                 is_resizable: true,
+                show: !start_hidden,
+                focus: !start_hidden,
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {

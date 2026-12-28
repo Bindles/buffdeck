@@ -200,13 +200,23 @@ pub struct AppView {
     pub toast: Option<(String, u32, i64)>,
     /// NEEDS YOU queue, new-item toasts and attention state.
     pub needs: crate::needs_you::NeedsState,
-    pub needs_toasts: VecDeque<(crate::needs_you::NeedsToast, i64)>,
     pub(crate) needs_task_stats: crate::needs_you::TaskStats,
     pub(crate) needs_last_scan_ms: i64,
     pub(crate) needs_sig: String,
-    pub(crate) needs_attention_pending: bool,
+    /// Shared notice list watch: last scan time and byte position shown.
+    pub(crate) notice_last_scan_ms: i64,
+    pub(crate) notice_watch: crate::notices::NoticeWatch,
+    /// Drawn toast view (its own borderless window in the same process).
+    pub(crate) notice_toast: Entity<crate::notice_toast::NoticeToastView>,
+    /// Read-only flock status sections shown beside the queue.
+    pub(crate) needs_status: crate::needs_you::FlockStatus,
+    /// NEEDS YOU reply composer: item id being answered and the typed reply.
+    pub needs_answer_to: Option<String>,
+    pub needs_answer_draft: String,
     /// Last WORKERS view refresh (ms since epoch).
     pub(crate) workers_refresh_ms: i64,
+    /// Last PC STATUS refresh on TEAM (ms since epoch).
+    pub(crate) pc_status_refresh_ms: i64,
     /// Last `agent_stats.json` text this app wrote (a change repaints the board).
     pub(crate) agents_state_text: String,
     /// Last `agents.json` text this app wrote (the agent view state file).
@@ -216,6 +226,8 @@ pub struct AppView {
     /// WORKERS send bar: armed slot id (None = closed) and the typed job text.
     pub workers_send_to: Option<String>,
     pub workers_draft: String,
+    /// Selected WORKERS row id (`one-workers-row-<n>-<lane>`).
+    pub workers_selected: Option<String>,
     pub(crate) window_title_last: String,
     pub cli_install_msg: Arc<Mutex<Option<String>>>,
     pub cli_installing: Arc<AtomicBool>,

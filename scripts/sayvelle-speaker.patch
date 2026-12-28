@@ -1,0 +1,111 @@
+--- a/speaker.py
++++ b/speaker.py
+@@ -28,6 +28,9 @@
+
+ import freebuff_ui
+ import speech
++import sayvelle_queue
++
++SPEAKER_QUEUE = None
+
+ BASE = Path(__file__).resolve().parent
+ STATE_FILE = BASE / "spoken.json"
+@@ -240,9 +243,16 @@
+     TIPS_TRIGGER.write_text(str(time.time_ns()) + "\n", encoding="utf-8")
+
+
+-def speak_line(text: str) -> str:
++def speak_line(text: str, event=None) -> str:
++    if SPEAKER_QUEUE is not None:
++        SPEAKER_QUEUE.enqueue(text, event)
++        return "queued"
++    return play_line(text)
++
++
++def play_line(text: str) -> str:
+     """Speak one line and ring the tip trigger. Returns the voice used."""
+-    used = speech.speak(text)
++    used = speech.speak(text, local_only=SPEAKER_QUEUE is not None)
+     try:
+         trigger_tip()
+     except Exception as exc:
+@@ -327,6 +337,21 @@
+         return state
+
+     fresh = replies[count:]
++    if SPEAKER_QUEUE is not None:
++        # Wait for the last streaming reply to settle. Keep every completed
++        # line in arrival order, including several delivered in one poll.
++        if pending != fresh[-1]:
++            state = {"chat": title, "count": count, "pending": fresh[-1], "pending_since": now}
++            save_read_state(state)
++            return state
++        if matches_chat(data, title):
++            for index, reply in enumerate(fresh, count):
++                line = spoken_text(reply, length)
++                if line:
++                    speak_line(with_label(project, title, line), json.dumps([project,title,index,reply]))
++        state = {"chat": title, "count": len(replies), "pending": "", "pending_since": 0.0}
++        save_read_state(state)
++        return state
+     last_text = fresh[-1]
+     if last_text != pending:
+         if pending:
+@@ -406,6 +431,10 @@
+         log(f"already running (pid {existing})")
+         return 0
+
++    global SPEAKER_QUEUE
++    SPEAKER_QUEUE = sayvelle_queue.configured(BASE)
++    if SPEAKER_QUEUE is not None:
++        SPEAKER_QUEUE.start(play_line, lambda: load_read_mode()["mode"] != "off")
+     PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+     signal.signal(signal.SIGINT, stop_requested)
+     if hasattr(signal, "SIGBREAK"):
+@@ -418,13 +447,15 @@
+
+     last_id = read_last_id()
+     chat_state = load_read_state()
++    # A shared reader uses only the local chat source. Do not duplicate
++    # the old GitHub outbox across PCs or send it to the speech network.
+     outbox_wait = 0
+     last_error = ""
+     try:
+         while True:
+             mode = load_read_mode()
+             if mode["mode"] != "off":
+-                if outbox_wait <= 0:
++                if SPEAKER_QUEUE is None and outbox_wait <= 0:
+                     outbox_wait = OUTBOX_EVERY
+                     try:
+                         comments = fetch_comments()
+@@ -446,7 +477,7 @@
+                         last_error = message
+             else:
+                 # Read aloud is off: keep the outbox pointer moving silently.
+-                if outbox_wait <= 0:
++                if SPEAKER_QUEUE is None and outbox_wait <= 0:
+                     outbox_wait = OUTBOX_EVERY
+                     try:
+                         comments = fetch_comments()
+--- a/speech.py
++++ b/speech.py
+@@ -191,7 +191,7 @@
+         )
+
+
+-def speak(text: str, voice: str | None = None) -> str:
++def speak(text: str, voice: str | None = None, *, local_only: bool = False) -> str:
+     """Speak text. Return the voice used, for example "kokoro:alex:af_heart@0.95"."""
+     text = text.strip()
+     if not text:
+@@ -222,6 +222,9 @@
+                         mp3.unlink()
+                     except OSError:
+                         pass
++    if local_only:
++        _windows_say(text)
++        return "windows-local"
+     voice = voice or VOICE
+     mp3 = None
+     try:

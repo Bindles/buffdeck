@@ -39,15 +39,30 @@ const WM_TRAY_STOP: u32 = WM_APP + 3;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Hidden tray window handle, 0 when the thread is not running.
 static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
-/// Notices shown this run (part of the tooltip).
+/// One queued notice. `item_id` is set for Needs You alerts so a click opens
+/// that exact waiting item; generic notices have no item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Notice {
+    item_id: Option<String>,
+    title: String,
+    body: String,
+}
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 /// Serializes `set_enabled`.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 static THREAD: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
-static NOTICES: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+static NOTICES: OnceLock<Mutex<Vec<Notice>>> = OnceLock::new();
+static BALLOON_ITEM: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
-fn queue() -> &'static Mutex<Vec<(String, String)>> {
+fn queue() -> &'static Mutex<Vec<Notice>> {
     NOTICES.get_or_init(|| Mutex::new(Vec::new()))
+}
+fn balloon_item() -> &'static Mutex<Option<String>> {
+    BALLOON_ITEM.get_or_init(|| Mutex::new(None))
+}
+/// Take the item ID that belongs to the balloon just clicked.
+fn take_balloon_item(slot: &Mutex<Option<String>>) -> Option<String> {
+    lock(slot).take()
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -109,14 +124,15 @@ fn balloon(hwnd: HWND, title: &str, body: &str, notices: u64) -> bool {
 
 /// Show every queued notice as a balloon, one after the other.
 fn drain(hwnd: HWND) {
-    let items: Vec<(String, String)> = {
+    let items: Vec<Notice> = {
         let mut q = lock(queue());
         q.drain(..).collect()
     };
-    for (title, body) in items {
+    for notice in items {
         let n = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
-        let ok = balloon(hwnd, &title, &body, n);
-        let head: String = super::clean_text(&title).chars().take(60).collect();
+        *lock(balloon_item()) = notice.item_id.clone();
+        let ok = balloon(hwnd, &notice.title, &notice.body, n);
+        let head: String = super::clean_text(&notice.title).chars().take(60).collect();
         log(&format!("balloon shown ok={} title={}", ok, head));
     }
 }
@@ -166,7 +182,12 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TRAY_CALLBACK => {
             let ev = (lparam as u32) & 0xFFFF;
-            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+            if ev == windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK {
+                if let Some(id) = take_balloon_item(balloon_item()) {
+                    crate::notify::record_needs_click(&id);
+                }
+                focus_main();
+            } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                 focus_main();
             }
             0
@@ -320,9 +341,7 @@ pub fn set_enabled(on: bool) -> bool {
     }
 }
 
-/// Show one balloon from the tray icon. Returns false when the icon is not
-/// active, so `notify` can use the PowerShell helper instead.
-pub fn show(title: &str, body: &str) -> bool {
+fn push_notice(item_id: Option<String>, title: &str, body: &str) -> bool {
     if !ACTIVE.load(Ordering::SeqCst) {
         return false;
     }
@@ -330,8 +349,23 @@ pub fn show(title: &str, body: &str) -> bool {
     if raw == 0 {
         return false;
     }
-    lock(queue()).push((title.to_string(), body.to_string()));
+    lock(queue()).push(Notice {
+        item_id,
+        title: title.to_string(),
+        body: body.to_string(),
+    });
     unsafe { PostMessageW(raw as HWND, WM_TRAY_SHOW, 0, 0) != 0 }
+}
+
+/// Show one balloon from the tray icon. Returns false when the icon is not
+/// active, so `notify` can use the PowerShell helper instead.
+pub fn show(title: &str, body: &str) -> bool {
+    push_notice(None, title, body)
+}
+
+/// Show one Needs You balloon that carries its waiting item ID for a click.
+pub fn show_needs(item_id: &str, title: &str, body: &str) -> bool {
+    push_notice(Some(item_id.to_string()), title, body)
 }
 
 /// Screen rectangle of the tray icon as the shell reports it (tests).
@@ -362,6 +396,28 @@ pub(super) fn icon_rect() -> Option<(i32, i32, i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balloon_click_carries_the_waiting_item_id_only_once() {
+        let slot = Mutex::new(Some("fleet-abc".to_string()));
+        assert_eq!(take_balloon_item(&slot).as_deref(), Some("fleet-abc"));
+        assert_eq!(take_balloon_item(&slot), None);
+        // A generic notice has no waiting item, so a click opens no item.
+        let generic = Mutex::new(None);
+        assert_eq!(take_balloon_item(&generic), None);
+    }
+
+    #[test]
+    fn notice_keeps_item_id_title_and_body() {
+        let notice = Notice {
+            item_id: Some("fleet-abc".into()),
+            title: "BuffDeck · 1 waiting".into(),
+            body: "Workshop — Work on Workshop".into(),
+        };
+        assert_eq!(notice.item_id.as_deref(), Some("fleet-abc"));
+        assert_eq!(notice.title, "BuffDeck · 1 waiting");
+        assert_eq!(notice.body, "Workshop — Work on Workshop");
+    }
 
     /// Real shell round trip: add the icon, ask the shell for its rectangle,
     /// enable again (no-op), remove it. A session without a notification area

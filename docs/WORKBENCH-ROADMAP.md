@@ -1,5 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
+[Fleet pass](FLEET-CORE.md) — Local round trip verified. Still open are a supported Buffy trigger, physical PC recovery, phone reachability and old laptop measurements.
+
 Status date: **2026-12-20**. **WB1–WB7 and WB9 core are implemented** (commits
 `e07a3a2`, `5cb9204`, audit fixes, plus the WB9 commit) with 590 passed + 5
 ignored main unit tests (595 total) and 10 helper tests green (PD2 wave added

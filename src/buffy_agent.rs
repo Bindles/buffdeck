@@ -8615,36 +8615,29 @@ mod tests {
         let (dir, voice, info) = sample_dir("http_view");
         let gate = Gate::default();
         write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
-        let cli_json = render(&current_view(&dir), &ViewOptions::default()).unwrap();
+        let mut before = current_view(&dir);
         let old = set_loop_env(&dir);
         let ctl = test_ctl();
         // Whole view over HTTP is the same JSON as `buffdeck agent view`.
         let (status, body) = http_get(&ctl, "/ctl/agent/view");
         assert_eq!(status, 200, "{}", body);
-        // time/state_age_s are sampled at render time; normalize so a second
-        // boundary between the two current_view() calls does not flake.
-        let mut cli_v: Value = serde_json::from_str(&cli_json).unwrap();
-        let mut http_v: Value = serde_json::from_str(&body).unwrap();
-        for v in [&mut cli_v, &mut http_v] {
-            assert!(
-                v.get("time")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.len() >= 16),
-                "time missing/malformed: {v}"
-            );
-            assert!(v.get("state_age_s").is_some(), "state_age_s missing: {v}");
-            v["time"] = json!("T");
-            v["state_age_s"] = json!(0);
-        }
-        assert_eq!(http_v, cli_v);
         let parsed: Value = serde_json::from_str(&body).unwrap();
         let mut view = current_view(&dir);
-        let mut parsed_norm = parsed.clone();
-        for v in [&mut parsed_norm, &mut view] {
-            v["time"] = json!("T");
-            v["state_age_s"] = json!(0);
+        // Each closed-app read samples the clock. Check the HTTP sample
+        // against the bracketing CLI reads, then compare all other fields.
+        let stamp = |v: &Value| {
+            chrono::NaiveDateTime::parse_from_str(v["time"].as_str().unwrap(), "%Y-%m-%d %H:%M:%S")
+                .unwrap()
+        };
+        assert!((stamp(&before)..=stamp(&view)).contains(&stamp(&parsed)));
+        let age = |v: &Value| v["state_age_s"].as_u64().unwrap();
+        assert!((age(&before)..=age(&view)).contains(&age(&parsed)));
+        for field in ["time", "state_age_s"] {
+            before[field] = parsed[field].clone();
+            view[field] = parsed[field].clone();
         }
-        assert_eq!(parsed_norm, view);
+        assert_eq!(body, render(&before, &ViewOptions::default()).unwrap());
+        assert_eq!(parsed, view);
         assert_eq!(parsed["cursor"], "c-1");
         // `?section=gate` is the same as `view --section gate`.
         let opts = ViewOptions {

@@ -241,7 +241,18 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
                 // Live door: the app UI thread runs the command at once and
                 // wakes this thread with the result. No loop-file polling.
                 let started = std::time::Instant::now();
-                match ctl.live.request(cmd, std::time::Duration::from_millis(900)) {
+                let wait_ms = if matches!(
+                    crate::buffy_ctl::parse_command(cmd),
+                    crate::buffy_ctl::Command::State
+                ) {
+                    2500
+                } else {
+                    900
+                };
+                match ctl
+                    .live
+                    .request(cmd, std::time::Duration::from_millis(wait_ms))
+                {
                     Ok(reply) => {
                         if let Some(e) = reply.error {
                             write_http(stream, 503, "application/json", &err_json(&e).to_string());
@@ -266,6 +277,21 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
                         write_http(stream, 503, "application/json", &err_json(&e).to_string());
                     }
                 }
+                return true;
+            }
+            // `state` is read-only: never fall back to the loop-folder path,
+            // which would write a command and a result.
+            if matches!(
+                crate::buffy_ctl::parse_command(cmd),
+                crate::buffy_ctl::Command::State
+            ) {
+                write_http(
+                    stream,
+                    503,
+                    "application/json",
+                    &err_json("BuffDeck is still starting; try state again. Nothing changed.")
+                        .to_string(),
+                );
                 return true;
             }
             // No live app handler yet (headless control or early boot): keep

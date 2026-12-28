@@ -258,13 +258,11 @@ impl AppView {
         // it never pushes COMMAND, NIGHT, bell, or the clock off the bar.
         // A new NEEDS YOU item wins the slot: source name, one line of the
         // question, and an OPEN button that jumps to that item.
-        let needs_toast = self
-            .needs_toasts
-            .front()
-            .filter(|(_, shown)| now - *shown < 7000)
-            .map(|(t, _)| t.clone());
-        let toast_el: Option<Div> = if let Some(t) = needs_toast {
-            let item_id = t.item_id.clone();
+        let in_queue = one_on && self.one.screen == crate::views_one::OneScreen::NeedsYou;
+        let toast_el: Option<Div> = if let Some(t) = self.needs.items.first().filter(|_| !in_queue)
+        {
+            let item_id = t.id.clone();
+            let count = self.needs.items.len();
             Some(
                 div()
                     .max_w(px(if tiny {
@@ -292,12 +290,12 @@ impl AppView {
                             .overflow_hidden()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(10.5))
+                            .text_size(px(12.))
                             .line_height(px(18.))
                             .text_color(hx(p.rose))
                             .whitespace_normal()
                             .line_clamp(2)
-                            .child(t.text()),
+                            .child(t.toast_text()),
                     )
                     .child(
                         div()
@@ -314,10 +312,14 @@ impl AppView {
                             .border_color(hxa(p.rose, 0.8))
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
-                            .text_size(px(9.))
+                            .text_size(px(11.))
                             .text_color(hx(p.rose))
                             .hover(|s| s.bg(hxa(p.rose, 0.4)))
-                            .child("OPEN")
+                            .child(if count == 1 {
+                                "OPEN".into()
+                            } else {
+                                format!("OPEN · {count}")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.open_needs_you_item(&item_id, window, cx);

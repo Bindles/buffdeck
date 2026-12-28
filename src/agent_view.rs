@@ -762,6 +762,10 @@ pub struct Sources<'a> {
     /// Process names from the process list, and whether the list was readable.
     pub procs: &'a BTreeSet<String>,
     pub procs_ok: bool,
+    /// Side agents started by `ctl agents start` (see `side_agents`).
+    pub runs: &'a [crate::side_agents::SideRun],
+    /// Path text of the side-agent registry, shown as the row's state file.
+    pub side_file: &'a str,
 }
 
 /// One built view plus the detail facts for each row (same order).
@@ -1031,12 +1035,72 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
         }
     }
 
+    // 2b. Side agents started by ctl: one row per run (`kilo-1`, `kilo-2` ...).
+    // A CLI with side-agent runs listed shows those runs instead of its
+    // fixed CLI row, so one run is counted once.
+    let mut side_clis: BTreeSet<&str> = BTreeSet::new();
+    for run in s.runs {
+        side_clis.insert(run.cli.as_str());
+        let label = CLI_AGENTS
+            .iter()
+            .find(|(key, _, _)| *key == run.cli.as_str())
+            .map(|(_, label, _)| *label)
+            .unwrap_or(run.cli.as_str());
+        let title = clip(&run.title, 60);
+        let (state, detail, last_line) = match run.state.as_str() {
+            "up" => (
+                "working",
+                format!("side agent on {} · {}", label, title),
+                format!("running · pid {}", run.pid),
+            ),
+            "done" => (
+                "done",
+                format!("side agent on {} · {} · finished", label, title),
+                "finished cleanly".to_string(),
+            ),
+            _ => {
+                let why = match run.exit {
+                    Some(code) => format!("exit {}", code),
+                    None => "process gone".to_string(),
+                };
+                (
+                    "failed",
+                    format!("side agent on {} · {} · {}", label, title, why),
+                    why,
+                )
+            }
+        };
+        let job_or_file = if !run.job_file.trim().is_empty() {
+            run.job_file.clone()
+        } else {
+            format!("side-agents/{}.run.json", run.name)
+        };
+        push(
+            &mut rows,
+            &mut details,
+            run.name.clone(),
+            "cli",
+            &this_pc,
+            state,
+            since_text(Some(run.started_ms), now_ms),
+            detail,
+            RowDetail {
+                state_file: s.side_file.to_string(),
+                last_line,
+                job_or_file,
+            },
+        );
+    }
+
     // 3. Local CLI agents on this PC.
     let services_path = format!("{}/services/state.md", home);
     match &s.flock.services {
         None => {
             unknown.push("services/state.md".into());
-            for (_, label, _) in CLI_AGENTS {
+            for (key, label, _) in CLI_AGENTS {
+                if side_clis.contains(key) {
+                    continue;
+                }
                 push(
                     &mut rows,
                     &mut details,
@@ -1056,6 +1120,9 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
         }
         Some(lines) => {
             for (key, label, proc_names) in CLI_AGENTS {
+                if side_clis.contains(key) {
+                    continue;
+                }
                 let svc = lines.iter().find(|l| l.name == key);
                 let Some(svc) = svc else {
                     push(
@@ -1369,6 +1436,11 @@ fn scan_now(now_ms: i64) -> Built {
     let jobs = read_flock_jobs(&flock_root);
     let pc = current_pc();
     let procs = crate::workers::running_processes();
+    let loop_dir = crate::buffy_ctl::loop_dir();
+    let runs = crate::side_agents::live_runs(&loop_dir, now_ms);
+    let side_file = crate::side_agents::registry_path(&loop_dir)
+        .display()
+        .to_string();
     let sources = Sources {
         snap: &snap,
         fb: &fb,
@@ -1378,13 +1450,16 @@ fn scan_now(now_ms: i64) -> Built {
         this_pc: &pc,
         procs: &procs.names,
         procs_ok: procs.ok,
+        runs: &runs,
+        side_file: &side_file,
     };
     build_view(&sources, now_ms)
 }
 
 fn cache_key() -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        crate::buffy_ctl::loop_dir().display(),
         crate::workers::flock_dir().display(),
         crate::workers::fleet_dir().display(),
         crate::config::home_dir().display(),
@@ -1750,6 +1825,8 @@ mod tests {
             this_pc: "ASUS-TUF-Z790",
             procs,
             procs_ok: true,
+            runs: &[],
+            side_file: "side-agents.json",
         }
     }
 
@@ -2512,6 +2589,95 @@ mod tests {
         assert_eq!(twins[0].pc, "AW");
         assert_eq!(twins[0].state, "unknown");
         assert_eq!(twins[0].detail, "no file yet");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn side_agent_runs_show_as_rows_and_replace_their_cli_row() {
+        use crate::side_agents::SideRun;
+        let now = crate::util::now_ms();
+        let root = temp_dir("side-runs");
+        let home = root.join("home");
+        write(
+            &home.join("services/state.md"),
+            "kilo | signed in: yes | lanes: 1 | test: -\nopencode | signed in: yes | lanes: 1 | test: -\n",
+        );
+        let flock = read_flock_home(&root);
+        let snap = WorkersSnapshot::default();
+        let fb = FreebuffQueueData::default();
+        let jobs = FlockJobsData::default();
+        let procs = BTreeSet::new();
+        let base = empty_sources(&snap, &fb, &flock, &jobs, &procs, &root);
+        let runs = vec![
+            SideRun {
+                name: "kilo-1".into(),
+                lane: "kilo".into(),
+                cli: "kilo".into(),
+                title: "Reply with pong".into(),
+                job_file: "jobs/pong.md".into(),
+                pid: 4242,
+                state: "up".into(),
+                started_ms: now - 5000,
+                ..Default::default()
+            },
+            SideRun {
+                name: "kilo-2".into(),
+                lane: "kilo".into(),
+                cli: "kilo".into(),
+                title: "Second job".into(),
+                job_file: "jobs/second.md".into(),
+                state: "done".into(),
+                exit: Some(0),
+                started_ms: now - 1000,
+                ended_ms: Some(now - 1000),
+                ..Default::default()
+            },
+            SideRun {
+                name: "kilo-3".into(),
+                lane: "kilo".into(),
+                cli: "kilo".into(),
+                title: "Bad job".into(),
+                state: "failed".into(),
+                exit: Some(2),
+                started_ms: now - 2000,
+                ended_ms: Some(now - 1500),
+                ..Default::default()
+            },
+        ];
+        let sources = Sources {
+            runs: &runs,
+            side_file: "side-agents.json",
+            ..base
+        };
+        let built = build_view(&sources, now);
+        let view = built.view;
+        assert_eq!(view.agents.len(), built.details.len());
+        let get = |name: &str| -> &AgentRow {
+            view.agents
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("row {name}"))
+        };
+        // One row per side agent; the fixed Kilo CLI row is replaced by them.
+        assert!(
+            view.agents.iter().all(|r| r.name != "Kilo"),
+            "fixed Kilo row must not double count a side agent"
+        );
+        let one = get("kilo-1");
+        assert_eq!((one.kind.as_str(), one.state.as_str()), ("cli", "working"));
+        assert_eq!(one.detail, "side agent on Kilo · Reply with pong");
+        assert_eq!(get("kilo-2").state, "done");
+        let three = get("kilo-3");
+        assert_eq!(three.state, "failed");
+        assert!(three.detail.ends_with("exit 2"), "{}", three.detail);
+        // Counts: one working run (not two), the done and failed runs are there.
+        assert_eq!(view.counts.working, 1);
+        // A CLI with no side-agent runs keeps its fixed row.
+        assert_eq!(get("OpenCode").kind, "cli");
+        // The row detail carries the job file and the registry path.
+        let i = view.agents.iter().position(|r| r.name == "kilo-1").unwrap();
+        assert_eq!(built.details[i].job_or_file, "jobs/pong.md");
+        assert_eq!(built.details[i].state_file, "side-agents.json");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

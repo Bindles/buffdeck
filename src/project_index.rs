@@ -69,6 +69,12 @@ pub struct ProjectEntry {
     pub engines: Vec<EngineSlice>,
     pub changed: Vec<ChangedFile>,
     pub last_ms: i64,
+    /// Owning Freebuff Desktop account (empty when not a Freebuff project).
+    #[serde(default)]
+    pub account_id: String,
+    /// Account display label known on the reporting PC (email or name).
+    #[serde(default)]
+    pub account_label: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,9 +236,10 @@ pub fn build_index_from(
     // Rows are grouped once so each entry does not rescan every row and
     // recompute its path key (87 projects x 101 rows on every 8 s poll).
     let lookup = RowLookup::new(&rows);
+    let account_labels = crate::account_projects::labels_with_desktop(desktop);
     let mut projects: Vec<ProjectEntry> = dirs
         .iter()
-        .map(|d| project_entry(d, &pc, now_ms, &lookup, freecode, desktop))
+        .map(|d| project_entry(d, &pc, now_ms, &lookup, freecode, desktop, &account_labels))
         .collect();
     sort_projects(&mut projects);
     projects.truncate(MAX_PROJECTS);
@@ -686,10 +693,11 @@ fn project_entry(
     rows: &RowLookup<'_>,
     freecode: &FreecodeData,
     desktop: &DesktopData,
+    account_labels: &HashMap<String, String>,
 ) -> ProjectEntry {
     let path = dir.to_string_lossy().to_string();
     let key = path_key(&path);
-    let name = {
+    let mut name = {
         let n = path_name(&path);
         if n.is_empty() { path.clone() } else { n }
     };
@@ -703,6 +711,22 @@ fn project_entry(
         .projects
         .iter()
         .find(|p| !p.path.trim().is_empty() && path_key(&p.path) == key);
+    // A Freebuff Desktop project knows its own display name; folder names for
+    // local-projects and cloud-projects are IDs, so prefer the state name.
+    if let Some(p) = d_proj {
+        let stated = p.name.trim();
+        if !stated.is_empty() {
+            name = stated.to_string();
+        }
+    }
+    let account_id = d_proj
+        .map(|p| p.account_id.trim().to_string())
+        .unwrap_or_default();
+    let account_label = if account_id.is_empty() {
+        String::new()
+    } else {
+        account_labels.get(&account_id).cloned().unwrap_or_default()
+    };
 
     let matched = rows.matched(&key, &name);
 
@@ -792,6 +816,8 @@ fn project_entry(
         engines,
         changed,
         last_ms,
+        account_id,
+        account_label,
     }
 }
 
@@ -1575,11 +1601,13 @@ mod tests {
         }];
         let desktop = DesktopData {
             found: true,
+            auth_accounts: vec![("acc-demo".into(), "demo@example.com".into())],
             projects: vec![DesktopProject {
                 path: dstr.clone(),
                 name: "Demo".into(),
                 chats: 1,
                 updated_at: 150,
+                account_id: "acc-demo".into(),
             }],
             threads: vec![DesktopThread {
                 thread_id: "th-1".into(),
@@ -1606,6 +1634,9 @@ mod tests {
         );
         assert_eq!(idx.projects.len(), 1);
         let p = &idx.projects[0];
+        assert_eq!(p.name, "Demo");
+        assert_eq!(p.account_id, "acc-demo");
+        assert_eq!(p.account_label, "demo@example.com");
         assert_eq!(p.engines.len(), 3);
         assert!(
             p.engines
@@ -1800,6 +1831,7 @@ mod tests {
                 name: "Cloud P1".into(),
                 chats: 1,
                 updated_at: 400,
+                account_id: String::new(),
             }],
             threads: vec![DesktopThread {
                 thread_id: "t9".into(),

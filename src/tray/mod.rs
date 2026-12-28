@@ -20,7 +20,7 @@
 mod win;
 
 #[cfg(windows)]
-pub use win::{is_active, set_enabled, show};
+pub use win::{is_active, set_enabled, show, show_needs};
 
 #[cfg(not(windows))]
 #[cfg_attr(not(test), allow(dead_code))]
@@ -36,6 +36,12 @@ pub fn set_enabled(_on: bool) -> bool {
 #[cfg(not(windows))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn show(_title: &str, _body: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn show_needs(_item_id: &str, _title: &str, _body: &str) -> bool {
     false
 }
 
@@ -160,5 +166,6 @@ mod tests {
         assert!(!is_active());
         assert!(!set_enabled(true));
         assert!(!show("t", "b"));
+        assert!(!show_needs("id", "t", "b"));
     }
 }
