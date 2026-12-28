@@ -260,6 +260,16 @@ fn main() {
                 origin: point(px(rect.x), px(rect.y)),
                 size: size(px(rect.w), px(rect.h)),
             };
+            // BUFFDECK_START_HIDDEN=1 opens the window hidden and unfocused so
+            // a background start never puts a window on top or steals focus.
+            let start_hidden = std::env::var("BUFFDECK_START_HIDDEN")
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+                .unwrap_or(false);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -268,6 +278,8 @@ fn main() {
                 }),
                 app_id: Some("buffdeck".into()),
                 is_resizable: true,
+                show: !start_hidden,
+                focus: !start_hidden,
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {

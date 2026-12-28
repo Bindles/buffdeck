@@ -3,6 +3,7 @@
 //! One HTTP listener bound to this PC's LAN address only (never 0.0.0.0).
 //! - `GET /?t=<token>`  : the page (token check)
 //! - `GET /state?t=<token>` : the text from `buffy ctl state`
+//! - `GET /pcs?t=<token>`   : one readable block per PC (same STALE rule)
 //! - `POST /cmd?t=<token>`  : one typed command line, same parser and same
 //!   door as `buffy ctl <command>`; the reply is the plain result line.
 //!
@@ -197,6 +198,11 @@ fn handle(mut request: tiny_http::Request, token: &str) {
         reply(request, 200, "text/plain; charset=utf-8", &body);
         return;
     }
+    if method == Method::Get && path == "/pcs" {
+        let body = pcs_text(crate::util::now_ms());
+        reply(request, 200, "text/plain; charset=utf-8", &body);
+        return;
+    }
     if method == Method::Post && path == "/cmd" {
         let mut body = String::new();
         let mut limited = request.as_reader().take(MAX_CMD_BYTES as u64 + 1);
@@ -246,6 +252,12 @@ fn handle(mut request: tiny_http::Request, token: &str) {
         return;
     }
     reply(request, 404, "text/plain; charset=utf-8", "not found\n");
+}
+
+/// Same PC rows as the PC STATUS card, in plain text for the phone page.
+fn pcs_text(now_ms: i64) -> String {
+    let rows = crate::pc_status::live_hub(now_ms);
+    crate::pc_status::phone_text(&rows)
 }
 
 /// Add the Private-only allow rule and the Public/Domain block rule for the
@@ -383,7 +395,9 @@ header{display:flex;align-items:center;gap:8px;margin-bottom:12px}
 h1{font-size:16px;font-weight:600;letter-spacing:.14em;margin:0;color:#9fe07a}
 #stamp{margin-left:auto;font-size:11px;color:#6f8a63}
 .card{background:#11160f;border:1px solid #24301f;border-radius:10px;padding:12px;margin-bottom:12px}
-pre{margin:0;white-space:pre-wrap;word-break:break-word;font:inherit}
+.label{font-size:11px;letter-spacing:.12em;color:#6f8a63;margin-bottom:6px}
+pre{margin:0;white-space:pre-wrap;word-break:break-word;font:inherit;font-size:13px}
+#pcsText{color:#d5efc0}
 #stateText{color:#d5efc0}
 form{display:flex;gap:8px}
 input{flex:1;min-width:0;background:#0b0f0a;border:1px solid #2c3a26;border-radius:8px;color:#e6ffd6;font:inherit;padding:11px 12px;outline:none}
@@ -400,7 +414,8 @@ button:disabled{opacity:.45}
 </head>
 <body>
 <header><span class="dot"></span><h1>BUFFDECK</h1><span id="stamp"></span></header>
-<section class="card"><pre id="stateText">loading...</pre></section>
+<section class="card"><div class="label">PC STATUS · LIVE SHARED HOME</div><pre id="pcsText">loading...</pre></section>
+<section class="card"><div class="label">BUFFY</div><pre id="stateText">loading...</pre></section>
 <form id="cmdForm" autocomplete="off">
 <input id="cmd" name="cmd" type="text" placeholder="type a command" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send">
 <button type="submit" id="send">Send</button>
@@ -420,6 +435,7 @@ button:disabled{opacity:.45}
   if (token) { try { localStorage.setItem('bd_t', token); } catch (e) {} }
   else { try { token = localStorage.getItem('bd_t') || ''; } catch (e) {} }
   var stateEl = document.getElementById('stateText');
+  var pcsEl = document.getElementById('pcsText');
   var stamp = document.getElementById('stamp');
   var replyEl = document.getElementById('reply');
   var replyCard = document.getElementById('replyCard');
@@ -441,6 +457,9 @@ button:disabled{opacity:.45}
       if (r.status === 403) { stateEl.textContent = 'Token refused. Open the full link from the PC.'; return; }
       if (!r.ok) throw new Error(text || ('HTTP ' + r.status));
       stateEl.textContent = text.replace(/\s+$/, '');
+      var pr = await fetch('pcs?t=' + encodeURIComponent(token), {cache: 'no-store'});
+      if (pr.status === 403) { pcsEl.textContent = 'Token refused. Open the full link from the PC.'; }
+      else if (pr.ok) { pcsEl.textContent = (await pr.text()).replace(/\s+$/, ''); }
       stamp.textContent = 'updated ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
     } catch (e) {
       stateEl.textContent = 'Cannot reach BuffDeck on the PC.\n' + (e && e.message ? e.message : e);
@@ -507,6 +526,13 @@ mod tests {
         let (path, pairs) = split_url("/");
         assert_eq!(path, "/");
         assert_eq!(query_token(&pairs), "");
+    }
+
+    #[test]
+    fn page_shows_pc_status_with_same_rule() {
+        assert!(PAGE.contains("PC STATUS"));
+        assert!(PAGE.contains("pcsText"));
+        assert!(PAGE.contains("pcs?t="));
     }
 
     #[test]

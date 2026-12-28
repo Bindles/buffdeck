@@ -219,6 +219,27 @@ pub fn fmt_age(ms: i64) -> String {
     }
 }
 
+/// Phone page rows: one readable block per PC, with the same STALE rule as
+/// the card in the PC app.
+pub fn phone_text(rows: &[PcRow]) -> String {
+    if rows.is_empty() {
+        return "No PC beats found.".into();
+    }
+    rows.iter()
+        .map(|row| {
+            format!(
+                "{}\n{}\n{}\n{}\n{}",
+                row.headline(),
+                row.metrics_line(),
+                row.work_line(),
+                row.jobs_line(),
+                row.last_beat_line()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// Parse one beat file. Text is `key: value` or `key=value` lines; a JSON
 /// object with the same fields also works. A missing field stays `None`.
 pub fn parse_beat(text: &str, stem: &str) -> PcBeat {
@@ -724,6 +745,9 @@ mod tests {
             "Jobs last hour: queued 1 · running 1 · done 3 · failed 0"
         );
         assert_eq!(row(&rows, "asus").headline(), "ASUS - no beat seen");
+        let phone = phone_text(&rows);
+        assert!(phone.contains("AW - 24% up and RUNNING"));
+        assert!(phone.contains("ASUS - no beat seen"));
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -747,6 +771,10 @@ mod tests {
         // The last known details stay visible, but the state is never live.
         assert!(aw.metrics_line().contains("CPU 24%"));
         assert_eq!(aw.work_line(), "Working on: old job");
+        let phone = phone_text(&rows);
+        assert!(phone.contains("AW - STALE · 6m old"));
+        assert!(phone.contains("Last beat: STALE · 6m old"));
+        assert!(!phone.contains("RUNNING"));
         let _ = fs::remove_dir_all(&home);
     }
 
