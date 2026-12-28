@@ -1,5 +1,7 @@
 # Drive BuffDeck from cold: the agent view and `ctl`
 
+[Agent mail and project handoffs](FLEET-CORE.md) use `buffdeck ctl talk ask`, `inbox`, `reply` and `read`. Check only the relevant project at a handoff. No agent starts automatically.
+
 Any Buffy can drive BuffDeck from cold with one entry point: `buffdeck-msg ctl`.
 One action = one typed command. Each answer is one plain line: `ok: ...` or
 `fail: <reason>` (exit 0 ok, 1 fail, 2 usage). Nothing is silent and a bad name

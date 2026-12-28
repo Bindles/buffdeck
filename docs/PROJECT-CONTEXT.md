@@ -1,5 +1,7 @@
 # Project context and architecture (2026-12-20)
 
+[Fleet core](FLEET-CORE.md) adds an opt-in SQLite journal, signed direct peer updates, job decisions and pull-based agent mail. No Freebuff send path is connected.
+
 This is the compact handoff record for future work, including the planned
 Astra 6.3 UI pass. The master task board is [TASKS.md](../TASKS.md); the
 workbench board is [WORKBENCH-ROADMAP.md](WORKBENCH-ROADMAP.md); the plain
