@@ -164,3 +164,46 @@ The web manifest, 180/192/512 icons and safe-area CSS ship in `hosted/`. If
 you open the old `gh-pages` URL, iOS uses a page screenshot as the icon until
 `hosted/` is published to the `gh-pages` branch again (BuffDeck does not push
 without your OK). Opening the page itself works either way.
+
+## 5. Phone page on the PC (LAN web door, TCP 8792)
+
+The running BuffDeck app serves a small phone page on this PC's LAN address,
+only (never `0.0.0.0`). The default port is **8792**; `BUFFDECK_PHONE_PORT` or
+`phone.env` changes it. `%USERPROFILE%\.config\buffdeck\phone.env` holds the
+long token and port, and the app prints the ready link (with token) in its
+log and at startup. Routes: `/` (page), `/state`, `/pcs`, `POST /cmd` (one
+`buffy ctl` command line).
+
+On the ASUS, Windows Firewall blocks the port until one inbound rule exists
+for the exact exe path. Run this once in an **Administrator PowerShell**
+(right-click PowerShell, **Run as administrator**):
+
+```powershell
+netsh advfirewall firewall add rule name="BuffDeck Phone Web" dir=in action=allow protocol=TCP localport=8792 profile=private remoteip=localsubnet program="C:\Users\B1NDL\OneDrive\Documents\ChatGPT\system\fleet\target\release\buffdeck.exe"
+```
+
+Check the rule:
+
+```powershell
+netsh advfirewall firewall show rule name="BuffDeck Phone Web"
+```
+
+If the exe path changes, delete the old rule and add it for the new path:
+
+```powershell
+netsh advfirewall firewall delete rule name="BuffDeck Phone Web"
+(Get-Process buffdeck).Path     # copy this into program="..."
+```
+
+The rule allows TCP 8792 on **Private** networks from **LocalSubnet** only.
+Public and Domain networks stay blocked.
+
+The app also tries to add this rule itself on first start (best effort), but
+that works only when BuffDeck runs as an Administrator. Without admin the log
+shows `firewall rules for TCP 8792 need admin once ...`.
+
+When the port is blocked, the app logs and prints a clear line:
+
+```text
+BuffDeck phone: port 8792 is blocked (no local answer on 10.0.0.184:8792). Allow inbound TCP 8792 on Private for LocalSubnet with this rule in an Administrator PowerShell: netsh advfirewall firewall add rule name="BuffDeck Phone Web" dir=in action=allow protocol=TCP localport=8792 profile=private remoteip=localsubnet program="<exe path>"
+```

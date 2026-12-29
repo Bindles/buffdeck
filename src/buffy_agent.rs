@@ -2929,7 +2929,13 @@ pub fn run_do_with_voice(
         record_action(dir, req, level, started, &out);
         return out;
     }
-    let view_after = wait_view_change(dir, before_seq, Duration::from_millis(1000));
+    // The proof needs the next view. A slow PC (or a slow scan in the tick)
+    // can take more than one second, so use the time left in the caller's
+    // timeout instead of a fixed 1 s window.
+    let view_wait = timeout
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(250));
+    let view_after = wait_view_change(dir, before_seq, view_wait);
     let seq = view_after["seq"].as_u64().unwrap_or(before_seq);
     let answer = if req.verb == "ask" {
         crate::buffy_ctl::find_answer(dir, &id)
@@ -5794,7 +5800,7 @@ mod tests {
         changed["screen"] = json!("team");
         let handle = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
-            write_view(&dir2, &changed, "2026-12-23 01:10:05", &gate, &voice)
+            write_view_with_chats(&dir2, &changed, "2026-12-23 01:10:05", &gate, &voice, &[])
         });
         let start = Instant::now();
         let new = wait_for_events(&dir, 1, Duration::from_secs(2));
@@ -5940,7 +5946,9 @@ mod tests {
             };
             let _ = alpha;
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
-            let seq = write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            let seq =
+                write_view_with_chats(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2, &[])
+                    .unwrap();
             (out, seq)
         });
         let req = parse_do_request(&args(&["open", "--project", "alpha"])).unwrap();
@@ -6153,7 +6161,8 @@ mod tests {
                 freecode: Vec::new(),
             };
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
-            write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            write_view_with_chats(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2, &[])
+                .unwrap();
             out
         });
         let req = parse_do_request(&args(&[
@@ -6670,7 +6679,8 @@ mod tests {
                 freecode: Vec::new(),
             };
             let info = info_json(&dir2, &st, "2026-12-23 01:11:00", &view);
-            write_view(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2).unwrap();
+            write_view_with_chats(&dir2, &info, "2026-12-23 01:11:00", &gate, &voice2, &[])
+                .unwrap();
             out
         });
         let req =
