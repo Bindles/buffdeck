@@ -91,7 +91,8 @@ next: BUILD (card 001)
 
 `app` is `running (pid N)` when a live BuffDeck wrote `info.json`, else
 `closed`. `updated` is the time of the last `state.md` write (the app writes
-it on every poll tick, about every 250 ms).
+it on every poll tick; a heavy source scan can stretch one tick to a second
+or two).
 
 A drive command prints one result line:
 
@@ -129,7 +130,8 @@ Exit codes: `0` ok, `1` fail or not running, `2` usage error.
 
 The loop folder is the real one (`C:\Users\B1NDL\Work\loop`), BuffDeck is running
 on the real home (`C:\Users\B1NDL\.config\buffdeck`). Each step is one ctl call
-and each answer is under a second.
+and each answer is normally under a second (the live door waits up to 3 s when
+a tick source scan holds the UI thread).
 
 1. `ctl help`, `ctl state --json`, `ctl agents list`, `ctl agents json` — read only, work with the app closed or running.
 2. `ctl agents refresh` — first run writes `agents.json` (`ok: agents.json created ...` or `ok: agents.json updated · ...`); a re-run says `ok: nothing changed · ...`.
@@ -151,7 +153,10 @@ and each answer is under a second.
 3. The UI thread applies the command to the real window, verifies it in
    `state.md`, rewrites `state.md` + `info.json`, repaints, and sends the
    reply back on the same TCP connection. The whole round trip is one call
-   and normally well under a second; there is no 15 s wait loop.
+   and normally well under a second; there is no 15 s wait loop. The door
+   waits up to 3 s for the app's answer, so a tick source scan that holds the
+   UI thread for a second or two does not turn an applied command into a
+   false `BuffDeck did not answer` failure.
 4. If the control port is not reachable, the CLI runs the command on the
    loop folder directly. UI commands stop at the closed-app check above.
 

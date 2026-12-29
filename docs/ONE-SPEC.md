@@ -1316,12 +1316,15 @@ file is now `agent_stats.json`.
   returns only after the file shows the new tick, says before -> after (`N ->
   M agents · added: ... · removed: ... · changed rows: N · working a -> b ... ·
   at <tick>`), and a re-run with nothing new writes nothing and says `ok:
-  nothing changed`. `ctl state` and `state --json` carry `agents:` and
-  `unknown_sources:` and the JSON `agent_view`; `ctl help` lists every command
-  on one line with an example and the answer shape; a bad name or command
-  gives `fail: <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
-- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) (~25 lines) is the
-  cold-start round trip: state, list, open a screen, send, answer, verify.
+  nothing changed`. `ctl state --full` (the `state.md` text) carries `agents:`
+  and `unknown_sources:`, and `ctl state --json` carries the JSON `agent_view`
+  {counts, agents, chart, unknown_sources}; the short `ctl state` block prints
+  app, updated, view, project, selected, running_now, needs_you and next, and
+  works with BuffDeck closed; `ctl help` lists every command on one line with
+  an example and the answer shape; a bad name or command gives `fail:
+  <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
+- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) is the cold-start
+  guide: state, list, open a screen, send, answer, verify.
 - **Saved for Astra (not built here)**: the final layout and hierarchy of the
   agent view, any new chart shape, and any board or rail redesign. This card
   keeps the ONE tokens, the current look and one small chart in the P3 shape.

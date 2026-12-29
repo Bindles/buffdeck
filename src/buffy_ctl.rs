@@ -2574,7 +2574,7 @@ pub fn cli(args: &[String]) -> i32 {
             let id = args[1].trim();
             let choice = args[2..].join(" ");
             let text = format!("answer {} {}", id, choice);
-            match submit_checked(&dir, &text, Duration::from_millis(900)) {
+            match submit_checked(&dir, &text, Duration::from_millis(3000)) {
                 Ok(line) => {
                     println!("{}", line);
                     if result_ok(&line) {
@@ -2641,7 +2641,10 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("{}", USAGE);
                 return 2;
             }
-            match submit_checked(&dir, &text, Duration::from_millis(900)) {
+            // Wait up to the 3 s drive timeout: a tick source scan can keep the
+            // UI thread busy for a second or two, and an applied command must
+            // not come back as a false timeout.
+            match submit_checked(&dir, &text, Duration::from_millis(3000)) {
                 Ok(line) => {
                     println!("{}", line);
                     let ok = result_ok(&line);
