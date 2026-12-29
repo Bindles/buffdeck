@@ -744,13 +744,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> crate::control::LiveReply {
         let parsed_cmd = buffy_ctl::parse_command(text);
-        // `state` is read-only: answer from the live app screen and return
+        // `state` is read-only: answer the short state block and return
         // before taking the loop lock or writing any file.
         if matches!(&parsed_cmd, Command::State) {
+            let brief = crate::buffy_ctl::state_brief(&buffy_ctl::loop_dir());
             return crate::control::LiveReply {
                 ok: true,
                 line: "state".to_string(),
-                answer: Some(self.live_state_text()),
+                answer: Some(brief),
                 error: None,
             };
         }

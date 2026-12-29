@@ -68,3 +68,27 @@ The Windows debug build ran on an isolated desktop with temporary homes, no flee
 [Day and night captures](screens/fleet/) cover HOME, BOARD, NEEDS YOU and the in-app toast. The binary suite passed 1,228 tests with 7 ignored. Formatting and all-target Clippy passed with warnings denied. On Windows the suite used the installed Git usr/bin tools and MSYS2 UCRT Python ahead of the WindowsApps alias on the test process PATH. No system PATH changes were made.
 
 The two-journal mail test and five-node lead test use simulated PCs. A physical multi-PC run, Linux verification, wake, old laptop performance, the ASUS phone page and real Buffy execution remain unverified.
+
+## Shared notices and the drawn toast
+
+One shared list: `<live home>/notices.md` (one line per notice, tab fields;
+newest first or last both work). `buffdeck notice add --text "..."` appends
+one line with no window. The running app watches the list and shows each new
+line once: the shown line fingerprints live in `<live home>/notices.seen`, so
+a restart or a prepended line never replays an old notice. The default
+`drawn` toast is one borderless, click-through window in the same process; it
+stays hidden until a card is active and never takes focus.
+
+Verify this on a release build with isolated temp homes (no real config or
+flock folder is touched):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-notices.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-notices.ps1 -Exe C:\path\to\buffdeck.exe
+```
+
+It checks `toast-hidden-at-boot`, `notice-seen-once`, `toast-visible-or-held`,
+`notice-shows-once` and `notice-no-replay-after-restart`, and exits 0 only
+when every check passes. On a busy or fullscreen desktop (QUNS state not 5)
+the toast stays hidden by design while the line is held; on a normal desktop
+the toast becomes visible and logs one `toast:` line.

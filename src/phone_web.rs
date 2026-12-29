@@ -336,6 +336,31 @@ fn ensure_firewall(port: u16) {
 #[cfg(not(windows))]
 fn ensure_firewall(_port: u16) {}
 
+/// Exact firewall command to allow the phone port on the private LAN only.
+pub fn firewall_rule_command(port: u16, exe: &str) -> String {
+    format!(
+        "netsh advfirewall firewall add rule name=\"{}\" dir=in action=allow protocol=TCP localport={} profile=private remoteip=localsubnet program=\"{}\"",
+        FIREWALL_RULE, port, exe
+    )
+}
+
+/// Clear message printed when the phone port answers nothing on the LAN
+/// address (normally a Windows Firewall block).
+pub fn blocked_message(addr: SocketAddr, exe: &str) -> String {
+    format!(
+        "BuffDeck phone: port {} is blocked (no local answer on {}). Allow inbound TCP {} on Private for LocalSubnet with this rule in an Administrator PowerShell: {}",
+        addr.port(),
+        addr,
+        addr.port(),
+        firewall_rule_command(addr.port(), exe)
+    )
+}
+
+/// True when a local TCP connection to the bound phone address succeeds.
+fn port_reachable(addr: SocketAddr) -> bool {
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(700)).is_ok()
+}
+
 /// Start the phone web door. Returns `None` when there is no LAN address or
 /// the port cannot be bound.
 pub fn start() -> Option<PhoneWeb> {
@@ -361,7 +386,17 @@ pub fn start() -> Option<PhoneWeb> {
         "phone",
         &format!("listening on {} (LAN only)", addr),
     );
-    thread::spawn(move || ensure_firewall(port));
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    thread::spawn(move || {
+        ensure_firewall(port);
+        if !port_reachable(addr) {
+            let msg = blocked_message(addr, &exe);
+            crate::log::log_line(crate::log::Level::Error, "phone", &msg);
+            println!("{msg}");
+        }
+    });
     let token_t = token.clone();
     thread::spawn(move || {
         for request in server.incoming_requests() {
@@ -542,5 +577,39 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn blocked_message_prints_the_exact_private_lan_firewall_rule() {
+        let addr: SocketAddr = "10.0.0.184:8792".parse().unwrap();
+        let exe =
+            r"C:\Users\B1NDL\OneDrive\Documents\ChatGPT\system\fleet\target\release\buffdeck.exe";
+        let msg = blocked_message(addr, exe);
+        assert!(msg.contains("port 8792 is blocked"), "{}", msg);
+        assert!(
+            msg.contains("Allow inbound TCP 8792 on Private for LocalSubnet"),
+            "{}",
+            msg
+        );
+        assert!(msg.contains("Administrator PowerShell"), "{}", msg);
+        let rule = firewall_rule_command(8792, exe);
+        assert!(rule.contains("name=\"BuffDeck Phone Web\""), "{}", rule);
+        assert!(rule.contains("dir=in action=allow"), "{}", rule);
+        assert!(rule.contains("protocol=TCP localport=8792"), "{}", rule);
+        assert!(
+            rule.contains("profile=private remoteip=localsubnet"),
+            "{}",
+            rule
+        );
+        assert!(rule.contains(&format!("program=\"{}\"", exe)), "{}", rule);
+    }
+
+    #[test]
+    fn port_reachable_is_true_for_a_bound_port_and_false_when_closed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(port_reachable(addr));
+        drop(listener);
+        assert!(!port_reachable(addr));
     }
 }
