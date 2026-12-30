@@ -135,21 +135,6 @@ impl AppView {
                 None => "heartbeat missing".to_string(),
             };
             detail.push(heartbeat_line);
-            if m.inbox_unread > 0 {
-                detail.push(format!("inbox unread {}", m.inbox_unread));
-                if m.inbox_tmp > 0 {
-                    detail.push("syncing".to_string());
-                }
-            } else {
-                detail.push("inbox clear".to_string());
-            }
-            if m.inbox_failed > 0 {
-                detail.push(format!(
-                    "FAILED {} note{}",
-                    m.inbox_failed,
-                    if m.inbox_failed == 1 { "" } else { "s" }
-                ));
-            }
             detail.push(format!("accounts {}", accounts));
 
             let mut row_box = div()
@@ -182,23 +167,71 @@ impl AppView {
                     .when(m.heartbeat_stale, |el| {
                         el.child(pill("STALE", p.rose, 0.12, p.rose))
                     })
-                    .when(m.inbox_failed > 0, |el| {
+                    .when(m.seats.iter().any(|s| s.inbox_failed > 0), |el| {
                         el.child(pill("FAILED", p.rose, 0.12, p.rose))
                     })
                     .child(text_line(status, p.text, 10.5)),
             );
             row_box = row_box.child(text_line(detail.join(" · "), p.text_soft, 10.));
-            if m.inbox_failed > 0 {
-                let why = if m.inbox_failed_error.is_empty() {
-                    "(no answer file)".to_string()
+            for s in &m.seats {
+                let mut parts: Vec<String> = Vec::new();
+                if s.inbox_unread > 0 {
+                    parts.push(format!("inbox unread {}", s.inbox_unread));
+                    if s.syncing() {
+                        parts.push("syncing".to_string());
+                    }
                 } else {
-                    m.inbox_failed_error.clone()
-                };
-                row_box = row_box.child(text_line(
-                    format!("FAILED {}: {}", m.inbox_failed_note, why),
-                    p.rose,
-                    10.,
-                ));
+                    parts.push("inbox clear".to_string());
+                }
+                if s.inbox_failed > 0 {
+                    parts.push(format!(
+                        "FAILED {} note{}",
+                        s.inbox_failed,
+                        if s.inbox_failed == 1 { "" } else { "s" }
+                    ));
+                }
+                let mut seat_box = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .min_w_0()
+                    .pl(px(6.))
+                    .border_l_2()
+                    .border_color(hxa(p.border, 0.8));
+                seat_box = seat_box.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(11.))
+                                .text_color(hx(p.cyan))
+                                .child(s.agent.clone()),
+                        )
+                        .when(s.inbox_failed > 0, |el| {
+                            el.child(pill("FAILED", p.rose, 0.12, p.rose))
+                        })
+                        .child(text_line(parts.join(" · "), p.text_soft, 10.)),
+                );
+                if s.inbox_failed > 0 {
+                    let why = if s.inbox_failed_error.is_empty() {
+                        "(no answer file)".to_string()
+                    } else {
+                        s.inbox_failed_error.clone()
+                    };
+                    seat_box = seat_box.child(text_line(
+                        format!("FAILED {}: {}", s.inbox_failed_note, why),
+                        p.rose,
+                        10.,
+                    ));
+                }
+                row_box = row_box.child(seat_box);
             }
             body = body.child(row_box);
         }

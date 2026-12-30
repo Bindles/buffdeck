@@ -273,12 +273,56 @@ pub fn parse_accounts(v: &Value) -> (Vec<String>, BTreeMap<String, Vec<String>>)
     (flat, per_machine)
 }
 
+/// Seat names per machine from the accounts file `"inboxes"` map, keyed by machine id.
+pub fn parse_inbox_seats(v: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    if let Some(map) = v.get("inboxes").and_then(|x| x.as_object()) {
+        for (k, val) in map {
+            let key = k.trim().to_ascii_lowercase();
+            let seats: Vec<String> = match val {
+                Value::Array(items) => items
+                    .iter()
+                    .filter_map(|it| it.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if !seats.is_empty() {
+                out.insert(key, seats);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BusyState {
     Busy,
     Idle,
     #[default]
     Unknown,
+}
+
+/// Wire health of one inbox seat (`inbox/<seat>/{new,failed}`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeatWire {
+    pub agent: String,
+    pub inbox_unread: usize,
+    /// `~syncthing~*.tmp` files in `new/`. Not notes.
+    pub inbox_tmp: usize,
+    pub inbox_failed: usize,
+    /// File name of the newest failed note.
+    pub inbox_failed_note: String,
+    /// First line of the auto-failure answer (`FAILED: ...`), empty when no answer file.
+    pub inbox_failed_error: String,
+}
+
+impl SeatWire {
+    /// True when `~syncthing~*.tmp` files sit next to at least one real unread note.
+    pub fn syncing(&self) -> bool {
+        self.inbox_tmp > 0 && self.inbox_unread > 0
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -303,15 +347,8 @@ pub struct MachineState {
     pub missing: Vec<String>,
     pub heartbeat_age_minutes: Option<u64>,
     pub heartbeat_stale: bool,
-    pub inbox_unread: usize,
-    /// `~syncthing~*.tmp` files in `inbox/<seat>/new`. Not notes; shown as `syncing` only next to a real note.
-    pub inbox_tmp: usize,
-    /// Notes sitting in `inbox/<seat>/failed/`.
-    pub inbox_failed: usize,
-    /// File name of the newest failed note.
-    pub inbox_failed_note: String,
-    /// First line of the auto-failure answer (`FAILED: ...`), empty when no answer file.
-    pub inbox_failed_error: String,
+    /// One entry per inbox seat of this PC (from accounts.json `inboxes`, else the PC's own seat).
+    pub seats: Vec<SeatWire>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -532,6 +569,10 @@ pub fn read_flock(root: &Path) -> FlockState {
                     "__per__:{}",
                     serde_json::to_string(&per).unwrap_or_default()
                 ));
+                st.notes.push(format!(
+                    "__seats__:{}",
+                    serde_json::to_string(&parse_inbox_seats(&v)).unwrap_or_default()
+                ));
             }
             Err(_) => {
                 st.accounts_note = format!("accounts file {} is not valid JSON", paths.accounts);
@@ -548,6 +589,13 @@ pub fn read_flock(root: &Path) -> FlockState {
         .and_then(|j| serde_json::from_str(j).ok())
         .unwrap_or_default();
     st.notes.retain(|n| !n.starts_with("__per__:"));
+    let seats_by_machine: BTreeMap<String, Vec<String>> = st
+        .notes
+        .iter()
+        .find_map(|n| n.strip_prefix("__seats__:"))
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    st.notes.retain(|n| !n.starts_with("__seats__:"));
 
     for def in PC_DEFS {
         let (key, label, agent) = machine_key(def.pc).unwrap_or((def.pc, def.label, def.agent));
@@ -674,63 +722,17 @@ pub fn read_flock(root: &Path) -> FlockState {
         m.heartbeat_age_minutes = hb_age;
         m.heartbeat_stale = heartbeat_stale(hb_age);
 
-        // Unread notes in inbox/<seat>/new. `~syncthing~*.tmp` files are sync
-        // leftovers, not notes: they never count as unread.
-        let inbox_new = root.join("inbox").join(agent).join("new");
-        let (unread, tmp) = fs::read_dir(&inbox_new)
-            .ok()
-            .map(|entries| {
-                let mut unread = 0usize;
-                let mut tmp = 0usize;
-                for e in entries.filter_map(Result::ok) {
-                    if !e.path().is_file() {
-                        continue;
-                    }
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if is_syncthing_tmp(&name) {
-                        tmp += 1;
-                    } else if is_note_name(&name) {
-                        unread += 1;
-                    }
-                }
-                (unread, tmp)
-            })
-            .unwrap_or((0, 0));
-        m.inbox_unread = unread;
-        m.inbox_tmp = tmp;
-
-        // Failed notes in inbox/<seat>/failed and the first line of the auto-failure answer.
-        let inbox_failed_dir = root.join("inbox").join(agent).join("failed");
-        let mut failed_notes: Vec<(SystemTime, String)> = fs::read_dir(&inbox_failed_dir)
-            .ok()
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| p.is_file())
-                    .filter(|p| {
-                        p.extension()
-                            .and_then(|x| x.to_str())
-                            .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-                            && !p
-                                .file_name()
-                                .map(|n| n.to_string_lossy().starts_with('.'))
-                                .unwrap_or(true)
-                    })
-                    .filter_map(|p| {
-                        let when = fs::metadata(&p).ok().and_then(|m| m.modified().ok())?;
-                        let name = p.file_name()?.to_string_lossy().to_string();
-                        Some((when, name))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        failed_notes.sort();
-        m.inbox_failed = failed_notes.len();
-        if let Some((_, newest)) = failed_notes.last() {
-            m.inbox_failed_note = newest.clone();
-            m.inbox_failed_error = failed_answer_first_line(root, key, newest);
-        }
+        // One entry per inbox seat. Seats come from accounts.json `inboxes`
+        // (for aw/chicken too), else the PC's own seat.
+        let seat_names: Vec<String> = seats_by_machine
+            .get(hb_name)
+            .cloned()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![agent.to_string()]);
+        m.seats = seat_names
+            .iter()
+            .map(|seat| read_seat_wire(root, key, seat))
+            .collect();
 
         st.machines.push(m);
     }
@@ -767,6 +769,66 @@ pub fn read_flock(root: &Path) -> FlockState {
     }
     st.jobs = jobs;
     st
+}
+
+/// Read one seat's wire: notes in `new/` (Syncthing tmp files counted apart)
+/// and notes in `failed/` with the first line of the newest auto-failure answer.
+pub fn read_seat_wire(root: &Path, pc_key: &str, seat: &str) -> SeatWire {
+    let mut sw = SeatWire {
+        agent: seat.to_string(),
+        ..Default::default()
+    };
+    let inbox_new = root.join("inbox").join(seat).join("new");
+    let (unread, tmp) = fs::read_dir(&inbox_new)
+        .ok()
+        .map(|entries| {
+            let mut unread = 0usize;
+            let mut tmp = 0usize;
+            for e in entries.filter_map(Result::ok) {
+                if !e.path().is_file() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                if is_syncthing_tmp(&name) {
+                    tmp += 1;
+                } else if is_note_name(&name) {
+                    unread += 1;
+                }
+            }
+            (unread, tmp)
+        })
+        .unwrap_or((0, 0));
+    sw.inbox_unread = unread;
+    sw.inbox_tmp = tmp;
+
+    let inbox_failed_dir = root.join("inbox").join(seat).join("failed");
+    let mut failed_notes: Vec<(SystemTime, String)> = fs::read_dir(&inbox_failed_dir)
+        .ok()
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .filter(|p| {
+                    p.file_name()
+                        .map(|n| is_note_name(&n.to_string_lossy()))
+                        .unwrap_or(false)
+                })
+                .filter_map(|p| {
+                    let when = fs::metadata(&p).ok().and_then(|m| m.modified().ok())?;
+                    let name = p.file_name()?.to_string_lossy().to_string();
+                    Some((when, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    failed_notes.sort();
+    sw.inbox_failed = failed_notes.len();
+    if let Some((_, newest)) = failed_notes.last() {
+        sw.inbox_failed_note = newest.clone();
+        sw.inbox_failed_error = failed_answer_first_line(root, pc_key, newest);
+    }
+    sw
 }
 
 pub const HEARTBEAT_STALE_MINUTES: u64 = 45;
@@ -1108,8 +1170,10 @@ mod tests {
         let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
         assert!(asus.heartbeat_age_minutes.is_some());
         assert!(!asus.heartbeat_stale);
-        assert_eq!(asus.inbox_unread, 1);
-        assert_eq!(asus.inbox_tmp, 0);
+        assert_eq!(asus.seats.len(), 1);
+        assert_eq!(asus.seats[0].agent, "buffy-0");
+        assert_eq!(asus.seats[0].inbox_unread, 1);
+        assert_eq!(asus.seats[0].inbox_tmp, 0);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1123,14 +1187,18 @@ mod tests {
         );
         let st = read_flock(&root);
         let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
-        assert_eq!(asus.inbox_unread, 0);
-        assert_eq!(asus.inbox_tmp, 1);
+        let seat = &asus.seats[0];
+        assert_eq!(seat.inbox_unread, 0);
+        assert_eq!(seat.inbox_tmp, 1);
+        assert!(!seat.syncing());
         // A real note beside the temp file: the note counts, the temp file is `syncing`.
         put(&root.join("inbox/buffy-0/new/real.md"), "x\n");
         let st = read_flock(&root);
         let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
-        assert_eq!(asus.inbox_unread, 1);
-        assert_eq!(asus.inbox_tmp, 1);
+        let seat = &asus.seats[0];
+        assert_eq!(seat.inbox_unread, 1);
+        assert_eq!(seat.inbox_tmp, 1);
+        assert!(seat.syncing());
         assert!(is_syncthing_tmp("~syncthing~x.md.tmp"));
         assert!(!is_syncthing_tmp("x.md"));
         let _ = fs::remove_dir_all(&root);
@@ -1154,10 +1222,11 @@ mod tests {
         );
         let st = read_flock(&root);
         let aw = st.machines.iter().find(|m| m.key == "chicken").unwrap();
-        assert_eq!(aw.inbox_failed, 2);
-        assert_eq!(aw.inbox_failed_note, "20261230T030935Z-819c.md");
+        let seat = aw.seats.iter().find(|s| s.agent == "buffy-linux").unwrap();
+        assert_eq!(seat.inbox_failed, 2);
+        assert_eq!(seat.inbox_failed_note, "20261230T030935Z-819c.md");
         assert_eq!(
-            aw.inbox_failed_error,
+            seat.inbox_failed_error,
             "Free usage limit reached. Connect a provider."
         );
         // A failed note without an answer file still counts; the error text stays empty.
@@ -1167,9 +1236,36 @@ mod tests {
         );
         let st = read_flock(&root);
         let aw = st.machines.iter().find(|m| m.key == "chicken").unwrap();
-        assert_eq!(aw.inbox_failed, 3);
-        assert_eq!(aw.inbox_failed_note, "20261231T000000Z-aaaa.md");
-        assert_eq!(aw.inbox_failed_error, "");
+        let seat = aw.seats.iter().find(|s| s.agent == "buffy-linux").unwrap();
+        assert_eq!(seat.inbox_failed, 3);
+        assert_eq!(seat.inbox_failed_note, "20261231T000000Z-aaaa.md");
+        assert_eq!(seat.inbox_failed_error, "");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn accounts_inboxes_build_one_row_per_seat_under_each_pc() {
+        let root = temp_flock("seats");
+        put(
+            &root.join("home/accounts.json"),
+            r#"{"inboxes":{"asus":["buffy-0","buffy-1"],"aw":["buffy-linux"],"legion":["buffy-legion","buffy-11400"]}}"#,
+        );
+        put(&root.join("inbox/buffy-1/new/note-a.md"), "x\n");
+        put(&root.join("inbox/buffy-1/new/note-b.md"), "x\n");
+        put(&root.join("inbox/buffy-11400/new/note-c.md"), "x\n");
+        let st = read_flock(&root);
+        let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
+        let names: Vec<&str> = asus.seats.iter().map(|s| s.agent.as_str()).collect();
+        assert_eq!(names, vec!["buffy-0", "buffy-1"]);
+        assert_eq!(asus.seats[0].inbox_unread, 0);
+        assert_eq!(asus.seats[1].inbox_unread, 2);
+        let aw = st.machines.iter().find(|m| m.key == "chicken").unwrap();
+        assert_eq!(aw.seats.len(), 1);
+        assert_eq!(aw.seats[0].agent, "buffy-linux");
+        let legion = st.machines.iter().find(|m| m.key == "legion").unwrap();
+        let names: Vec<&str> = legion.seats.iter().map(|s| s.agent.as_str()).collect();
+        assert_eq!(names, vec!["buffy-legion", "buffy-11400"]);
+        assert_eq!(legion.seats[1].inbox_unread, 1);
         let _ = fs::remove_dir_all(&root);
     }
 }
