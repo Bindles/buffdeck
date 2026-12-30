@@ -183,6 +183,10 @@ impl AppView {
                 } else {
                     parts.push("inbox clear".to_string());
                 }
+                match s.last_answer_minutes {
+                    Some(age) => parts.push(format!("last answer {}m", age)),
+                    None => parts.push("no answer yet".to_string()),
+                }
                 if s.inbox_failed > 0 {
                     parts.push(format!(
                         "FAILED {} note{}",

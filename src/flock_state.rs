@@ -316,6 +316,8 @@ pub struct SeatWire {
     pub inbox_failed_note: String,
     /// First line of the auto-failure answer (`FAILED: ...`), empty when no answer file.
     pub inbox_failed_error: String,
+    /// Minutes since the newest note in `inbox/<seat>/done/` (the last answer).
+    pub last_answer_minutes: Option<u64>,
 }
 
 impl SeatWire {
@@ -731,7 +733,7 @@ pub fn read_flock(root: &Path) -> FlockState {
             .unwrap_or_else(|| vec![agent.to_string()]);
         m.seats = seat_names
             .iter()
-            .map(|seat| read_seat_wire(root, key, seat))
+            .map(|seat| read_seat_wire(root, key, seat, now))
             .collect();
 
         st.machines.push(m);
@@ -773,7 +775,7 @@ pub fn read_flock(root: &Path) -> FlockState {
 
 /// Read one seat's wire: notes in `new/` (Syncthing tmp files counted apart)
 /// and notes in `failed/` with the first line of the newest auto-failure answer.
-pub fn read_seat_wire(root: &Path, pc_key: &str, seat: &str) -> SeatWire {
+pub fn read_seat_wire(root: &Path, pc_key: &str, seat: &str, now: SystemTime) -> SeatWire {
     let mut sw = SeatWire {
         agent: seat.to_string(),
         ..Default::default()
@@ -828,6 +830,23 @@ pub fn read_seat_wire(root: &Path, pc_key: &str, seat: &str) -> SeatWire {
         sw.inbox_failed_note = newest.clone();
         sw.inbox_failed_error = failed_answer_first_line(root, pc_key, newest);
     }
+
+    // Age of the last answer: newest note in inbox/<seat>/done.
+    let inbox_done = root.join("inbox").join(seat).join("done");
+    let newest_done = fs::read_dir(&inbox_done).ok().and_then(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| is_note_name(&n.to_string_lossy()))
+                    .unwrap_or(false)
+            })
+            .filter_map(|p| fs::metadata(&p).ok().and_then(|m| m.modified().ok()))
+            .max()
+    });
+    sw.last_answer_minutes = heartbeat_age_minutes(now, newest_done);
     sw
 }
 
@@ -1266,6 +1285,33 @@ mod tests {
         let names: Vec<&str> = legion.seats.iter().map(|s| s.agent.as_str()).collect();
         assert_eq!(names, vec!["buffy-legion", "buffy-11400"]);
         assert_eq!(legion.seats[1].inbox_unread, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn last_answer_age_comes_from_newest_done_note() {
+        use std::time::{Duration, SystemTime};
+        let root = temp_flock("doneage");
+        put(&root.join("status/asus.txt"), "ok\n");
+        let old = root.join("inbox/buffy-0/done/old.md");
+        let new = root.join("inbox/buffy-0/done/new.md");
+        put(&old, "old\n");
+        put(&new, "new\n");
+        let now = SystemTime::now();
+        let old_t = now.checked_sub(Duration::from_secs(3 * 60 * 60)).unwrap();
+        let new_t = now.checked_sub(Duration::from_secs(7 * 60)).unwrap();
+        for (path, t) in [(&old, old_t), (&new, new_t)] {
+            let f = fs::File::options().write(true).open(path).unwrap();
+            f.set_times(fs::FileTimes::new().set_modified(t)).unwrap();
+        }
+        let st = read_flock(&root);
+        let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
+        let age = asus.seats[0].last_answer_minutes.unwrap();
+        assert!((6..=8).contains(&age), "age was {age}");
+        // No done note: no answer yet.
+        let st = read_flock(&root);
+        let legion = st.machines.iter().find(|m| m.key == "legion").unwrap();
+        assert_eq!(legion.seats[0].last_answer_minutes, None);
         let _ = fs::remove_dir_all(&root);
     }
 }
