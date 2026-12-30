@@ -137,6 +137,9 @@ impl AppView {
             detail.push(heartbeat_line);
             if m.inbox_unread > 0 {
                 detail.push(format!("inbox unread {}", m.inbox_unread));
+                if m.inbox_tmp > 0 {
+                    detail.push("syncing".to_string());
+                }
             } else {
                 detail.push("inbox clear".to_string());
             }

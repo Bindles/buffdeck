@@ -304,6 +304,8 @@ pub struct MachineState {
     pub heartbeat_age_minutes: Option<u64>,
     pub heartbeat_stale: bool,
     pub inbox_unread: usize,
+    /// `~syncthing~*.tmp` files in `inbox/<seat>/new`. Not notes; shown as `syncing` only next to a real note.
+    pub inbox_tmp: usize,
     /// Notes sitting in `inbox/<seat>/failed/`.
     pub inbox_failed: usize,
     /// File name of the newest failed note.
@@ -672,24 +674,30 @@ pub fn read_flock(root: &Path) -> FlockState {
         m.heartbeat_age_minutes = hb_age;
         m.heartbeat_stale = heartbeat_stale(hb_age);
 
-        // Unread notes in inbox/<seat>/new.
+        // Unread notes in inbox/<seat>/new. `~syncthing~*.tmp` files are sync
+        // leftovers, not notes: they never count as unread.
         let inbox_new = root.join("inbox").join(agent).join("new");
-        m.inbox_unread = fs::read_dir(&inbox_new)
+        let (unread, tmp) = fs::read_dir(&inbox_new)
             .ok()
             .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|e| e.path().is_file())
-                    .filter(|e| {
-                        e.path()
-                            .extension()
-                            .and_then(|x| x.to_str())
-                            .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-                            && !e.file_name().to_string_lossy().starts_with('.')
-                    })
-                    .count()
+                let mut unread = 0usize;
+                let mut tmp = 0usize;
+                for e in entries.filter_map(Result::ok) {
+                    if !e.path().is_file() {
+                        continue;
+                    }
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if is_syncthing_tmp(&name) {
+                        tmp += 1;
+                    } else if is_note_name(&name) {
+                        unread += 1;
+                    }
+                }
+                (unread, tmp)
             })
-            .unwrap_or(0);
+            .unwrap_or((0, 0));
+        m.inbox_unread = unread;
+        m.inbox_tmp = tmp;
 
         // Failed notes in inbox/<seat>/failed and the first line of the auto-failure answer.
         let inbox_failed_dir = root.join("inbox").join(agent).join("failed");
@@ -774,6 +782,20 @@ pub fn heartbeat_stale(age: Option<u64>) -> bool {
         Some(a) => a > HEARTBEAT_STALE_MINUTES,
         None => true,
     }
+}
+
+/// A Syncthing temporary file (`~syncthing~<name>.tmp`): sync in progress, not a note.
+pub fn is_syncthing_tmp(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("~syncthing~") && lower.ends_with(".tmp")
+}
+
+/// A real note file: `*.md` and not hidden.
+pub fn is_note_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !is_syncthing_tmp(name)
+        && name.len() > 3
+        && name[name.len() - 3..].eq_ignore_ascii_case(".md")
 }
 
 /// First line of the error in the auto-failure answer for a note in `failed/`.
@@ -1087,6 +1109,30 @@ mod tests {
         assert!(asus.heartbeat_age_minutes.is_some());
         assert!(!asus.heartbeat_stale);
         assert_eq!(asus.inbox_unread, 1);
+        assert_eq!(asus.inbox_tmp, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn syncthing_tmp_files_in_new_are_not_unread_notes() {
+        let root = temp_flock("tmpnew");
+        put(&root.join("status/asus.txt"), "ok\n");
+        put(
+            &root.join("inbox/buffy-0/new/~syncthing~20261230T062907Z-URGENT.md.tmp"),
+            "x\n",
+        );
+        let st = read_flock(&root);
+        let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
+        assert_eq!(asus.inbox_unread, 0);
+        assert_eq!(asus.inbox_tmp, 1);
+        // A real note beside the temp file: the note counts, the temp file is `syncing`.
+        put(&root.join("inbox/buffy-0/new/real.md"), "x\n");
+        let st = read_flock(&root);
+        let asus = st.machines.iter().find(|m| m.key == "asus").unwrap();
+        assert_eq!(asus.inbox_unread, 1);
+        assert_eq!(asus.inbox_tmp, 1);
+        assert!(is_syncthing_tmp("~syncthing~x.md.tmp"));
+        assert!(!is_syncthing_tmp("x.md"));
         let _ = fs::remove_dir_all(&root);
     }
 
