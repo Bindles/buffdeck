@@ -6,5 +6,7 @@ The FLOCK SYSTEM panel in BuffDeck is read-only. It reads the flock wire from:
 - `home/etc/flock.conf` (falling back to `etc/flock.conf`) for path overrides.
 - `home/status/<pc>.txt` file modification times for heartbeat age.
 - `inbox/<seat>/new/*.md` for unread note counts.
+- `inbox/<seat>/failed/*.md` for failed note counts.
+- `worker/<pc>/inbox-worker/outbox/<note>.answer.md` for the first line of the auto-failure answer (`FAILED: ...`). A member with notes in `failed/` shows a red `FAILED` mark, the count, and the first line of the error of the newest failed note instead of a plain answer.
 
 It does not write to the flock folder.

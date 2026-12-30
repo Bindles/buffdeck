@@ -304,6 +304,12 @@ pub struct MachineState {
     pub heartbeat_age_minutes: Option<u64>,
     pub heartbeat_stale: bool,
     pub inbox_unread: usize,
+    /// Notes sitting in `inbox/<seat>/failed/`.
+    pub inbox_failed: usize,
+    /// File name of the newest failed note.
+    pub inbox_failed_note: String,
+    /// First line of the auto-failure answer (`FAILED: ...`), empty when no answer file.
+    pub inbox_failed_error: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -685,6 +691,39 @@ pub fn read_flock(root: &Path) -> FlockState {
             })
             .unwrap_or(0);
 
+        // Failed notes in inbox/<seat>/failed and the first line of the auto-failure answer.
+        let inbox_failed_dir = root.join("inbox").join(agent).join("failed");
+        let mut failed_notes: Vec<(SystemTime, String)> = fs::read_dir(&inbox_failed_dir)
+            .ok()
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+                            && !p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().starts_with('.'))
+                                .unwrap_or(true)
+                    })
+                    .filter_map(|p| {
+                        let when = fs::metadata(&p).ok().and_then(|m| m.modified().ok())?;
+                        let name = p.file_name()?.to_string_lossy().to_string();
+                        Some((when, name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        failed_notes.sort();
+        m.inbox_failed = failed_notes.len();
+        if let Some((_, newest)) = failed_notes.last() {
+            m.inbox_failed_note = newest.clone();
+            m.inbox_failed_error = failed_answer_first_line(root, key, newest);
+        }
+
         st.machines.push(m);
     }
 
@@ -735,6 +774,49 @@ pub fn heartbeat_stale(age: Option<u64>) -> bool {
         Some(a) => a > HEARTBEAT_STALE_MINUTES,
         None => true,
     }
+}
+
+/// First line of the error in the auto-failure answer for a note in `failed/`.
+/// A worker writes `worker/<pc>/inbox-worker/outbox/<note>.answer.md` with a
+/// `Job: ... | Exit code: N` header, then `FAILED: <reason>`. Returns the
+/// reason without the `FAILED:` prefix (at most 160 chars). Empty when the
+/// answer file is missing or has no failure line.
+pub fn failed_answer_first_line(root: &Path, pc_key: &str, note_name: &str) -> String {
+    let stem =
+        if note_name.len() > 3 && note_name[note_name.len() - 3..].eq_ignore_ascii_case(".md") {
+            &note_name[..note_name.len() - 3]
+        } else {
+            note_name
+        };
+    let answer = root
+        .join("worker")
+        .join(pc_key)
+        .join("inbox-worker")
+        .join("outbox")
+        .join(format!("{}.answer.md", stem));
+    let text = match read_text(&answer) {
+        Some(t) => t,
+        None => return String::new(),
+    };
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let reason = if lower.starts_with("job:") {
+            // Answer header line: the FAILED line comes after it.
+            continue;
+        } else if let Some(rest) = line.strip_prefix("FAILED:") {
+            rest.trim()
+        } else if let Some(pos) = lower.find("failed:") {
+            line[pos + "failed:".len()..].trim()
+        } else {
+            line
+        };
+        return reason.chars().take(160).collect();
+    }
+    String::new()
 }
 
 #[cfg(test)]
@@ -1005,6 +1087,43 @@ mod tests {
         assert!(asus.heartbeat_age_minutes.is_some());
         assert!(!asus.heartbeat_stale);
         assert_eq!(asus.inbox_unread, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_notes_show_count_and_first_error_line() {
+        let root = temp_flock("failednote");
+        put(&root.join("status/aw.txt"), "ok\n");
+        put(
+            &root.join("inbox/buffy-linux/failed/20261229T000000Z-old.md"),
+            "old\n",
+        );
+        put(
+            &root.join("inbox/buffy-linux/failed/20261230T030935Z-819c.md"),
+            "body\n",
+        );
+        put(
+            &root.join("worker/chicken/inbox-worker/outbox/20261230T030935Z-819c.answer.md"),
+            "Job: 20261230T030935Z-819c.md | Time: 2026-12-29 22:10:29 | Exit code: 1\n\nFAILED: Free usage limit reached. Connect a provider.\n",
+        );
+        let st = read_flock(&root);
+        let aw = st.machines.iter().find(|m| m.key == "chicken").unwrap();
+        assert_eq!(aw.inbox_failed, 2);
+        assert_eq!(aw.inbox_failed_note, "20261230T030935Z-819c.md");
+        assert_eq!(
+            aw.inbox_failed_error,
+            "Free usage limit reached. Connect a provider."
+        );
+        // A failed note without an answer file still counts; the error text stays empty.
+        put(
+            &root.join("inbox/buffy-linux/failed/20261231T000000Z-aaaa.md"),
+            "body\n",
+        );
+        let st = read_flock(&root);
+        let aw = st.machines.iter().find(|m| m.key == "chicken").unwrap();
+        assert_eq!(aw.inbox_failed, 3);
+        assert_eq!(aw.inbox_failed_note, "20261231T000000Z-aaaa.md");
+        assert_eq!(aw.inbox_failed_error, "");
         let _ = fs::remove_dir_all(&root);
     }
 }

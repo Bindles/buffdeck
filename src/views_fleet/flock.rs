@@ -125,7 +125,6 @@ impl AppView {
             } else {
                 m.accounts.join(", ")
             };
-            detail.push(format!("accounts {}", accounts));
 
             let heartbeat_line = match m.heartbeat_age_minutes {
                 Some(age) => format!(
@@ -140,6 +139,13 @@ impl AppView {
                 detail.push(format!("inbox unread {}", m.inbox_unread));
             } else {
                 detail.push("inbox clear".to_string());
+            }
+            if m.inbox_failed > 0 {
+                detail.push(format!(
+                    "FAILED {} note{}",
+                    m.inbox_failed,
+                    if m.inbox_failed == 1 { "" } else { "s" }
+                ));
             }
             detail.push(format!("accounts {}", accounts));
 
@@ -173,10 +179,24 @@ impl AppView {
                     .when(m.heartbeat_stale, |el| {
                         el.child(pill("STALE", p.rose, 0.12, p.rose))
                     })
-                    .child(pill(label, color, 0.12, color))
+                    .when(m.inbox_failed > 0, |el| {
+                        el.child(pill("FAILED", p.rose, 0.12, p.rose))
+                    })
                     .child(text_line(status, p.text, 10.5)),
             );
             row_box = row_box.child(text_line(detail.join(" · "), p.text_soft, 10.));
+            if m.inbox_failed > 0 {
+                let why = if m.inbox_failed_error.is_empty() {
+                    "(no answer file)".to_string()
+                } else {
+                    m.inbox_failed_error.clone()
+                };
+                row_box = row_box.child(text_line(
+                    format!("FAILED {}: {}", m.inbox_failed_note, why),
+                    p.rose,
+                    10.,
+                ));
+            }
             body = body.child(row_box);
         }
 
