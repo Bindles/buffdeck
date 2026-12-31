@@ -2,6 +2,7 @@
 mod board;
 mod chart;
 mod companion;
+mod flock;
 mod pcs;
 mod project;
 pub(crate) mod queue;
@@ -211,6 +212,9 @@ pub struct OneUi {
     /// Last reply from the Assistant panel on HOME.
     pub assistant_reply: String,
     assistant_pinned: bool,
+    /// True while the Every PC (flock live) view is open, and where Back goes.
+    pub flock_live: bool,
+    pub flock_return: OneScreen,
     /// Project root whose `Runs on <PC>` chip menu is open.
     pub factory_menu_root: Option<String>,
 }
@@ -224,6 +228,8 @@ impl Default for OneUi {
             linted_root: String::new(),
             assistant_reply: String::new(),
             assistant_pinned: false,
+            flock_live: false,
+            flock_return: OneScreen::Home,
             factory_menu_root: None,
         }
     }
@@ -1175,6 +1181,9 @@ impl AppView {
 
     /// ONE slice content: dispatch to the 7 screens.
     pub fn render_one(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.one.flock_live {
+            return self.render_one_flock(window, cx);
+        }
         if self.one.screen != OneScreen::Workers {
             self.workers_send_to = None;
             self.workers_draft.clear();
@@ -1766,6 +1775,15 @@ impl AppView {
                     one_btn("live-agents", "Agents", p.accent, false).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.one.screen = OneScreen::Agents;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    one_btn("live-flock", "Every PC", p.accent, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.one.flock_return = this.one.screen;
+                            this.one.flock_live = true;
                             cx.notify();
                         },
                     )),

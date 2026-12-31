@@ -38,6 +38,7 @@ mod factory;
 mod fallback;
 mod fleet;
 mod fleet_core;
+mod flock_live;
 mod flock_state;
 mod flowkit;
 mod folder;
@@ -172,6 +173,16 @@ fn main() {
     }
     if args.iter().any(|a| a == "--fleet-json") {
         fleet_json();
+        return;
+    }
+    if args.iter().any(|a| a == "--flock-live-json") {
+        let now = util::now_ms();
+        let chats = freebuff_queue::scan();
+        let live = flock_live::scan(&workers::flock_dir(), &pc_status::live_home(), now, &chats);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&live.to_json()).unwrap_or_default()
+        );
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("--desktop-pane") {

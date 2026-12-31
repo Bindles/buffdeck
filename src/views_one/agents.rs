@@ -4,7 +4,7 @@
 use super::style::{
     BODY, CONTROL, HEADING, LG, LINE, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal,
 };
-use super::{help_line, page_header, pill, section_card};
+use super::{help_line, one_btn, page_header, pill, section_card};
 use crate::agent_view::{AgentRow, AgentView, DESK_PCS};
 use crate::app::AppView;
 use crate::theme::{hx, hxa};
@@ -504,7 +504,15 @@ impl AppView {
             .child(page_header(
                 "Agents",
                 &format!("Updated {}", readable(&view.at_clock())),
-                None,
+                Some(
+                    one_btn("agents-flock-live", "Every PC", p.accent, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.one.flock_return = crate::views_one::OneScreen::Agents;
+                            this.one.flock_live = true;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
             ))
             .child(section_card(
                 "Activity",

@@ -425,6 +425,10 @@ impl AppView {
                     app.set_input_text("braintell", t);
                 }
             }
+            if std::env::var("BUFFDECK_DEV_FLOCK").ok().as_deref() == Some("1") {
+                app.one.flock_return = crate::views_one::OneScreen::Home;
+                app.one.flock_live = true;
+            }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME")
                 && !v.is_empty()
             {
