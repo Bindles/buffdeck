@@ -8,6 +8,7 @@ release tags use semantic versioning (`vX.Y.Z`).
 ## [Unreleased]
 
 ### Fixed
+- **Agent view closeout: `ctl agents start` capture and live door busy tick (P11 AGENT-VIEW-CHECK, 2026-12-29):** kept P4 AGENT-VIEW-1 and P9 POLISH-2 as built and verified the whole door on the release exe with the real loop folder (456 agents, 24 chart buckets). Fixed two real gaps. `side_agents::start` now calls `platform::detach_std_handles()` before it spawns the hidden `__side-run` runner: on Windows it clears `HANDLE_FLAG_INHERIT` on the CLI's own stdin/stdout/stderr, so a caller that captures output (`$(...)`, agent tools) gets the answer at once (407 ms) instead of blocking until the side agent ends. The live door (`POST /ctl/buffy-command` and the CLI `submit_checked`) now waits up to 3 s for the app's answer instead of 0.9 s, so a tick source scan that holds the UI thread for a second or two no longer turns an applied command into a false `BuffDeck did not answer in 900 ms` failure. New test `platform::tests::detach_std_handles_clears_inherit_on_std_handles`. `docs/ONE-SPEC.md` §18 now says `ctl state --full` carries `agents:`/`unknown_sources:`, `ctl state --json` carries `agent_view`, and the short `ctl state` prints its eight lines with BuffDeck closed; `docs/AGENT-DRIVE.md` no longer claims a fixed 250 ms tick or a hard 900 ms door wait.
 - **Phone page blocked message and firewall rule (2026-12-28):** when the LAN
   phone port (default TCP 8792) answers nothing, the app logs and prints a
   clear line that names the blocked port, the LAN address and the exact

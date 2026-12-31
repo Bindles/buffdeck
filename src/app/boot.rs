@@ -284,7 +284,7 @@ impl AppView {
             notice_last_scan_ms: 0,
             notice_watch: crate::notices::NoticeWatch::default(),
             notice_toast,
-            needs_status: crate::needs_you::FlockStatus::default(),
+            dashboard: Default::default(),
             needs_answer_to: None,
             needs_answer_draft: String::new(),
             workers_refresh_ms: 0,
@@ -424,6 +424,10 @@ impl AppView {
                 if let Ok(t) = std::env::var("BUFFDECK_DEV_BRAIN_TEXT") {
                     app.set_input_text("braintell", t);
                 }
+            }
+            if std::env::var("BUFFDECK_DEV_FLOCK").ok().as_deref() == Some("1") {
+                app.one.flock_return = crate::views_one::OneScreen::Home;
+                app.one.flock_live = true;
             }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME")
                 && !v.is_empty()

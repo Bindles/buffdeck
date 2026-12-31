@@ -64,6 +64,7 @@ impl AppView {
     /// Write `needs.json` and `stats.json` into the control folder next to
     /// `info.json`.
     pub(super) fn needs_write_files(&mut self, stats: &TaskStats, now_ms: i64) {
+        self.sync_decisions(now_ms);
         let dir = buffy_ctl::loop_dir();
         if let Err(e) = needs_you::write_state_files(&dir, &self.needs.items, stats, now_ms) {
             bd_log!(info, "needs", "cannot write need files: {}", e);
@@ -117,7 +118,7 @@ impl AppView {
         self.needs_last_scan_ms = now_ms;
         let src = self.needs_sources(now_ms);
         self.needs_task_stats = src.stats;
-        self.needs_status = src.flock_status.clone();
+        self.dashboard.status = src.flock_status.clone();
         let toasts = self.needs.absorb(&src);
         if let Some(id) = self.needs_answer_to.clone()
             && !self.needs.items.iter().any(|i| i.id == id)

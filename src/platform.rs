@@ -86,6 +86,39 @@ pub fn hidden_command(program: &std::ffi::OsStr) -> std::process::Command {
     cmd
 }
 
+/// Clear the inheritance flag on this process's own standard handles.
+///
+/// A background child spawned afterwards with NUL or file stdio then cannot
+/// inherit a caller's stdout capture pipe, so the caller reads the result and
+/// hits end-of-file as soon as this process exits. Without this, a piped
+/// `ctl agents start` waits until the hidden side agent itself ends. No-op on
+/// Unix, where only the stdio handles passed to a child are inherited.
+pub fn detach_std_handles() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = unsafe { GetStdHandle(which) };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut flags = 0u32;
+            if unsafe { GetHandleInformation(handle, &mut flags) } != 0
+                && flags & HANDLE_FLAG_INHERIT != 0
+            {
+                unsafe {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
+}
+
 /// Pick a PowerShell executable on Windows: Windows PowerShell 5.1 in
 /// `%SystemRoot%` first (it always has WinForms and CIM), then `pwsh.exe` and
 /// `powershell.exe` from `PATH`, then the bare `powershell.exe` name.
@@ -223,5 +256,59 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detach_std_handles_clears_inherit_on_std_handles() {
+        // Run the check in its own test process so the shared test harness
+        // keeps its own standard handles.
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "platform::tests::detach_std_handles_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{} {}",
+            text,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains("inherit cleared"), "{}", text);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "helper run in its own process by detach_std_handles_clears_inherit_on_std_handles"]
+    fn detach_std_handles_helper() {
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        detach_std_handles();
+        let mut seen = 0;
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = unsafe { GetStdHandle(which) };
+            if handle.is_null() {
+                continue;
+            }
+            let mut flags = 0u32;
+            if unsafe { GetHandleInformation(handle, &mut flags) } != 0 {
+                assert_eq!(
+                    flags & HANDLE_FLAG_INHERIT,
+                    0,
+                    "standard handle {which} is still inheritable"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen >= 1, "no standard handle to check");
+        println!("inherit cleared");
     }
 }

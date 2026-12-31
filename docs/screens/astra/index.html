@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BuffDeck · Before and after</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#08090e;color:#f7f6ff;font:15px/1.5 "Segoe UI",sans-serif}main{max-width:1700px;margin:auto;padding:clamp(12px,3vw,44px)}
+header,nav,section,.switches{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:clamp(20px,2vw,30px);margin:0}h1 b{display:inline-grid;place-items:center;background:#b9a2ff;color:#08090e;width:1.6em;height:1.6em;border-radius:8px;margin-right:12px}nav{margin:24px 0 16px}button,select{font:inherit;border-radius:8px;background:#14151f;border:1px solid #38394e;padding:8px 14px;color:inherit;cursor:pointer}button:hover,select:hover{border-color:#b9a2ff}button[aria-pressed=true]{background:#b9a2ff;color:#08090e;border-color:#b9a2ff;font-weight:600}section{justify-content:space-between;margin-bottom:14px}p{color:#c7c8db;margin:8px 0}figure{margin:0;min-width:0}figcaption{font-weight:600;color:#c7c8db;margin-bottom:8px}figure:last-child figcaption{color:#b9a2ff}img{display:block;max-width:100%;height:auto;margin:auto;border:1px solid #2c2d40;border-radius:8px}#pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}#pair.single{grid-template-columns:1fr}a{color:#b9a2ff}footer{margin-top:16px;color:#989bb5;font-size:13px}button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #ffd55e;outline-offset:3px}@media(max-width:920px){#pair{grid-template-columns:1fr}}
+</style>
+<main>
+<header><h1><b>B</b>BuffDeck <span style="color:#989bb5">/</span> Before and after</h1>
+<div class="switches"><select id="theme" aria-label="Theme"><option value="midnight">Night</option><option value="daylight">Day</option></select>
+<select id="size" aria-label="Window and scale"><option value="1280x720-100">1280 × 720</option><option value="1024x640-100">1024 × 640</option><option value="1280x720-125">1280 × 720 · 125%</option><option value="404x720-100">320 px pane</option></select></div></header>
+<nav aria-label="Screen"></nav>
+<section><p id="note"></p><div id="choices" class="switches"></div></section>
+<div id="pair" aria-live="polite"></div>
+<footer>Native Windows captures with sample projects, beats, agent reports and questions. Local tool detection can vary. Select a picture to see its original size. <a href="../../LOOK.md">Design notes</a></footer>
+</main>
+<script>
+const data={
+ home:["Home","Compare workload, beat age and the leader across PCs."],
+ agents:["Agents","See who is working and which jobs need a sign-in."],
+ needs:["Needs you","Try the 320 px pane to compare the reply controls."],
+ board:["Board","Follow a project from idea to review."],
+ team:["Team","Check the PCs, available services and model choices."],
+ workers:["Workers","Find a busy worker or a free place for a job."],
+ settings:["Settings","Review accounts, consent, appearance and motion."]
+};
+let screenId="home",mode="After";
+const el=id=>document.getElementById(id);
+function controls(parent,items,current,choose){
+ parent.replaceChildren(...items.map(([key,label])=>{
+ const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",key===current);b.onclick=()=>{choose(key);draw();parent.querySelector('[aria-pressed=true]').focus()};return b;
+ }));
+}
+function draw(){
+ controls(document.querySelector("nav"),Object.entries(data).map(([key,v])=>[key,v[0]]),screenId,k=>screenId=k);
+ controls(el("choices"),["Before","Compare","After"].map(k=>[k,k]),mode,k=>mode=k);
+ el("note").textContent=data[screenId][1];
+ const pair=el("pair");pair.replaceChildren();pair.classList.toggle("single",mode!=="Compare");
+ for(const name of mode==="Compare"?["Before","After"]:[mode]){
+ const figure=document.createElement("figure"), link=document.createElement("a"),image=document.createElement("img"),cap=document.createElement("figcaption");
+ cap.textContent=name+" · "+data[screenId][0];image.alt=cap.textContent+" · "+el("theme").value;
+ link.href=image.src=name.toLowerCase()+"/"+screenId+"-"+el("theme").value+"-"+el("size").value+".png";
+ link.append(image);figure.append(cap,link);pair.append(figure);
+ }}
+el("theme").onchange=el("size").onchange=draw;draw();
+</script>
+</html>

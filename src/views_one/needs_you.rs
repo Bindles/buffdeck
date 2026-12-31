@@ -6,15 +6,25 @@
 //! closes it, `r` reads the sources again. Nothing here dismisses a waiting
 //! item; it leaves only when answered or withdrawn by its sender.
 
-use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, TITLE, pal};
+use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, pal};
 use super::{OneScreen, one_btn};
 use crate::app::AppView;
-use crate::needs_you::{NeedKind, NeedsItem, Resolved, local_stamp};
+use crate::needs_you::{NeedsItem, Resolved, local_stamp};
 use crate::theme::{hx, hxa};
 use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
-use crate::widgets::{FONT_MONO, FONT_UI};
+use crate::widgets::FONT_UI;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+fn group(item: &NeedsItem) -> (usize, &'static str, Option<&str>) {
+    use crate::needs_you::Owner;
+    match item.decision.owner {
+        Owner::Alex => (0, "Only Alex decides", None),
+        Owner::Assisted => (1, "Buffy can help", item.decision.recommendation.as_deref()),
+        Owner::Buffy => (2, "Buffy handles this", None),
+        Owner::Sender => (2, "Sender handles this", None),
+    }
+}
 
 impl AppView {
     /// Show the ONE layout on NEEDS YOU and mark every waiting item read.
@@ -144,85 +154,33 @@ impl AppView {
 
     /// The red NEEDS YOU panel: count, empty state, items, options, key help,
     /// and the answered list with the time and what was sent.
-    pub fn render_one_needs_you(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_one_needs_you(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal();
         let now = crate::util::now_ms();
-        let waiting = self.needs.items.len();
+        let waiting = self.dashboard.decisions.len();
         let unread = self.needs.unread.len();
         let done_today = self.needs.done_today(now);
         let selected = self.needs.selected;
         let last = self.needs.last_result.clone();
-        let items: Vec<NeedsItem> = self.needs.items.clone();
+        let items: Vec<NeedsItem> = self.dashboard.decisions.clone();
         let answered: Vec<Resolved> = self.needs.answered_recent(12);
         let answer_to = self.needs_answer_to.clone();
         let answer_draft = self.needs_answer_draft.clone();
-        let status = self.needs_status.clone();
+        let status = self.dashboard.status.clone();
         let read_once = self.needs_last_scan_ms > 0;
         let last_read = last_read_line(self.needs_last_scan_ms);
 
-        let count_text = if waiting == 0 {
-            "0 WAITING".to_string()
+        let compact = f32::from(window.viewport_size().width) < 900.;
+        let count = if read_once {
+            format!("{waiting} waiting · {unread} new · {done_today} answered today")
         } else {
-            format!(
-                "{} WAITING{}",
-                waiting,
-                if unread > 0 {
-                    format!(" · {} NEW", unread)
-                } else {
-                    String::new()
-                }
-            )
+            "Reading questions…".into()
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(SM))
-            .child(
-                div()
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(TITLE))
-                    .text_color(hx(p.bad))
-                    .child("NEEDS YOU"),
-            )
-            .child(
-                div()
-                    .px(px(SM))
-                    .h(px(22.))
-                    .rounded(px(999.))
-                    .flex()
-                    .items_center()
-                    .bg(hxa(p.bad, if waiting > 0 { 0.2 } else { 0.08 }))
-                    .border_1()
-                    .border_color(hxa(p.bad, if waiting > 0 { 0.7 } else { 0.3 }))
-                    .font_family(FONT_MONO)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(10.))
-                    .text_color(hx(p.bad))
-                    .child(count_text),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.dim))
-                    .truncate()
-                    .child(format!(
-                        "↑↓ move · 1–9 pick option · Enter open · Esc close · r refresh · {} answered today",
-                        done_today
-                    )),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(FONT_MONO)
-                    .text_size(px(MONO))
-                    .text_color(hx(p.dim))
-                    .child(last_read.clone()),
-            );
-
+        let header = super::page_header("Needs you", &count, None);
         let mut content: Vec<AnyElement> = Vec::new();
         if items.is_empty() {
             content.push(
@@ -248,12 +206,12 @@ impl AppView {
                             .child(if read_once {
                                 empty_line()
                             } else {
-                                "Reading the live shared home…"
+                                "Reading questions…"
                             }),
                     )
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(FONT_UI)
                             .text_size(px(MONO))
                             .text_color(hx(p.dim))
                             .child(last_read.clone()),
@@ -261,19 +219,18 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        for (idx, item) in items.iter().enumerate() {
+        // Keep the guided item next to its controls. Each click and number key
+        // still addresses the original queue index, even when the list wraps.
+        for offset in 0..items.len() {
+            let idx = (selected + offset) % items.len();
+            let item = &items[idx];
             let is_selected = idx == selected;
-            let accent = p.bad;
-            let kind_color = match item.kind {
-                NeedKind::Fleet => p.warn,
-                NeedKind::Chat => p.accent,
-                NeedKind::Approval => p.bad,
-                NeedKind::Job => p.warn,
-                NeedKind::FlockAsk => p.accent,
-                NeedKind::FlockBlocked => p.warn,
-            };
-            let has_options = !item.options.is_empty();
-            let can_answer = item.can_answer();
+            let (category, group_name, pick) = group(item);
+            let accent = [p.warn, p.accent, p.ok][category];
+            let kind_color = accent;
+            let has_options = !item.options.is_empty()
+                && !matches!(item.decision.owner, crate::needs_you::Owner::Sender);
+
             let takes_text = item.takes_text();
             let answering = answer_to.as_deref() == Some(item.id.as_str());
             let row_id = item.id.clone();
@@ -286,7 +243,7 @@ impl AppView {
                         format!("needs-opt-{}-{}", item.id, oi),
                         format!("{}. {}", oi + 1, opt),
                         kind_color,
-                        is_selected,
+                        pick == Some(opt.as_str()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -303,41 +260,65 @@ impl AppView {
                     .into_any_element(),
                 );
             }
-            let kind_label = item.kind.label();
-            let source = item.row_source(now);
-            let detail = format!(
-                "id {} · {} · since {}",
-                item.id,
-                item.source_label(),
-                item.time
-            );
-            let thread_note = item
+            let field = |v: &str| {
+                if v.trim().is_empty() || v == "unknown" {
+                    "Unknown".to_owned()
+                } else {
+                    v.to_owned()
+                }
+            };
+            let src = &item.source;
+            let full_source = item.row_source(now);
+            let original = item.source_label();
+            let project = if src.project.starts_with("flock/") {
+                "Unknown".into()
+            } else {
+                field(&src.project)
+            };
+            let origin = format!("Project  {project}    ·    PC  {}", field(&src.pc));
+            let chat = src.chat.strip_prefix("job: ").unwrap_or(&src.chat);
+            let chat =
+                if chat == item.question || item.question.contains(&format!("Job \"{chat}\"")) {
+                    "Same as job"
+                } else {
+                    chat
+                };
+            let source = format!("Chat  {}    ·    {}", field(chat), field(&item.time));
+            let target = item
                 .flock_thread
                 .as_ref()
-                .map(|t| {
-                    format!(
-                        "answer goes to inbox/{} as one reply file in ask {}",
-                        t.to_seat, t.ask_id
-                    )
-                })
+                .map(|t| format!(" to {}", t.to_seat))
                 .unwrap_or_default();
-            let time = item.time.clone();
             let question = item.question.clone();
-            let answer_hint = if has_options {
+            let hint = if has_options {
+                let keys = if is_selected {
+                    format!(" or press 1–{}", item.options.len().min(9))
+                } else {
+                    String::new()
+                };
                 format!(
-                    "Press 1–{} or tap an option to answer · {}",
-                    item.options.len().min(9),
-                    thread_note
+                    "Tap an option{keys} to reply{target}.{}",
+                    if takes_text {
+                        " Tap the card to write instead."
+                    } else {
+                        ""
+                    }
                 )
             } else if takes_text {
-                format!("Enter or tap to type a reply · {}", thread_note)
+                format!("Tap to write here. Send delivers your reply{target}.")
             } else {
-                "Read-only row · it leaves only when its sender withdraws or unblocks it"
-                    .to_string()
+                "Tap to read here. The sender clears this when work resumes.".into()
             };
             content.push(
                 div()
                     .id(format!("needs-item-{}", item.id))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| super::header::MachineTip(full_source.clone()))
+                            .into()
+                    })
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(SM))
@@ -346,7 +327,13 @@ impl AppView {
                     .cursor_pointer()
                     .border_1()
                     .border_color(hxa(accent, if is_selected { 0.75 } else { 0.28 }))
-                    .bg(hxa(accent, if is_selected { 0.10 } else { 0.035 }))
+                    .bg(hx(if is_selected {
+                        crate::theme::mix(p.panel, accent, 0.075)
+                    } else {
+                        p.panel
+                    }))
+                    .hover(move |d| d.border_color(hx(accent)))
+                    .active(|d| d.opacity(0.88))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.needs.select_index(idx);
                         let changed = this.needs_answer_to.as_deref() != Some(row_id.as_str());
@@ -362,75 +349,68 @@ impl AppView {
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .flex_wrap()
                             .gap(px(SM))
+                            .child(super::pill(group_name, accent, 0.12, accent))
                             .child(
                                 div()
-                                    .flex_none()
-                                    .px(px(SM))
-                                    .h(px(18.))
-                                    .rounded(px(CONTROL))
-                                    .flex()
-                                    .items_center()
-                                    .bg(hxa(kind_color, 0.14))
-                                    .border_1()
-                                    .border_color(hxa(kind_color, 0.55))
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(px(10.))
-                                    .text_color(hx(kind_color))
-                                    .child(kind_label),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(MONO))
-                                    .text_color(hx(if is_selected { p.text } else { p.dim }))
-                                    .truncate()
-                                    .child(source),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(10.))
-                                    .text_color(hx(p.dim))
-                                    .child(time),
+                                    .text_color(hx(p.secondary))
+                                    .text_size(px(12.))
+                                    .whitespace_normal()
+                                    .id(format!("needs-origin-{idx}"))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| super::header::MachineTip(original.clone()))
+                                            .into()
+                                    })
+                                    .child(origin),
                             ),
                     )
                     .child(
                         div()
-                            .font_family(FONT_UI)
+                            .text_color(hx(p.secondary))
+                            .text_size(px(12.))
+                            .whitespace_normal()
+                            .child(source),
+                    )
+                    .child(
+                        div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(BODY))
+                            .text_size(px(16.))
                             .text_color(hx(p.text))
                             .whitespace_normal()
                             .child(question),
                     )
-                    .when(is_selected, |el| {
-                        el.child(
+                    .when_some(pick, |d, v| {
+                        d.child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.))
-                                .text_color(hx(p.dim))
-                                .whitespace_normal()
-                                .child(detail),
+                                .text_size(px(BODY))
+                                .text_color(hx(p.accent))
+                                .child(format!(
+                                    "{}’s pick · {v}",
+                                    item.decision.suggested_by.as_deref().unwrap_or("Sender")
+                                )),
                         )
                     })
-                    .when(has_options, |el| {
-                        el.child(div().flex().items_center().gap(px(SM)).children(options))
-                    })
-                    .when(is_selected && !answering, |el| {
-                        el.child(
+                    .when_some(item.decision.reason.clone(), |d, reason| {
+                        d.child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.))
-                                .text_color(hx(if can_answer { p.accent } else { p.dim }))
+                                .text_size(px(BODY))
+                                .text_color(hx(p.secondary))
                                 .whitespace_normal()
-                                .child(answer_hint),
+                                .child(reason),
                         )
+                    })
+                    .when(!answering, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(BODY))
+                                .text_color(hx(p.secondary))
+                                .whitespace_normal()
+                                .child(hint),
+                        )
+                    })
+                    .when(has_options, |d| {
+                        d.child(div().flex().flex_wrap().gap(px(SM)).children(options))
                     })
                     .when(is_selected && answering && takes_text, |el| {
                         let placeholder = "Type your reply…";
@@ -465,7 +445,7 @@ impl AppView {
                                         .bg(hxa(p.background, 0.9))
                                         .border_1()
                                         .border_color(hxa(p.accent, 0.45))
-                                        .font_family(FONT_MONO)
+                                        .font_family(FONT_UI)
                                         .text_size(px(12.))
                                         .text_color(hx(if answer_draft.is_empty() {
                                             p.dim
@@ -481,23 +461,16 @@ impl AppView {
                                         .items_center()
                                         .gap(px(SM))
                                         .child(
-                                            one_btn(
-                                                send_id,
-                                                "Send reply (Enter)".to_string(),
-                                                send_color,
-                                                true,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
+                                            one_btn(send_id, "Send".to_string(), send_color, true)
+                                                .on_click(cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     this.needs_send_answer(cx);
-                                                }),
-                                            ),
+                                                })),
                                         )
                                         .child(
                                             one_btn(
                                                 cancel_id,
-                                                "Cancel (Esc)".to_string(),
+                                                "Cancel".to_string(),
                                                 cancel_color,
                                                 false,
                                             )
@@ -512,11 +485,11 @@ impl AppView {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(9.))
+                                                .font_family(FONT_UI)
+                                                .text_size(px(12.))
                                                 .text_color(hx(p.dim))
                                                 .truncate()
-                                                .child("Writes one reply file in the ask's thread"),
+                                                .child("Replies here"),
                                         ),
                                 ),
                         )
@@ -529,7 +502,7 @@ impl AppView {
                 div()
                     .id("one-needs-answered-head")
                     .pt(px(SM))
-                    .font_family(FONT_MONO)
+                    .font_family(FONT_UI)
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(MONO))
                     .text_color(hx(p.ok))
@@ -569,9 +542,9 @@ impl AppView {
                                         .bg(hxa(p.ok, 0.16))
                                         .border_1()
                                         .border_color(hxa(p.ok, 0.6))
-                                        .font_family(FONT_MONO)
+                                        .font_family(FONT_UI)
                                         .font_weight(FontWeight::BOLD)
-                                        .text_size(px(10.))
+                                        .text_size(px(12.))
                                         .text_color(hx(p.ok))
                                         .child("ANSWERED"),
                                 )
@@ -579,7 +552,7 @@ impl AppView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .font_family(FONT_MONO)
+                                        .font_family(FONT_UI)
                                         .text_size(px(MONO))
                                         .text_color(hx(p.dim))
                                         .truncate()
@@ -588,8 +561,8 @@ impl AppView {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.))
+                                        .font_family(FONT_UI)
+                                        .text_size(px(12.))
                                         .text_color(hx(p.dim))
                                         .child(when.clone()),
                                 ),
@@ -605,7 +578,7 @@ impl AppView {
                         )
                         .child(
                             div()
-                                .font_family(FONT_MONO)
+                                .font_family(FONT_UI)
                                 .text_size(px(MONO))
                                 .text_color(hx(p.ok))
                                 .whitespace_normal()
@@ -615,57 +588,72 @@ impl AppView {
                 );
             }
         }
-        let panel = div()
-            .id("one-needs-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .rounded(px(CARD))
-            .border_1()
-            .border_color(hxa(p.bad, if waiting > 0 { 0.65 } else { 0.3 }))
-            .bg(hxa(p.bad, if waiting > 0 { 0.055 } else { 0.03 }))
-            .p(px(MD))
-            .flex()
-            .flex_col()
-            .gap(px(SM))
-            .children(content);
-
+        let guide = items.get(selected).map(|item| {
+            let (class,_,pick)=group(item);
+            let accent=[p.warn,p.accent,p.ok][class];
+            let action=if answer_to.is_some(){
+                "Review your reply. Enter sends it and Esc cancels.".to_owned()
+            }else if let Some(v)=pick{
+                format!("Choose {v} to follow the suggestion, or pick another answer. Nothing is sent until you choose.")
+            }else if class==2{
+                "This is a status update. No reply is needed.".into()
+            }else if item.takes_text() && item.options.is_empty(){
+                "Open the question to write your reply. You can review it before sending.".into()
+            }else{
+                "This decision is yours. Tap an option to send it immediately.".into()
+            };
+            let progress=div().w_full().rounded(px(4.)).h(px(3.)).bg(hxa(accent,0.12))
+                .child(div().h_full().rounded(px(4.)).bg(hx(accent)).w(relative((selected+1) as f32/waiting as f32)));
+            let controls=div().flex().items_center().gap(px(SM))
+                .children([(false,"Previous"),(true,"Next")].map(|(down,label)|
+                    one_btn(format!("guide-{label}"),label,accent,false).on_click(cx.listener(move|this,_,_,cx|{
+                        if this.needs_answer_to.is_none(){this.needs.step(down);cx.notify();}
+                    }))));
+            let body=div().flex().flex_col().gap(px(SM)).child(progress)
+                .child(div().flex().flex_wrap().gap(px(SM)).items_center()
+                    .child(div().flex_1().flex_basis(px(240.)).min_w_0().text_size(px(BODY)).text_color(hx(p.secondary)).whitespace_normal().child(action))
+                    .when(waiting>1 && answer_to.is_none(),|d|d.child(controls)));
+            super::section_card("Buffy’s guide",&format!("{} of {}",selected+1,waiting),accent,body.into_any_element())
+        });
         let status_col = div()
             .id("one-needs-status")
             .flex_none()
-            .w(px(340.))
+            .when(!compact, |d| d.w(px(260.)).min_h_0().overflow_y_scroll())
+            .when(compact, |d| d.w_full())
+            .flex()
+            .flex_col()
+            .gap(px(SM))
+            .child(super::usage::panel(&self.dashboard, true))
+            .child(status_card("needs-status-power", "Power", &status.power))
+            .child(status_card("needs-status-agents", "Agents", &status.agents))
+            .child(status_card(
+                "needs-status-reach",
+                "Connections",
+                &status.reach,
+            ))
+            .child(status_card(
+                "needs-status-notices",
+                "Latest notices",
+                &status.notices,
+            ));
+        let mut panel = div()
+            .id("one-needs-scroll")
+            .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(SM))
-            .child(status_card("needs-status-power", "POWER", &status.power))
-            .child(status_card("needs-status-agents", "AGENTS", &status.agents))
-            .child(status_card("needs-status-usage", "USAGE", &status.usage))
-            .child(status_card("needs-status-reach", "REACH", &status.reach))
-            .child(status_card(
-                "needs-status-notices",
-                "NOTICES · newest",
-                &status.notices,
-            ));
-        let body = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .gap(px(SM))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(panel),
-            )
-            .child(status_col);
-
+            .gap(px(MD))
+            .children(guide)
+            .children(content);
+        let mut body = div().flex().flex_1().min_h_0().w_full().gap(px(MD));
+        if compact {
+            panel = panel.child(status_col);
+            body = body.child(panel);
+        } else {
+            body = body.child(panel).child(status_col);
+        }
         let footer_hint_text = if answer_to.is_some() {
             "Type reply · Enter sends · Esc cancels"
         } else {
@@ -679,7 +667,7 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(FONT_MONO)
+                    .font_family(FONT_UI)
                     .text_size(px(MONO))
                     .text_color(hx(p.dim))
                     .child(footer_hint_text),
@@ -688,8 +676,8 @@ impl AppView {
                 el.child(
                     div()
                         .flex_none()
-                        .max_w(px(460.))
-                        .font_family(FONT_MONO)
+                        .max_w(px(if compact { 136. } else { 460. }))
+                        .font_family(FONT_UI)
                         .text_size(px(MONO))
                         .text_color(hx(p.warn))
                         .truncate()
@@ -704,7 +692,15 @@ impl AppView {
             .gap(px(SM))
             .px(px(PAGE_PAD_X))
             .py(px(PAGE_PAD_Y))
+            .font_family(FONT_UI)
             .child(header)
+            .child(
+                div()
+                    .text_size(px(BODY))
+                    .text_color(hx(p.secondary))
+                    .whitespace_normal()
+                    .child("Tap a question for help. Answer right here."),
+            )
             .child(body)
             .child(footer)
             .into_any_element()
@@ -730,19 +726,23 @@ fn status_card(id: &str, title: &str, body: &str) -> AnyElement {
         .gap(px(2.))
         .child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(FONT_UI)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(9.))
+                .text_size(px(12.))
                 .text_color(hx(p.dim))
                 .child(title.to_string()),
         )
         .child(
             div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.))
-                .text_color(hx(if missing { p.warn } else { p.text }))
+                .font_family(FONT_UI)
+                .text_size(px(12.))
+                .text_color(hx(if missing { p.dim } else { p.text }))
                 .whitespace_normal()
-                .child(body.to_string()),
+                .child(if body == "MISSING" || body == "UNKNOWN" {
+                    "Unknown".to_string()
+                } else {
+                    body.to_string()
+                }),
         )
         .into_any_element()
 }
@@ -783,6 +783,18 @@ pub fn footer_hint(waiting: usize) -> &'static str {
 mod tests {
     use super::{empty_line, last_read_line, rail_badge};
     use crate::needs_you::{NeedSources, NeedsState};
+
+    #[test]
+    fn arbitrary_choices_do_not_imply_a_recommendation() {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("owner".into(), "assisted".into());
+        fields.insert("recommendation".into(), "Yes".into());
+        let options = vec!["Retry".into(), "Remove".into()];
+        assert_eq!(
+            crate::needs_you::Decision::from_ask(&fields, &options, true).recommendation,
+            None
+        );
+    }
 
     #[test]
     fn footer_hint_is_calm_when_empty_and_key_help_when_items_wait() {

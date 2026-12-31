@@ -247,7 +247,10 @@ pub(super) fn handle(ctl: &Arc<Control>, stream: &mut TcpStream, req: &HttpReque
                 ) {
                     2500
                 } else {
-                    900
+                    // Match the 3 s drive timeout: a tick scan can hold the UI
+                    // thread for a second or two, and the command must still
+                    // return its real result instead of a false timeout.
+                    3000
                 };
                 match ctl
                     .live

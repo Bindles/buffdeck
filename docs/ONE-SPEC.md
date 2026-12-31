@@ -1,5 +1,18 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
+**31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
+
+**31 December 2026 · Dashboard** Read dashboard.json schema 1 for display. Unknown counts and missing history are null. A shared recommendation requires a reply path, explicit assistance and a unique matching choice. Alex sends replies. [Data formats](LOOK.md#shared-dashboard).
+
+
+### 31 December 2026 · Astra presentation update
+
+This section supersedes earlier layout defaults. New profiles start on ONE Home in Midnight. Explicit saved preferences still apply. Home starts with the live PC board, agent totals and project tiles. Board remains the selected folder’s project workflow. The seven destinations share a rail, title bar, surfaces and control treatment. Advanced tools remain reachable from Settings and the project workbench. The code visualization card is outside this change.
+
+Use trusted live CPU for workload, keep stale or missing readings unknown, and display the existing leader flag separately. Agents groups the full published roster by PC and charts local completion hours. The wide status line can identify a speaking channel. Needs you keeps queue order, identifies each decision group and explains the selected question inline. The Retry suggestion is presentation only. Existing keys, permissions, source files, dispatch, transport and control commands are unchanged.
+
+See the [design guide and wording](LOOK.md) and [picture comparison](screens/astra/index.html) for layout, fallback states and sample data limits.
+
 Status: **spec v5 (2026-12-22, fifth pass)** — v4 plus the user's follow-up:
 the app must sustain free APIs so the user never worries about running out;
 control other PCs with one click; never overwhelm the user with the number
@@ -1316,12 +1329,15 @@ file is now `agent_stats.json`.
   returns only after the file shows the new tick, says before -> after (`N ->
   M agents · added: ... · removed: ... · changed rows: N · working a -> b ... ·
   at <tick>`), and a re-run with nothing new writes nothing and says `ok:
-  nothing changed`. `ctl state` and `state --json` carry `agents:` and
-  `unknown_sources:` and the JSON `agent_view`; `ctl help` lists every command
-  on one line with an example and the answer shape; a bad name or command
-  gives `fail: <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
-- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) (~25 lines) is the
-  cold-start round trip: state, list, open a screen, send, answer, verify.
+  nothing changed`. `ctl state --full` (the `state.md` text) carries `agents:`
+  and `unknown_sources:`, and `ctl state --json` carries the JSON `agent_view`
+  {counts, agents, chart, unknown_sources}; the short `ctl state` block prints
+  app, updated, view, project, selected, running_now, needs_you and next, and
+  works with BuffDeck closed; `ctl help` lists every command on one line with
+  an example and the answer shape; a bad name or command gives `fail:
+  <reason>`. `ctl agents` and `--json` keep the P3 lane stats.
+- **Drive guide**: [docs/AGENT-DRIVE.md](AGENT-DRIVE.md) is the cold-start
+  guide: state, list, open a screen, send, answer, verify.
 - **Saved for Astra (not built here)**: the final layout and hierarchy of the
   agent view, any new chart shape, and any board or rail redesign. This card
   keeps the ONE tokens, the current look and one small chart in the P3 shape.

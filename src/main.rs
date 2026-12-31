@@ -28,6 +28,7 @@ mod compare;
 mod computer;
 mod config;
 mod control;
+mod dashboard;
 mod desktop;
 mod desktop_pane;
 mod digest;
@@ -39,6 +40,7 @@ mod fallback;
 mod fleet;
 mod fleet_core;
 mod flock_send;
+mod flock_live;
 mod flock_state;
 mod flowkit;
 mod folder;
@@ -175,6 +177,16 @@ fn main() {
         fleet_json();
         return;
     }
+    if args.iter().any(|a| a == "--flock-live-json") {
+        let now = util::now_ms();
+        let chats = freebuff_queue::scan();
+        let live = flock_live::scan(&workers::flock_dir(), &pc_status::live_home(), now, &chats);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&live.to_json()).unwrap_or_default()
+        );
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("--desktop-pane") {
         std::process::exit(desktop_pane::cli(&args[2..]));
     }
@@ -299,6 +311,9 @@ fn main() {
                 let closing = view.clone();
                 window.on_window_should_close(cx, move |_window, cx| {
                     closing.update(cx, |app, cx| app.on_window_closing(cx));
+                    // The hidden toast window keeps the last-window rule from
+                    // firing, so ask the platform to quit explicitly.
+                    cx.quit();
                     true
                 });
                 view

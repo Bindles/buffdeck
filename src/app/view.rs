@@ -208,8 +208,8 @@ pub struct AppView {
     pub(crate) notice_watch: crate::notices::NoticeWatch,
     /// Drawn toast view (its own borderless window in the same process).
     pub(crate) notice_toast: Entity<crate::notice_toast::NoticeToastView>,
-    /// Read-only flock status sections shown beside the queue.
-    pub(crate) needs_status: crate::needs_you::FlockStatus,
+    /// One published generation shared by all dashboard surfaces.
+    pub(crate) dashboard: crate::dashboard::Snapshot,
     /// NEEDS YOU reply composer: item id being answered and the typed reply.
     pub needs_answer_to: Option<String>,
     pub needs_answer_draft: String,

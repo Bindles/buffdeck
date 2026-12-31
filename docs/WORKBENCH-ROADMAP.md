@@ -1,5 +1,12 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
+**31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
+
+**31 December 2026 · Dashboard** Shipped linked Home summaries, guided decision navigation, shared quota bars and missing-report states. [Desktop and narrow captures](screens/dashboard/README.md).
+
+
+**2026-12-31 · Astra** — [ONE visual pass](LOOK.md) opens on Home for new profiles. Explicit choices and access to the older workbench remain available. A later pass can measure the animated board on physical PCs.
+
 [Fleet pass](FLEET-CORE.md) — Local round trip verified. Still open are a supported Buffy trigger, physical PC recovery, phone reachability and old laptop measurements.
 
 Status date: **2026-12-20**. **WB1–WB7 and WB9 core are implemented** (commits

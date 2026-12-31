@@ -922,7 +922,7 @@ impl AppView {
         // The open folder in the app is the truth; keep the snapshot in step.
         self.buffy_sync_cwd(&mut st);
         // One stats read and one agent view read per tick (2 s source cache);
-        // the views read the state files the tick writes.
+        // ONE receives these same readings in one snapshot.
         let stats = crate::agent_stats::scan(now_ms);
         let view = crate::agent_view::scan(now_ms);
         let facts = self.buffy_facts_with(&stats, &view);
@@ -956,7 +956,7 @@ impl AppView {
             } else {
                 wrote_state = true;
             }
-            // agent_stats.json every tick: the BOARD and TEAM views read this
+            // agent_stats.json every tick: legacy readers can still use this
             // state file; a change repaints without a slow loop.
             match crate::agent_stats::write_state(&dir, &stats, now_ms) {
                 Ok(text) => {
@@ -967,7 +967,7 @@ impl AppView {
                 }
                 Err(e) => bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e),
             }
-            // agents.json every tick: the AGENTS view reads this state file; a
+            // agents.json every tick: keep the legacy control file; a
             // change repaints the screen without a slow loop.
             match crate::agent_view::write_state(&dir, &view) {
                 Ok(text) => {
@@ -985,6 +985,8 @@ impl AppView {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
             self.buffy_write_snapshot_files(&dir, &st, &now);
+            self.refresh_dashboard(now_ms, stats, view, &dir);
+            dirty |= self.settings.one_ui;
         }
         dirty
     }

@@ -167,6 +167,74 @@ pub struct NeedsItem {
     pub arrived_ms: i64,
     pub time: String,
     pub flock_thread: Option<FlockAskThread>,
+    pub decision: Decision,
+}
+
+/// Presentation metadata. Ownership never grants permission to send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    #[default]
+    Alex,
+    Assisted,
+    Buffy,
+    Sender,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Decision {
+    pub owner: Owner,
+    pub recommendation: Option<String>,
+    pub reason: Option<String>,
+    pub suggested_by: Option<String>,
+}
+
+impl Decision {
+    fn retry() -> Self {
+        Self {
+            owner: Owner::Assisted,
+            recommendation: Some("Retry".into()),
+            reason: Some("Keep the job and try again without removing it.".into()),
+            suggested_by: Some("Buffy".into()),
+        }
+    }
+
+    pub(crate) fn from_ask(
+        fields: &BTreeMap<String, String>,
+        choices: &[String],
+        answerable: bool,
+    ) -> Self {
+        if !answerable {
+            return Self {
+                owner: Owner::Sender,
+                ..Default::default()
+            };
+        }
+        let owner = fields.get("owner").map(|s| s.to_ascii_lowercase());
+        if !matches!(owner.as_deref(), Some("assisted" | "buffy")) {
+            return Self::default();
+        }
+        // Shared files cannot claim the authority of a local approval or pick
+        // an arbitrary option number. A suggestion must name a unique choice.
+        let Some(value) = fields.get("recommendation").filter(|v| {
+            !v.is_empty() && choices.iter().filter(|c| c.eq_ignore_ascii_case(v)).count() == 1
+        }) else {
+            return Self::default();
+        };
+        let pick = choices
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(value))
+            .cloned();
+        Self {
+            owner: Owner::Assisted,
+            recommendation: pick,
+            reason: fields
+                .get("reason")
+                .map(|s| one_line(s, 180))
+                .filter(|s| !s.is_empty()),
+            suggested_by: Some("Sender".into()),
+        }
+    }
 }
 
 impl NeedsItem {
@@ -318,6 +386,7 @@ impl NeedsItem {
                 "pc": self.source.pc,
                 "sender": self.source.sender,
             },
+            "decision": self.decision,
             "question": self.question,
             "options": self.options,
             "time": self.time,
@@ -530,6 +599,7 @@ fn chat_item(ask: &ChatAsk) -> NeedsItem {
         free_text: false,
         arrived_ms: ask.arrived_ms,
         time: local_stamp(ask.arrived_ms),
+        decision: Default::default(),
         flock_thread: None,
     }
 }
@@ -554,6 +624,7 @@ fn approval_item(ask: &ApprovalAsk) -> NeedsItem {
         free_text: false,
         arrived_ms: ask.at_ms,
         time: local_stamp(ask.at_ms),
+        decision: Default::default(),
         flock_thread: None,
     }
 }
@@ -583,6 +654,7 @@ fn job_item(job: &BlockedJob) -> NeedsItem {
         free_text: false,
         arrived_ms: job.updated_at,
         time: local_stamp(job.updated_at),
+        decision: Decision::retry(),
         flock_thread: None,
     }
 }
@@ -2344,9 +2416,16 @@ fn parse_inbox_file(
             stem.to_ascii_lowercase()
         ),
         kind: NeedKind::FlockAsk,
+        decision: Decision::from_ask(&fm, &options, flock_thread.is_some()),
         source: NeedSource {
-            project: format!("flock/inbox/{}", seat),
-            chat: if job.is_empty() {
+            project: fm
+                .get("project")
+                .map(|s| one_line(s, 100))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("flock/inbox/{}", seat)),
+            chat: if let Some(title) = fm.get("chat").filter(|s| !s.is_empty()) {
+                one_line(title, 120)
+            } else if job.is_empty() {
                 String::new()
             } else {
                 format!("job: {}", job)
@@ -2485,6 +2564,10 @@ fn flock_ledger_needs(root: &Path, seen: &mut BTreeSet<String>) -> Vec<NeedsItem
             free_text: false,
             arrived_ms: ts.unwrap_or(0),
             time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+            decision: Decision {
+                owner: Owner::Buffy,
+                ..Default::default()
+            },
             flock_thread: None,
         });
     }
@@ -2572,6 +2655,10 @@ fn flock_queue_needs(
             free_text: false,
             arrived_ms: ts.unwrap_or(0),
             time: ts.map(local_stamp).unwrap_or_else(|| "unknown".to_string()),
+            decision: Decision {
+                owner: Owner::Buffy,
+                ..Default::default()
+            },
             flock_thread: None,
         });
     }
@@ -4464,6 +4551,7 @@ mod tests {
             free_text: false,
             arrived_ms: 1_766_540_400_000,
             time: "2026-12-28 10:00:00".into(),
+            decision: Default::default(),
             flock_thread: None,
         };
         let toast = NeedsToast {
