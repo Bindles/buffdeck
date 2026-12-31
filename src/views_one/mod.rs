@@ -1,6 +1,7 @@
 //! ONE starts with the live board and keeps project work in its folder.
 mod board;
 mod chart;
+mod companion;
 mod pcs;
 mod project;
 pub(crate) mod queue;
@@ -209,6 +210,7 @@ pub struct OneUi {
     pub linted_root: String,
     /// Last reply from the Assistant panel on HOME.
     pub assistant_reply: String,
+    assistant_pinned: bool,
     /// Project root whose `Runs on <PC>` chip menu is open.
     pub factory_menu_root: Option<String>,
 }
@@ -221,6 +223,7 @@ impl Default for OneUi {
             walk_report: None,
             linted_root: String::new(),
             assistant_reply: String::new(),
+            assistant_pinned: false,
             factory_menu_root: None,
         }
     }
@@ -553,7 +556,7 @@ fn section_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> D
                 .gap(px(SM))
                 .w_full()
                 .px(px(MD))
-                .py(px(SM))
+                .py(px(6.))
                 .border_b_1()
                 .border_color(hx(p.border))
                 .child(
@@ -592,7 +595,7 @@ fn section_card(title: &str, subtitle: &str, accent: u32, body: AnyElement) -> D
                 .flex()
                 .flex_col()
                 .gap(px(SM))
-                .p(px(MD))
+                .p(px(9.))
                 .min_w_0()
                 .w_full()
                 .child(body),
@@ -1754,47 +1757,61 @@ impl AppView {
         };
         let waiting = self.dashboard.decisions.len();
         let issues = self.dashboard.quotas.iter().filter(|q| q.exhausted).count();
-        let links = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(SM))
-            .child(
-                one_btn("live-agents", "Agents", p.accent, false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.one.screen = OneScreen::Agents;
+        let mut links = Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(SM))
+                .child(
+                    one_btn("live-agents", "Agents", p.accent, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.one.screen = OneScreen::Agents;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    one_btn(
+                        "live-usage",
+                        if issues > 0 {
+                            format!("Usage · {issues} at limit")
+                        } else {
+                            "Usage".into()
+                        },
+                        if issues > 0 { p.bad } else { p.highlight },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.one.screen = OneScreen::Team;
                         cx.notify();
-                    },
-                )),
-            )
-            .child(
-                one_btn(
-                    "live-usage",
-                    if issues > 0 {
-                        format!("Usage · {issues} at limit")
-                    } else {
-                        "Usage".into()
-                    },
-                    if issues > 0 { p.bad } else { p.highlight },
-                    false,
+                    })),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.one.screen = OneScreen::Team;
-                    cx.notify();
-                })),
-            )
-            .child(
-                one_btn(
-                    "live-needs",
-                    if waiting > 0 {
-                        format!("Needs you · {waiting}")
-                    } else {
-                        "Needs you".into()
-                    },
-                    if waiting > 0 { p.warn } else { p.secondary },
-                    waiting > 0,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.open_needs_you(window, cx))),
-            );
+                .child(
+                    one_btn(
+                        "live-needs",
+                        if waiting > 0 {
+                            format!("Needs you · {waiting}")
+                        } else {
+                            "Needs you".into()
+                        },
+                        if waiting > 0 { p.warn } else { p.secondary },
+                        waiting > 0,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_needs_you(window, cx))),
+                ),
+        );
+        let pinned = self.one.assistant_pinned;
+        let buffy = companion::button(&self.dashboard, self.settings.reduce_motion, pinned)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.one.assistant_pinned = !this.one.assistant_pinned;
+                cx.notify();
+            }));
+        let mut assistant = Some(section_card(
+            "Ask Buffy",
+            "",
+            p.highlight,
+            assistant_body.into_any_element(),
+        ));
         let body = div()
             .id("one-home-scroll")
             .bg(hx(p.background))
@@ -1804,13 +1821,42 @@ impl AppView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(MD))
-            .p(px(LG))
-            .child(page_header(
-                "Live board",
-                &self.dashboard.caption(),
-                Some(links.into_any_element()),
-            ))
+            .gap(px(SM))
+            .p(px(MD))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(SM))
+                    .child(buffy)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(TITLE))
+                                    .line_height(px(HEADING))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(hx(p.text))
+                                    .child("Live board"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(BODY))
+                                    .line_height(px(LINE))
+                                    .text_color(hx(p.dim))
+                                    .whitespace_normal()
+                                    .child(self.dashboard.caption()),
+                            ),
+                    )
+                    .when(width >= 830., |d| d.child(links.take().unwrap())),
+            )
+            .children(links)
+            .when(pinned, |d| d.child(assistant.take().unwrap()))
             .child(pcs::overview(
                 &self.dashboard,
                 width,
@@ -1818,15 +1864,13 @@ impl AppView {
             ))
             .children(fleet_rows(false))
             .child(projects_body.id("one-factories").flex_none())
-            .child(pair(
-                section_card("Start a project", "", p.ok, start_body),
-                section_card(
-                    "Assistant",
-                    "",
-                    p.highlight,
-                    assistant_body.into_any_element(),
-                ),
-            ))
+            .child({
+                let start = section_card("Start a project", "", p.ok, start_body);
+                match assistant {
+                    Some(ask) => pair(start, ask),
+                    None => start,
+                }
+            })
             .child(pair(
                 section_card(
                     "Freebuff chats",

@@ -223,7 +223,7 @@ fn pc_row(data: &Snapshot, row: &PcRow, now: i64, still: bool, narrow: bool) -> 
         .w_full()
         .flex_none()
         .flex_wrap()
-        .min_h(px(58.))
+        .min_h(px(50.))
         .p(px(SM))
         .rounded(px(8.))
         .bg(linear_gradient(
@@ -272,42 +272,115 @@ pub(super) fn overview(data: &Snapshot, width: f32, still: bool) -> Div {
     let p = pal();
     let view = &data.agents;
     let [working, waiting, blocked, done] = crate::dashboard::counts(view);
-    let stats = div().flex().flex_wrap().gap(px(SM)).children(
-        [
-            (working, "Working", p.ok),
-            (waiting, "Waiting", p.highlight),
-            (blocked, "Blocked", p.bad),
-            (done, "Done today", p.accent),
-        ]
-        .map(|(v, label, color)| {
+    // Finished today is a historical count and cannot be a slice of the current load.
+    let current = [
+        (working, "Working", p.ok),
+        (waiting, "Waiting", p.highlight),
+        (blocked, "Blocked", p.bad),
+    ];
+    let slices: Vec<_> = current
+        .iter()
+        .filter_map(|&(value, label, color)| {
+            value.filter(|v| *v > 0).map(|v| crate::charts::Slice {
+                label: label.into(),
+                color,
+                value: f64::from(v),
+            })
+        })
+        .collect();
+    let total: u64 = current.iter().filter_map(|x| x.0.map(u64::from)).sum();
+    let number = |v: Option<u32>| v.map_or_else(|| "Unknown".into(), |n| n.to_string());
+    let legend = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(SM))
+        .children(current.map(|(v, label, color)| {
             div()
                 .flex()
-                .flex_col()
-                .flex_1()
-                .flex_basis(relative(0.43))
-                .rounded(px(8.))
-                .bg(hxa(color, 0.09))
-                .p(px(MD))
-                .min_h(px(91.))
+                .items_center()
+                .gap(px(5.))
+                .child(div().size(px(7.)).rounded(px(3.)).bg(hx(color)))
                 .child(
                     div()
-                        .text_size(px(if v.is_some() { 24. } else { 13. }))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hx(color))
-                        .child(if let Some(v) = v {
-                            v.to_string()
-                        } else {
-                            "Unknown".into()
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(BODY))
+                        .flex_1()
                         .text_color(hx(p.secondary))
+                        .text_size(px(BODY))
                         .child(label),
                 )
-        }),
-    );
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hx(color))
+                        .text_size(px(BODY))
+                        .child(number(v)),
+                )
+        }));
+    let missing = view.unknown_sources.len();
+    let coverage = match missing {
+        0 if current.iter().any(|v| v.0.is_none()) => "Waiting for agent reports".to_string(),
+        0 => "All sources reporting".to_string(),
+        1 => "1 source unavailable".to_string(),
+        n => format!("{n} sources unavailable"),
+    };
+    let stats = div()
+        .flex()
+        .flex_col()
+        .gap(px(SM))
+        .child(
+            div()
+                .flex()
+                .gap(px(MD))
+                .items_center()
+                .min_h(px(if width >= 970. { 126. } else { 110. }))
+                .when(total > 0, |d| {
+                    d.child(crate::charts::donut(
+                        slices,
+                        if width >= 970. { 120. } else { 96. },
+                        12.,
+                        total.to_string(),
+                        "REPORTED".into(),
+                    ))
+                })
+                .child(legend),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded(px(5.))
+                .px(px(SM))
+                .py(px(6.))
+                .bg(hxa(p.highlight, 0.07))
+                .text_size(px(BODY))
+                .text_color(hx(p.secondary))
+                .child("Done today")
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hx(p.highlight))
+                        .child(number(done)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(SM))
+                .min_h(px(23.))
+                .text_size(px(12.))
+                .text_color(hx(p.dim))
+                .child(div().size(px(6.)).rounded(px(3.)).bg(hx(
+                    if missing > 0 || current.iter().any(|v| v.0.is_none()) {
+                        p.warn
+                    } else {
+                        p.ok
+                    },
+                )))
+                .child(coverage),
+        );
     div()
         .flex()
         .flex_none()
@@ -323,11 +396,11 @@ pub(super) fn overview(data: &Snapshot, width: f32, still: bool) -> Div {
         )
         .child(
             div()
-                .when(width >= 970., |d| d.w(px(288.)))
+                .when(width >= 970., |d| d.w(px(318.)))
                 .child(section_card(
                     "Agents",
-                    if view.unknown_sources.is_empty() {
-                        "Today"
+                    if view.unknown_sources.is_empty() && current.iter().all(|v| v.0.is_some()) {
+                        "Current activity"
                     } else {
                         "Reported only"
                     },

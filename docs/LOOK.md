@@ -6,9 +6,15 @@ Home answers two questions first. Which PC is working, and who is talking? Agent
 
 The [before](screens/astra/before/) and [after](screens/astra/after/) sets use the native application, isolated homes and sample data. Open the HTML file locally. Choose **Compare** to see both versions or select an image to inspect its pixels. Each screen has Midnight and Daylight captures at 1280 × 720, 1024 × 640, 1280 × 720 with the app scale set to 125%, and 404 × 720 with an 84 px rail and 320 px remaining. App scaling affects scale-aware controls. Windows display scaling was unchanged.
 
+## Home · C1–C3
+
+[Previous Home](screens/dashboard/home-midnight-1280x720-100.png) · [Current Home](screens/finish/C3/home-midnight-1280x720-100.png) · [Pinned Buffy](screens/finish/C3/buffy-midnight-1280x720-100.png) · [Narrow](screens/finish/C3/home-midnight-404x720-100.png)
+
+Click Buffy to bring the existing question field above the PC rows. Click again to return it to its regular position. The pin lasts for the current session. The face reflects reported speech, pending decisions or an available shortcut. It never starts audio capture. The Home donut totals the three displayed current states. Done today stays separate. A missing or zero total has no donut. See [the handoff](BUFFDECK-FINISH.md) for the planned history and acceptance layers.
+
 ## Shared dashboard
 
-[Latest screenshots](screens/dashboard/README.md) cover Home, Agents, Needs you and Team. The earlier comparison gallery preserves the first Astra pass.
+[Dashboard pass screenshots](screens/dashboard/README.md) cover Home, Agents, Needs you and Team. The earlier comparison gallery preserves the first Astra pass.
 
 Home links to Agents, Usage and Needs you. The update line identifies how many PCs have reported. The UI shares one in-memory snapshot, exported as `dashboard.json` in the Buffy loop directory. Read `captured_ms` for collection time and `decisions_read_ms` for decision updates. Existing CLI files remain available. The project directory still owns the work. Sending an answer checks the live source.
 
@@ -32,18 +38,18 @@ Use the shared [type and spacing](../src/views_one/style.rs) and [palettes](../s
 
 | Role | Midnight | Daylight |
 | --- | --- | --- |
-| Base / inset | #08090E / #0D0E16 | #F4F3FB / #ECEAF6 |
-| Panel / hover | #14151F / #222335 | #FFFFFF / #F2F5FC |
-| Line / strong line | #2C2D40 / #474960 | #DDD9EE / #B6C2D8 |
-| Text / secondary / quiet | #F7F6FF / #C7C8DB / #989BB5 | #131A2A / #37435C / #4D576A |
-| Primary / supporting | #B9A2FF / #88D8FF | #6238BC / #125F94 |
-| Success / attention / problem | #59E6AC / #FFD55E / #FF788F | #436A0D / #9A4608 / #B4173A |
+| Base / inset | #08090C / #040507 | #F4F3FB / #ECEAF6 |
+| Panel / hover | #111318 / #1A1D24 | #FFFFFF / #F2F5FC |
+| Line / strong line | #282C35 / #454B58 | #DDD9EE / #B6C2D8 |
+| Text / secondary / quiet | #F7F8FB / #CDD1DC / #A0A7B6 | #131A2A / #37435C / #4D576A |
+| Primary / supporting | #FF5263 / #81DCFF | #6238BC / #125F94 |
+| Success / attention / problem | #68E6B2 / #FFD073 / #FF8995 | #436A0D / #9A4608 / #B4173A |
 | ASUS / AW | #BDA4FF / #79DBFF | #6337BF / #00698C |
 | Legion / additional PC | #FF99B3 / #83EAC2 | #A7355B / #146845 |
 
 ### Interaction and wording
 
-Use the panel and fine line at rest. Tint the active destination. On interactive controls, brighten the border or surface on hover, use an amber keyboard focus outline and lower opacity on press. Unavailable actions are omitted or shown as secondary text. Read-only values do not behave like buttons. Keep the original record available when shortening a title. A missing report is **Unknown**. Show zero only for an observed count. Use a reading message while loading, a short empty explanation when a scan finishes, and the actual reason on error. Keep motion local to the leader and heavy load. Reduce motion freezes both. No spinner.
+Use the panel and fine line at rest. Tint the active destination. On interactive controls, brighten the border or surface on hover, use an amber keyboard focus outline and lower opacity on press. Unavailable actions are omitted or shown as secondary text. Read-only values do not behave like buttons. Keep the original record available when shortening a title. A missing report is **Unknown**. Show zero only for an observed count. Use a reading message while loading, a short empty explanation when a scan finishes, and the actual reason on error. Keep motion local to the leader, heavy load and Buffy. Reduce motion freezes all three. No spinner.
 
 | Use | Avoid in new UI |
 | --- | --- |
@@ -87,7 +93,7 @@ Read **Activity** and **Agents by PC** from the same agent report. Show four cou
 | Group | Treatment | Decision |
 | --- | --- | --- |
 | Only Alex decides | Amber | Approvals, free text and other choices without a supported suggestion |
-| Buffy can help | Violet | Buffy suggests Retry for blocked local jobs. Shared questions can carry a sender suggestion. Alex chooses. |
+| Buffy can help | Accent | Buffy suggests Retry for blocked local jobs. Shared questions can carry a sender suggestion. Alex chooses. |
 | Buffy handles this | Green | A read-only shared blocker has no reply action. Its sender clears it. |
 
 Power, Agents, Usage, Connections and Latest notices stack below the questions under 900 px. Missing status reads Unknown. Use “Reading questions…” before the first scan and “Nothing needs you” with the last read time after a confirmed empty scan.
@@ -118,7 +124,7 @@ Pair **Accounts** with **Privacy and consent**. Place **Appearance** across the 
 
 ## Choices and limits for Alex
 
-- Violet is the main accent. Red stays legible for problems. The fourth PC gets mint. Later PCs reuse it.
+- Midnight uses red for actions and ice blue for supporting detail. Daylight keeps its violet accent. The fourth PC gets mint. Later PCs reuse it.
 - New profiles start on Home in Midnight. An explicit saved layout or theme still wins. The seven ONE destinations share one shell. The older workbench remains accessible for tools outside this pass.
 - Show CPU and provider percentages only with supporting reports. Quota resets, historical work and current load are distinct. The UI cannot supply a per-PC exhaustion time when the source lacks one.
 - Decision records carry the owner, recommendation, reason and source. Sender-owned items without a reply path are read-only. No automatic reply, retry or approval was added.

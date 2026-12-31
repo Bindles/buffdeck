@@ -1,6 +1,6 @@
 # BuffDeck master task board
 
-**31 December · [Product finish and Lead Buffy handoff](docs/BUFFDECK-FINISH.md)** — C1–C3 reserved for Codex. Lead starts D1. Later waves are planned.
+**31 December · [Product finish and Lead Buffy handoff](docs/BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
 
 **31 December 2026 · Dashboard** Completed the ONE dashboard, decision ownership and quota display pass. See [the native captures](docs/screens/dashboard/README.md). Performance work remains separate.
 
