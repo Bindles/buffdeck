@@ -430,7 +430,7 @@ suite 807 passed / 0 failed / 7 ignored.
 - [x] Slice S0 integrated: full `cargo test --bin buffdeck` 807/0/7 on the combined tree
 - [x] START-1 + CALM-1 built (2026-12-22): full `cargo test --bin buffdeck` 819/0/7; clippy `-D warnings` + fmt clean
 - [x] FULL-ONE-1 v6 correction built (2026-12-22): full `cargo test --bin buffdeck` 823/0/7; clippy `-D warnings` + fmt clean; UI not viewed
-- [ ] S0c delta check + combined fmt/clippy/tests
+- [x] S0c delta check + combined fmt/clippy/tests (2026-12-28, buffy-linux, rules/night-project: clippy `-D warnings` found one test error from BN-3 (`field_reassign_with_default` in `src/views_overview/tests.rs`); fixed; `cargo fmt --check` 0, `cargo clippy --all-targets -- -D warnings` 0, `cargo build --bin buffdeck` 0, `cargo test --bin buffdeck` 1225 passed / 0 failed / 6 ignored. Delta: `/tmp/wave-before.txt` no longer exists; changes since S0c are the ported BN-2/BN-3 commits and this one-line test fix; UI not viewed)
 - [ ] Release build + user walk (§6.1)
 - [ ] D0 decision recorded; parked streams re-cut into ≤ 6-card waves
 

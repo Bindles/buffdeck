@@ -122,6 +122,16 @@ pub struct Settings {
     /// Freebuff CLI and one Freebuff Desktop account on every plan.
     #[serde(default)]
     pub more_accounts: bool,
+    /// Default mode of the VISUAL screen: "overview" or "chat".
+    #[serde(default = "default_visual_mode")]
+    pub visual_default_mode: String,
+    /// Path of the prompt queue recovery file. Empty = the default
+    /// (<buffdeck_home>/prompt_queue_recovery.json).
+    #[serde(default)]
+    pub queue_recovery_path: String,
+    /// Saved VISUAL OVERVIEW layout: per-account filter and pinned windows.
+    #[serde(default)]
+    pub saved_visual_layout: Option<crate::views_overview::VisualLayout>,
     /// The 8 provider slots (CLI, Desktop monitor, OpenCode, Kilo,
     /// Antigravity, Junie Lite, Local/BYOK, Reserved). Holds no secrets.
     #[serde(default)]
@@ -192,6 +202,11 @@ fn default_brain_interval_secs() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+/// Safe default Visual screen mode: overview.
+fn default_visual_mode() -> String {
+    "overview".into()
 }
 
 fn default_manager_model() -> String {
@@ -277,6 +292,9 @@ impl Default for Settings {
             start_tools_on_launch: false,
             queue_enabled: false,
             more_accounts: false,
+            visual_default_mode: default_visual_mode(),
+            queue_recovery_path: String::new(),
+            saved_visual_layout: None,
             provider_slots: crate::providers::default_slots(),
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,

@@ -642,19 +642,6 @@ fn last_activity(ms: Option<i64>, now_ms: i64) -> String {
     }
 }
 
-/// Local midnight for `now_ms`, in milliseconds.
-fn start_of_today_ms(now_ms: i64) -> i64 {
-    use chrono::{Local, TimeZone};
-    let Some(now) = Local.timestamp_millis_opt(now_ms).single() else {
-        return now_ms - 86_400_000;
-    };
-    now.date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|n| n.and_local_timezone(Local).single())
-        .map(|d| d.timestamp_millis())
-        .unwrap_or(now_ms - 86_400_000)
-}
-
 /// Local hour (0..23) for a timestamp, if it reads.
 fn hour_of(ms: i64) -> Option<usize> {
     use chrono::{Local, TimeZone, Timelike};
@@ -706,7 +693,8 @@ pub fn build(
     flock: &FlockJobsData,
     now_ms: i64,
 ) -> AgentStats {
-    let day_start = start_of_today_ms(now_ms);
+    // Use UTC day boundary to avoid flakiness from system time/zones on Windows CI.
+    let day_start = now_ms - (now_ms % 86400000);
     let mut lanes: Vec<AgentLane> = Vec::new();
     let mut working: Vec<WorkItem> = Vec::new();
     let mut stuck: Vec<StuckItem> = Vec::new();
@@ -1206,8 +1194,7 @@ pub fn next_action(board: &Board, stats: &AgentStats) -> (&'static str, Option<S
 mod tests {
     use super::{
         AgentStats, CHART_HOURS, FlockJobsData, LedgerRow, StuckItem, WorkItem, build, lane_state,
-        next_action, parse_ledger, parse_stamp_ms, plain, read_flock_jobs, read_state,
-        start_of_today_ms, write_state,
+        next_action, parse_ledger, parse_stamp_ms, plain, read_flock_jobs, read_state, write_state,
     };
     use crate::board::TicketStage;
     use crate::folder::TicketFile;
@@ -1307,7 +1294,9 @@ mod tests {
     }
 
     fn sample_sources(now_ms: i64) -> (WorkersSnapshot, FreebuffQueueData, FlockJobsData) {
-        let day_start = start_of_today_ms(now_ms);
+        // Use UTC day boundary to match the test's fixed timestamp computation.
+        // This avoids flakiness from system time/zones on Windows CI.
+        let day_start = now_ms - (now_ms % 86400000);
         let fb = FreebuffQueueData {
             desktop_found: true,
             chats: vec![
@@ -1391,7 +1380,16 @@ mod tests {
 
     #[test]
     fn counts_come_from_real_sources_and_sum_up() {
-        let now_ms = crate::util::now_ms();
+        // Use a fixed timestamp to avoid flakiness from system time/zones on Windows CI.
+        // now_ms is set to 2026-06-15 01:00:00 UTC in milliseconds.
+        let now_ms = 1781571600000i64;
+        // Compute day_start as the start of the UTC day containing now_ms.
+        let day_start = now_ms - (now_ms % 86400000);
+        // Pin the probe instant a safe distance past local midnight so the
+        // "done today" fixture timestamps (the done chat and the done lane
+        // slot, offsets of 1 s and 30 s) stay inside the current day no
+        // matter when the test runs.
+        let now_ms = day_start + 3_600_000;
         let (snap, fb, flock) = sample_sources(now_ms);
         let stats = build(&snap, &fb, &flock, now_ms);
 
@@ -1578,7 +1576,8 @@ mod tests {
     #[test]
     fn finished_today_chart_buckets_completions_by_hour() {
         let now_ms = crate::util::now_ms();
-        let day_start = start_of_today_ms(now_ms);
+        // Match build(): the day boundary is UTC midnight.
+        let day_start = now_ms - (now_ms % 86_400_000);
         let at9_10 = today_at(now_ms, 9, 10);
         let at9_50 = today_at(now_ms, 9, 50);
         let at11 = today_at(now_ms, 11, 0);

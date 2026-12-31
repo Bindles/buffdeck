@@ -115,6 +115,7 @@ impl AppView {
         scroll = scroll.child(self.one_layout_card(cx));
         scroll = scroll.child(self.appearance_card(cx));
         scroll = scroll.child(self.prompt_queue_card(cx));
+        scroll = scroll.child(self.visual_defaults_card(window, cx));
         scroll = scroll.child(self.advanced_card(cx));
         if self.settings_advanced {
             scroll = scroll.child(self.templates_card(window, cx));

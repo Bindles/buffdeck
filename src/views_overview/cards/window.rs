@@ -99,6 +99,8 @@ impl AppView {
             ("IDLE · READY".to_string(), accent, false)
         };
 
+        let pinned = self.visual_ui.pinned.get(tab).copied().unwrap_or(false);
+
         // Desktop-style title bar.
         let title_bar = div()
             .flex()
@@ -122,7 +124,21 @@ impl AppView {
                     .flex_none()
                     .child(div().size(px(6.)).rounded(px(999.)).bg(hxa(p.rose, 0.75)))
                     .child(div().size(px(6.)).rounded(px(999.)).bg(hxa(p.amber, 0.75)))
-                    .child(div().size(px(6.)).rounded(px(999.)).bg(hxa(p.lime, 0.75))),
+                    .child(div().size(px(6.)).rounded(px(999.)).bg(hxa(p.lime, 0.75)))
+                    .child(
+                        button_base(
+                            format!("visual-pin-{}", tab),
+                            if pinned { "UNPIN" } else { "PIN" },
+                            p.cyan,
+                            pinned,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(slot) = this.visual_ui.pinned.get_mut(tab) {
+                                *slot = !*slot;
+                            }
+                            cx.notify();
+                        })),
+                    ),
             )
             .child(
                 div()

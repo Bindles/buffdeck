@@ -637,12 +637,73 @@ impl AppView {
                         .is_some_and(|q| !q.items.is_empty() || q.paused)
             })
             .collect();
+        let shown_tabs = visible_tabs(
+            &live_tabs,
+            self.visual_ui.account_filter,
+            &self.visual_ui.pinned,
+        );
+        let mut filter_row = div().flex().items_center().gap_1().flex_wrap().child(
+            button_base(
+                "visual-filter-all",
+                "ALL",
+                if self.visual_ui.account_filter.is_none() {
+                    p.lime
+                } else {
+                    p.muted
+                },
+                self.visual_ui.account_filter.is_none(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.visual_ui.account_filter = None;
+                cx.notify();
+            })),
+        );
+        for account in 0..MAX_PROFILES {
+            let on = self.visual_ui.account_filter == Some(account);
+            filter_row = filter_row.child(
+                button_base(
+                    format!("visual-filter-{}", account),
+                    format!("A{}", account + 1),
+                    if on { p.lime } else { p.muted },
+                    on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.visual_ui.account_filter = Some(account);
+                    cx.notify();
+                })),
+            );
+        }
+        let has_saved_layout = self.settings.saved_visual_layout.is_some();
+        let save_layout = button_base("visual-layout-save", "SAVE LAYOUT", p.cyan, false).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.settings.saved_visual_layout = Some(this.visual_ui.snapshot_layout());
+                this.save_settings();
+                this.toast("Visual layout saved.", pal().cyan);
+                cx.notify();
+            }),
+        );
+        let restore_layout = button_base(
+            "visual-layout-restore",
+            "RESTORE LAYOUT",
+            if has_saved_layout { p.amber } else { p.muted },
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(layout) = this.settings.saved_visual_layout.clone() {
+                this.visual_ui.apply_layout(&layout);
+                this.toast("Visual layout restored.", pal().amber);
+            } else {
+                this.toast("No saved visual layout yet.", pal().muted);
+            }
+            cx.notify();
+        }));
         col = col.child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .w_full()
+                .flex_wrap()
                 .child(section_label("RUNNING WINDOWS", p.cyan))
                 .child(pill(
                     format!("{} OPEN", live_tabs.len()),
@@ -650,6 +711,14 @@ impl AppView {
                     0.1,
                     p.cyan,
                 ))
+                .when(live_tabs.len() != shown_tabs.len(), |el| {
+                    el.child(pill(
+                        format!("{} SHOWN", shown_tabs.len()),
+                        p.amber,
+                        0.1,
+                        p.amber,
+                    ))
+                })
                 .when(working_count > 0, |el| {
                     el.child(pill(
                         format!("{} WORKING", working_count),
@@ -658,7 +727,10 @@ impl AppView {
                         p.lime,
                     ))
                 })
-                .child(div().flex_1()),
+                .child(div().flex_1())
+                .child(filter_row)
+                .child(save_layout)
+                .child(restore_layout),
         );
         if live_tabs.is_empty() {
             col = col.child(
@@ -698,8 +770,29 @@ impl AppView {
                             .child("Pick an account below and press START, or open DECK to choose a folder. Every live chat appears here as a friendly card with status, queue and its last reply."),
                     ),
             );
+        } else if shown_tabs.is_empty() {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(TILE_RADIUS))
+                    .bg(hxa(p.bg_deep, 0.6))
+                    .border_1()
+                    .border_color(hxa(p.border, 0.6))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.))
+                            .text_color(hx(p.muted))
+                            .child("No open windows for this account. Press ALL to show every account."),
+                    ),
+            );
         } else {
-            for chunk in live_tabs.chunks(2) {
+            for chunk in shown_tabs.chunks(2) {
                 let mut row = div().flex().flex_wrap().items_start().gap_3().w_full();
                 for t in chunk {
                     row = row.child(self.render_visual_window_card(*t, now, cx));

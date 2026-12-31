@@ -470,6 +470,19 @@ impl AppView {
                 }
                 cx.notify();
             }
+            "recoverypath" => {
+                let raw = self.input_text("recoverypath").trim().to_string();
+                // Empty resets to the default path under the BuffDeck home.
+                self.settings.queue_recovery_path = raw;
+                self.save_settings();
+                self.set_input_text("recoverypath", self.settings.queue_recovery_path.clone());
+                if self.settings.queue_recovery_path.is_empty() {
+                    self.toast("Queue recovery path reset to the default.", pal().cyan);
+                } else {
+                    self.toast("Queue recovery path saved.", pal().cyan);
+                }
+                cx.notify();
+            }
             "pairpc" | "paircode" => {
                 let pc = self.input_text("pairpc").trim().to_string();
                 let code = self.input_text("paircode").trim().to_string();

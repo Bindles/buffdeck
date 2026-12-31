@@ -67,6 +67,15 @@ pub(super) fn sanitize_account_settings(s: &mut Settings) {
     }
 }
 
+/// Keep the Visual default mode in range: only "overview" and "chat" are
+/// accepted, anything else falls back to the safe default.
+pub(super) fn sanitize_visual_settings(s: &mut Settings) {
+    if !matches!(s.visual_default_mode.trim(), "overview" | "chat") {
+        s.visual_default_mode = "overview".into();
+    }
+    s.saved_visual_layout = s.saved_visual_layout.take().map(|l| l.normalized());
+}
+
 /// Migrate old sidebar layouts and drop unknown panel ids.
 pub(super) fn migrate_layout(s: &mut Settings, had_layout_version: bool) {
     // One-time migration to the calmer default layout. Reset the version so

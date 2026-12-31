@@ -12,6 +12,102 @@ use crate::views_common::card;
 use crate::widgets::*;
 
 impl AppView {
+    /// Set the default Visual screen mode from the CONFIG card.
+    fn set_visual_default_mode(&mut self, mode: &'static str, cx: &mut Context<Self>) {
+        self.settings.visual_default_mode = mode.to_string();
+        // Apply immediately when the Visual screen is showing.
+        self.visual_ui.mode = self.settings.visual_mode();
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// VISUAL DEFAULTS + QUEUE RECOVERY card: default Visual/Chat mode and the
+    /// prompt queue recovery file path.
+    pub(super) fn visual_defaults_card(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal();
+        let v_chat_on = self.settings.visual_default_mode.trim() == "chat";
+        let v_overview_on = !v_chat_on;
+        let v_overview_btn = button_base(
+            "visual-setting-overview",
+            "OVERVIEW",
+            if v_overview_on { p.lime } else { p.muted },
+            v_overview_on,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_visual_default_mode("overview", cx);
+        }));
+        let v_chat_btn = button_base(
+            "visual-setting-chat",
+            "CHAT",
+            if v_chat_on { p.lime } else { p.muted },
+            v_chat_on,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_visual_default_mode("chat", cx);
+        }));
+        let rec_path = self.settings.queue_recovery_path();
+        let visual_body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(section_label("VISUAL DEFAULT MODE", p.muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(v_overview_btn)
+                    .child(v_chat_btn),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child("Default mode of the VISUAL screen: Overview shows the desktop-style control room; CHAT opens the graphical chat timeline."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .child(key_value(
+                        "QUEUE RECOVERY PATH",
+                        crate::stats::shorten_path(&rec_path.to_string_lossy()),
+                        p.text_soft,
+                    ))
+                    .child(self.input_box(
+                        "recoverypath",
+                        "e.g. /home/you/.config/buffdeck/prompt_queue_recovery.json",
+                        window,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .text_color(hx(p.muted))
+                    .whitespace_normal()
+                    .child("Queue recovery path: the file that holds removed prompts. Empty uses the default under the BuffDeck home. Save the box to set it; the next launch loads recovery from there."),
+            );
+        card(
+            "VISUAL DEFAULTS + QUEUE RECOVERY",
+            "Visual/Chat mode default and recovery path",
+            p.amber,
+            visual_body.into_any_element(),
+        )
+        .into_any_element()
+    }
+
     /// FREEBUFF DESKTOP APP card: desktop data folder, account, latest thread.
     pub(super) fn desktop_card(&self) -> AnyElement {
         let p = pal();
