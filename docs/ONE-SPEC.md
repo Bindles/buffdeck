@@ -1,5 +1,13 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
+### 31 December 2026 · Astra presentation update
+
+This section supersedes earlier layout defaults. New profiles start on ONE Home in Midnight. Explicit saved preferences still apply. Home starts with the live PC board, agent totals and project tiles. Board remains the selected folder’s project workflow. The seven destinations share a rail, title bar, surfaces and control treatment. Advanced tools remain reachable from Settings and the project workbench. The code visualization card is outside this change.
+
+Use trusted live CPU for workload, keep stale or missing readings unknown, and display the existing leader flag separately. Agents groups the full published roster by PC and charts local completion hours. The wide status line can identify a speaking channel. Needs you keeps queue order, identifies each decision group and explains the selected question inline. The Retry suggestion is presentation only. Existing keys, permissions, source files, dispatch, transport and control commands are unchanged.
+
+See the [design guide and wording](LOOK.md) and [picture comparison](screens/astra/index.html) for layout, fallback states and sample data limits.
+
 Status: **spec v5 (2026-12-22, fifth pass)** — v4 plus the user's follow-up:
 the app must sustain free APIs so the user never worries about running out;
 control other PCs with one click; never overwhelm the user with the number

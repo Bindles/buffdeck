@@ -1,5 +1,7 @@
 # Project context and architecture (2026-12-20)
 
+**2026-12-31 · Astra** — Home combines trusted PC reports with published agent counts. The seven ONE screens share the theme, rail and card treatment. Project, Team, Settings, queues and charts live in separate modules under src/views_one. See [LOOK](LOOK.md) for the decision labels, sample gallery and baseline.
+
 [Fleet core](FLEET-CORE.md) adds an opt-in SQLite journal, signed direct peer updates, job decisions and pull-based agent mail. No Freebuff send path is connected.
 
 This is the compact handoff record for future work, including the planned

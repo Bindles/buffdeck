@@ -1,5 +1,7 @@
 # BuffDeck core spec: many free agents, one unified workflow
 
+**2026-12-31 presentation update** — [ONE](docs/ONE-SPEC.md) starts new profiles on the Home live board in Midnight. [Design guide](docs/LOOK.md). The project folder stays authoritative. Existing provider and human-presence rules still apply.
+
 Status: **v2 (2026-12-21, user answers recorded)**. This file is the **core direction** of BuffDeck.
 Read it first, then [TASKS.md](TASKS.md),
 [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md) and

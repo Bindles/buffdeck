@@ -106,31 +106,35 @@ pub fn chip_menu(this_pc: &str, home_pc: &str, pcs: &[PcOption]) -> Vec<ChipMenu
     out
 }
 
-/// One slot state line: `Building ticket 2 of 5`, `Queued`,
-/// `Needs you: 1 question`, `Waiting`.
+/// Ticket IDs need not be consecutive. Show them as IDs, never as progress.
 pub fn factory_state_line(root: &Path) -> String {
     use crate::board::TicketStage;
     if !root.is_dir() {
-        return "Waiting".to_string();
+        return "Project status unknown".to_owned();
     }
     let board = crate::board::board_from_folder(root);
     if board.tickets.is_empty() {
-        return "Waiting".to_string();
+        return if root.join("docs/tickets").read_dir().is_err() {
+            "Ticket status unknown".into()
+        } else {
+            "No tickets yet".into()
+        };
     }
-    if let Some((i, t)) = board
+    if let Some(t) = board
         .tickets
         .iter()
-        .enumerate()
-        .find(|(_, t)| t.stage == TicketStage::Building || t.stage == TicketStage::Review)
+        .find(|t| matches!(t.stage, TicketStage::Building | TicketStage::Review))
     {
-        let number = t.id.trim_start_matches('0');
-        let number = if number.is_empty() { "0" } else { number };
-        let _ = i;
-        return format!("Building ticket {} of {}", number, board.tickets.len());
+        let stage = if t.stage == TicketStage::Review {
+            "In review"
+        } else {
+            "Building"
+        };
+        return format!("{stage} · ticket #{}", t.id);
     }
     if !board.needs_you.is_empty() {
         let n = board.needs_you.len();
-        return format!("Needs you: {} question{}", n, if n == 1 { "" } else { "s" });
+        return format!("{n} question{} for you", if n == 1 { "" } else { "s" });
     }
     if board
         .tickets
@@ -355,12 +359,12 @@ mod tests {
         folder::write_ticket(&build, &ticket("001", TicketStage::Done, false)).unwrap();
         folder::write_ticket(&build, &ticket("002", TicketStage::Building, false)).unwrap();
         folder::write_ticket(&build, &ticket("003", TicketStage::Tickets, false)).unwrap();
-        assert_eq!(factory_state_line(&build), "Building ticket 2 of 3");
+        assert_eq!(factory_state_line(&build), "Building · ticket #002");
 
         let needs = base.join("needs");
         fs::create_dir_all(needs.join("docs/tickets")).unwrap();
         folder::write_ticket(&needs, &ticket("001", TicketStage::Spec, true)).unwrap();
-        assert_eq!(factory_state_line(&needs), "Needs you: 1 question");
+        assert_eq!(factory_state_line(&needs), "1 question for you");
 
         let queued = base.join("queued");
         fs::create_dir_all(queued.join("docs/tickets")).unwrap();
@@ -369,7 +373,11 @@ mod tests {
 
         let empty = base.join("empty");
         fs::create_dir_all(&empty).unwrap();
-        assert_eq!(factory_state_line(&empty), "Waiting");
+        assert_eq!(factory_state_line(&empty), "Ticket status unknown");
+        fs::create_dir_all(empty.join("docs/tickets")).unwrap();
+        assert_eq!(factory_state_line(&empty), "No tickets yet");
+        folder::write_ticket(&empty, &ticket("092", TicketStage::Review, false)).unwrap();
+        assert_eq!(factory_state_line(&empty), "In review · ticket #092");
         let _ = fs::remove_dir_all(base);
     }
 

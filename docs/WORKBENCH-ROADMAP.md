@@ -1,5 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
+**2026-12-31 · Astra** — [ONE visual pass](LOOK.md) opens on Home for new profiles. Explicit choices and access to the older workbench remain available. A later pass can measure the animated board on physical PCs.
+
 [Fleet pass](FLEET-CORE.md) — Local round trip verified. Still open are a supported Buffy trigger, physical PC recovery, phone reachability and old laptop measurements.
 
 Status date: **2026-12-20**. **WB1–WB7 and WB9 core are implemented** (commits

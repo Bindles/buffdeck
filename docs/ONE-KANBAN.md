@@ -1,5 +1,7 @@
 # BuffDeck ONE — kanban, roadmap and tasklist
 
+**Astra presentation · 2026-12-31** — ONE Home, Agents, Needs you and the four supporting screens share one visual system. [Design and captures](LOOK.md). Physical PC checks, measured speed work and broader service coverage remain separate.
+
 Status: **v5 (2026-12-22, fifth pass)** — `/pd` plan (parallel delivery:
 contracts first, file-disjoint cards, one integrator, verify don't relay).
 v5 answers the user's follow-up: the app must **sustain free APIs** so the
