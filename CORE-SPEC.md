@@ -1,5 +1,7 @@
 # BuffDeck core spec: many free agents, one unified workflow
 
+**31 December · [Product finish and Lead Buffy handoff](docs/BUFFDECK-FINISH.md)** — C1–C3 reserved for Codex. Lead starts D1. Later waves are planned.
+
 **31 December 2026 · Dashboard** ONE uses a shared dashboard snapshot for display. Project folders and live action checks remain authoritative. An installed provider alone gives no evidence of remaining quota.
 
 

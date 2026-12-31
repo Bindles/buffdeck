@@ -1,5 +1,7 @@
 # Project context and architecture (2026-12-20)
 
+**31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 reserved for Codex. Lead starts D1. Later waves are planned.
+
 **31 December 2026 · Dashboard** The native app publishes dashboard.json in the Buffy loop directory. Screens share the in-memory snapshot. Older reports stay available for CLI readers. See [display rules](LOOK.md#shared-dashboard).
 
 
