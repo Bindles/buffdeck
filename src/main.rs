@@ -309,6 +309,9 @@ fn main() {
                 let closing = view.clone();
                 window.on_window_should_close(cx, move |_window, cx| {
                     closing.update(cx, |app, cx| app.on_window_closing(cx));
+                    // The hidden toast window keeps the last-window rule from
+                    // firing, so ask the platform to quit explicitly.
+                    cx.quit();
                     true
                 });
                 view
