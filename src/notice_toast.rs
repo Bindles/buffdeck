@@ -19,6 +19,7 @@ use crate::theme::{hx, hxa};
 use crate::widgets::FONT_UI;
 
 /// Window class and title of the one drawn toast window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const WINDOW_CLASS: &str = "Zed::Window";
 pub const WINDOW_TITLE: &str = "BuffDeck Notice Toast";
 
@@ -195,6 +196,7 @@ pub struct NoticeToastView {
     last_tick_ms: i64,
     last_placed_cards: usize,
     last_visible: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     attach_logged: bool,
     /// Linux toast window handle while a card is active. Opened on demand and
     /// closed when idle so no window maps at boot or takes focus.
@@ -299,6 +301,12 @@ impl NoticeToastView {
     fn place_native_window(&mut self, cards: usize, want_visible: bool) {
         win::place(self.hwnd, cards, want_visible);
     }
+
+    #[cfg(not(windows))]
+    fn attach_window(&mut self) {}
+
+    #[cfg(not(windows))]
+    fn place_native_window(&mut self, _cards: usize, _want_visible: bool) {}
 
     /// Linux: open the toast window only when a card is active, already
     /// placed in the bottom-right corner. `WindowKind::PopUp` is an X11

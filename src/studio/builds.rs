@@ -96,8 +96,9 @@ fn check(b: &Bundle) -> Result<usize> {
     for f in &b.files {
         let mut cmd = match f.name.rsplit('.').next().unwrap_or_default() {
             "py" => {
-                let mut c = Command::new("python3");
-                c.args([
+                let (program, lead) = crate::flowkit::python_command()?;
+                let mut c = Command::new(program);
+                c.args(&lead).args([
                     "-I",
                     "-S",
                     "-c",

@@ -1,3 +1,4 @@
+#![allow(clippy::missing_const_for_thread_local)]
 mod a2a;
 mod account_limits;
 mod account_projects;
@@ -39,6 +40,7 @@ mod fallback;
 mod fleet;
 mod fleet_core;
 mod flock_live;
+mod flock_send;
 mod flock_state;
 mod flowkit;
 mod folder;

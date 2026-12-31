@@ -172,7 +172,7 @@ mod tests {
         }
         let waker = Waker::from(Arc::new(ParkWaker(thread::current())));
         let mut cx = Context::from_waker(&waker);
-        let mut fut = Box::pin(fut);
+        let mut fut = std::pin::pin!(fut);
         loop {
             match fut.as_mut().poll(&mut cx) {
                 Poll::Ready(v) => return v,
