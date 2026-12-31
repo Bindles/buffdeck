@@ -16,6 +16,17 @@ impl Control {
         }
     }
 
+    /// The local retry deadline is separate from a provider quota reset.
+    pub fn quota_retry_at(&self, slot: usize, now: i64) -> Option<i64> {
+        self.inner
+            .lock()
+            .ok()?
+            .quota_paused_until
+            .get(slot)
+            .copied()
+            .filter(|t| *t > now)
+    }
+
     /// True while `slot` is in a worker quota pause at `now`.
     pub fn quota_paused(&self, slot: usize, now: i64) -> bool {
         self.inner

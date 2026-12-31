@@ -9,22 +9,20 @@
 use super::style::{BODY, CARD, CONTROL, MD, MONO, SECTION, SM, pal};
 use super::{OneScreen, one_btn};
 use crate::app::AppView;
-use crate::needs_you::{NeedKind, NeedsItem, Resolved, local_stamp};
+use crate::needs_you::{NeedsItem, Resolved, local_stamp};
 use crate::theme::{hx, hxa};
 use crate::views_common::{PAGE_PAD_X, PAGE_PAD_Y};
 use crate::widgets::FONT_UI;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// A retry keeps the job. Never recommend an approval or infer a preference
-/// from an arbitrary option position.
-fn group(item: &NeedsItem) -> (usize, &'static str, Option<&'static str>) {
-    match item.kind {
-        NeedKind::FlockBlocked => (2, "Buffy handles this", None),
-        NeedKind::Job | NeedKind::FlockAsk if item.options == ["Retry", "Remove"] => {
-            (1, "Buffy can help", Some("Retry"))
-        }
-        _ => (0, "Only Alex decides", None),
+fn group(item: &NeedsItem) -> (usize, &'static str, Option<&str>) {
+    use crate::needs_you::Owner;
+    match item.decision.owner {
+        Owner::Alex => (0, "Only Alex decides", None),
+        Owner::Assisted => (1, "Buffy can help", item.decision.recommendation.as_deref()),
+        Owner::Buffy => (2, "Buffy handles this", None),
+        Owner::Sender => (2, "Sender handles this", None),
     }
 }
 
@@ -163,16 +161,16 @@ impl AppView {
     ) -> AnyElement {
         let p = pal();
         let now = crate::util::now_ms();
-        let waiting = self.needs.items.len();
+        let waiting = self.dashboard.decisions.len();
         let unread = self.needs.unread.len();
         let done_today = self.needs.done_today(now);
         let selected = self.needs.selected;
         let last = self.needs.last_result.clone();
-        let items: Vec<NeedsItem> = self.needs.items.clone();
+        let items: Vec<NeedsItem> = self.dashboard.decisions.clone();
         let answered: Vec<Resolved> = self.needs.answered_recent(12);
         let answer_to = self.needs_answer_to.clone();
         let answer_draft = self.needs_answer_draft.clone();
-        let status = self.needs_status.clone();
+        let status = self.dashboard.status.clone();
         let read_once = self.needs_last_scan_ms > 0;
         let last_read = last_read_line(self.needs_last_scan_ms);
 
@@ -221,13 +219,17 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        // Keep the visual order identical to the existing arrow-key order.
-        for (idx, item) in items.iter().enumerate() {
+        // Keep the guided item next to its controls. Each click and number key
+        // still addresses the original queue index, even when the list wraps.
+        for offset in 0..items.len() {
+            let idx = (selected + offset) % items.len();
+            let item = &items[idx];
             let is_selected = idx == selected;
             let (category, group_name, pick) = group(item);
             let accent = [p.warn, p.accent, p.ok][category];
             let kind_color = accent;
-            let has_options = !item.options.is_empty();
+            let has_options = !item.options.is_empty()
+                && !matches!(item.decision.owner, crate::needs_you::Owner::Sender);
 
             let takes_text = item.takes_text();
             let answering = answer_to.as_deref() == Some(item.id.as_str());
@@ -268,13 +270,19 @@ impl AppView {
             let src = &item.source;
             let full_source = item.row_source(now);
             let original = item.source_label();
-            let project = if src.project.starts_with("flock/inbox/") {
+            let project = if src.project.starts_with("flock/") {
                 "Unknown".into()
             } else {
                 field(&src.project)
             };
             let origin = format!("Project  {project}    ·    PC  {}", field(&src.pc));
             let chat = src.chat.strip_prefix("job: ").unwrap_or(&src.chat);
+            let chat =
+                if chat == item.question || item.question.contains(&format!("Job \"{chat}\"")) {
+                    "Same as job"
+                } else {
+                    chat
+                };
             let source = format!("Chat  {}    ·    {}", field(chat), field(&item.time));
             let target = item
                 .flock_thread
@@ -289,7 +297,7 @@ impl AppView {
                     String::new()
                 };
                 format!(
-                    "Tap a choice{keys} to send your answer{target} here.{}",
+                    "Tap an option{keys} to reply{target}.{}",
                     if takes_text {
                         " Tap the card to write instead."
                     } else {
@@ -377,7 +385,19 @@ impl AppView {
                             div()
                                 .text_size(px(BODY))
                                 .text_color(hx(p.accent))
-                                .child(format!("Buffy’s pick · {v}")),
+                                .child(format!(
+                                    "{}’s pick · {v}",
+                                    item.decision.suggested_by.as_deref().unwrap_or("Sender")
+                                )),
+                        )
+                    })
+                    .when_some(item.decision.reason.clone(), |d, reason| {
+                        d.child(
+                            div()
+                                .text_size(px(BODY))
+                                .text_color(hx(p.secondary))
+                                .whitespace_normal()
+                                .child(reason),
                         )
                     })
                     .when(!answering, |d| {
@@ -568,22 +588,33 @@ impl AppView {
                 );
             }
         }
-        let guide = items
-            .get(selected)
-            .map(|item| {
-                let (_, name, pick) = group(item);
-                let action = if let Some(v) = pick {
-                    format!("Tap {v} to send that choice here, or choose another option.")
-                } else if !item.options.is_empty() {
-                    "Choose an answer below. Tapping it sends it immediately.".into()
-                } else if item.takes_text() {
-                    "Tap the question to write here. Check your reply before sending.".into()
-                } else {
-                    "You can read this here. The sender clears it.".into()
-                };
-                format!("{name} · {}  {action}", item.question)
-            })
-            .unwrap_or_else(|| "You’re caught up.".into());
+        let guide = items.get(selected).map(|item| {
+            let (class,_,pick)=group(item);
+            let accent=[p.warn,p.accent,p.ok][class];
+            let action=if answer_to.is_some(){
+                "Review your reply. Enter sends it and Esc cancels.".to_owned()
+            }else if let Some(v)=pick{
+                format!("Choose {v} to follow the suggestion, or pick another answer. Nothing is sent until you choose.")
+            }else if class==2{
+                "This is a status update. No reply is needed.".into()
+            }else if item.takes_text() && item.options.is_empty(){
+                "Open the question to write your reply. You can review it before sending.".into()
+            }else{
+                "This decision is yours. Tap an option to send it immediately.".into()
+            };
+            let progress=div().w_full().rounded(px(4.)).h(px(3.)).bg(hxa(accent,0.12))
+                .child(div().h_full().rounded(px(4.)).bg(hx(accent)).w(relative((selected+1) as f32/waiting as f32)));
+            let controls=div().flex().items_center().gap(px(SM))
+                .children([(false,"Previous"),(true,"Next")].map(|(down,label)|
+                    one_btn(format!("guide-{label}"),label,accent,false).on_click(cx.listener(move|this,_,_,cx|{
+                        if this.needs_answer_to.is_none(){this.needs.step(down);cx.notify();}
+                    }))));
+            let body=div().flex().flex_col().gap(px(SM)).child(progress)
+                .child(div().flex().flex_wrap().gap(px(SM)).items_center()
+                    .child(div().flex_1().flex_basis(px(240.)).min_w_0().text_size(px(BODY)).text_color(hx(p.secondary)).whitespace_normal().child(action))
+                    .when(waiting>1 && answer_to.is_none(),|d|d.child(controls)));
+            super::section_card("Buffy’s guide",&format!("{} of {}",selected+1,waiting),accent,body.into_any_element())
+        });
         let status_col = div()
             .id("one-needs-status")
             .flex_none()
@@ -592,9 +623,9 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(SM))
+            .child(super::usage::panel(&self.dashboard, true))
             .child(status_card("needs-status-power", "Power", &status.power))
             .child(status_card("needs-status-agents", "Agents", &status.agents))
-            .child(status_card("needs-status-usage", "Usage", &status.usage))
             .child(status_card(
                 "needs-status-reach",
                 "Connections",
@@ -614,19 +645,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(MD))
-            .when(waiting > 0, |d| {
-                d.child(super::section_card(
-                    "Buffy’s guide",
-                    "",
-                    p.accent,
-                    div()
-                        .text_size(px(BODY))
-                        .text_color(hx(p.text))
-                        .whitespace_normal()
-                        .child(guide)
-                        .into_any_element(),
-                ))
-            })
+            .children(guide)
             .children(content);
         let mut body = div().flex().flex_1().min_h_0().w_full().gap(px(MD));
         if compact {
@@ -766,27 +785,15 @@ mod tests {
     use crate::needs_you::{NeedSources, NeedsState};
 
     #[test]
-    fn picks_are_limited_to_retry_and_never_approvals() {
-        use crate::needs_you::{NeedKind, NeedsItem};
-        let mut item = NeedsItem {
-            id: "sample".into(),
-            kind: NeedKind::Approval,
-            source: Default::default(),
-            question: String::new(),
-            options: vec!["Retry".into(), "Remove".into()],
-            free_text: false,
-            arrived_ms: 0,
-            time: String::new(),
-            flock_thread: None,
-        };
-        assert_eq!(super::group(&item).2, None);
-        item.kind = NeedKind::Job;
-        assert_eq!(super::group(&item).2, Some("Retry"));
-        item.kind = NeedKind::FlockBlocked;
-        assert_eq!(super::group(&item).0, 2);
-        item.kind = NeedKind::FlockAsk;
-        item.options.reverse();
-        assert_eq!(super::group(&item).2, None);
+    fn arbitrary_choices_do_not_imply_a_recommendation() {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("owner".into(), "assisted".into());
+        fields.insert("recommendation".into(), "Yes".into());
+        let options = vec!["Retry".into(), "Remove".into()];
+        assert_eq!(
+            crate::needs_you::Decision::from_ask(&fields, &options, true).recommendation,
+            None
+        );
     }
 
     #[test]

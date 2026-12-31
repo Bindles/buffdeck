@@ -6,6 +6,7 @@ mod project;
 pub(crate) mod queue;
 mod settings;
 mod team;
+mod usage;
 fn supply_reset(reset: Option<i64>) -> String {
     reset
         .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
@@ -34,32 +35,6 @@ use crate::uptime::EngineStatus;
 use crate::uptime::{EngineAction, EngineState};
 
 use crate::widgets::*;
-
-/// Only advertise live speech from a recent published voice snapshot.
-pub(crate) fn talking() -> Option<String> {
-    let path = crate::buffy_agent::view_path(&crate::buffy_ctl::loop_dir());
-    if std::fs::metadata(&path)
-        .ok()?
-        .modified()
-        .ok()?
-        .elapsed()
-        .ok()?
-        .as_secs()
-        > 15
-    {
-        return None;
-    }
-    let view: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let voice = &view["voice"];
-    if voice["speaking"] != true || voice["mute"] == true {
-        return None;
-    }
-    ["chat", "send_target", "mode"]
-        .into_iter()
-        .filter_map(|key| voice[key].as_str())
-        .find(|s| !s.trim().is_empty())
-        .map(|s| s.chars().take(22).collect())
-}
 
 fn fleet_rows(board: bool) -> Option<Div> {
     let rows = crate::fleet_core::summaries(board, crate::util::now_ms());
@@ -1099,7 +1074,7 @@ impl AppView {
     pub fn render_one_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let cur = self.one.screen;
-        let waiting = self.needs.items.len();
+        let waiting = self.dashboard.decisions.len();
         div()
             .id("one-nav")
             .overflow_y_scroll()
@@ -1203,9 +1178,7 @@ impl AppView {
         }
         if matches!(self.one.screen, OneScreen::Home | OneScreen::Team)
             && !self.settings.reduce_motion
-            && crate::pc_status::live_hub(crate::util::now_ms())
-                .iter()
-                .any(|r| r.leader || r.rainbow)
+            && self.dashboard.pcs.iter().any(|r| r.leader || r.rainbow)
         {
             window.request_animation_frame();
         }
@@ -1779,7 +1752,49 @@ impl AppView {
                 .child(wrap(left))
                 .child(wrap(right))
         };
-        let open = self.wb_ui.running_count() + self.live_count();
+        let waiting = self.dashboard.decisions.len();
+        let issues = self.dashboard.quotas.iter().filter(|q| q.exhausted).count();
+        let links = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(SM))
+            .child(
+                one_btn("live-agents", "Agents", p.accent, false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.one.screen = OneScreen::Agents;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                one_btn(
+                    "live-usage",
+                    if issues > 0 {
+                        format!("Usage · {issues} at limit")
+                    } else {
+                        "Usage".into()
+                    },
+                    if issues > 0 { p.bad } else { p.highlight },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.one.screen = OneScreen::Team;
+                    cx.notify();
+                })),
+            )
+            .child(
+                one_btn(
+                    "live-needs",
+                    if waiting > 0 {
+                        format!("Needs you · {waiting}")
+                    } else {
+                        "Needs you".into()
+                    },
+                    if waiting > 0 { p.warn } else { p.secondary },
+                    waiting > 0,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_needs_you(window, cx))),
+            );
         let body = div()
             .id("one-home-scroll")
             .bg(hx(p.background))
@@ -1793,18 +1808,14 @@ impl AppView {
             .p(px(LG))
             .child(page_header(
                 "Live board",
-                "",
-                Some(
-                    pill(
-                        format!("{open} local tab{} open", if open == 1 { "" } else { "s" }),
-                        p.accent,
-                        0.08,
-                        p.accent,
-                    )
-                    .into_any_element(),
-                ),
+                &self.dashboard.caption(),
+                Some(links.into_any_element()),
             ))
-            .child(pcs::overview(width, self.settings.reduce_motion))
+            .child(pcs::overview(
+                &self.dashboard,
+                width,
+                self.settings.reduce_motion,
+            ))
             .children(fleet_rows(false))
             .child(projects_body.id("one-factories").flex_none())
             .child(pair(
@@ -1821,14 +1832,14 @@ impl AppView {
                     "Freebuff chats",
                     "",
                     p.accent,
-                    crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
+                    crate::views_freebuff::freebuff_panel(&self.dashboard.freebuff)
                         .into_any_element(),
                 ),
                 section_card(
                     "Freecode queue",
                     "",
                     p.accent,
-                    crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
+                    crate::views_freecode::freecode_panel(&self.dashboard.freecode)
                         .into_any_element(),
                 ),
             ))

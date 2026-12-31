@@ -1609,12 +1609,12 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
     // old file of a closed app).
     let now_ms = crate::util::now_ms();
     let agents = if view.app {
-        crate::agent_stats::read_state(dir).unwrap_or_else(|| crate::agent_stats::scan(now_ms))
+        crate::agent_stats::state_or_scan(dir, now_ms)
     } else {
         crate::agent_stats::scan(now_ms)
     };
     let agent_view = if view.app {
-        crate::agent_view::read_state(dir).unwrap_or_else(|| crate::agent_view::scan(now_ms))
+        crate::agent_view::state_or_scan(dir, now_ms)
     } else {
         crate::agent_view::scan(now_ms)
     };
@@ -4362,6 +4362,7 @@ mod tests {
             free_text: false,
             arrived_ms: now_ms,
             time: "2026-12-25 18:00:00".into(),
+            decision: Default::default(),
             flock_thread: None,
         };
         let stats = TaskStats {

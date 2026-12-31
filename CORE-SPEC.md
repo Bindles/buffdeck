@@ -1,5 +1,8 @@
 # BuffDeck core spec: many free agents, one unified workflow
 
+**31 December 2026 · Dashboard** ONE uses a shared dashboard snapshot for display. Project folders and live action checks remain authoritative. An installed provider alone gives no evidence of remaining quota.
+
+
 **2026-12-31 presentation update** — [ONE](docs/ONE-SPEC.md) starts new profiles on the Home live board in Midnight. [Design guide](docs/LOOK.md). The project folder stays authoritative. Existing provider and human-presence rules still apply.
 
 Status: **v2 (2026-12-21, user answers recorded)**. This file is the **core direction** of BuffDeck.

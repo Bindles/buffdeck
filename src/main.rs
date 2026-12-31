@@ -27,6 +27,7 @@ mod compare;
 mod computer;
 mod config;
 mod control;
+mod dashboard;
 mod desktop;
 mod desktop_pane;
 mod digest;

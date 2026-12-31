@@ -16,10 +16,10 @@ use gpui_kit::*;
 pub fn state_color(state: &str) -> u32 {
     let p = pal();
     match state {
-        "working" => p.accent,
-        "waiting" => p.warn,
+        "working" => p.ok,
+        "waiting" => p.highlight,
         "blocked" | "failed" => p.bad,
-        "done" => p.ok,
+        "done" => p.accent,
         _ => p.dim,
     }
 }
@@ -159,7 +159,7 @@ pub fn meta_line(row: &AgentRow) -> String {
 fn summary(view: &AgentView, compact: bool, narrow: bool) -> Div {
     let p = pal();
     let known = has_reports(view);
-    let c = &view.counts;
+    let [working, waiting, blocked, done] = crate::dashboard::counts(view);
     let mut left = div()
         .flex()
         .flex_col()
@@ -169,10 +169,10 @@ fn summary(view: &AgentView, compact: bool, narrow: bool) -> Div {
         .when(!compact, |d| d.flex_1());
     if known {
         let metrics = [
-            (c.working, "Working", p.ok),
-            (c.waiting, "Waiting", p.highlight),
-            (c.blocked, "Blocked", p.bad),
-            (c.done_today, "Done today", p.accent),
+            (working, "Working", p.ok),
+            (waiting, "Waiting", p.highlight),
+            (blocked, "Blocked", p.bad),
+            (done, "Done today", p.accent),
         ];
         left = left.child(
             div()
@@ -193,10 +193,16 @@ fn summary(view: &AgentView, compact: bool, narrow: bool) -> Div {
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
-                                .text_size(px(TITLE))
+                                .text_size(px(if n.is_some() { TITLE } else { BODY }))
                                 .line_height(px(HEADING))
-                                .text_color(hx(if n == 0 { p.dim } else { color }))
-                                .child(n.to_string()),
+                                .text_color(hx(if n.unwrap_or_default() == 0 {
+                                    p.dim
+                                } else {
+                                    color
+                                }))
+                                .child(
+                                    n.map(|v| v.to_string()).unwrap_or_else(|| "Unknown".into()),
+                                ),
                         )
                         .child(
                             div()
@@ -252,12 +258,7 @@ fn summary(view: &AgentView, compact: bool, narrow: bool) -> Div {
             )));
         }
     }
-    let history = known
-        && (view.chart.iter().any(|v| *v > 0)
-            || !view
-                .unknown_sources
-                .iter()
-                .any(|s| matches!(s.as_str(), "jobs/ledger.md" | "answers/")));
+    let history = crate::dashboard::history_known(view);
     let chart = super::chart::completions("one-agents-chart", history.then_some(&view.chart));
     div()
         .flex()
@@ -380,13 +381,13 @@ impl AppView {
         }
         .max(12);
         let now_ms = crate::util::now_ms();
-        let view = crate::agent_view::state_or_scan(&crate::buffy_ctl::loop_dir(), now_ms);
+        let view = &self.dashboard.agents;
         let mut rows_body = div().flex().flex_col().w_full();
-        if let Some(line) = empty_line(&view) {
+        if let Some(line) = empty_line(view) {
             rows_body = rows_body.child(help_line(line));
         }
         let mut selected = self.agents_selected.as_deref();
-        for (pc, rows) in grouped(&view) {
+        for (pc, rows) in grouped(view) {
             rows_body = rows_body.child(group_heading(&pc, rows.len(), narrow));
             for r in rows {
                 let key = crate::agent_view::row_key(r);
@@ -509,7 +510,7 @@ impl AppView {
                 "Activity",
                 "Reported states only",
                 p.accent,
-                summary(&view, compact, narrow).into_any_element(),
+                summary(view, compact, narrow).into_any_element(),
             ))
             .child(section_card(
                 "Agents by PC",
@@ -650,11 +651,11 @@ mod tests {
         assert_eq!(meta_line(&r), "Chat · working");
         assert_eq!(r.pill(), "WORKING");
         let p = super::pal();
-        assert_eq!(state_color("working"), p.accent);
-        assert_eq!(state_color("waiting"), p.warn);
+        assert_eq!(state_color("working"), p.ok);
+        assert_eq!(state_color("waiting"), p.highlight);
         assert_eq!(state_color("blocked"), p.bad);
         assert_eq!(state_color("failed"), p.bad);
-        assert_eq!(state_color("done"), p.ok);
+        assert_eq!(state_color("done"), p.accent);
         assert_eq!(state_color("unknown"), p.dim);
         assert_eq!(state_color("other"), p.dim);
     }

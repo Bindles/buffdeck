@@ -50,12 +50,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal();
-        let statuses = &self.wb_ui.up_statuses;
-        let agent_stats =
-            crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), crate::util::now_ms());
-        let pool = crate::engine::pool_from_statuses(statuses, &self.settings);
-        let ready = crate::engine::free_pool(&pool).len();
-        let engines = crate::engine::distinct_engines(&pool);
+        let statuses = &self.dashboard.statuses;
+        let agent_stats = &self.dashboard.stats;
+        let pool = &self.dashboard.pool;
+        let ready = crate::engine::free_pool(pool).len();
+        let engines = crate::engine::distinct_engines(pool);
+        let availability = if ready == 0
+            && pool
+                .iter()
+                .any(|s| s.state == crate::engine::SupplyState::Unknown)
+        {
+            "No free source confirmed ready".to_owned()
+        } else {
+            supply_line(ready, engines)
+        };
         let picked = crate::uptime::pick_next_engine(statuses);
 
         let (live_line, next_job) = match self.one_dir() {
@@ -65,7 +73,7 @@ impl AppView {
             ),
             Some(root) if root.is_dir() => {
                 let board = crate::board::board_from_folder(&root);
-                let (act, _) = crate::agent_stats::next_action(&board, &agent_stats);
+                let (act, _) = crate::agent_stats::next_action(&board, agent_stats);
                 let act = board::action(act);
                 let state = if board.tickets.is_empty() {
                     "No tickets yet".to_string()
@@ -269,7 +277,7 @@ impl AppView {
                 .w_full()
                 .flex_wrap()
                 .child(
-                    help_line(&supply_line(ready, engines))
+                    help_line(&availability)
                         .flex_1()
                         .min_w_0()
                         .flex_basis(px(220.))
@@ -605,8 +613,9 @@ impl AppView {
         };
 
         let mut sources = div().flex().flex_col().gap(px(SM));
-        for source in &pool {
-            let color = match source.state {
+        for source in pool {
+            let actual = source.state;
+            let color = match actual {
                 crate::engine::SupplyState::Ready => p.ok,
                 crate::engine::SupplyState::Working => p.accent,
                 crate::engine::SupplyState::Limit | crate::engine::SupplyState::Cooling => p.warn,
@@ -624,8 +633,10 @@ impl AppView {
                             .truncate()
                             .child(source.name.clone()),
                     )
-                    .child(pill(state_label(source.state.label()), color, 0.1, color))
-                    .child(help_line(&supply_reset(source.reset_at))),
+                    .child(pill(state_label(actual.label()), color, 0.1, color))
+                    .when(source.reset_at.is_some(), |d| {
+                        d.child(help_line(&supply_reset(source.reset_at)))
+                    }),
             );
         }
         if pool.is_empty() {
@@ -645,7 +656,7 @@ impl AppView {
                 "Buffy only picks free plans. You start Freebuff tabs yourself.",
             ));
 
-        let queue = crate::freecode_queue::scan();
+        let queue = &self.dashboard.freecode;
         let queue_hint = if queue.workers.len() > 3 {
             "Scroll for more workers"
         } else {
@@ -664,7 +675,9 @@ impl AppView {
             .pt(px(MD))
             .pb(px(XL))
             .child(page_header("Team", &live_line, None))
+            .child(usage::panel(&self.dashboard, false))
             .child(pcs::pc_status_card(
+                &self.dashboard,
                 crate::util::now_ms(),
                 self.settings.reduce_motion,
                 f32::from(window.viewport_size().width) < 710.,
@@ -685,7 +698,7 @@ impl AppView {
                         .w_full()
                         .max_h(px(260.))
                         .overflow_y_scroll()
-                        .child(crate::views_freecode::freecode_panel(&queue))
+                        .child(crate::views_freecode::freecode_panel(queue))
                         .into_any_element(),
                 ),
                 section_card(

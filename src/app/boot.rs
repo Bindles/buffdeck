@@ -284,7 +284,7 @@ impl AppView {
             notice_last_scan_ms: 0,
             notice_watch: crate::notices::NoticeWatch::default(),
             notice_toast,
-            needs_status: crate::needs_you::FlockStatus::default(),
+            dashboard: Default::default(),
             needs_answer_to: None,
             needs_answer_draft: String::new(),
             workers_refresh_ms: 0,

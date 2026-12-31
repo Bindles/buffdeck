@@ -6,6 +6,16 @@ Home answers two questions first. Which PC is working, and who is talking? Agent
 
 The [before](screens/astra/before/) and [after](screens/astra/after/) sets use the native application, isolated homes and sample data. Open the HTML file locally. Choose **Compare** to see both versions or select an image to inspect its pixels. Each screen has Midnight and Daylight captures at 1280 × 720, 1024 × 640, 1280 × 720 with the app scale set to 125%, and 404 × 720 with an 84 px rail and 320 px remaining. App scaling affects scale-aware controls. Windows display scaling was unchanged.
 
+## Shared dashboard
+
+[Latest screenshots](screens/dashboard/README.md) cover Home, Agents, Needs you and Team. The earlier comparison gallery preserves the first Astra pass.
+
+Home links to Agents, Usage and Needs you. The update line identifies how many PCs have reported. The UI shares one in-memory snapshot, exported as `dashboard.json` in the Buffy loop directory. Read `captured_ms` for collection time and `decisions_read_ms` for decision updates. Existing CLI files remain available. The project directory still owns the work. Sending an answer checks the live source.
+
+Shared questions can include `project`, `chat`, `owner: assisted`, `recommendation: Retry` and `reason: Keep the draft` in front matter. The guide names the sender as the source only when the reply path exists and one option matches. Previous and next move the current question to the top without answering it.
+
+Team and Needs you share usage reports from `flock/home/status/usage.md`. For example, `Kilo - 73% left | pc: asus | reset: 19:30` gives a measured balance. `Grok - out | pc: legion | next try: 21:45` gives a retry time. A retry does not predict the reset. A missing report stays unknown. Unknown activity history has no chart.
+
 ## Design language
 
 Use the shared [type and spacing](../src/views_one/style.rs) and [palettes](../src/theme.rs). Measurements are logical pixels. In Windows use Segoe UI for actions and headings, and Cascadia Mono for compact times. Use the platform fallback if unavailable.
@@ -77,7 +87,7 @@ Read **Activity** and **Agents by PC** from the same agent report. Show four cou
 | Group | Treatment | Decision |
 | --- | --- | --- |
 | Only Alex decides | Amber | Approvals, free text and other choices without a supported suggestion |
-| Buffy can help | Violet | For the exact Retry / Remove pair on jobs or shared questions, highlight Retry. Alex still sends it. |
+| Buffy can help | Violet | Buffy suggests Retry for blocked local jobs. Shared questions can carry a sender suggestion. Alex chooses. |
 | Buffy handles this | Green | A read-only shared blocker has no reply action. Its sender clears it. |
 
 Power, Agents, Usage, Connections and Latest notices stack below the questions under 900 px. Missing status reads Unknown. Use “Reading questions…” before the first scan and “Nothing needs you” with the last read time after a confirmed empty scan.
@@ -110,12 +120,12 @@ Pair **Accounts** with **Privacy and consent**. Place **Appearance** across the 
 
 - Violet is the main accent. Red stays legible for problems. The fourth PC gets mint. Later PCs reuse it.
 - New profiles start on Home in Midnight. An explicit saved layout or theme still wins. The seven ONE destinations share one shell. The older workbench remains accessible for tools outside this pass.
-- CPU is the only verified percentage used here. Quota resets, historical work and current load are distinct. The UI cannot supply a per-PC exhaustion time when the source lacks one.
-- The three decision labels are presentation rules. Retry is a fixed suggestion for the exact pair above. The queue provides no model recommendation or proof of automatic ownership. No automatic reply, retry or approval was added.
+- Show CPU and provider percentages only with supporting reports. Quota resets, historical work and current load are distinct. The UI cannot supply a per-PC exhaustion time when the source lacks one.
+- Decision records carry the owner, recommendation, reason and source. Sender-owned items without a reply path are read-only. No automatic reply, retry or approval was added.
 - The gallery uses sample data and a fixed, read-only agent report in temporary homes. It demonstrates presentation, not a live three-PC test. Some tools are detected locally. No real messages were sent.
 - One idle sample on Home with motion on, Windows unoptimized debug build, 1280 × 720, hidden desktop, five seconds, measured 37.2% of one logical CPU and 95.9 MiB working set. The fixed sample report prevented the test instance from replacing it. This is a baseline only. No speed work in this pass.
 
-## Verification
+## First Astra pass verification
 
 Windows passed cargo fmt --check, cargo clippy --all-targets -- -D warnings and cargo test --bin buffdeck with 1,331 passed, 0 failed and 9 ignored. The clean PATH included the Rust toolchain, Windows system tools, Git for Windows including its usr/bin utilities, Python and Node. The test suite calls true, false and sleep. The screenshot check verified dimensions and the selected rail destination for all 112 comparisons. Four extra pictures demonstrate speech and a populated board. The final lint simplification to the age-color fallback has no visual effect.
 

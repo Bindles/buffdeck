@@ -200,10 +200,9 @@ impl AppView {
                 ),
             );
         }
-        let now_ms = crate::util::now_ms();
-        let agent_stats = crate::agent_stats::state_or_scan(&crate::buffy_ctl::loop_dir(), now_ms);
+        let agent_stats = &self.dashboard.stats;
         let (action_label, action_ticket_click) =
-            crate::agent_stats::next_action(&board, &agent_stats);
+            crate::agent_stats::next_action(&board, agent_stats);
         let ribbon_row = div()
             .flex()
             .items_center()
@@ -274,10 +273,13 @@ impl AppView {
         }
 
         // The question stays above the tickets even on a busy board.
-        let waiting = self.needs.items.len();
+        let waiting = self.dashboard.decisions.len();
         let cue_text = needs_cue_line(
             waiting,
-            self.needs.items.first().map(|i| i.question.as_str()),
+            self.dashboard
+                .decisions
+                .first()
+                .map(|i| i.question.as_str()),
         );
         if waiting > 0 {
             flow_body = flow_body.child(
@@ -587,7 +589,7 @@ impl AppView {
             .w_full()
             .flex()
             .flex_col()
-            .child(page.child(live_agents(&agent_stats)))
+            .child(page.child(live_agents(agent_stats)))
             .into_any_element()
     }
 }

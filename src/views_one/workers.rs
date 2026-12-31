@@ -53,7 +53,12 @@ pub fn slot_line(text: &str, max_chars: usize) -> String {
 
 /// The reserve is already included in the free count.
 fn summary(snap: &WorkersSnapshot) -> String {
-    if snap.slots.is_empty() {
+    if snap.slots.is_empty()
+        || snap
+            .slots
+            .iter()
+            .all(|s| s.state == crate::workers::SlotState::Unknown)
+    {
         return "Availability unknown".into();
     }
     let waiting = snap
@@ -273,8 +278,7 @@ impl AppView {
     /// WORKERS: flat rows, one state pill per slot, newest state first.
     pub fn render_one_workers(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
-        let now = crate::util::now_ms();
-        let snap = crate::workers::scan(now);
+        let snap = &self.dashboard.workers;
         let send_to = self.workers_send_to.clone();
         let draft = self.workers_draft.clone();
         let selected_row = self.workers_selected.clone();
@@ -284,7 +288,7 @@ impl AppView {
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(BODY))
             .text_color(hx(p.text))
-            .child(summary(&snap))
+            .child(summary(snap))
             .into_any_element();
 
         let mut rows: Vec<AnyElement> = snap

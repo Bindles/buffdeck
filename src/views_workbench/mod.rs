@@ -111,6 +111,7 @@ pub struct WorkbenchUi {
     /// True when the ALL ENGINES card lists every project (not just six).
     pub ae_show_all: bool,
     /// Cached uptime strip rows (CORE-7) and last refresh time.
+    pub fc_usage: Option<crate::freecode::FreecodeUsage>,
     pub up_statuses: Vec<crate::uptime::EngineStatus>,
     pub up_checked_ms: i64,
     /// Cached chat activity feed from the buffy-voice speaker log.
@@ -153,6 +154,7 @@ impl WorkbenchUi {
             ae_index: None,
             ae_checked_ms: 0,
             ae_show_all: false,
+            fc_usage: None,
             up_statuses: Vec::new(),
             up_checked_ms: 0,
             activity: Default::default(),

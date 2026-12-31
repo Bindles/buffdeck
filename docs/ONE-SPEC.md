@@ -1,5 +1,8 @@
 # BuffDeck ONE — the simple, unified, agent-driven app
 
+**31 December 2026 · Dashboard** Read dashboard.json schema 1 for display. Unknown counts and missing history are null. A shared recommendation requires a reply path, explicit assistance and a unique matching choice. Alex sends replies. [Data formats](LOOK.md#shared-dashboard).
+
+
 ### 31 December 2026 · Astra presentation update
 
 This section supersedes earlier layout defaults. New profiles start on ONE Home in Midnight. Explicit saved preferences still apply. Home starts with the live PC board, agent totals and project tiles. Board remains the selected folder’s project workflow. The seven destinations share a rail, title bar, surfaces and control treatment. Advanced tools remain reachable from Settings and the project workbench. The code visualization card is outside this change.

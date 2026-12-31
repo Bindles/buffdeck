@@ -86,19 +86,8 @@ fn crown_alpha(phase_ms: i64, reduce_motion: bool) -> f32 {
     }
 }
 
-fn workload(row: &PcRow) -> Option<f32> {
-    if !row.is_live() {
-        return None;
-    }
-    row.cpu_trusted
-        .as_deref()?
-        .trim_end_matches('%')
-        .parse::<f32>()
-        .ok()
-        .filter(|n| (0.0..=100.).contains(n))
-}
-
-fn pc_row(row: &PcRow, now: i64, still: bool, narrow: bool) -> Stateful<Div> {
+use crate::dashboard::{Snapshot, workload};
+fn pc_row(data: &Snapshot, row: &PcRow, now: i64, still: bool, narrow: bool) -> Stateful<Div> {
     use super::style::{age_color, pc_color};
     use crate::theme::{hsa, mix};
     let p = pal();
@@ -106,11 +95,17 @@ fn pc_row(row: &PcRow, now: i64, still: bool, narrow: bool) -> Stateful<Div> {
     let phase = if still { 0 } else { now };
     let load = workload(row);
     let high = load.is_some_and(|n| n > 50.);
-    let usage = row
-        .beat
-        .as_ref()
-        .and_then(|b| b.work.as_deref())
-        .filter(|v| row.is_live() && v.to_ascii_lowercase().starts_with("out of usage"));
+    let limit = data
+        .quotas
+        .iter()
+        .find(|q| q.exhausted && q.pc.as_deref() == Some(row.key.as_str()))
+        .map(|q| format!("{} · Out of usage · {}", q.name, q.timing()));
+    let usage = limit.as_deref().or_else(|| {
+        row.beat
+            .as_ref()
+            .and_then(|b| b.work.as_deref())
+            .filter(|v| row.is_live() && v.to_ascii_lowercase().starts_with("out of usage"))
+    });
     let color = if usage.is_some() {
         p.bad
     } else if high {
@@ -250,9 +245,11 @@ fn pc_row(row: &PcRow, now: i64, still: bool, narrow: bool) -> Stateful<Div> {
                 .justify_between()
                 .when(narrow, |d| d.w_full())
                 .when(!narrow, |d| d.w(px(222.)))
+                .flex_wrap()
                 .child(
                     div()
                         .text_size(px(BODY))
+                        .whitespace_normal()
                         .text_color(hx(if usage.is_some() { p.bad } else { p.secondary }))
                         .child(note),
                 )
@@ -270,18 +267,17 @@ fn pc_row(row: &PcRow, now: i64, still: bool, narrow: bool) -> Stateful<Div> {
         )
 }
 
-pub(super) fn overview(width: f32, still: bool) -> Div {
+pub(super) fn overview(data: &Snapshot, width: f32, still: bool) -> Div {
     let now = crate::util::now_ms();
     let p = pal();
-    let view = crate::agent_view::state_or_scan(&crate::buffy_ctl::loop_dir(), now);
-    let known = view.agents.iter().any(|r| r.state != "unknown");
-    let c = view.counts;
+    let view = &data.agents;
+    let [working, waiting, blocked, done] = crate::dashboard::counts(view);
     let stats = div().flex().flex_wrap().gap(px(SM)).children(
         [
-            (c.working, "Working", p.ok),
-            (c.waiting, "Waiting", p.highlight),
-            (c.blocked, "Blocked", p.bad),
-            (c.done_today, "Done today", p.accent),
+            (working, "Working", p.ok),
+            (waiting, "Waiting", p.highlight),
+            (blocked, "Blocked", p.bad),
+            (done, "Done today", p.accent),
         ]
         .map(|(v, label, color)| {
             div()
@@ -295,10 +291,10 @@ pub(super) fn overview(width: f32, still: bool) -> Div {
                 .min_h(px(91.))
                 .child(
                     div()
-                        .text_size(px(if known { 24. } else { 13. }))
+                        .text_size(px(if v.is_some() { 24. } else { 13. }))
                         .font_weight(FontWeight::BOLD)
                         .text_color(hx(color))
-                        .child(if known {
+                        .child(if let Some(v) = v {
                             v.to_string()
                         } else {
                             "Unknown".into()
@@ -323,7 +319,7 @@ pub(super) fn overview(width: f32, still: bool) -> Div {
                 .flex()
                 .min_w_0()
                 .when(width >= 970., |d| d.flex_1())
-                .child(board(now, still, width < 710.)),
+                .child(board(data, now, still, width < 710.)),
         )
         .child(
             div()
@@ -341,14 +337,14 @@ pub(super) fn overview(width: f32, still: bool) -> Div {
         )
 }
 
-fn board(now: i64, still: bool, narrow: bool) -> Div {
+fn board(data: &Snapshot, now: i64, still: bool, narrow: bool) -> Div {
     let p = pal();
-    let rows = crate::pc_status::live_hub(now);
+    let rows = &data.pcs;
     let mut list = div().flex().flex_col().gap(px(SM)).w_full();
     let known = ["asus", "aw", "legion"];
     for key in known {
         if let Some(row) = rows.iter().find(|r| r.key == key) {
-            list = list.child(pc_row(row, now, still, narrow));
+            list = list.child(pc_row(data, row, now, still, narrow));
         } else {
             list = list.child(div().p(px(MD)).text_color(hx(p.dim)).child(format!(
                 "{}   ·   Unknown",
@@ -361,7 +357,7 @@ fn board(now: i64, still: bool, narrow: bool) -> Div {
         }
     }
     for row in rows.iter().filter(|r| !known.contains(&r.key.as_str())) {
-        list = list.child(pc_row(row, now, still, narrow));
+        list = list.child(pc_row(data, row, now, still, narrow));
     }
     section_card(
         "PC workload",
@@ -370,8 +366,8 @@ fn board(now: i64, still: bool, narrow: bool) -> Div {
         list.into_any_element(),
     )
 }
-pub(super) fn pc_status_card(now: i64, still: bool, narrow: bool) -> AnyElement {
-    board(now, still, narrow).into_any_element()
+pub(super) fn pc_status_card(data: &Snapshot, now: i64, still: bool, narrow: bool) -> AnyElement {
+    board(data, now, still, narrow).into_any_element()
 }
 
 #[cfg(test)]

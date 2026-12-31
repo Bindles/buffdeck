@@ -1,5 +1,8 @@
 # Project context and architecture (2026-12-20)
 
+**31 December 2026 · Dashboard** The native app publishes dashboard.json in the Buffy loop directory. Screens share the in-memory snapshot. Older reports stay available for CLI readers. See [display rules](LOOK.md#shared-dashboard).
+
+
 **2026-12-31 · Astra** — Home combines trusted PC reports with published agent counts. The seven ONE screens share the theme, rail and card treatment. Project, Team, Settings, queues and charts live in separate modules under src/views_one. See [LOOK](LOOK.md) for the decision labels, sample gallery and baseline.
 
 [Fleet core](FLEET-CORE.md) adds an opt-in SQLite journal, signed direct peer updates, job decisions and pull-based agent mail. No Freebuff send path is connected.

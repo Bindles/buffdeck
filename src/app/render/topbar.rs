@@ -41,7 +41,8 @@ impl AppView {
         } else {
             p.muted
         };
-        let status_text = if let Some(channel) = one_on.then(crate::views_one::talking).flatten() {
+        let status_text = if let Some(channel) = self.dashboard.channel.as_ref().filter(|_| one_on)
+        {
             format!("{channel} · Talking now")
         } else if one_on && !self.wb_ui.studio.busy {
             if working > 0 {
@@ -258,126 +259,126 @@ impl AppView {
         // A new NEEDS YOU item wins the slot: source name, one line of the
         // question, and an OPEN button that jumps to that item.
         let in_queue = one_on && self.one.screen == crate::views_one::OneScreen::NeedsYou;
-        let toast_el: Option<Div> = if let Some(t) = self.needs.items.first().filter(|_| !in_queue)
-        {
-            let item_id = t.id.clone();
+        let toast_el: Option<Div> =
+            if let Some(t) = self.dashboard.decisions.first().filter(|_| !in_queue) {
+                let item_id = t.id.clone();
 
-            Some(
-                div()
-                    .max_w(px(if tiny {
-                        160.
-                    } else if compact {
-                        280.
-                    } else {
-                        820.
-                    }))
-                    .min_w_0()
-                    .min_h(px(30.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(corner)
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .bg(hxa(p.rose, 0.14))
-                    .border_1()
-                    .border_color(hxa(p.rose, 0.7))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .font_family(font)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(if one_on { 12. } else { 10.5 }))
-                            .line_height(px(18.))
-                            .text_color(hx(p.rose))
-                            .when(one_on, |el| el.truncate())
-                            .when(!one_on, |el| el.whitespace_normal().line_clamp(2))
-                            .child(t.drawn_toast_text())
-                            .id("top-needs-question")
-                            .tooltip({
-                                let question = t.toast_text();
-                                move |_, cx| {
-                                    cx.new(|_| {
-                                        crate::views_one::header::MachineTip(question.clone())
-                                    })
-                                    .into()
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("needs-toast-open")
-                            .flex_none()
-                            .h(px(22.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(hx(p.rose))
-                            .border_1()
-                            .border_color(hxa(p.rose, 0.8))
-                            .font_family(font)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(11.))
-                            .text_color(hx(p.panel))
-                            .hover(|s| s.bg(hx(crate::theme::mix(p.rose, p.text, 0.16))))
-                            .child("Open")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_needs_you_item(&item_id, window, cx);
-                            })),
-                    ),
-            )
-        } else {
-            match &self.toast {
-                Some((msg, color, ts)) if now - ts < 7000 => Some(
+                Some(
                     div()
                         .max_w(px(if tiny {
-                            120.
+                            160.
                         } else if compact {
-                            200.
+                            280.
                         } else {
-                            460.
+                            820.
                         }))
                         .min_w_0()
-                        .overflow_hidden()
                         .min_h(px(30.))
-                        .px(px(8.))
+                        .px(px(10.))
                         .py(px(4.))
                         .rounded(corner)
                         .flex()
                         .items_center()
-                        .bg(hxa(*color, 0.1))
+                        .gap_1()
+                        .bg(hxa(p.rose, 0.14))
                         .border_1()
-                        .border_color(hxa(*color, 0.4))
+                        .border_color(hxa(p.rose, 0.7))
                         .child(
                             div()
                                 .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
                                 .font_family(font)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(px(if one_on { 12. } else { 10.5 }))
                                 .line_height(px(18.))
-                                .text_color(hx(*color))
+                                .text_color(hx(p.rose))
                                 .when(one_on, |el| el.truncate())
                                 .when(!one_on, |el| el.whitespace_normal().line_clamp(2))
-                                .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS))
-                                .id("top-toast-text")
+                                .child(t.drawn_toast_text())
+                                .id("top-needs-question")
                                 .tooltip({
-                                    let msg = msg.clone();
+                                    let question = t.toast_text();
                                     move |_, cx| {
                                         cx.new(|_| {
-                                            crate::views_one::header::MachineTip(msg.clone())
+                                            crate::views_one::header::MachineTip(question.clone())
                                         })
                                         .into()
                                     }
                                 }),
+                        )
+                        .child(
+                            div()
+                                .id("needs-toast-open")
+                                .flex_none()
+                                .h(px(22.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .bg(hx(p.rose))
+                                .border_1()
+                                .border_color(hxa(p.rose, 0.8))
+                                .font_family(font)
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(11.))
+                                .text_color(hx(p.panel))
+                                .hover(|s| s.bg(hx(crate::theme::mix(p.rose, p.text, 0.16))))
+                                .child("Open")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_needs_you_item(&item_id, window, cx);
+                                })),
                         ),
-                ),
-                _ => None,
-            }
-        };
+                )
+            } else {
+                match &self.toast {
+                    Some((msg, color, ts)) if now - ts < 7000 => Some(
+                        div()
+                            .max_w(px(if tiny {
+                                120.
+                            } else if compact {
+                                200.
+                            } else {
+                                460.
+                            }))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .min_h(px(30.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(corner)
+                            .flex()
+                            .items_center()
+                            .bg(hxa(*color, 0.1))
+                            .border_1()
+                            .border_color(hxa(*color, 0.4))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .font_family(font)
+                                    .text_size(px(if one_on { 12. } else { 10.5 }))
+                                    .line_height(px(18.))
+                                    .text_color(hx(*color))
+                                    .when(one_on, |el| el.truncate())
+                                    .when(!one_on, |el| el.whitespace_normal().line_clamp(2))
+                                    .child(crate::util::shorten_paths(msg, TOAST_PATH_CHARS))
+                                    .id("top-toast-text")
+                                    .tooltip({
+                                        let msg = msg.clone();
+                                        move |_, cx| {
+                                            cx.new(|_| {
+                                                crate::views_one::header::MachineTip(msg.clone())
+                                            })
+                                            .into()
+                                        }
+                                    }),
+                            ),
+                    ),
+                    _ => None,
+                }
+            };
         let mut toast_slot = div()
             .flex_1()
             .min_w_0()

@@ -273,6 +273,7 @@ pub(crate) fn needs(now: i64) -> Vec<NeedsItem> {
                 free_text: false,
                 arrived_ms: e.at,
                 time: local_stamp(e.at),
+                decision: Default::default(),
                 flock_thread: None,
             }
         })

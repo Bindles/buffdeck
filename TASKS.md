@@ -1,5 +1,8 @@
 # BuffDeck master task board
 
+**31 December 2026 · Dashboard** Completed the ONE dashboard, decision ownership and quota display pass. See [the native captures](docs/screens/dashboard/README.md). Performance work remains separate.
+
+
 **Astra · 2026-12-31** — Reconciled the presentation from 1171b9d with main bdf24b6. Added the Home live board, shared styling, agent summary and chart, inline decision guide, day and night comparison set and idle sample. [Design and evidence](docs/LOOK.md). No speed pass or changes to the code visualization card.
 
 **Fleet and agent mail (2026-12-28, ASUS)** — Local file pickup, durable reply, replay and project mail passed in an isolated Windows desktop. See [evidence](docs/FLEET-CORE.md). A free scheduled worker with the OpenCode model answered job 0009 (answer 64 at 23:22:41 on 2026-12-27) with nobody logged in; a free Buffy schedule can run at most once every 15 minutes. Freebuff still needs a person present, with no local unattended trigger or exception. Multi-PC acceptance remains open.

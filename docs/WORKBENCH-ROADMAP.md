@@ -1,5 +1,8 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
+**31 December 2026 · Dashboard** Shipped linked Home summaries, guided decision navigation, shared quota bars and missing-report states. [Desktop and narrow captures](screens/dashboard/README.md).
+
+
 **2026-12-31 · Astra** — [ONE visual pass](LOOK.md) opens on Home for new profiles. Explicit choices and access to the older workbench remain available. A later pass can measure the animated board on physical PCs.
 
 [Fleet pass](FLEET-CORE.md) — Local round trip verified. Still open are a supported Buffy trigger, physical PC recovery, phone reachability and old laptop measurements.
