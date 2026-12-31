@@ -327,7 +327,7 @@ impl AppView {
             changed = true;
         }
         // Throttle queue-file reads when there is nothing pending.
-        if now.saturating_sub(self.wb_ui.workers_checked_ms) < 250 && self.wb_ui.worker_pending == 0
+        if now.saturating_sub(self.wb_ui.workers_checked_ms) < 2000 && self.wb_ui.worker_pending == 0
         {
             return changed;
         }

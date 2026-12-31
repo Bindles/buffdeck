@@ -1543,26 +1543,10 @@ impl NeedsState {
         had
     }
 
-    /// Blink the window title until read. Returns true when the title flips.
-    pub fn tick_blink(&mut self, now_ms: i64) -> bool {
-        if self.unread.is_empty() {
-            if self.blink_on {
-                self.blink_on = false;
-                return true;
-            }
-            return false;
-        }
-        if now_ms.saturating_sub(self.last_toggle_ms) >= 550 {
-            self.last_toggle_ms = now_ms;
-            self.blink_on = !self.blink_on;
-            return true;
-        }
-        false
-    }
-
-    /// Window title right now: blinking `● NEEDS YOU (N) · BuffDeck` until read.
+    /// Window title right now: `● NEEDS YOU (N) · BuffDeck` until read.
+    /// Steady on purpose: no timed title flip means no idle repaint.
     pub fn window_title(&self) -> String {
-        if self.unread.is_empty() || !self.blink_on {
+        if self.unread.is_empty() {
             "BuffDeck".to_string()
         } else {
             format!("● NEEDS YOU ({}) · BuffDeck", self.unread.len())
@@ -2363,6 +2347,10 @@ fn parse_inbox_file(
     })
 }
 
+fn dir_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
 fn collect_md(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -2401,6 +2389,53 @@ fn flock_inbox_needs(
             }
         }
         let seat_dir = inbox.join(&seat);
+        // Seat cache: 4 folder mtimes. When nothing moved, reuse the parsed
+        // seat items. When mail moved, list files and reuse each parsed file by
+        // path, so only new messages are read and no file is stat'd one by one.
+        static SEAT_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<
+                std::collections::HashMap<
+                    String,
+                    (
+                        (
+                            Option<std::time::SystemTime>,
+                            Option<std::time::SystemTime>,
+                            Option<std::time::SystemTime>,
+                            Option<std::time::SystemTime>,
+                        ),
+                        Vec<NeedsItem>,
+                    ),
+                >,
+            >,
+        > = std::sync::OnceLock::new();
+        static INBOX_FILE_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<NeedsItem>>>,
+        > = std::sync::OnceLock::new();
+        let cell =
+            INBOX_FILE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let seats_cache =
+            SEAT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let stamp = (
+            dir_mtime(&seat_dir),
+            dir_mtime(&seat_dir.join("new")),
+            dir_mtime(&seat_dir.join("doing")),
+            dir_mtime(&seat_dir.join("done")),
+        );
+        let seat_key = format!(
+            "{}|{}|{}|{}",
+            root.display(),
+            seat,
+            local.unwrap_or(""),
+            filter_local
+        );
+        if let Ok(g) = seats_cache.lock()
+            && let Some((at, items)) = g.get(&seat_key)
+            && *at == stamp
+        {
+            out.extend(items.clone());
+            continue;
+        }
+        let start_len = out.len();
         let maildir = ["new", "doing", "done"]
             .iter()
             .any(|d| seat_dir.join(d).is_dir());
@@ -2413,7 +2448,18 @@ fn flock_inbox_needs(
             collect_md(&seat_dir, &mut files);
         }
         for path in files {
-            let Some(item) = parse_inbox_file(root, &path, &seat, accounts) else {
+            let hit = cell.lock().ok().and_then(|g| g.get(&path).cloned());
+            let parsed = match hit {
+                Some(item) => item,
+                None => {
+                    let item = parse_inbox_file(root, &path, &seat, accounts);
+                    if let Ok(mut g) = cell.lock() {
+                        g.insert(path.clone(), item.clone());
+                    }
+                    item
+                }
+            };
+            let Some(item) = parsed else {
                 continue;
             };
             let stem = path
@@ -2433,6 +2479,10 @@ fn flock_inbox_needs(
             if seen.insert(key) {
                 out.push(item);
             }
+        }
+        let seat_items = out[start_len..].to_vec();
+        if let Ok(mut g) = seats_cache.lock() {
+            g.insert(seat_key, (stamp, seat_items));
         }
     }
     out
@@ -2582,15 +2632,25 @@ fn flock_queue_needs(
 /// no file is changed. When `this_pc` maps to a known flock machine, only
 /// inbox seats on this PC are read. Missing facts stay `unknown`.
 pub fn flock_needs(root: &Path, this_pc: &str, _now_ms: i64) -> Vec<NeedsItem> {
+    let t0 = std::time::Instant::now();
     let accounts = flock_accounts(root);
     let local = local_flock_machine(this_pc);
     let filter_local = local
         .as_deref()
         .is_some_and(|m| accounts.machines.contains(m));
     let mut out = flock_inbox_needs(root, &accounts, local.as_deref(), filter_local);
+    let t_inbox = t0.elapsed();
     let mut ledger_ids = BTreeSet::new();
     out.extend(flock_ledger_needs(root, &mut ledger_ids));
     out.extend(flock_queue_needs(root, &accounts, &ledger_ids));
+    if crate::app::tick::prof_on() {
+        crate::app::tick::prof_write(&format!(
+            "flock inbox={:.1} ledger_queue={:.1} items={}",
+            t_inbox.as_secs_f64() * 1000.0,
+            (t0.elapsed() - t_inbox).as_secs_f64() * 1000.0,
+            out.len()
+        ));
+    }
     out
 }
 
@@ -3430,21 +3490,12 @@ mod tests {
             chat_asks: vec![fake_chat_ask("m-blink", now)],
             ..Default::default()
         });
-        // First flip turns the title on.
-        assert!(state.tick_blink(now));
+        // The title shows the waiting count at once and stays steady.
         assert_eq!(state.window_title(), "● NEEDS YOU (1) · BuffDeck");
-        // Within the blink interval it stays on.
-        assert!(!state.tick_blink(now + 100));
         assert_eq!(state.window_title(), "● NEEDS YOU (1) · BuffDeck");
-        // After the interval it blinks off, then on again.
-        assert!(state.tick_blink(now + 600));
-        assert_eq!(state.window_title(), "BuffDeck");
-        assert!(state.tick_blink(now + 1200));
-        assert_eq!(state.window_title(), "● NEEDS YOU (1) · BuffDeck");
-        // Read: title stops blinking and stays plain.
+        // Read: title goes plain.
         assert!(state.mark_read());
         assert_eq!(state.window_title(), "BuffDeck");
-        assert!(!state.tick_blink(now + 2000));
         assert!(!state.mark_read());
     }
 

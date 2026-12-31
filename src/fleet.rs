@@ -293,14 +293,12 @@ impl FleetServer {
         listener: TcpListener,
         ctl: Option<Arc<crate::control::Control>>,
     ) -> Result<FleetServer, String> {
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("listener: {}", e))?;
         let snapshot: Arc<Mutex<String>> = Arc::new(Mutex::new("{}".into()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let s_snap = snapshot.clone();
         let s_down = shutdown.clone();
         thread::spawn(move || {
+            // Blocking accept: no idle wakeups while no peer connects.
             while !s_down.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, addr)) => {
@@ -308,9 +306,6 @@ impl FleetServer {
                         let ctl = ctl.clone();
                         let remote_ip = addr.ip().to_string();
                         thread::spawn(move || handle_fleet_conn(stream, remote_ip, snap, ctl));
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(40));
                     }
                     Err(_) => thread::sleep(Duration::from_millis(120)),
                 }
@@ -686,7 +681,7 @@ fn discovery_loop(
                 }
             }
         }
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -742,11 +737,11 @@ impl PeerPoller {
                 if let Ok(mut g) = t_states.lock() {
                     *g = next;
                 }
-                for _ in 0..22 {
+                for _ in 0..2 {
                     if t_down.load(Ordering::Relaxed) {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    thread::sleep(Duration::from_millis(500));
                 }
             }
         });

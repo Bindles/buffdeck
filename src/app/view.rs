@@ -34,6 +34,15 @@ pub struct AppView {
     pub buffy_last_ms: i64,
     /// Last time the Buffy loop tick wrote state.md + info.json (ms).
     pub buffy_write_ms: i64,
+    pub buffy_snapshot_ms: i64,
+    /// Background heavy scan result slot, in-flight flag and cadence times.
+    pub(crate) heavy_result: Arc<Mutex<Option<super::heavy::HeavyScan>>>,
+    pub(crate) heavy_inflight: Arc<AtomicBool>,
+    pub(crate) heavy_last_ms: i64,
+    pub(crate) heavy_applied_ms: i64,
+    /// Latest heavy scan values used by ctl/state writes and the views.
+    pub(crate) heavy_stats: crate::agent_stats::AgentStats,
+    pub(crate) heavy_view: crate::agent_view::AgentView,
     /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],
@@ -217,6 +226,8 @@ pub struct AppView {
     pub(crate) workers_refresh_ms: i64,
     /// Last PC STATUS refresh on TEAM (ms since epoch).
     pub(crate) pc_status_refresh_ms: i64,
+    /// Last crown/rainbow animation repaint on TEAM (ms since epoch).
+    pub(crate) last_pc_anim_ms: i64,
     /// Last `agent_stats.json` text this app wrote (a change repaints the board).
     pub(crate) agents_state_text: String,
     /// Last `agents.json` text this app wrote (the agent view state file).
@@ -275,6 +286,9 @@ pub struct AppView {
     /// The bell list: the last 50 events, newest first.
     pub notifications: EventLog,
     pub bell_open: bool,
+    /// Host WIRE panel: merged wire.log lines (oldest first) and last poll time.
+    pub wire_lines: Vec<crate::wire_view::WireLine>,
+    pub wire_refresh_ms: i64,
     /// Message ids already reported to the bell (answered and dropped).
     pub(super) seen_answered: HashSet<String>,
     pub(super) seen_dropped: HashSet<String>,

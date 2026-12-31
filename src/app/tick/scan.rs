@@ -62,7 +62,7 @@ impl AppView {
         // faster while a tab shows the login screen so sign-in is noticed fast.
         let login_active = self.login_auto.iter().any(|a| a.is_active())
             || self.live.iter().flatten().any(|l| l.login_screen);
-        let refresh_every = if login_active { 700 } else { 4000 };
+        let refresh_every = if login_active { 700 } else { 60000 };
         if now - self.last_profiles_refresh_ms > refresh_every {
             self.last_profiles_refresh_ms = now;
             let live_slots: Vec<bool> = (0..MAX_PROFILES)
@@ -113,12 +113,9 @@ impl AppView {
             .any(|t| !t.archived && t.working());
         let scan_every = if cli_working || desktop_working {
             2200
-        } else if self.desktop.found {
-            // Nothing is working: a calm cadence keeps idle CPU low while a new
-            // desktop thread still shows within a few seconds.
-            5000
         } else {
-            6000
+            // Nothing is working: a calm cadence keeps idle CPU near zero.
+            30000
         };
         let mut full_due = false;
         if self.last_history_scan_ms == 0 || now - self.last_history_scan_ms > scan_every {

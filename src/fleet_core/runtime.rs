@@ -268,7 +268,7 @@ pub(crate) fn tick(control: &Arc<Control>, enabled: bool, now: i64) -> bool {
     let interval = if URGENT.load(Ordering::Acquire) {
         500
     } else {
-        4000
+        15000
     };
     if (0..interval).contains(&(now - LAST.load(Ordering::Relaxed)))
         || BUSY.swap(true, Ordering::AcqRel)

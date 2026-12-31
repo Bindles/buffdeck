@@ -277,7 +277,7 @@ impl AppView {
 
     /// Add PCs found on the LAN (already verified by the discovery thread) to the peer list.
     pub(super) fn sync_discovered(&mut self, now: i64) -> bool {
-        if now - self.last_discovery_ms <= 1000 {
+        if now - self.last_discovery_ms <= 5000 {
             return false;
         }
         self.last_discovery_ms = now;
@@ -358,7 +358,7 @@ impl AppView {
     /// Auto-pair with online LAN peers that are not paired yet (no code).
     /// Runs the HTTP exchange on a background thread so the UI never waits.
     pub(super) fn sync_auto_pair(&mut self, now: i64) {
-        if now - self.last_auto_pair_ms < 2500 {
+        if now - self.last_auto_pair_ms < 10000 {
             return;
         }
         self.last_auto_pair_ms = now;

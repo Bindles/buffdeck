@@ -585,6 +585,24 @@ fn flock_ledger_path(root: &Path) -> PathBuf {
 /// Read the flock jobs ledger (read-only). A missing folder or ledger is
 /// `found: false`, never zero counts.
 pub fn read_flock_jobs(flock_root: &Path) -> FlockJobsData {
+    static CACHE: OnceLock<Mutex<Option<(Instant, String, FlockJobsData)>>> = OnceLock::new();
+    let key = flock_root.display().to_string();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cell.lock()
+        && let Some((at, k, data)) = g.as_ref()
+        && *k == key
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return data.clone();
+    }
+    let data = read_flock_jobs_uncached(flock_root);
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((Instant::now(), key, data.clone()));
+    }
+    data
+}
+
+fn read_flock_jobs_uncached(flock_root: &Path) -> FlockJobsData {
     let ledger = flock_ledger_path(flock_root);
     let ledger_s = ledger.display().to_string();
     if !flock_root.is_dir() || !ledger.is_file() {
@@ -1129,7 +1147,7 @@ pub fn scan(now_ms: i64) -> AgentStats {
         return g.2.clone();
     }
     let snap = crate::workers::scan(now_ms);
-    let fb = crate::freebuff_queue::scan();
+    let fb = crate::freebuff_queue::scan_shared();
     let flock = read_flock_jobs(&crate::workers::flock_dir());
     let stats = build(&snap, &fb, &flock, now_ms);
     if let Ok(mut g) = cell.lock() {

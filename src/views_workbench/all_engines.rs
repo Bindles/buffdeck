@@ -13,7 +13,30 @@ use crate::project_index::{
 };
 
 /// How often `wb_poll` rebuilds the unified index (milliseconds).
-pub(super) const AE_REFRESH_MS: i64 = 8_000;
+pub(super) const AE_REFRESH_MS: i64 = 120_000;
+
+static AE_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AE_RESULT: std::sync::LazyLock<std::sync::Mutex<Option<WorkspaceIndex>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Rebuild the unified index on a worker thread. One run at a time.
+pub(super) fn spawn_index_refresh(now: i64) {
+    if AE_INFLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let index = crate::workspace_sync::merged_index(now);
+        if let Ok(mut g) = AE_RESULT.lock() {
+            *g = Some(index);
+        }
+        AE_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    });
+}
+
+/// Take a finished index refresh, if one is ready.
+pub(super) fn take_index_result() -> Option<WorkspaceIndex> {
+    AE_RESULT.lock().ok().and_then(|mut g| g.take())
+}
 /// Projects shown before the SHOW ALL toggle.
 const AE_PROJECTS_COLLAPSED: usize = 6;
 /// Newest activity rows shown.

@@ -709,11 +709,13 @@ impl WorkersSnapshot {
 }
 
 fn folder_name(folder: &str) -> String {
-    let f = folder.trim().trim_end_matches(['/', '\\']);
-    Path::new(f)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default()
+    folder
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 pub fn parse_iso_ms(s: &str) -> Option<i64> {
@@ -1240,7 +1242,43 @@ pub fn parse_ps_comm(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// Running process names, cached for 10 s and refreshed on a background
+/// thread so the UI tick never waits for `tasklist`/`ps`.
 pub fn running_processes() -> ProcScan {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, ProcScan)>>> = OnceLock::new();
+    static BUSY: OnceLock<AtomicBool> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let busy = BUSY.get_or_init(|| AtomicBool::new(false));
+    if let Ok(g) = cache.lock()
+        && let Some((at, scan)) = g.as_ref()
+        && at.elapsed() < Duration::from_secs(120)
+    {
+        return scan.clone();
+    }
+    if !busy.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            let scan = scan_processes();
+            if let Ok(mut g) = cache.lock() {
+                *g = Some((Instant::now(), scan));
+            }
+            busy.store(false, Ordering::Release);
+        });
+    }
+    cache
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(_, s)| s.clone()))
+        .unwrap_or(ProcScan {
+            names: BTreeSet::new(),
+            ok: false,
+            error: "process list loading".to_string(),
+        })
+}
+
+fn scan_processes() -> ProcScan {
     #[cfg(windows)]
     let out = crate::platform::hidden_command(std::ffi::OsStr::new("tasklist"))
         .args(["/FO", "CSV", "/NH"])
@@ -1721,7 +1759,7 @@ pub fn scan(now_ms: i64) -> WorkersSnapshot {
     {
         return g.2.clone();
     }
-    let fb = crate::freebuff_queue::scan();
+    let fb = crate::freebuff_queue::scan_shared();
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| path_dirs_from(&p))
         .unwrap_or_default();

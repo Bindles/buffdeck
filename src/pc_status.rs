@@ -13,7 +13,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A beat older than this is STALE: 3 minutes.
@@ -56,6 +57,13 @@ pub struct PcBeat {
     pub jobs_failed: Option<u32>,
 }
 
+/// Last real usage reading for one PC from home/attach/attached.json.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageReading {
+    pub out: bool,
+    pub time_ms: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PcRow {
     pub key: String,
@@ -63,6 +71,12 @@ pub struct PcRow {
     pub beat: Option<PcBeat>,
     pub state: BeatState,
     pub age_ms: Option<i64>,
+    /// Last real usage reading says daily usage is used up.
+    pub usage_out: bool,
+    /// Time of that usage reading (or last beat time when it has none).
+    pub usage_time_ms: Option<i64>,
+    /// PC passed the fresh reach check (home/status/reach.md).
+    pub reachable: bool,
     /// The shared-home `leader` file maps to this PC.
     pub leader: bool,
     /// Truth-guarded live state: running job or busy CPU means Working.
@@ -144,23 +158,49 @@ impl PcRow {
     }
 
     pub fn pill_label(&self) -> &'static str {
+        if self.usage_out {
+            return "OUT";
+        }
         match self.state {
             BeatState::Live => "LIVE",
-            BeatState::Stale { .. } => "STALE",
-            BeatState::NoBeat => "NO BEAT",
+            BeatState::Stale { .. } => {
+                if self.reachable { "ON" } else { "CLOSED" }
+            }
+            BeatState::NoBeat => "CLOSED",
         }
     }
 
-    /// Truth-guarded state in plain words, with no PC label:
-    /// `Working 24%`, `Idle 2%`, `Working` (unsteady CPU),
-    /// `STALE · 6m old` or `no beat seen`.
+    /// A problem status that must use the problem colour: Out of usage or Closed.
+    pub fn is_problem(&self) -> bool {
+        self.usage_out || self.state == BeatState::NoBeat || (self.is_stale() && !self.reachable)
+    }
+
+    /// Truth-guarded state in plain words, same words as the board and brief:
+    /// `Working 24%`, `Idle 2%`, `Out of usage · used up 2026-12-30 22:02Z`,
+    /// `On · last beat 2026-12-31 00:27Z` or `Closed · last beat ...`.
     pub fn status_text(&self) -> String {
+        if self.usage_out {
+            let when = self
+                .usage_time_ms
+                .map(utc_short)
+                .unwrap_or_else(|| "no time".into());
+            return format!("Out of usage · used up {when}");
+        }
         match self.state {
-            BeatState::NoBeat => "no beat seen".into(),
-            BeatState::Stale { age_ms: Some(age) } => {
-                format!("STALE · {} old", fmt_minutes(age))
+            BeatState::NoBeat => "Closed · no beat".into(),
+            BeatState::Stale { age_ms: _ } => {
+                let when = self
+                    .beat
+                    .as_ref()
+                    .and_then(|b| b.time_ms)
+                    .map(utc_short)
+                    .unwrap_or_else(|| "time missing".into());
+                if self.reachable {
+                    format!("On · last beat {when}")
+                } else {
+                    format!("Closed · last beat {when}")
+                }
             }
-            BeatState::Stale { age_ms: None } => "STALE · time unknown".into(),
             BeatState::Live => {
                 let state = if self.working { "Working" } else { "Idle" };
                 match self.cpu_trusted.as_deref() {
@@ -253,16 +293,34 @@ impl PcRow {
         )
     }
 
-    pub fn last_beat_line(&self) -> String {
+    /// Short time since the last beat for the one-line PC row.
+    pub fn last_beat_short(&self) -> String {
         match self.state {
-            BeatState::NoBeat => "Last beat: no beat seen".into(),
+            BeatState::NoBeat => "no beat".into(),
             BeatState::Stale { age_ms: Some(age) } => {
-                format!("Last beat: STALE · {} old", fmt_minutes(age))
+                format!("{} old", fmt_minutes(age))
             }
-            BeatState::Stale { age_ms: None } => "Last beat: STALE · time unknown".into(),
+            BeatState::Stale { age_ms: None } => "time unknown".into(),
+            BeatState::Live => self
+                .age_ms
+                .map(|age| format!("{} ago", fmt_age(age)))
+                .unwrap_or_else(|| "time unknown".into()),
+        }
+    }
+
+    pub fn last_beat_line(&self) -> String {
+        if self.usage_out {
+            return format!("Usage: {}", self.status_text());
+        }
+        match self.state {
+            BeatState::NoBeat => "Last beat: no beat".into(),
+            BeatState::Stale { .. } => match self.beat.as_ref().and_then(|b| b.time_ms) {
+                Some(ms) => format!("Last beat: {}", utc_short(ms)),
+                None => "Last beat: time missing".into(),
+            },
             BeatState::Live => match self.age_ms {
                 Some(age) => format!("Last beat: {} old", fmt_age(age)),
-                None => "Last beat: unknown".into(),
+                None => "Last beat: time missing".into(),
             },
         }
     }
@@ -295,6 +353,139 @@ pub fn fmt_age(ms: i64) -> String {
 /// Whole minutes only, for STALE rows: 6m 40s is `6m`.
 pub fn fmt_minutes(ms: i64) -> String {
     format!("{}m", ms.max(0) / 60_000)
+}
+
+/// UTC clock text the board, brief and BuffDeck share: `2026-12-31 00:27Z`.
+pub fn utc_short(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| d.format("%Y-%m-%d %H:%MZ").to_string())
+        .unwrap_or_else(|| "time missing".into())
+}
+
+/// Last real usage reading per PC from home/attach/attached.json (or the
+/// matching pc entry in home/queue/cranking-hours.json).
+fn read_usage(home: &Path) -> BTreeMap<String, UsageReading> {
+    let mut out = BTreeMap::new();
+    if let Ok(text) = fs::read_to_string(home.join("attach").join("attached.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&text)
+        && let Some(pcs) = v.get("pcs").and_then(Value::as_object)
+    {
+        for (name, entry) in pcs {
+            if let Some(u) = usage_from_entry(entry) {
+                out.insert(canonical_pc(name), u);
+            }
+        }
+    }
+    if let Ok(text) = fs::read_to_string(home.join("queue").join("cranking-hours.json"))
+        && let Ok(v) = serde_json::from_str::<Value>(&text)
+        && let Some(pc) = v.get("pc").and_then(Value::as_str)
+    {
+        let key = canonical_pc(pc);
+        if !out.contains_key(&key)
+            && let Some(u) = usage_from_entry(&v)
+        {
+            out.insert(key, u);
+        }
+    }
+    out
+}
+
+fn usage_from_entry(entry: &Value) -> Option<UsageReading> {
+    let mut best: Option<(i64, f64)> = None;
+    let mut take = |rem: Option<f64>, ts: Option<i64>| {
+        if let Some(rem) = rem {
+            let ts = ts.unwrap_or(0);
+            if best.is_none_or(|(bt, _)| ts > bt) {
+                best = Some((ts, rem));
+            }
+        }
+    };
+    for name in ["hours_last", "hours_after", "hours_before"] {
+        if let Some(h) = entry.get(name) {
+            let rem = h.get("daily_remaining").and_then(json_num);
+            let ts = h
+                .get("checked_at")
+                .or_else(|| h.get("at"))
+                .and_then(Value::as_str)
+                .and_then(parse_time_ms);
+            take(rem, ts);
+        }
+    }
+    if let Some(last) = entry
+        .get("hours_checks")
+        .and_then(Value::as_array)
+        .and_then(|a| a.last())
+    {
+        let rem = last.get("remaining").and_then(json_num);
+        let ts = last
+            .get("at")
+            .or_else(|| last.get("checked_at"))
+            .and_then(Value::as_str)
+            .and_then(parse_time_ms);
+        take(rem, ts);
+    }
+    let (ts, rem) = best?;
+    Some(UsageReading {
+        out: rem <= 0.0,
+        time_ms: if ts > 0 { Some(ts) } else { None },
+    })
+}
+
+fn json_num(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// PC keys with a fresh PASS in home/status/reach.md, or None when that file
+/// is missing or stale (then the beat's own `up` value decides).
+fn read_reachable(home: &Path, now_ms: i64) -> Option<BTreeSet<String>> {
+    let text = fs::read_to_string(home.join("status").join("reach.md")).ok()?;
+    let mut out = BTreeSet::new();
+    let mut seen = false;
+    let mut last_run = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.to_ascii_lowercase().starts_with("last run:") {
+            last_run = s.split_once(':').and_then(|(_, v)| parse_time_ms(v.trim()));
+            continue;
+        }
+        let Some((_left, rest)) = s.split_once("->") else {
+            continue;
+        };
+        let Some((to_name, tail)) = rest.split_once(':') else {
+            continue;
+        };
+        let mut parts = tail.split_whitespace();
+        let Some(status) = parts.next() else {
+            continue;
+        };
+        seen = true;
+        let ts = parts.next().and_then(parse_time_ms);
+        let fresh = ts.is_none_or(|t| now_ms - t <= 15 * 60 * 1000);
+        if status.eq_ignore_ascii_case("PASS") && fresh {
+            out.insert(canonical_pc(to_name.trim()));
+        }
+    }
+    if last_run.is_some_and(|t| now_ms - t > 15 * 60 * 1000) {
+        return None;
+    }
+    if !seen { None } else { Some(out) }
+}
+
+fn beat_says_on(beat: Option<&PcBeat>) -> bool {
+    let Some(up) = beat.and_then(|b| b.up.as_deref()) else {
+        return false;
+    };
+    let low = up.trim().to_ascii_lowercase();
+    !low.is_empty()
+        && !low.contains("off")
+        && !matches!(low.as_str(), "down" | "asleep" | "offline")
 }
 
 /// Phone page rows: one readable block per PC, with the same truth guard,
@@ -508,12 +699,26 @@ pub fn read_home_with(home: &Path, now_ms: i64, book: &mut ReadingBook) -> Vec<P
     }
     let leader = read_leader(home);
     let facts = read_job_facts(home);
+    let usage = read_usage(home);
+    let reach = read_reachable(home, now_ms);
     let mut keys = known_pcs(home);
     keys.extend(beats.keys().cloned());
     let mut rows: Vec<PcRow> = keys
         .into_iter()
         .map(|key| {
             let mut row = make_row(&key, beats.remove(&key), now_ms);
+            if let Some(u) = usage.get(&key)
+                && u.out
+            {
+                row.usage_out = true;
+                row.usage_time_ms = u
+                    .time_ms
+                    .or_else(|| row.beat.as_ref().and_then(|b| b.time_ms));
+            }
+            row.reachable = match &reach {
+                Some(set) => set.contains(&key),
+                None => beat_says_on(row.beat.as_ref()),
+            };
             row.leader = leader.as_deref() == Some(key.as_str());
             let fact = facts.get(&key).cloned().unwrap_or_default();
             if row.state == BeatState::Live {
@@ -789,11 +994,19 @@ fn is_running_state(state: &str) -> bool {
 /// Cached live read for the UI. The cache is short so the screen stays light
 /// without reading files on every repaint. Reading history is kept per PC so
 /// a percentage appears only after 2-3 readings agree.
-pub fn live_hub(now_ms: i64) -> Vec<PcRow> {
+static ANIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// True while a live PC row needs the crown flash or rainbow animation.
+pub fn animation_active() -> bool {
+    ANIM_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Cached PC rows behind an Arc so a repaint does not clone the vec.
+pub fn live_hub_arc(now_ms: i64) -> Arc<Vec<PcRow>> {
     struct HubCache {
         at: Option<Instant>,
         home: PathBuf,
-        rows: Vec<PcRow>,
+        rows: Arc<Vec<PcRow>>,
         book: ReadingBook,
     }
     static CACHE: OnceLock<Mutex<HubCache>> = OnceLock::new();
@@ -802,7 +1015,7 @@ pub fn live_hub(now_ms: i64) -> Vec<PcRow> {
         Mutex::new(HubCache {
             at: None,
             home: PathBuf::new(),
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             book: ReadingBook::default(),
         })
     });
@@ -818,11 +1031,21 @@ pub fn live_hub(now_ms: i64) -> Vec<PcRow> {
             guard.home = home.clone();
         }
         let rows = read_home_with(&home, now_ms, &mut guard.book);
+        ANIM_ACTIVE.store(
+            rows.iter()
+                .any(|r| r.is_live() && (r.leader || r.rainbow)),
+            Ordering::Relaxed,
+        );
         guard.at = Some(Instant::now());
-        guard.rows = rows.clone();
-        return rows;
+        guard.rows = Arc::new(rows);
+        return guard.rows.clone();
     }
-    read_home(&live_home(), now_ms)
+    Arc::new(read_home(&live_home(), now_ms))
+}
+
+/// Owned copy for callers that still want a Vec.
+pub fn live_hub(now_ms: i64) -> Vec<PcRow> {
+    (*live_hub_arc(now_ms)).clone()
 }
 
 /// The live shared home on this PC. Never an SMB/UNC share path.
@@ -870,6 +1093,18 @@ fn is_smb_path(path: &Path) -> bool {
 
 fn known_pcs(home: &Path) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
+    // Shared PC list: one [pc.<key>] section per PC, any number of PCs.
+    if let Ok(text) = fs::read_to_string(home.join("etc").join("pcs.conf")) {
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let s = line.split('#').next().unwrap_or("").trim();
+            if s.starts_with("[pc.") && s.ends_with(']') {
+                let key = canonical_pc(&s[4..s.len() - 1]);
+                if !key.is_empty() {
+                    keys.insert(key);
+                }
+            }
+        }
+    }
     if let Ok(text) = fs::read_to_string(home.join("accounts.json"))
         && let Ok(v) = serde_json::from_str::<Value>(&text)
     {
@@ -934,6 +1169,9 @@ fn make_row(key: &str, beat: Option<PcBeat>, now_ms: i64) -> PcRow {
             beat: None,
             state: BeatState::NoBeat,
             age_ms: None,
+            usage_out: false,
+            usage_time_ms: None,
+            reachable: false,
             leader: false,
             working: false,
             running_job: false,
@@ -956,6 +1194,9 @@ fn make_row(key: &str, beat: Option<PcBeat>, now_ms: i64) -> PcRow {
         beat: Some(beat),
         state,
         age_ms,
+        usage_out: false,
+        usage_time_ms: None,
+        reachable: false,
         leader: false,
         working: false,
         running_job: false,
@@ -1236,7 +1477,7 @@ mod tests {
             "Jobs: queued 0 · running 1 · done 1h 3 · failed 1h 0"
         );
         assert!(!aw.rainbow);
-        assert_eq!(row(&rows, "asus").headline(), "ASUS - no beat seen");
+        assert_eq!(row(&rows, "asus").headline(), "ASUS - Closed · no beat");
 
         // Second distinct beat with CPU within 5 points: number is trusted.
         beat_at(
@@ -1254,7 +1495,7 @@ mod tests {
         assert!(aw.metrics_line().starts_with("CPU 25%"));
         let phone = phone_text(&rows);
         assert!(phone.contains("AW - Working 25%"));
-        assert!(phone.contains("ASUS - no beat seen"));
+        assert!(phone.contains("ASUS - Closed · no beat"));
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1272,18 +1513,20 @@ mod tests {
         let aw = row(&rows, "aw");
         assert!(aw.is_stale());
         assert!(!aw.is_live());
-        assert_eq!(aw.headline(), "AW - STALE · 6m old");
+        assert_eq!(aw.headline(), "AW - On · last beat 2026-12-28 05:24Z");
+        assert!(!aw.headline().contains("Out of usage"));
+        assert!(!aw.headline().contains("Closed"));
         assert!(!aw.headline().contains("Working"));
         assert!(!aw.headline().contains("Idle"));
         assert!(!aw.headline().contains('%'));
-        assert_eq!(aw.last_beat_line(), "Last beat: STALE · 6m old");
+        assert_eq!(aw.last_beat_line(), "Last beat: 2026-12-28 05:24Z");
         // Old details stay visible, but no CPU number is shown while stale.
         assert!(aw.metrics_line().starts_with("CPU stale"));
         assert!(!aw.metrics_line().contains("24%"));
         assert_eq!(aw.work_line(), "Last work: old job");
         let phone = phone_text(&rows);
-        assert!(phone.contains("AW - STALE · 6m old"));
-        assert!(phone.contains("Last beat: STALE · 6m old"));
+        assert!(phone.contains("AW - On · last beat 2026-12-28 05:24Z"));
+        assert!(!phone.contains("Out of usage"));
         assert!(!phone.contains("Idle"));
         assert!(!phone.contains("Working"));
         let _ = fs::remove_dir_all(&home);
@@ -1297,8 +1540,8 @@ mod tests {
         let rows = read_home(&home, now);
         let aw = row(&rows, "aw");
         assert_eq!(aw.state, BeatState::NoBeat);
-        assert_eq!(aw.headline(), "AW - no beat seen");
-        assert_eq!(aw.last_beat_line(), "Last beat: no beat seen");
+        assert_eq!(aw.headline(), "AW - Closed · no beat");
+        assert_eq!(aw.last_beat_line(), "Last beat: no beat");
         assert!(aw.metrics_line().contains("CPU unknown"));
         assert!(aw.work_line().contains("unknown"));
         assert!(aw.jobs_line().contains("queued unknown"));
@@ -1371,7 +1614,10 @@ mod tests {
         );
         let rows = read_home(&home, now);
         assert!(row(&rows, "aw").is_stale());
-        assert_eq!(row(&rows, "aw").headline(), "AW - STALE · 3m old");
+        assert_eq!(
+            row(&rows, "aw").headline(),
+            "AW - On · last beat 2026-12-28 05:26Z"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1383,7 +1629,7 @@ mod tests {
         let rows = read_home(&home, at("2026-12-28T05:30:00Z"));
         let aw = row(&rows, "aw");
         assert!(aw.is_stale());
-        assert_eq!(aw.headline(), "AW - STALE · time unknown");
+        assert_eq!(aw.headline(), "AW - Closed · last beat time missing");
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -1727,6 +1973,122 @@ mod tests {
         let _ = fs::remove_file(home.join("leader"));
         let rows = read_home(&home, now);
         assert!(rows.iter().all(|r| !r.leader));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn usage_reading_used_up_shows_out_of_usage_with_time() {
+        let home = temp_home("usageout");
+        write(&home, "accounts.json", r#"{"machines":["legion"]}"#);
+        let now = at("2026-12-31T05:40:00Z");
+        beat_at(
+            &home,
+            "legion",
+            "2026-12-31T00:27:00Z",
+            "81.9",
+            "up: up and working\nworkload: 82\n",
+        );
+        write(
+            &home,
+            "attach/attached.json",
+            r#"{"pcs":{"legion":{"hours_last":{"daily_remaining":0,"daily_limit":150,"checked_at":"2026-12-30T22:02:58Z"}}}}"#,
+        );
+        let rows = read_home(&home, now);
+        let legion = row(&rows, "legion");
+        assert_eq!(
+            legion.headline(),
+            "LEGION - Out of usage · used up 2026-12-30 22:02Z"
+        );
+        assert!(legion.is_problem());
+        assert_eq!(legion.pill_label(), "OUT");
+        assert!(!legion.headline().contains("On"));
+        assert!(!legion.headline().contains("Idle"));
+        // Same PC with usage left: On with the last beat time, not Out of usage.
+        write(
+            &home,
+            "attach/attached.json",
+            r#"{"pcs":{"legion":{"hours_last":{"daily_remaining":150,"daily_limit":150,"checked_at":"2026-12-30T22:02:58Z"}}}}"#,
+        );
+        let rows = read_home(&home, now);
+        assert_eq!(
+            row(&rows, "legion").headline(),
+            "LEGION - On · last beat 2026-12-31 00:27Z"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn off_or_unreachable_pc_shows_closed_with_time() {
+        let home = temp_home("closed");
+        write(
+            &home,
+            "accounts.json",
+            r#"{"machines":["asus","aw","legion","hp"]}"#,
+        );
+        let now = at("2026-12-31T05:40:00Z");
+        write(
+            &home,
+            "status/aw.txt",
+            "name: aw\ntime: 2026-12-30T23:55:00Z\nup: up and working\ncpu: 1.7\n",
+        );
+        beat_at(
+            &home,
+            "legion",
+            "2026-12-31T00:27:00Z",
+            "81.9",
+            "up: up and working\n",
+        );
+        write(
+            &home,
+            "status/reach.md",
+            "ASUS -> LEGION: PASS 2026-12-31T05:39:00Z\nASUS -> AW: FAIL 2026-12-31T05:39:00Z\nlast run: 2026-12-31T05:39:00Z\n",
+        );
+        beat_at(
+            &home,
+            "asus",
+            "2026-12-31T05:39:55Z",
+            "22.2",
+            "up: up and working\nworkload: 100\nchats_working: 2\n",
+        );
+        let rows = read_home(&home, now);
+        assert_eq!(
+            row(&rows, "legion").headline(),
+            "LEGION - On · last beat 2026-12-31 00:27Z"
+        );
+        assert_eq!(
+            row(&rows, "aw").headline(),
+            "AW - Closed · last beat 2026-12-30 23:55Z"
+        );
+        assert!(row(&rows, "aw").is_problem());
+        assert_eq!(row(&rows, "hp").headline(), "HP - Closed · no beat");
+        assert!(row(&rows, "hp").is_problem());
+        for r in &rows {
+            println!("BuffDeck: {} | pill {} | problem {}", r.headline(), r.pill_label(), r.is_problem());
+        }
+        let phone = phone_text(&rows);
+        for line in [
+            "ASUS - Working",
+            "AW - Closed · last beat 2026-12-30 23:55Z",
+            "LEGION - On · last beat 2026-12-31 00:27Z",
+            "HP - Closed · no beat",
+        ] {
+            assert!(phone.contains(line), "missing {line} in {phone}");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn four_pcs_from_pcs_conf() {
+        let home = temp_home("four");
+        write(
+            &home,
+            "etc/pcs.conf",
+            "[pc.asus]\nlabel = ASUS\n[pc.aw]\nlabel = AW\n[pc.legion]\nlabel = LEGION\n[pc.hp]\nlabel = HP\n",
+        );
+        let rows = read_home(&home, at("2026-12-31T05:40:00Z"));
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, vec!["aw", "asus", "legion", "hp"]);
+        assert_eq!(row(&rows, "hp").label, "HP");
         let _ = fs::remove_dir_all(&home);
     }
 

@@ -8,17 +8,29 @@ use crate::buffy_ctl::{self, ActivityRow, Command, EngineInfo, Facts, ParsedLine
 use crate::views_one::OneScreen;
 use std::path::{Path, PathBuf};
 
+/// True when two state snapshots differ only in their timestamp lines
+/// (`updated` in agent_stats.json, `at` in agents.json): no redraw is due.
+pub(super) fn same_ignoring_time(a: &str, b: &str) -> bool {
+    fn keep(s: &str) -> Vec<&str> {
+        s.lines()
+            .filter(|line| {
+                let t = line.trim_start();
+                !(t.starts_with("\"updated\"") || t.starts_with("\"at\""))
+            })
+            .collect()
+    }
+    keep(a) == keep(b)
+}
+
 impl AppView {
-    /// Layout and screen the app is showing right now.
+    /// Layout and screen the app is showing right now, from the cached heavy
+    /// scan. The ctl door uses this so it never waits for a file scan.
     fn buffy_facts(&self) -> Facts {
-        let now_ms = crate::util::now_ms();
-        let stats = crate::agent_stats::scan(now_ms);
-        let view = crate::agent_view::scan(now_ms);
-        self.buffy_facts_with(&stats, &view)
+        self.buffy_facts_with(&self.heavy_stats, &self.heavy_view)
     }
 
-    /// Live facts from the current agent stats and agent view (one scan per tick).
-    fn buffy_facts_with(
+    /// Live facts from the current agent stats and agent view.
+    pub(super) fn buffy_facts_with(
         &self,
         stats: &crate::agent_stats::AgentStats,
         view: &crate::agent_view::AgentView,
@@ -215,7 +227,7 @@ impl AppView {
             activity,
             known: self.settings.known_dirs.clone(),
             pins: self.settings.factory_pins.clone(),
-            freecode: buffy_ctl::freecode_rows(),
+            freecode: Vec::new(),
         }
     }
 
@@ -229,7 +241,7 @@ impl AppView {
     }
 
     /// Keep the loop snapshot's current project in step with the open folder.
-    fn buffy_sync_cwd(&self, st: &mut buffy_ctl::LoopState) {
+    pub(super) fn buffy_sync_cwd(&self, st: &mut buffy_ctl::LoopState) {
         let cwd = self.settings.last_cwd.trim().to_string();
         if !cwd.is_empty() {
             let path = PathBuf::from(&cwd);
@@ -249,27 +261,38 @@ impl AppView {
         }
     }
 
-    /// Write `info.json` and `agent/view.json` from the current view.
-    fn buffy_write_snapshot_files(&self, dir: &Path, st: &buffy_ctl::LoopState, now: &str) {
-        let info = buffy_ctl::info_json(dir, st, now, &self.buffy_view());
-        if let Err(e) = buffy_ctl::write_info_json(dir, &info) {
-            bd_log!(info, "buffy", "cannot write info.json: {}", e);
-        }
-        // agentview: the same state for Buffy, in one compact JSON file.
+    /// Write `info.json` and `agent/view.json` from the current view on a
+    /// worker thread: building the project/board snapshot scans folders.
+    pub(super) fn buffy_write_snapshot_files(&self, dir: &Path, st: &buffy_ctl::LoopState, now: &str) {
+        let mut info_view = self.buffy_view();
+        let dir = dir.to_path_buf();
+        let st = st.clone();
+        let now = now.to_string();
         let gate = crate::buffy_agent::Gate {
             plan_mode: false,
             freebuff_ack: self.settings.freebuff_ack,
             freebuff_auto_ack: self.settings.freebuff_automation_ack,
         };
-        if let Err(e) = crate::buffy_agent::write_view(
-            dir,
-            &info,
-            now,
-            &gate,
-            &crate::chat_activity::voice_dir(),
-        ) {
-            bd_log!(info, "buffy", "cannot write agent/view.json: {}", e);
-        }
+        let voice = crate::chat_activity::voice_dir();
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            info_view.freecode = buffy_ctl::freecode_rows();
+            let info = buffy_ctl::info_json(&dir, &st, &now, &info_view);
+            let t_info = t0.elapsed();
+            if let Err(e) = buffy_ctl::write_info_json(&dir, &info) {
+                bd_log!(info, "buffy", "cannot write info.json: {}", e);
+            }
+            if let Err(e) = crate::buffy_agent::write_view(&dir, &info, &now, &gate, &voice) {
+                bd_log!(info, "buffy", "cannot write agent/view.json: {}", e);
+            }
+            if crate::app::tick::prof_on() {
+                crate::app::tick::prof_write(&format!(
+                    "snapshot info={:.1} total={:.1}",
+                    t_info.as_secs_f64() * 1000.0,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                ));
+            }
+        });
     }
 
     /// One short live line for `ask` answers (crew state only, no secrets).
@@ -867,7 +890,23 @@ impl AppView {
     /// normal injection queue; status records go to
     /// `agent/chat-outbox-status.jsonl` (append-only).
     fn deliver_agent_outbox(&mut self, dir: &Path, now: &str, now_ms: i64) -> bool {
-        let fb = crate::freebuff_queue::scan();
+        // Most of the time there is no pending line. Skip the Freebuff queue
+        // scan entirely unless the outbox is newer than its status file.
+        let agent = crate::buffy_agent::agent_dir(dir);
+        let outbox = agent.join(crate::buffy_agent::CHAT_OUTBOX);
+        let Ok(meta) = std::fs::metadata(&outbox) else {
+            return false;
+        };
+        if meta.len() == 0 {
+            return false;
+        }
+        let status = agent.join(crate::buffy_agent::CHAT_OUTBOX_STATUS);
+        if let (Ok(o), Ok(s)) = (meta.modified(), std::fs::metadata(&status).and_then(|m| m.modified()))
+            && s >= o
+        {
+            return false;
+        }
+        let fb = crate::freebuff_queue::scan_shared();
         let cli = self.outbox_cli(now_ms);
         let ctl = self.control.clone();
         let mut inject = |text: &str| ctl.inject_agent_text(text);
@@ -905,13 +944,9 @@ impl AppView {
         cx: &mut Context<Self>,
         mut dirty: bool,
     ) -> bool {
-        let poll_due = self.buffy_last_ms == 0 || now_ms - self.buffy_last_ms >= 250;
-        let write_due = self.buffy_write_ms == 0 || now_ms - self.buffy_write_ms >= 1000;
-        if !poll_due && !write_due {
+        let poll_due = self.buffy_last_ms == 0 || now_ms - self.buffy_last_ms >= 1000;
+        if !poll_due {
             return dirty;
-        }
-        if poll_due {
-            self.buffy_last_ms = now_ms;
         }
         let dir = buffy_ctl::loop_dir();
         let Some(_lock) = buffy_ctl::lock_loop(&dir) else {
@@ -921,67 +956,32 @@ impl AppView {
         let mut st = buffy_ctl::read_state(&dir);
         // The open folder in the app is the truth; keep the snapshot in step.
         self.buffy_sync_cwd(&mut st);
-        // One stats read and one agent view read per tick (2 s source cache);
-        // the views read the state files the tick writes.
-        let stats = crate::agent_stats::scan(now_ms);
-        let view = crate::agent_view::scan(now_ms);
-        let facts = self.buffy_facts_with(&stats, &view);
         let mut acted = false;
-        if poll_due {
-            for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
-                let applied = self.apply_buffy_command(&p, &dir, &mut st, &now, cx);
-                let (ok, status) = match applied {
-                    Ok(change) => (true, format!("ok: {}", change)),
-                    Err(e) => (false, format!("fail: {}", e)),
-                };
-                if let Err(e) = buffy_ctl::record_result(&dir, &p.id, &now, &status) {
-                    bd_log!(info, "buffy", "cannot write result for {}: {}", p.id, e);
-                }
-                if ok {
-                    acted = true;
-                    dirty = true;
-                }
-                bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
+        self.buffy_last_ms = now_ms;
+        for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
+            let applied = self.apply_buffy_command(&p, &dir, &mut st, &now, cx);
+            let (ok, status) = match applied {
+                Ok(change) => (true, format!("ok: {}", change)),
+                Err(e) => (false, format!("fail: {}", e)),
+            };
+            if let Err(e) = buffy_ctl::record_result(&dir, &p.id, &now, &status) {
+                bd_log!(info, "buffy", "cannot write result for {}: {}", p.id, e);
             }
+            if ok {
+                acted = true;
+                dirty = true;
+            }
+            bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
         }
-        if poll_due && self.deliver_agent_outbox(&dir, &now, now_ms) {
+        if self.deliver_agent_outbox(&dir, &now, now_ms) {
             acted = true;
             dirty = true;
         }
-        let mut wrote_state = false;
-        if poll_due {
-            // state.md every tick: view open, what is running, what needs her, time.
-            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
-                bd_log!(info, "buffy", "cannot write state.md: {}", e);
-            } else {
-                wrote_state = true;
-            }
-            // agent_stats.json every tick: the BOARD and TEAM views read this
-            // state file; a change repaints without a slow loop.
-            match crate::agent_stats::write_state(&dir, &stats, now_ms) {
-                Ok(text) => {
-                    if text != self.agents_state_text {
-                        self.agents_state_text = text;
-                        dirty = true;
-                    }
-                }
-                Err(e) => bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e),
-            }
-            // agents.json every tick: the AGENTS view reads this state file; a
-            // change repaints the screen without a slow loop.
-            match crate::agent_view::write_state(&dir, &view) {
-                Ok(text) => {
-                    if text != self.agent_view_text {
-                        self.agent_view_text = text;
-                        dirty = true;
-                    }
-                }
-                Err(e) => bd_log!(info, "buffy", "cannot write agents.json: {}", e),
-            }
-        }
-        if acted || write_due {
+        // Heavy source scans and periodic state writes run in tick_heavy_apply.
+        // After a queued loop command, refresh state.md at once from cache.
+        if acted {
             self.buffy_write_ms = now_ms;
-            if !wrote_state && let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
+            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
             self.buffy_write_snapshot_files(&dir, &st, &now);

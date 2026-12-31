@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Most rows the feed shows.
 pub const MAX_ROWS: usize = 20;
 /// How often the panel refreshes (milliseconds).
-pub const REFRESH_MS: i64 = 2_000;
+pub const REFRESH_MS: i64 = 12_000;
 /// Spoken text shown per row, in characters.
 pub const DETAIL_CHARS: usize = 72;
 
@@ -313,16 +313,41 @@ fn project_map() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Read the buffy-voice folder and build the current feed.
+fn voice_stamp(dir: &Path) -> String {
+    let mut out = String::new();
+    for name in ["speaker.log", "read.json", "active_persona.json", "speaker.pid"] {
+        let stamp = std::fs::metadata(dir.join(name))
+            .ok()
+            .and_then(|m| {
+                let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((m.len(), t.as_secs(), t.subsec_nanos()))
+            });
+        out.push_str(&format!("{:?}|", stamp));
+    }
+    out
+}
+
+/// Read the buffy-voice folder and build the current feed. Unchanged files
+/// return the previous feed without a Freebuff queue scan.
 pub fn scan() -> ActivityFeed {
     let dir = voice_dir();
+    let stamp = voice_stamp(&dir);
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, ActivityFeed)>>> =
+        std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(g) = cell.lock()
+        && let Some((at, feed)) = g.as_ref()
+        && *at == stamp
+    {
+        return feed.clone();
+    }
     let log = read_text(&dir.join("speaker.log"));
     let read = read_text(&dir.join("read.json"));
     let persona = read_text(&dir.join("active_persona.json"));
     let pid = read_text(&dir.join("speaker.pid")).and_then(|t| t.trim().parse::<u32>().ok());
     let running = pid.is_some_and(crate::instance::pid_running);
     let projects = project_map();
-    build_feed(
+    let feed = build_feed(
         log.as_deref(),
         read.as_deref(),
         persona.as_deref(),
@@ -330,7 +355,11 @@ pub fn scan() -> ActivityFeed {
         running,
         &projects,
         &dir.display().to_string(),
-    )
+    );
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((stamp, feed.clone()));
+    }
+    feed
 }
 
 #[cfg(test)]

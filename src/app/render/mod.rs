@@ -6,6 +6,7 @@ mod bell;
 mod palette;
 mod rail;
 mod topbar;
+mod wire;
 
 impl Focusable for AppView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -22,6 +23,22 @@ impl Render for AppView {
 }
 impl AppView {
     fn render_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let __t = std::time::Instant::now();
+        let __frame = self.render_frame_inner(window, cx);
+        let __ms = __t.elapsed().as_secs_f64() * 1000.0;
+        if crate::app::tick::prof_on() {
+            static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            crate::app::tick::prof_write(&format!(
+                "render n={} total={:.1} one={}",
+                n, __ms, self.settings.one_ui
+            ));
+        } else if __ms >= 4.0 {
+            crate::app::tick::prof_write(&format!("render total={:.1} one={}", __ms, self.settings.one_ui));
+        }
+        __frame
+    }
+    fn render_frame_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.record_window_bounds(window);
         // NEEDS YOU attention: blink the window title until the view is read.
         let want_title = self.needs.window_title();
@@ -136,6 +153,9 @@ impl AppView {
         let mut root = div().relative().size_full().child(base);
         if bell_open {
             root = root.child(self.render_bell_panel(cx));
+        }
+        if self.settings.wire_view && crate::wire_view::is_host(&self.settings.machine_name) {
+            root = root.child(self.render_wire_panel(cx));
         }
         if shortcuts_open {
             root = root.child(self.render_shortcuts_overlay(cx));

@@ -124,6 +124,7 @@ mod views_terminal;
 mod views_workbench;
 mod wake;
 mod widgets;
+mod wire_view;
 mod workbench;
 mod worker_queue;
 mod worker_tabs;

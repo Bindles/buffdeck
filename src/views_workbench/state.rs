@@ -419,11 +419,15 @@ impl AppView {
         let now = now_ms();
         // ALL ENGINES card: rebuild the unified project/timeline index at most
         // every 8 s (local engines + cached indexes from paired PCs).
-        if now.saturating_sub(self.wb_ui.ae_checked_ms) >= super::all_engines::AE_REFRESH_MS {
+        // Only the classic WORKBENCH shows ALL ENGINES. Build it in the
+        // background so opening the app never blocks the UI thread on it.
+        if !self.settings.one_ui
+            && now.saturating_sub(self.wb_ui.ae_checked_ms) >= super::all_engines::AE_REFRESH_MS
+        {
             self.wb_ui.ae_checked_ms = now;
-            let index = crate::workspace_sync::merged_index(now);
-            // `generated_ms` changes on every rebuild; redraw only when the data
-            // itself differs, or the ALL ENGINES card would redraw every 8 s.
+            super::all_engines::spawn_index_refresh(now);
+        }
+        if let Some(index) = super::all_engines::take_index_result() {
             let same = self
                 .wb_ui
                 .ae_index

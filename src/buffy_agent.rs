@@ -975,7 +975,7 @@ pub fn build_view(
     gate: &Gate,
     voice_dir: &Path,
 ) -> Value {
-    let fb = crate::freebuff_queue::scan();
+    let fb = crate::freebuff_queue::scan_shared();
     build_view_with_chats(dir, info, now, seq, gate, voice_dir, &fb.chats)
 }
 
@@ -1528,7 +1528,7 @@ pub fn write_view(
     gate: &Gate,
     voice_dir: &Path,
 ) -> Result<u64, String> {
-    let fb = crate::freebuff_queue::scan();
+    let fb = crate::freebuff_queue::scan_shared();
     write_view_with_chats(dir, info, now, gate, voice_dir, &fb.chats)
 }
 

@@ -421,8 +421,9 @@ pub fn powershell_encoded(script: &str) -> String {
 /// `BD_NOTIFY_TITLE_HEX` and `BD_NOTIFY_BODY_HEX` (UTF-8 hex). The script first
 /// tries a native Windows toast (WinRT `Windows.UI.Notifications`, AppId of
 /// Windows PowerShell 5.1) and falls back to a hidden WinForms balloon tip when
-/// any toast step fails. A real toast uses `duration="long"`, stays about
-/// 12 seconds, then calls `Hide` (when available). With `BD_NOTIFY_DRY=1` it
+/// any toast step fails. A real toast uses `duration="long"`, stays for the
+/// shared hold time (`BD_NOTIFY_HOLD_MS`, from notice_toast::hold_ms), then
+/// calls `Hide` (when available). With `BD_NOTIFY_DRY=1` it
 /// builds the toast XML and notifier but never calls `Show`: it prints
 /// `toast-ok` or `toast-fail:<reason>` and exits (headless checks, no visible
 /// notification). `BD_NOTIFY_DRY` is test-only; `notify_windows` clears it.
@@ -441,6 +442,8 @@ function BD-Esc([string]$s){
 }
 try { $title=BD-Dec $env:BD_NOTIFY_TITLE_HEX; $body=BD-Dec $env:BD_NOTIFY_BODY_HEX } catch { $title=''; $body='' }
 $dry=($env:BD_NOTIFY_DRY -eq '1')
+$hold=10000
+try { if([int]$env:BD_NOTIFY_HOLD_MS -gt 0){ $hold=[int]$env:BD_NOTIFY_HOLD_MS } } catch {}
 try {
   [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
@@ -454,7 +457,7 @@ try {
     exit 0
   }
   $notifier.Show($toast)
-  Start-Sleep -Milliseconds 12000
+  Start-Sleep -Milliseconds $hold
   try { $notifier.Hide($toast) } catch {}
   exit 0
 } catch {
@@ -471,8 +474,8 @@ $ni.Icon=[System.Drawing.SystemIcons]::Information
 $ni.BalloonTipTitle=$title
 $ni.BalloonTipText=$body
 $ni.Visible=$true
-$ni.ShowBalloonTip(12000)
-Start-Sleep -Milliseconds 12000
+$ni.ShowBalloonTip($hold)
+Start-Sleep -Milliseconds $hold
 $ni.Dispose()
 "#
 }
@@ -498,6 +501,10 @@ fn notify_windows(title: &str, body: &str) {
         .env_remove("BD_NOTIFY_DRY")
         .env("BD_NOTIFY_TITLE_HEX", hex_encode(title))
         .env("BD_NOTIFY_BODY_HEX", hex_encode(body))
+        .env(
+            "BD_NOTIFY_HOLD_MS",
+            crate::notice_toast::hold_ms(&format!("{title}\n{body}")).to_string(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -505,8 +512,9 @@ fn notify_windows(title: &str, body: &str) {
     let Ok(mut child) = spawned else {
         return;
     };
+    let reap_ms = crate::notice_toast::hold_ms(&format!("{title}\n{body}")) + 6_000;
     std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(16);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(reap_ms as u64);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => break,
@@ -658,9 +666,11 @@ mod tests {
         assert!(script.contains("ToastText02"));
         assert!(script.contains("duration=\"long\""));
         assert!(script.contains("WindowsPowerShell\\v1.0\\powershell.exe"));
-        assert!(script.contains("Start-Sleep -Milliseconds 12000"));
+        assert!(script.contains("Start-Sleep -Milliseconds $hold"));
         assert!(script.contains("$notifier.Hide($toast)"));
-        assert!(script.contains("ShowBalloonTip(12000)"));
+        assert!(script.contains("ShowBalloonTip($hold)"));
+        assert!(script.contains("BD_NOTIFY_HOLD_MS"));
+        assert!(!script.contains("12000"));
         // Title and body are XML-escaped before LoadXml.
         assert!(script.contains("$xml.LoadXml("));
         assert!(script.contains(".Replace('&','&amp;')"));

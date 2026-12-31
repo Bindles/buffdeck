@@ -169,7 +169,7 @@ pub fn open_direct_count_cached(now: i64) -> usize {
     {
         return *count;
     }
-    let snap = load_hub(&hub, None, now);
+    let snap = crate::a2a::load();
     let count = if snap.installed {
         open_direct_count(&snap)
     } else {

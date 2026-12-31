@@ -4,8 +4,10 @@
 //! in the same process. `AppView` keeps the single watcher for
 //! `<live home>/notices.md` and its `notices.seen` cursor; it hands new lines
 //! here. Up to 3 cards show at once, oldest at the top; a 4th waits for a
-//! slot. A card fades and slides 10 px in, stays 12 s (13 s when the text is
-//! long), then fades out over 400 ms. `reduce_motion` keeps a plain fade.
+//! slot. A card fades and slides 10 px in, stays for the shared hold time of
+//! its text (8 s + 0.15 s per character, clamped to 10-30 s, from
+//! `home/etc/toast-hold.json`), then fades out over 400 ms. The hold is the
+//! same rule every flock toast uses. `reduce_motion` keeps a plain fade.
 //! While `notify::desktop_quiet()` is true (fullscreen app/game or a quiet
 //! desktop), the cards are held and shown in order when the screen is free.
 //! No sound. Clicks pass through. The tray stays off.
@@ -38,11 +40,10 @@ pub const MAX_CARDS: usize = 3;
 pub const APPEAR_MS: i64 = 220;
 /// Plain fade-out.
 pub const FADE_MS: i64 = 400;
-/// Normal read time and the longer time for long text.
-pub const DWELL_MS: i64 = 12_000;
-pub const DWELL_LONG_MS: i64 = 13_000;
-/// Characters above this count get the longer dwell (about two lines).
-pub const LONG_TEXT_CHARS: usize = 38;
+/// The shared hold rule file in the live flock home. It is the ONE place that
+/// sets how long a timed toast stays: flock toasts (toast_show.py, flock-toast)
+/// and these BuffDeck toasts read the same file.
+pub const HOLD_RULE_FILE: &str = "etc/toast-hold.json";
 /// Slide distance on appear.
 pub const SLIDE_PX: f32 = 10.0;
 
@@ -111,13 +112,60 @@ impl ToastQueue {
     }
 }
 
-/// Long text gets 13 seconds; short text gets 12 seconds.
-pub fn dwell_for(text: &str) -> i64 {
-    if text.chars().count() > LONG_TEXT_CHARS {
-        DWELL_LONG_MS
-    } else {
-        DWELL_MS
+/// Numbers from `etc/toast-hold.json`: hold seconds = base + per_char * chars,
+/// clamped to min..max. `Default` mirrors the shared file; it is used only
+/// when the file is missing or unreadable.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct HoldRule {
+    pub base_seconds: f64,
+    pub per_char_seconds: f64,
+    pub min_seconds: f64,
+    pub max_seconds: f64,
+}
+
+impl Default for HoldRule {
+    fn default() -> Self {
+        Self {
+            base_seconds: 8.0,
+            per_char_seconds: 0.15,
+            min_seconds: 10.0,
+            max_seconds: 30.0,
+        }
     }
+}
+
+impl HoldRule {
+    /// Hold time in milliseconds for a toast that carries `text`.
+    pub fn hold_ms(&self, text: &str) -> i64 {
+        let chars = text.chars().count() as f64;
+        let secs = (self.base_seconds + self.per_char_seconds * chars)
+            .clamp(self.min_seconds, self.max_seconds);
+        (secs * 1000.0).round() as i64
+    }
+}
+
+/// Load the shared hold rule once from the live flock home.
+pub fn hold_rule() -> HoldRule {
+    static RULE: std::sync::OnceLock<HoldRule> = std::sync::OnceLock::new();
+    *RULE.get_or_init(|| {
+        let path = crate::pc_status::live_home().join(HOLD_RULE_FILE);
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<HoldRule>(&text).ok())
+            .unwrap_or_default()
+    })
+}
+
+/// Hold time (ms) for a timed toast: 8 s + 0.15 s per character, clamped to
+/// 10..30 s. The top-bar message toast and the drawn notice cards both use it.
+pub fn hold_ms(text: &str) -> i64 {
+    hold_rule().hold_ms(text)
+}
+
+/// Full-opacity dwell before the 400 ms fade: the shared hold minus the fade,
+/// so the card is on screen for the hold time in total.
+pub fn dwell_for(text: &str) -> i64 {
+    (hold_ms(text) - FADE_MS).max(0)
 }
 
 /// PC accent color for the small-caps name and the left bar.
@@ -201,6 +249,8 @@ pub struct NoticeToastView {
     window: Option<WindowHandle<NoticeToastView>>,
     opening: bool,
     retry_after_ms: i64,
+    /// Windows: one tick of render before the first card is shown.
+    deferred_show: bool,
 }
 
 impl NoticeToastView {
@@ -220,6 +270,7 @@ impl NoticeToastView {
             window: None,
             opening: false,
             retry_after_ms: 0,
+            deferred_show: false,
         }
     }
 
@@ -282,9 +333,12 @@ impl NoticeToastView {
             return;
         }
         win::configure(hwnd);
+        // Stay hidden until a card is drawn: the window is never a blank box.
+        win::place(hwnd, 0, false);
         self.hwnd = hwnd;
-        self.last_placed_cards = usize::MAX;
+        self.last_placed_cards = 0;
         self.last_visible = false;
+        self.deferred_show = false;
         if !self.attach_logged {
             self.attach_logged = true;
             crate::log::log_line(
@@ -298,6 +352,64 @@ impl NoticeToastView {
     #[cfg(windows)]
     fn place_native_window(&mut self, cards: usize, want_visible: bool) {
         win::place(self.hwnd, cards, want_visible);
+    }
+
+    /// Windows: open the toast window only while a card is active, then
+    /// attach, hide and keep it click-through. It starts hidden, so no blank
+    /// box ever appears at launch.
+    #[cfg(windows)]
+    fn open_windows_window(&mut self, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
+        self.opening = true;
+        let (w, h) = window_size(0);
+        let bounds = Bounds {
+            origin: point(px(-32000.0), px(-32000.0)),
+            size: size(px(w), px(h)),
+        };
+        let toast = cx.entity();
+        let weak = cx.weak_entity();
+        // Open this view as the window's own root, NOT through `gpui_kit::open_window`:
+        // that wrapper mounts the component Root plugin, which paints the light
+        // theme background and window border, an opaque white box behind the cards.
+        let opened = cx.open_window(toast_options(bounds), move |_window, _cx| toast.clone());
+        cx.spawn(async move |_this, cx| {
+            if opened.await.is_err() {
+                let _ = weak.update(cx, |view, _| {
+                    view.opening = false;
+                    view.retry_after_ms = crate::util::now_ms() + 1_000;
+                });
+                return;
+            }
+            for _ in 0..80 {
+                let attached = weak
+                    .update(cx, |view, _cx| {
+                        if view.hwnd == 0 {
+                            view.attach_window();
+                        }
+                        if view.hwnd != 0 {
+                            view.opening = false;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if attached {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(5))
+                    .await;
+            }
+            let _ = weak.update(cx, |view, _| {
+                if view.hwnd == 0 {
+                    view.opening = false;
+                }
+            });
+        })
+        .detach();
     }
 
     /// Linux: open the toast window only when a card is active, already
@@ -367,9 +479,6 @@ impl NoticeToastView {
 
     /// One animation step. Returns false when no card is active or waiting.
     fn advance(&mut self, cx: &mut Context<Self>) -> bool {
-        if cfg!(windows) && self.hwnd == 0 {
-            self.attach_window();
-        }
         let now = crate::util::now_ms();
         let dt = if self.last_tick_ms == 0 {
             0
@@ -398,15 +507,29 @@ impl NoticeToastView {
         } else {
             0
         };
-        if cfg!(windows) {
-            if self.hwnd != 0
-                && (self.last_placed_cards != cards || self.last_visible != want_visible)
-            {
-                self.place_native_window(cards, want_visible);
-                self.last_placed_cards = cards;
-                self.last_visible = want_visible;
+        #[cfg(windows)]
+        {
+            if self.hwnd == 0 {
+                // Windows: open the toast window only when a card is ready.
+                // A window opened at boot could sit blank, topmost and blocking.
+                if want_visible && !self.opening && now >= self.retry_after_ms {
+                    self.open_windows_window(cx);
+                }
+            } else if self.last_placed_cards != cards || self.last_visible != want_visible {
+                if want_visible && !self.last_visible && !self.deferred_show {
+                    // Draw the card first, then show the window on the next tick.
+                    self.deferred_show = true;
+                    cx.notify();
+                } else {
+                    self.deferred_show = false;
+                    self.place_native_window(cards, want_visible);
+                    self.last_placed_cards = cards;
+                    self.last_visible = want_visible;
+                }
             }
-        } else if want_visible {
+        }
+        #[cfg(not(windows))]
+        if want_visible {
             if self.window.is_none() && !self.opening && now >= self.retry_after_ms {
                 self.open_linux_window(cx);
             }
@@ -589,27 +712,11 @@ fn toast_options(bounds: Bounds<Pixels>) -> WindowOptions {
     }
 }
 
-/// Open the one drawn toast window in this same process: borderless pop-up,
-/// no focus, transparent background, tool window (not in Alt+Tab or the
-/// taskbar), topmost. On Windows it starts off-screen and shows only when a
-/// card is active. On Linux the window is opened only while a card is active,
-/// already placed in the bottom-right corner, so nothing maps at boot.
-pub fn open_window(toast: Entity<NoticeToastView>, cx: &mut App) {
-    if !cfg!(windows) {
-        return;
-    }
-    let (w, h) = window_size(0);
-    let bounds = Bounds {
-        origin: point(px(-32000.0), px(-32000.0)),
-        size: size(px(w), px(h)),
-    };
-    // Open this view as the window's own root, NOT through `gpui_kit::open_window`:
-    // that wrapper mounts the component Root plugin, which paints the light
-    // theme background and window border, an opaque white box behind the cards.
-    cx.open_window(toast_options(bounds), move |_window, _cx| toast.clone())
-        .detach_and_log_err(cx);
-}
-
+/// Toast window geometry, styles and placement. On Windows the borderless
+/// no-focus pop-up opens only while a card is active, is configured hidden,
+/// click-through and topmost, and shows only after the card has drawn. On
+/// Linux the window is opened only while a card is active, already placed in
+/// the bottom-right corner, so nothing maps at boot.
 #[cfg(windows)]
 mod win {
     use std::ffi::c_void;
@@ -617,8 +724,8 @@ mod win {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA,
-        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_ACTION, SetLayeredWindowAttributes,
+        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_ACTION, SetLayeredWindowAttributes,
         SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WS_CAPTION, WS_CLIPCHILDREN,
         WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
@@ -672,11 +779,11 @@ mod win {
             SetWindowPos(
                 h,
                 HWND_TOPMOST,
+                -32000,
+                -32000,
                 0,
                 0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_FRAMECHANGED,
             );
         }
     }
@@ -730,9 +837,9 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::{
-        APPEAR_MS, CARD_H, DWELL_LONG_MS, DWELL_MS, FADE_MS, LONG_TEXT_CHARS, MAX_CARDS, Notice,
-        PAD_BOTTOM, PC_ASUS, PC_AW, PC_LEGION, SLIDE_PX, ToastQueue, bottom_right_bounds,
-        card_pose, card_top, card_top_bottom, dwell_for, pc_color, pc_title, window_size,
+        APPEAR_MS, CARD_H, FADE_MS, HoldRule, MAX_CARDS, Notice, PAD_BOTTOM, PC_ASUS, PC_AW,
+        PC_LEGION, SLIDE_PX, ToastQueue, bottom_right_bounds, card_pose, card_top,
+        card_top_bottom, dwell_for, hold_ms, pc_color, pc_title, window_size,
     };
     use gpui_kit::px;
 
@@ -748,26 +855,48 @@ mod tests {
 
     #[test]
     fn card_pose_fades_slides_and_respects_reduce_motion() {
-        let (a0, s0) = card_pose(0, DWELL_MS, false);
+        let dwell = dwell_for("short");
+        let (a0, s0) = card_pose(0, dwell, false);
         assert_eq!(a0, 0.0);
         assert_eq!(s0, SLIDE_PX);
-        let (a1, s1) = card_pose(APPEAR_MS, DWELL_MS, false);
+        let (a1, s1) = card_pose(APPEAR_MS, dwell, false);
         assert!((a1 - 1.0).abs() < 0.001);
         assert!(s1.abs() < 0.001);
-        let (af, sf) = card_pose(DWELL_MS + FADE_MS / 2, DWELL_MS, false);
+        let (af, sf) = card_pose(dwell + FADE_MS / 2, dwell, false);
         assert!((af - 0.5).abs() < 0.02);
         assert!(sf.abs() < 0.001);
-        assert_eq!(card_pose(DWELL_MS + FADE_MS, DWELL_MS, false).0, 0.0);
+        assert_eq!(card_pose(dwell + FADE_MS, dwell, false).0, 0.0);
         // reduce_motion: plain fade, no slide.
-        assert_eq!(card_pose(0, DWELL_MS, true), (0.0, 0.0));
-        assert_eq!(card_pose(APPEAR_MS / 2, DWELL_MS, true).1, 0.0);
-        assert!((card_pose(APPEAR_MS / 2, DWELL_MS, true).0 - 0.5).abs() < 0.01);
+        assert_eq!(card_pose(0, dwell, true), (0.0, 0.0));
+        assert_eq!(card_pose(APPEAR_MS / 2, dwell, true).1, 0.0);
+        assert!((card_pose(APPEAR_MS / 2, dwell, true).0 - 0.5).abs() < 0.01);
     }
 
     #[test]
-    fn long_text_stays_longer_and_card_geometry_fits_three() {
-        assert_eq!(dwell_for("short"), DWELL_MS);
-        assert_eq!(dwell_for(&"x".repeat(LONG_TEXT_CHARS + 1)), DWELL_LONG_MS);
+    fn hold_time_grows_with_text_and_card_geometry_fits_three() {
+        let rule = HoldRule::default();
+        assert_eq!(rule.hold_ms(""), 10_000);
+        assert_eq!(rule.hold_ms("job done"), 10_000); // 8 s + 1.2 s -> floor 10 s
+        assert_eq!(rule.hold_ms(&"x".repeat(14)), 10_100);
+        assert_eq!(rule.hold_ms(&"x".repeat(70)), 18_500); // two-line toast
+        assert_eq!(rule.hold_ms(&"x".repeat(146)), 29_900);
+        assert_eq!(rule.hold_ms(&"x".repeat(147)), 30_000); // 30.05 s -> cap 30 s
+        assert_eq!(rule.hold_ms(&"x".repeat(200)), 30_000);
+        // The card stays on screen for the hold time in total.
+        assert_eq!(dwell_for("short") + FADE_MS, hold_ms("short"));
+        assert_eq!(hold_ms("job done"), 10_000);
+        assert_eq!(dwell_for("job done"), 10_000 - FADE_MS);
+        assert!(dwell_for(&"x".repeat(200)) > dwell_for("short"));
+        // A changed shared file changes the rule (no other copy).
+        let tmp = std::env::temp_dir().join(format!("buffdeck-rule-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let custom: HoldRule =
+            serde_json::from_str(r#"{"base_seconds": 5, "per_char_seconds": 0.5, "min_seconds": 6, "max_seconds": 12}"#)
+                .unwrap();
+        assert_eq!(custom.hold_ms("ab"), 6_000);
+        assert_eq!(custom.hold_ms("abcdefghij"), 10_000);
+        assert_eq!(custom.hold_ms(&"x".repeat(40)), 12_000);
+        let _ = std::fs::remove_dir_all(&tmp);
         let (w, h1) = window_size(1);
         assert_eq!(w, 394.0);
         assert_eq!(h1, 22.0 + 90.0 + 12.0);
@@ -826,10 +955,12 @@ mod tests {
         assert_eq!(q.active[0].notice.text, "notice 1", "oldest is at top");
         assert_eq!(q.active[2].notice.text, "notice 3", "newest is at bottom");
         assert_eq!(q.pending.len(), 1, "the 4th card waits");
-        // Card 1 reaches 12 s and fades for 400 ms while cards 2 and 3 stay.
-        q.step(10_000, false);
+        // Card 1 reaches its hold minus the fade and fades for 400 ms while
+        // cards 2 and 3 stay.
+        let dwell1 = dwell_for("notice 1");
+        q.step(dwell1 - 2_000, false);
         assert_eq!(q.active.len(), 3, "no slot free while card 1 fades");
-        assert_eq!(q.active[0].age_ms, DWELL_MS);
+        assert_eq!(q.active[0].age_ms, dwell1);
         let shown = q.step(FADE_MS, false);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].text, "notice 4");

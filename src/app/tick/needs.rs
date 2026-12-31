@@ -18,7 +18,7 @@ use crate::views_one::OneScreen;
 
 impl AppView {
     /// Project label for source rows: the open project name, else BuffDeck.
-    fn needs_project_label(&self) -> String {
+    pub(crate) fn needs_project_label(&self) -> String {
         let raw = self.settings.last_cwd.trim();
         if raw.is_empty() {
             return "BuffDeck".to_string();
@@ -74,16 +74,10 @@ impl AppView {
     /// window title until read. The first open item stays in the bar.
     pub(super) fn tick_needs_you(
         &mut self,
-        now_ms: i64,
+        _now_ms: i64,
         mut dirty: bool,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> bool {
-        let scan_due =
-            self.needs_last_scan_ms == 0 || now_ms.saturating_sub(self.needs_last_scan_ms) >= 2000;
-        if scan_due {
-            let first_scan = self.needs_last_scan_ms == 0;
-            dirty = self.needs_scan_now(now_ms, first_scan, dirty, cx);
-        }
         #[cfg(windows)]
         if let Some(id) = crate::notify::take_needs_click() {
             // A real click opens NEEDS YOU. Only a still-open matching item is
@@ -98,9 +92,7 @@ impl AppView {
         {
             dirty = true;
         }
-        if self.needs.tick_blink(now_ms) {
-            dirty = true;
-        }
+        // The title shows NEEDS YOU while items wait; no per-second repaint.
         dirty
     }
 
@@ -111,11 +103,23 @@ impl AppView {
         &mut self,
         now_ms: i64,
         first_scan: bool,
+        dirty: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let src = self.needs_sources(now_ms);
+        self.apply_needs_sources(src, now_ms, first_scan, dirty, cx)
+    }
+
+    /// Apply one completed scan to the queue, toasts and state files.
+    pub(crate) fn apply_needs_sources(
+        &mut self,
+        src: NeedSources,
+        now_ms: i64,
+        first_scan: bool,
         mut dirty: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         self.needs_last_scan_ms = now_ms;
-        let src = self.needs_sources(now_ms);
         self.needs_task_stats = src.stats;
         self.needs_status = src.flock_status.clone();
         let toasts = self.needs.absorb(&src);
@@ -291,8 +295,7 @@ impl AppView {
                 true
             }
             needs_you::NeedsKey::Refresh => {
-                let first_scan = self.needs_last_scan_ms == 0;
-                let dirty = self.needs_scan_now(now_ms, first_scan, true, cx);
+                let dirty = self.request_heavy_scan(now_ms, true);
                 self.needs.mark_read();
                 if dirty {
                     cx.notify();

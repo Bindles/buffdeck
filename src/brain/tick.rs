@@ -402,11 +402,15 @@ impl AppView {
         changed: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        // The status JSON reads the task and build files behind it, so keep the
-        // idle refresh slow. Actions publish at once and a real change (`changed`)
-        // still publishes on this tick.
-        const STATUS_PUBLISH_MS: i64 = 5_000;
-        if changed || now - self.brain_status_ms >= STATUS_PUBLISH_MS {
+        // The status JSON reads the task, build and a2a files behind it. A real
+        // change still publishes on this tick. When autonomy is fully off the
+        // idle refresh is rare; while active keep it short for the helper.
+        let active = self.autonomy_active()
+            || self.brain_away
+            || self.night_on
+            || !self.brain_pending.is_empty();
+        let publish_ms: i64 = if active { 5_000 } else { 300_000 };
+        if changed || now - self.brain_status_ms >= publish_ms {
             self.publish_brain_status();
             self.brain_status_ms = now;
         }

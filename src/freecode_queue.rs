@@ -37,7 +37,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// BuffDeck's fixed outbound goal: 3 PR workers at a time.
@@ -197,29 +198,74 @@ pub fn home_candidates() -> Vec<PathBuf> {
     crate::freecode::home_candidates()
 }
 
-/// Scan the default freecode roots. A 2 s in-process cache keeps frequent UI
-/// reads cheap while still picking up new sessions and queue items.
-#[allow(dead_code)] // used by the next read-only UI step
-type ScanCache = Mutex<Option<(Instant, Vec<PathBuf>, FreecodeQueueData)>>;
+/// Shared freecode scan cache. The UI paints the cached Arc; a worker thread
+/// refreshes it every 15 s so a render never waits on SQLite.
+#[allow(dead_code)]
+struct ScanCache {
+    at: Option<Instant>,
+    roots: Vec<PathBuf>,
+    data: Arc<FreecodeQueueData>,
+    inflight: bool,
+}
 
-#[allow(dead_code)] // used by the next read-only UI step
-pub fn scan() -> FreecodeQueueData {
-    static CACHE: OnceLock<ScanCache> = OnceLock::new();
+static FRESH: AtomicBool = AtomicBool::new(false);
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// True after the first freecode scan has finished (loading state otherwise).
+pub fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn scan_shared() -> Arc<FreecodeQueueData> {
+    static CACHE: OnceLock<Mutex<ScanCache>> = OnceLock::new();
     let roots = home_candidates();
-    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let cell = CACHE.get_or_init(|| {
+        Mutex::new(ScanCache {
+            at: None,
+            roots: Vec::new(),
+            data: Arc::new(FreecodeQueueData::default()),
+            inflight: false,
+        })
+    });
     let mut g = match cell.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    if let Some((at, saved_roots, data)) = g.as_ref()
-        && at.elapsed() < Duration::from_secs(2)
-        && *saved_roots == roots
-    {
-        return data.clone();
+    if g.roots != roots {
+        g.roots = roots.clone();
+        g.at = None;
     }
-    let data = scan_with(&roots);
-    *g = Some((Instant::now(), roots, data.clone()));
-    data
+    if g.at.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) {
+        return g.data.clone();
+    }
+    if !g.inflight {
+        g.inflight = true;
+        let roots2 = roots.clone();
+        std::thread::spawn(move || {
+            let data = scan_with(&roots2);
+            if let Ok(mut g2) = cell.lock() {
+                g2.roots = roots2;
+                g2.at = Some(Instant::now());
+                g2.data = Arc::new(data);
+                g2.inflight = false;
+            }
+            READY.store(true, Ordering::Release);
+            FRESH.store(true, Ordering::Release);
+        });
+    }
+    g.data.clone()
+}
+
+/// Called once per tick: schedules a stale scan and reports a fresh result.
+pub fn tick_refresh() -> bool {
+    let _ = scan_shared();
+    FRESH.swap(false, Ordering::AcqRel)
+}
+
+#[allow(dead_code)]
+pub fn scan() -> FreecodeQueueData {
+    (*scan_shared()).clone()
 }
 
 /// Scan explicit freecode roots (tests and callers with a custom folder).

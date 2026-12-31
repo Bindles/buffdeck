@@ -5,7 +5,7 @@ use super::*;
 use crate::uptime::{EngineAction, EngineState, UptimeFacts};
 
 /// How often the uptime strip rebuilds its rows (milliseconds).
-pub(super) const UP_REFRESH_MS: i64 = 8_000;
+pub(super) const UP_REFRESH_MS: i64 = 15_000;
 
 /// State pill color.
 fn state_color(state: EngineState) -> u32 {

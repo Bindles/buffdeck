@@ -232,29 +232,79 @@ pub fn cli_home() -> PathBuf {
     crate::config::home_dir().join(".config").join("manicode")
 }
 
-/// Resolve both local sources and scan them. A short in-process cache (2 s)
-/// keeps frequent UI renders cheap while still refreshing as state changes.
-pub fn scan() -> FreebuffQueueData {
-    static CACHE: OnceLock<Mutex<(std::time::Instant, FreebuffQueueData)>> = OnceLock::new();
+/// Resolve both local sources and scan them. The shared Arc cache avoids
+/// cloning thousands of chat rows between callers. 20 s keeps the calm 15 s
+/// scan fresh and cuts the folder/SQLite work to about twice a minute.
+static FB_CACHE: OnceLock<Mutex<(std::time::Instant, std::sync::Arc<FreebuffQueueData>)>> =
+    OnceLock::new();
+static FB_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FB_FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FB_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True after the first Freebuff scan has finished (loading state otherwise).
+pub fn ready() -> bool {
+    FB_READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn scan_shared() -> std::sync::Arc<FreebuffQueueData> {
     let desktop = desktop_home();
     let cli = cli_home();
-    let cell = CACHE.get_or_init(|| {
+    let cell = FB_CACHE.get_or_init(|| {
         Mutex::new((
-            std::time::Instant::now() - Duration::from_secs(30),
-            FreebuffQueueData::default(),
+            std::time::Instant::now() - Duration::from_secs(60),
+            std::sync::Arc::new(FreebuffQueueData::default()),
         ))
     });
     let mut g = match cell.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    let fresh = g.0.elapsed() < Duration::from_secs(2)
+    let fresh = g.0.elapsed() < Duration::from_secs(60)
         && g.1.desktop_home == desktop.to_string_lossy()
         && g.1.cli_home == cli.to_string_lossy();
-    if !fresh {
-        *g = (std::time::Instant::now(), scan_with(&desktop, &cli));
+    if fresh {
+        return g.1.clone();
     }
-    g.1.clone()
+    // Every scan runs on a worker thread; the first frame shows a loading line
+    // instead of waiting ~100 ms for the Freebuff folders. The old Arc paints
+    // until the fresh scan lands.
+    let old = g.1.clone();
+    drop(g);
+    if !FB_INFLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        let desktop2 = desktop.clone();
+        let cli2 = cli.clone();
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let data = scan_with(&desktop2, &cli2);
+            if crate::app::tick::prof_on() {
+                crate::app::tick::prof_write(&format!(
+                    "freebuff scan={:.1} chats={} desktop={} cli={}",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    data.chats.len(),
+                    data.desktop_threads,
+                    data.cli_chats
+                ));
+            }
+            if let Ok(mut g2) = cell.lock() {
+                *g2 = (std::time::Instant::now(), std::sync::Arc::new(data));
+            }
+            FB_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+            FB_READY.store(true, std::sync::atomic::Ordering::Release);
+            FB_FRESH.store(true, std::sync::atomic::Ordering::Release);
+        });
+    }
+    old
+}
+
+/// Called once per tick: schedules a stale scan and reports a fresh result.
+pub fn tick_refresh() -> bool {
+    let _ = scan_shared();
+    FB_FRESH.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Owned copy for callers that still need it (tests and small panels).
+pub fn scan() -> FreebuffQueueData {
+    (*scan_shared()).clone()
 }
 
 /// Scan explicit Desktop and CLI data folders (pure read-only; used by tests).
@@ -265,9 +315,21 @@ pub fn scan_with(desktop_home: &Path, cli_home: &Path) -> FreebuffQueueData {
         ..Default::default()
     };
 
+    let t0 = std::time::Instant::now();
     let names = read_state_names(desktop_home);
     scan_desktop(desktop_home, &names, &mut data);
+    let t_desktop = t0.elapsed();
     scan_cli(cli_home, &mut data);
+    let t_cli = t0.elapsed();
+    if crate::app::tick::prof_on() {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        crate::app::tick::prof_write(&format!(
+            "freebuff parts desktop={:.1} cli={:.1} chats={}",
+            ms(t_desktop),
+            ms(t_cli - t_desktop),
+            data.chats.len()
+        ));
+    }
 
     // Slots: every running chat holds one slot. The cap is not local.
     let mut holders: Vec<String> = Vec::new();
@@ -447,9 +509,11 @@ fn scan_desktop(
 }
 
 fn project_name(path: &str, dir: &Path) -> String {
-    let base = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
+    let base = path
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or("")
         .trim();
     let looks_id = base.is_empty()
@@ -577,6 +641,45 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 fn read_project_db(db_path: &Path) -> Option<(Vec<ThreadRow>, Vec<QueueRow>)> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, (String, Option<(Vec<ThreadRow>, Vec<QueueRow>)>)>>> =
+        OnceLock::new();
+    let stamp = |p: &Path| -> String {
+        match fs::metadata(p) {
+            Ok(m) => {
+                let ms = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("{}:{}", m.len(), ms)
+            }
+            Err(_) => "-".to_string(),
+        }
+    };
+    let key = db_path.display().to_string();
+    let mut stamp_all = stamp(db_path);
+    for extra in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{}", key, extra));
+        stamp_all.push('|');
+        stamp_all.push_str(&stamp(&p));
+    }
+    let cell = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cell.lock()
+        && let Some((s, data)) = g.get(&key)
+        && *s == stamp_all
+    {
+        return data.clone();
+    }
+    let data = read_project_db_uncached(db_path);
+    if let Ok(mut g) = cell.lock() {
+        g.insert(key, (stamp_all, data.clone()));
+    }
+    data
+}
+
+fn read_project_db_uncached(db_path: &Path) -> Option<(Vec<ThreadRow>, Vec<QueueRow>)> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(db_path, flags).ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(100));
@@ -794,9 +897,10 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
             let project = if cwd.trim().is_empty() {
                 project_name.clone()
             } else {
-                Path::new(&cwd)
-                    .file_name()
-                    .and_then(|s| s.to_str())
+                cwd.trim()
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
                     .map(|s| s.to_string())
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| project_name.clone())

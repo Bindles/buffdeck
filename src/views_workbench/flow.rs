@@ -23,7 +23,7 @@ impl AppView {
     /// when the list changed; `force` skips the 700 ms throttle.
     pub fn wb_refresh_handoffs(&mut self, force: bool) -> bool {
         let now = crate::util::now_ms();
-        if !force && now.saturating_sub(self.wb_ui.handoffs_checked_ms) < 700 {
+        if !force && now.saturating_sub(self.wb_ui.handoffs_checked_ms) < 5000 {
             return false;
         }
         self.wb_ui.handoffs_checked_ms = now;

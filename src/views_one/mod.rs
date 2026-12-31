@@ -1722,11 +1722,18 @@ impl AppView {
                 .child(wrap(right))
         };
         let running = self.wb_ui.running_count() + self.live_count();
-        let body = div()
+        let wide = width >= 1000.;
+        let mut assistant_card = Some(unix_card(
+            "Assistant",
+            "Brief · pinned",
+            p.highlight,
+            assistant_body.into_any_element(),
+        ));
+        let mut left = div()
             .id("one-home-scroll")
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .w_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1747,30 +1754,42 @@ impl AppView {
                     .child(pill(format!("{running} running"), p.accent, 0.1, p.accent)),
             )
             .children(fleet_rows(false))
-            .child(projects_body.id("one-factories").flex_none())
-            .child(pair(
+            .child(projects_body.id("one-factories").flex_none());
+        if wide {
+            left = left.child(unix_card("Start a project", "", p.ok, start_body));
+        } else {
+            left = left.child(pair(
                 unix_card("Start a project", "", p.ok, start_body),
-                unix_card(
-                    "Assistant",
-                    "",
-                    p.highlight,
-                    assistant_body.into_any_element(),
-                ),
-            ))
+                assistant_card.take().unwrap(),
+            ));
+        }
+        left = left
             .child(pair(
                 unix_card(
                     "Freebuff",
                     "Chats",
                     p.warn,
-                    crate::views_freebuff::freebuff_panel(&crate::freebuff_queue::scan())
-                        .into_any_element(),
+                    {
+                        let fb = crate::freebuff_queue::scan_shared();
+                        if crate::freebuff_queue::ready() {
+                            crate::views_freebuff::freebuff_panel(fb.as_ref()).into_any_element()
+                        } else {
+                            help_line("Loading Freebuff chats...").into_any_element()
+                        }
+                    },
                 ),
                 unix_card(
                     "Freecode",
                     "Workers",
                     p.accent,
-                    crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
-                        .into_any_element(),
+                    {
+                        let fc = crate::freecode_queue::scan_shared();
+                        if crate::freecode_queue::ready() {
+                            crate::views_freecode::freecode_panel(fc.as_ref()).into_any_element()
+                        } else {
+                            help_line("Loading Freecode workers...").into_any_element()
+                        }
+                    },
                 ),
             ))
             .child(unix_card(
@@ -1780,14 +1799,28 @@ impl AppView {
                 crate::views_chat_activity::activity_body(&self.wb_ui.activity).into_any_element(),
             ));
 
-        div()
+        let mut shell = div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
-            .flex_col()
-            .child(body)
-            .into_any_element()
+            .flex_row()
+            .child(left);
+        if wide {
+            shell = shell.child(
+                div()
+                    .id("one-home-brief")
+                    .w(px(360.))
+                    .flex_none()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .border_l_1()
+                    .border_color(hx(p.border))
+                    .p(px(LG))
+                    .child(assistant_card.take().unwrap()),
+            );
+        }
+        shell.into_any_element()
     }
 
     fn render_one_empty_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3233,8 +3266,14 @@ impl AppView {
                 "Freecode",
                 "Workers and queue",
                 p.accent,
-                crate::views_freecode::freecode_panel(&crate::freecode_queue::scan())
-                    .into_any_element(),
+                {
+                    let fc = crate::freecode_queue::scan_shared();
+                    if crate::freecode_queue::ready() {
+                        crate::views_freecode::freecode_panel(fc.as_ref()).into_any_element()
+                    } else {
+                        help_line("Loading Freecode workers...").into_any_element()
+                    }
+                },
             ))
             .child(unix_card(
                 "Free sources",

@@ -328,7 +328,7 @@ impl AppView {
             )
         } else {
             match &self.toast {
-                Some((msg, color, ts)) if now - ts < 7000 => Some(
+                Some((msg, color, ts)) if now - ts < crate::notice_toast::hold_ms(msg) => Some(
                     div()
                         .max_w(px(if tiny {
                             120.
@@ -552,6 +552,9 @@ impl AppView {
                 .child(night_label)
                 .on_click(cx.listener(|this, _, _, cx| this.night_toggle(cx))),
         );
+        if crate::wire_view::is_host(&self.settings.machine_name) {
+            bar = bar.child(self.render_wire_button(cx));
+        }
         bar = bar.child(self.render_bell_button(cx));
         if !compact {
             bar = bar.child(

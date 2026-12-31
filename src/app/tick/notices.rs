@@ -16,7 +16,7 @@ impl AppView {
         cx: &mut Context<Self>,
         dirty: bool,
     ) -> bool {
-        if self.notice_last_scan_ms != 0 && now_ms.saturating_sub(self.notice_last_scan_ms) < 1_000
+        if self.notice_last_scan_ms != 0 && now_ms.saturating_sub(self.notice_last_scan_ms) < 5_000
         {
             return dirty;
         }

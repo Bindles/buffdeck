@@ -8,7 +8,7 @@
 
 use super::style::{BODY, CONTROL, LG, MD, MONO, SECTION, SM, SMALL, TITLE, XL, XS, pal};
 use super::{help_line, pill, unix_card, unix_header};
-use crate::agent_view::{AgentRow, AgentView, CHART_HOURS, DESK_PCS};
+use crate::agent_view::{AgentRow, AgentView, CHART_HOURS, DESK_PCS, plain_line, summary_line};
 use crate::app::AppView;
 use crate::theme::{hx, hxa};
 use crate::widgets::{FONT_MONO, section_label};
@@ -121,6 +121,7 @@ pub fn agent_chart_bars(chart: &[u32; CHART_HOURS]) -> [f32; CHART_HOURS] {
 }
 
 /// `chat · turn: working` meta line under one row.
+#[allow(dead_code)]
 pub fn meta_line(row: &AgentRow) -> String {
     format!("{} · {}", row.kind, row.detail)
 }
@@ -154,7 +155,7 @@ impl AppView {
                 .text_size(px(TITLE))
                 .text_color(hx(p.text))
                 .whitespace_normal()
-                .child(view.counts_line()),
+                .child(summary_line(&view)),
         );
         left = left.child(help_line(&unknown_line(&view)));
         let blocked = view.blocked_list();
@@ -354,7 +355,7 @@ impl AppView {
                                 .text_color(hx(p.secondary))
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(meta_line(r)),
+                                .child(plain_line(r)),
                         ),
                 );
             }
@@ -505,6 +506,8 @@ mod tests {
             state: state.into(),
             since: "17:26".into(),
             detail: detail.into(),
+            job: String::new(),
+            project: "unknown".into(),
         }
     }
 

@@ -75,7 +75,7 @@ impl Control {
             let weak = Arc::downgrade(&ctl);
             thread::spawn(move || {
                 loop {
-                    thread::sleep(Duration::from_millis(150));
+                    thread::sleep(Duration::from_millis(500));
                     let Some(ctl) = weak.upgrade() else {
                         break;
                     };
@@ -84,7 +84,7 @@ impl Control {
             });
         }
         if let Some(listener) = listener {
-            let _ = listener.set_nonblocking(true);
+            // Blocking accept: no idle wakeups while no command is waiting.
             let c = ctl.clone();
             thread::spawn(move || {
                 loop {
@@ -92,9 +92,6 @@ impl Control {
                         Ok((stream, _)) => {
                             let c2 = c.clone();
                             thread::spawn(move || handle_ctl_conn(c2, stream));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(40))
                         }
                         Err(_) => thread::sleep(Duration::from_millis(100)),
                     }

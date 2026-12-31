@@ -35,6 +35,7 @@ mod boot;
 mod consts;
 mod dialogs;
 mod events;
+mod heavy;
 mod inputs;
 mod install;
 mod keys;

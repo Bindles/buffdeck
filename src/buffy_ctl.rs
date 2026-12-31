@@ -4230,6 +4230,8 @@ mod tests {
                 state: "working".into(),
                 since: "17:59".into(),
                 detail: "turn: working".into(),
+                job: String::new(),
+                project: "unknown".into(),
             }],
             chart: [0u32; 24],
             unknown_sources: vec!["workers/".into(), "answers/".into()],

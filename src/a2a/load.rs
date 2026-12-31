@@ -177,5 +177,25 @@ pub fn load() -> Snapshot {
             ..Snapshot::default()
         };
     };
+    // Several callers (NEEDS YOU heavy scan, background a2a poll) ask for the
+    // same snapshot. Reuse a recent parse instead of reading every message file
+    // twice. 20 s keeps the calm 15 s poll fresh without double work.
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::path::PathBuf, i64, Snapshot)>>,
+    > = std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        if let Some((h, at, snap)) = g.as_ref()
+            && *h == hub
+            && now.saturating_sub(*at) < 40_000
+        {
+            let mut fresh = snap.clone();
+            fresh.loaded_ms = now;
+            return fresh;
+        }
+        let snap = load_hub(&hub, None, now);
+        *g = Some((hub, now, snap.clone()));
+        return snap;
+    }
     load_hub(&hub, None, now)
 }

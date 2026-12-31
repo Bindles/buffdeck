@@ -7,7 +7,7 @@ impl AppView {
     pub(super) fn tick_peers(&mut self, now: i64, cx: &mut Context<Self>, mut dirty: bool) -> bool {
         // Peers. A saved peer that was online and stops answering adds a bell
         // event (and a desktop notification when the window is not focused).
-        if now - self.last_peers_copy_ms > 900 {
+        if now - self.last_peers_copy_ms > 3000 {
             self.last_peers_copy_ms = now;
             let states = self.peers.states();
             // `last_ok_ms` moves on every peer poll. Only a visible change (online,
@@ -93,7 +93,7 @@ impl AppView {
         self.a2a_tick(cx, now, &mut dirty);
 
         // Unread mail counts for the local accounts (FLEET cards).
-        if now - self.last_mail_counts_ms > 2000 {
+        if now - self.last_mail_counts_ms > 12000 {
             self.last_mail_counts_ms = now;
             let counts = crate::mail::unread_counts();
             if counts != self.mail_unread {
@@ -103,7 +103,7 @@ impl AppView {
         }
 
         // Publish our own snapshot periodically.
-        if now - self.last_snapshot_ms > 1500 {
+        if now - self.last_snapshot_ms > 30000 {
             self.rebuild_snapshot();
         }
 

@@ -66,6 +66,10 @@ pub struct Settings {
     /// Stop pulsing dots, blinking carets, and chart animation.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Host-only WIRE view on the ASUS: show every PC's wire.log line live in
+    /// BuffDeck. Off by default; the WIRE top bar button switches it on.
+    #[serde(default)]
+    pub wire_view: bool,
     /// Check the CLI release manifest once a day (shows a banner only).
     #[serde(default)]
     pub cli_auto_check: bool,
@@ -263,6 +267,7 @@ impl Default for Settings {
             budgets: Default::default(),
             ui_scale: Default::default(),
             reduce_motion: false,
+            wire_view: false,
             cli_auto_check: false,
             brain_enabled: false,
             brain_account: 0,

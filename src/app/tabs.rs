@@ -9,14 +9,15 @@ impl AppView {
         } else if self.settings.one_ui
             && self.one.screen == crate::views_one::OneScreen::Team
             && !self.settings.reduce_motion
+            && crate::pc_status::animation_active()
         {
-            150
+            500
         } else if self.live.iter().flatten().any(|l| l.session.alive())
             || self.wb_ui.running_count() > 0
         {
             200
         } else {
-            450
+            1000
         }
     }
 

@@ -28,9 +28,9 @@ const WB_COLS: u16 = 112;
 /// Alias whose unread agent-mesh notes the WORKBENCH shows (the lead agent).
 const WB_MESH_ALIAS: &str = "freebuff";
 /// How often the WORKBENCH refreshes the mesh unread count (milliseconds).
-const WB_MESH_CHECK_MS: i64 = 2_000;
+const WB_MESH_CHECK_MS: i64 = 12_000;
 /// Project details (branch, age, computer) refresh cadence for the sidebar.
-const WB_DETAILS_CHECK_MS: i64 = 2_000;
+const WB_DETAILS_CHECK_MS: i64 = 12_000;
 /// Virtual WORKBENCH terminal index for the freecode interactive CLI (CORE-9).
 /// It sits outside the fixed 8-slot provider map and reuses the provider
 /// terminal view and PTY arrays.

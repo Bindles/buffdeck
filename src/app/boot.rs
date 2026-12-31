@@ -133,6 +133,8 @@ impl AppView {
             .saturating_add(1)
             .max(1);
         let a2a_first = Arc::new(crate::a2a::load());
+        let heavy_result = Arc::new(Mutex::new(None));
+        let heavy_inflight = Arc::new(AtomicBool::new(false));
         let notice_toast =
             cx.new(|_| crate::notice_toast::NoticeToastView::new(settings.reduce_motion));
         let mut app = Self {
@@ -156,6 +158,13 @@ impl AppView {
             one_fallback: Default::default(),
             buffy_last_ms: 0,
             buffy_write_ms: 0,
+            buffy_snapshot_ms: 0,
+            heavy_result,
+            heavy_inflight,
+            heavy_last_ms: 0,
+            heavy_applied_ms: 0,
+            heavy_stats: crate::agent_stats::AgentStats::default(),
+            heavy_view: crate::agent_view::AgentView::default(),
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
             incognito_tabs: Default::default(),
@@ -289,6 +298,7 @@ impl AppView {
             needs_answer_draft: String::new(),
             workers_refresh_ms: 0,
             pc_status_refresh_ms: 0,
+            last_pc_anim_ms: 0,
             agents_state_text: String::new(),
             agent_view_text: String::new(),
             agents_selected: None,
@@ -326,6 +336,8 @@ impl AppView {
             notify_prefs,
             notifications: EventLog::new(),
             bell_open: false,
+            wire_lines: Vec::new(),
+            wire_refresh_ms: 0,
             seen_answered: HashSet::new(),
             seen_dropped: HashSet::new(),
             peer_online: HashMap::new(),
@@ -375,9 +387,7 @@ impl AppView {
         // Windows tray icon option: start it now so early notices can use it.
         crate::tray::set_enabled(app.settings.notify_tray);
         // Drawn notice toast: one borderless no-focus window in this process.
-        // Needs-you toasts always use this drawn card path, so the window is
-        // opened for both notice settings; it stays hidden while no card is up.
-        crate::notice_toast::open_window(app.notice_toast.clone(), cx);
+        // It opens only when a card is ready, so nothing maps blank at boot.
         // Start this PC's listed tools once, inside the existing startup path.
         crate::tools::start_on_launch(app.settings.start_tools_on_launch);
         // If the scan thread could not start (rare: thread limit), fall back to

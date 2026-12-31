@@ -11,9 +11,9 @@ impl AppView {
         mut dirty: bool,
     ) -> bool {
         let _ = cx;
-        // Expire toast.
-        if let Some((_, _, ts)) = &self.toast
-            && now - ts > 7000
+        // Expire toast (same shared hold rule as every other timed toast).
+        if let Some((msg, _, ts)) = &self.toast
+            && now - ts > crate::notice_toast::hold_ms(msg)
         {
             self.toast = None;
             dirty = true;

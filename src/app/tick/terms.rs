@@ -5,6 +5,7 @@ use super::super::*;
 impl AppView {
     /// Feed live terminal sessions and run the queue, brain, night and autonomy ticks.
     pub(super) fn tick_terms(&mut self, now: i64, cx: &mut Context<Self>, mut dirty: bool) -> bool {
+        let __t0 = std::time::Instant::now();
         // Terminal sessions: feed screen snapshots and live status.
         for slot in 0..MAX_CHAT_TABS {
             let Some(live_before) = self.live[slot].as_ref() else {
@@ -315,43 +316,67 @@ impl AppView {
         let active_tab = self.active_tab_idx();
         self.queue_editor_sync_tab(active_tab);
 
+        let __t_live = __t0.elapsed();
         // Type queued agent messages into their target terminals.
         if self.deliver_injections(now) {
             dirty = true;
         }
+        let __t_inj = __t0.elapsed();
 
         // Type the next opt-in prompt-queue item only after the current turn ends.
         if self.deliver_prompt_queues(now) {
             dirty = true;
         }
+        let __t_pq = __t0.elapsed();
 
         // Brain: deliver queued prompts and send away ticks when it is idle.
         if self.tick_brain(now, cx) {
             dirty = true;
         }
+        let __t_brain = __t0.elapsed();
         // Night mode: 6-hour safety stop, brain-off stop, and recheck after idle.
         if self.night_tick(now, cx) {
             dirty = true;
         }
+        let __t_night = __t0.elapsed();
         // Away/night auto-dispatch: send the next pending task to an idle account.
         if self.tick_auto_dispatch(now, cx) {
             dirty = true;
         }
+        let __t_auto = __t0.elapsed();
         // Autonomy alerts: notify once when a task newly reaches NEEDS YOU.
         if self.autonomy_needs_you_tick() {
             dirty = true;
         }
+        let __t_auto2 = __t0.elapsed();
         // Task leases: put a claimed task back in the queue when its worker
         // stopped working and the lease ran out.
         if self.tick_task_lease(now, cx) {
             dirty = true;
         }
+        let __t_lease = __t0.elapsed();
 
         // Keep the helper-facing queue snapshot fresh (active tab, working,
         // alive, and the in-flight flag change without a queue mutation).
         if now - self.last_queue_status_ms > 1000 {
             self.last_queue_status_ms = now;
             self.publish_queue_status();
+        }
+        let __t_end = __t0.elapsed();
+        if crate::app::tick::prof_on() && __t_end.as_millis() >= 4 {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            crate::app::tick::prof_write(&format!(
+                "terms live={:.1} inj={:.1} pq={:.1} brain={:.1} night={:.1} auto={:.1} autonomy={:.1} lease={:.1} publish={:.1}",
+                ms(__t_live),
+                ms(__t_inj - __t_live),
+                ms(__t_pq - __t_inj),
+                ms(__t_brain - __t_pq),
+                ms(__t_night - __t_brain),
+                ms(__t_auto - __t_night),
+                ms(__t_auto2 - __t_auto),
+                ms(__t_lease - __t_auto2),
+                ms(__t_end - __t_lease)
+            ));
         }
 
         dirty

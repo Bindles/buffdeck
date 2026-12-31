@@ -15,17 +15,6 @@ use crate::widgets::{FONT_MONO, dot, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
-fn detail_line(text: &str, color: u32) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .font_family(FONT_MONO)
-        .text_size(px(MONO))
-        .text_color(hx(color))
-        .whitespace_normal()
-        .child(text.to_string())
-}
-
 fn hsv_rgb(hue_deg: f32, sat: f32, val: f32) -> u32 {
     let h = hue_deg.rem_euclid(360.0) / 60.0;
     let c = val * sat;
@@ -97,6 +86,9 @@ fn crown_alpha(phase_ms: i64, reduce_motion: bool) -> f32 {
 }
 
 fn row_color(row: &PcRow, p: super::style::Colors) -> u32 {
+    if row.is_problem() {
+        return p.bad; // problem colour: Out of usage or Closed
+    }
     match row.state {
         BeatState::Live => {
             if row.working {
@@ -105,21 +97,27 @@ fn row_color(row: &PcRow, p: super::style::Colors) -> u32 {
                 p.accent
             }
         }
-        BeatState::Stale { .. } => p.warn,
-        BeatState::NoBeat => p.dim,
+        BeatState::Stale { .. } => p.warn, // On, with last beat time
+        BeatState::NoBeat => p.bad,
     }
 }
 
 fn pc_row(row: &PcRow, now_ms: i64, reduce_motion: bool) -> AnyElement {
     let p = pal();
     let color = row_color(row, p);
-    let headline_color = if row.is_live() { p.text } else { color };
+    let label_color = if row.is_live() { p.text } else { color };
+    let status_color = if row.is_live() { p.text } else { color };
     let phase_ms = if reduce_motion { 0 } else { now_ms };
     let rainbow = row.is_live() && row.rainbow;
     let label_size = BODY;
-    let status_text = row.status_text();
-    let status_full = format!("- {status_text}");
-    let status_color = if row.is_live() { p.text } else { color };
+    let mut status = row.status_text();
+    if row.is_live() && row.cpu_trusted.is_none() {
+        status.push_str(if row.cpu_disagree {
+            " · workload unknown (readings differ)"
+        } else {
+            " · workload unknown"
+        });
+    }
 
     let label_el: AnyElement = if rainbow {
         rainbow_text(&row.label, 0, phase_ms, label_size, FontWeight::BOLD).into_any_element()
@@ -128,14 +126,14 @@ fn pc_row(row: &PcRow, now_ms: i64, reduce_motion: bool) -> AnyElement {
             .font_family(FONT_MONO)
             .font_weight(FontWeight::BOLD)
             .text_size(px(label_size))
-            .text_color(hx(headline_color))
+            .text_color(hx(label_color))
             .whitespace_nowrap()
             .child(row.label.clone())
             .into_any_element()
     };
     let status_el: AnyElement = if rainbow {
         let offset = row.label.chars().count() + 3;
-        rainbow_text(&status_full, offset, phase_ms, label_size, FontWeight::BOLD)
+        rainbow_text(&status, offset, phase_ms, label_size, FontWeight::BOLD)
             .into_any_element()
     } else {
         div()
@@ -143,8 +141,8 @@ fn pc_row(row: &PcRow, now_ms: i64, reduce_motion: bool) -> AnyElement {
             .font_weight(FontWeight::BOLD)
             .text_size(px(label_size))
             .text_color(hx(status_color))
-            .whitespace_normal()
-            .child(status_full)
+            .whitespace_nowrap()
+            .child(status)
             .into_any_element()
     };
 
@@ -166,11 +164,13 @@ fn pc_row(row: &PcRow, now_ms: i64, reduce_motion: bool) -> AnyElement {
     }
     name_col = name_col.child(label_el);
 
+    let beat = row.last_beat_short();
+    let beat_color = if row.is_stale() { p.warn } else { p.dim };
     let border = if rainbow { p.highlight } else { color };
     div()
         .flex()
-        .flex_col()
-        .gap(px(XS))
+        .items_center()
+        .gap(px(SM))
         .w_full()
         .min_w_0()
         .px(px(MD))
@@ -179,52 +179,32 @@ fn pc_row(row: &PcRow, now_ms: i64, reduce_motion: bool) -> AnyElement {
         .bg(hx(p.inset))
         .border_1()
         .border_color(hxa(border, if rainbow { 0.6 } else { 0.3 }))
+        .child(dot(color, row.is_live()))
+        .child(name_col)
+        .child(div().flex_1().min_w_0().child(status_el))
         .child(
             div()
-                .flex()
-                .items_end()
-                .gap(px(SM))
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .child(
-                    div()
-                        .pb(px(4.))
-                        .flex_none()
-                        .child(dot(color, row.is_live())),
-                )
-                .child(name_col)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(120.))
-                        .min_w_0()
-                        .pb(px(1.))
-                        .child(status_el),
-                )
-                .child(pill(row.pill_label(), color, 0.12, color)),
+                .font_family(FONT_MONO)
+                .text_size(px(XS))
+                .text_color(hx(beat_color))
+                .whitespace_nowrap()
+                .child(beat),
         )
-        .child(detail_line(&row.metrics_line(), p.secondary))
-        .child(detail_line(&row.work_line(), p.secondary))
-        .child(detail_line(&row.jobs_line(), p.secondary))
-        .child(detail_line(
-            &row.last_beat_line(),
-            if row.is_stale() { p.warn } else { p.dim },
-        ))
+        .child(pill(row.pill_label(), color, 0.12, color))
         .into_any_element()
 }
 
 /// The PC STATUS card for the TEAM screen.
 pub(super) fn pc_status_card(now_ms: i64, reduce_motion: bool) -> AnyElement {
     let p = pal();
-    let rows = crate::pc_status::live_hub(now_ms);
+    let rows = crate::pc_status::live_hub_arc(now_ms);
     let mut list = div().flex().flex_col().gap(px(SM)).w_full().min_w_0();
     if rows.is_empty() {
         list = list.child(help_line(
             "No PC beats found. Check the live shared home status folder.",
         ));
     } else {
-        for row in &rows {
+        for row in rows.iter() {
             list = list.child(pc_row(row, now_ms, reduce_motion));
         }
     }

@@ -63,6 +63,10 @@ pub struct AgentRow {
     pub since: String,
     /// One plain detail line.
     pub detail: String,
+    /// Plain job or what the agent is doing now (empty means use `detail`).
+    pub job: String,
+    /// Project or folder it works in (`unknown` when no source names one).
+    pub project: String,
 }
 
 impl AgentRow {
@@ -107,6 +111,68 @@ pub fn counts_line(c: &AgentCounts) -> String {
     format!(
         "{} working · {} waiting · {} blocked · {} done today",
         c.working, c.waiting, c.blocked, c.done_today
+    )
+}
+
+/// One summary line of what the fleet is doing, with real counts and any
+/// unknown source named (never shown as zero).
+pub fn summary_line(view: &AgentView) -> String {
+    let c = &view.counts;
+    let working_names: Vec<String> = view
+        .agents
+        .iter()
+        .filter(|r| r.state == "working")
+        .map(|r| r.name.clone())
+        .collect();
+    let work = if working_names.is_empty() {
+        String::new()
+    } else if working_names.len() <= 4 {
+        format!(" ({})", working_names.join(", "))
+    } else {
+        format!(
+            " ({} +{} more)",
+            working_names[..4].join(", "),
+            working_names.len() - 4
+        )
+    };
+    let unknown_rows = view.agents.iter().filter(|r| r.state == "unknown").count();
+    let mut out = format!(
+        "Fleet: {} working{} · {} waiting · {} blocked · {} done today",
+        c.working, work, c.waiting, c.blocked, c.done_today
+    );
+    if unknown_rows > 0 {
+        out.push_str(&format!(" · {} unknown", unknown_rows));
+    }
+    if !view.unknown_sources.is_empty() {
+        out.push_str(&format!(
+            " · unknown sources: {}",
+            view.unknown_sources.join(", ")
+        ));
+    }
+    out
+}
+
+/// Plain-words line for one agent: job, project, PC and time.
+pub fn plain_line(row: &AgentRow) -> String {
+    let job = if row.job.trim().is_empty() {
+        row.detail.trim()
+    } else {
+        row.job.trim()
+    };
+    let job = if job.is_empty() { "unknown" } else { job };
+    let project = if row.project.trim().is_empty() {
+        "unknown"
+    } else {
+        row.project.trim()
+    };
+    let time = if row.since.trim().is_empty() || row.since.trim() == "-" {
+        "unknown"
+    } else {
+        row.since.trim()
+    };
+    format!(
+        "job: {} · project: {} · PC: {} · time: {}",
+        job, project, row.pc, time
     )
 }
 
@@ -159,6 +225,8 @@ impl AgentView {
                 "state": r.state,
                 "since": r.since,
                 "detail": r.detail,
+                "job": r.job,
+                "project": r.project,
             })).collect::<Vec<_>>(),
             "chart": (0..CHART_HOURS).map(|h| json!({
                 "hour": format!("{:02}", h),
@@ -205,6 +273,8 @@ impl AgentView {
                 state,
                 since: s("since")?,
                 detail: s("detail").unwrap_or_default(),
+                job: s("job").unwrap_or_default(),
+                project: s("project").unwrap_or_else(|| "unknown".to_string()),
             });
         }
         let mut chart = [0u32; CHART_HOURS];
@@ -793,6 +863,8 @@ fn push(
         pc: pc.to_string(),
         state: state.to_string(),
         since,
+        job: detail.clone(),
+        project: "unknown".to_string(),
         detail,
     });
     details.push(extra);
@@ -890,6 +962,7 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
             } else {
                 c.state.label().to_string()
             };
+            let idx = rows.len();
             push(
                 &mut rows,
                 &mut details,
@@ -905,6 +978,23 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                     job_or_file,
                 },
             );
+            let job_title = if !c.title.trim().is_empty() {
+                c.title.trim().to_string()
+            } else {
+                rows[idx].detail.clone()
+            };
+            rows[idx].job = job_title;
+            rows[idx].project = if !c.project.trim().is_empty() {
+                c.project.trim().to_string()
+            } else if !c.project_path.trim().is_empty() {
+                Path::new(c.project_path.trim())
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "unknown".to_string())
+            } else {
+                "unknown".to_string()
+            };
         }
     } else {
         unknown.push("freebuff chats".into());
@@ -1017,6 +1107,23 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
             } else {
                 "-".to_string()
             };
+            let idx = rows.len();
+            let job_text = if !title.is_empty() {
+                title.to_string()
+            } else {
+                detail.clone()
+            };
+            let project_text = if !slot.project.trim().is_empty() {
+                slot.project.trim().to_string()
+            } else if !slot.folder.trim().is_empty() {
+                Path::new(slot.folder.trim())
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "unknown".to_string())
+            } else {
+                "unknown".to_string()
+            };
             push(
                 &mut rows,
                 &mut details,
@@ -1032,6 +1139,8 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                     job_or_file,
                 },
             );
+            rows[idx].job = job_text;
+            rows[idx].project = project_text;
         }
     }
 
@@ -1075,6 +1184,7 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
         } else {
             format!("side-agents/{}.run.json", run.name)
         };
+        let idx = rows.len();
         push(
             &mut rows,
             &mut details,
@@ -1090,6 +1200,20 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                 job_or_file,
             },
         );
+        rows[idx].job = if !run.title.trim().is_empty() {
+            run.title.trim().to_string()
+        } else {
+            rows[idx].detail.clone()
+        };
+        rows[idx].project = if !run.folder.trim().is_empty() {
+            Path::new(run.folder.trim())
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "unknown".to_string())
+        } else {
+            "unknown".to_string()
+        };
     }
 
     // 3. Local CLI agents on this PC.
@@ -1332,6 +1456,7 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                         "-".to_string(),
                     )
                 };
+                let job_line = base.clone();
                 let detail = if extras.is_empty() {
                     base
                 } else if base.is_empty() {
@@ -1339,6 +1464,7 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                 } else {
                     format!("{} · {}", base, extras.join(" · "))
                 };
+                let idx = rows.len();
                 push(
                     &mut rows,
                     &mut details,
@@ -1354,6 +1480,12 @@ pub fn build_view(s: &Sources, now_ms: i64) -> Built {
                         job_or_file,
                     },
                 );
+                rows[idx].job = if job_line.trim().is_empty() {
+                    rows[idx].detail.clone()
+                } else {
+                    job_line
+                };
+                rows[idx].project = "unknown".to_string();
             }
             // One twin row for each twin named in a worker file with no file yet.
             let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -1431,7 +1563,37 @@ fn scan_now(now_ms: i64) -> Built {
     let flock_root = crate::workers::flock_dir();
     let fleet = crate::workers::fleet_dir();
     let snap = crate::workers::scan(now_ms);
-    let fb = crate::freebuff_queue::scan();
+    let fb_arc = crate::freebuff_queue::scan_shared();
+    // Lazy-load the full chat list: only finished chats from today stay in the
+    // agent view rows. Older finished chats are not read into memory or
+    // written into agents.json; active and waiting chats always show.
+    let today_start_ms = {
+        use chrono::{Local, TimeZone};
+        Local
+            .timestamp_millis_opt(now_ms)
+            .single()
+            .and_then(|n| n.date_naive().and_hms_opt(0, 0, 0))
+            .and_then(|n| n.and_local_timezone(Local).single())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(now_ms - 86_400_000)
+    };
+    let fb = crate::freebuff_queue::FreebuffQueueData {
+        desktop_found: fb_arc.desktop_found,
+        desktop_home: fb_arc.desktop_home.clone(),
+        cli_found: fb_arc.cli_found,
+        cli_home: fb_arc.cli_home.clone(),
+        chats: fb_arc
+            .chats
+            .iter()
+            .filter(|c| !matches!(c.state, ChatState::Done) || c.updated_at >= today_start_ms)
+            .cloned()
+            .collect(),
+        slots: fb_arc.slots.clone(),
+        desktop_threads: fb_arc.desktop_threads,
+        desktop_queue_items: fb_arc.desktop_queue_items,
+        cli_chats: fb_arc.cli_chats,
+        notes: fb_arc.notes.clone(),
+    };
     let flock = read_flock_home(&flock_root);
     let jobs = read_flock_jobs(&flock_root);
     let pc = current_pc();
@@ -1768,6 +1930,8 @@ mod tests {
             state: state.into(),
             since: since.into(),
             detail: format!("{} detail", name),
+            job: String::new(),
+            project: "unknown".into(),
         }
     }
 
