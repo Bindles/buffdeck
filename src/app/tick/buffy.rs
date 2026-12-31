@@ -15,7 +15,9 @@ pub(super) fn same_ignoring_time(a: &str, b: &str) -> bool {
         s.lines()
             .filter(|line| {
                 let t = line.trim_start();
-                !(t.starts_with("\"updated\"") || t.starts_with("\"at\""))
+                !(t.starts_with("\"updated\"")
+                    || t.starts_with("\"at\"")
+                    || t.starts_with("updated:"))
             })
             .collect()
     }
@@ -818,9 +820,11 @@ impl AppView {
         );
         if ok {
             self.buffy_write_ms = crate::util::now_ms();
-            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
+            let facts = self.buffy_facts();
+            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
+            self.loop_state_text = buffy_ctl::snapshot_with(&dir, &st, &now, Some(&facts));
             self.buffy_write_snapshot_files(&dir, &st, &now);
         }
         let answer = if ok {
@@ -944,7 +948,15 @@ impl AppView {
         cx: &mut Context<Self>,
         mut dirty: bool,
     ) -> bool {
-        let poll_due = self.buffy_last_ms == 0 || now_ms - self.buffy_last_ms >= 1000;
+        // Poll the loop folder every 2 s while idle, every 1 s while work runs.
+        let busy = self.any_working()
+            || self
+                .desktop
+                .threads
+                .iter()
+                .any(|t| !t.archived && t.working());
+        let poll_ms = if busy { 1_000 } else { 2_000 };
+        let poll_due = self.buffy_last_ms == 0 || now_ms - self.buffy_last_ms >= poll_ms;
         if !poll_due {
             return dirty;
         }
@@ -981,11 +993,35 @@ impl AppView {
         // After a queued loop command, refresh state.md at once from cache.
         if acted {
             self.buffy_write_ms = now_ms;
-            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &self.buffy_facts()) {
+            let facts = self.buffy_facts();
+            if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
             }
+            self.loop_state_text = buffy_ctl::snapshot_with(&dir, &st, &now, Some(&facts));
             self.buffy_write_snapshot_files(&dir, &st, &now);
         }
         dirty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_ignoring_time;
+
+    #[test]
+    fn time_stamp_only_change_is_ignored() {
+        let s1 = "updated: 2026-12-31 10:00:00\nscreen: home\nrunning_now: 1\n";
+        let s2 = "updated: 2026-12-31 10:00:05\nscreen: home\nrunning_now: 1\n";
+        let s3 = "updated: 2026-12-31 10:00:05\nscreen: team\nrunning_now: 1\n";
+        assert!(same_ignoring_time(s1, s2));
+        assert!(!same_ignoring_time(s1, s3));
+        let j1 = "{\n  \"updated\": \"10:00:00\",\n  \"agents\": 3\n}\n";
+        let j2 = "{\n  \"updated\": \"10:00:05\",\n  \"agents\": 3\n}\n";
+        let j3 = "{\n  \"updated\": \"10:00:05\",\n  \"agents\": 4\n}\n";
+        assert!(same_ignoring_time(j1, j2));
+        assert!(!same_ignoring_time(j1, j3));
+        let v1 = "{\n  \"at\": \"10:00:00\",\n  \"pc\": \"aw\"\n}\n";
+        let v2 = "{\n  \"at\": \"10:00:05\",\n  \"pc\": \"aw\"\n}\n";
+        assert!(same_ignoring_time(v1, v2));
     }
 }

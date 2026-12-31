@@ -1705,11 +1705,15 @@ pub fn state_path(dir: &Path) -> PathBuf {
 }
 
 /// Write `agents.json` (temp file then rename); returns the text written.
-pub fn write_state(dir: &Path, view: &AgentView) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    let text = serde_json::to_string_pretty(&view.to_json())
+pub fn view_json(view: &AgentView) -> Result<String, String> {
+    Ok(serde_json::to_string_pretty(&view.to_json())
         .map_err(|e| format!("cannot encode agents.json: {}", e))?
-        + "\n";
+        + "\n")
+}
+
+/// Write one prepared `agents.json` text atomically.
+pub fn write_state_text(dir: &Path, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let target = state_path(dir);
     let tmp = dir.join("agents.json.tmp");
     std::fs::write(&tmp, text.as_bytes())
@@ -1718,6 +1722,12 @@ pub fn write_state(dir: &Path, view: &AgentView) -> Result<String, String> {
         std::fs::copy(&tmp, &target).map_err(|e| format!("cannot replace agents.json: {}", e))?;
         let _ = std::fs::remove_file(&tmp);
     }
+    Ok(())
+}
+
+pub fn write_state(dir: &Path, view: &AgentView) -> Result<String, String> {
+    let text = view_json(view)?;
+    write_state_text(dir, &text)?;
     Ok(text)
 }
 

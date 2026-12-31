@@ -232,6 +232,8 @@ pub struct AppView {
     pub(crate) agents_state_text: String,
     /// Last `agents.json` text this app wrote (the agent view state file).
     pub(crate) agent_view_text: String,
+    /// Last `state.md` text this app wrote (written only when facts change).
+    pub(crate) loop_state_text: String,
     /// Selected AGENTS row key (`kind|pc|name`) for the detail panel.
     pub agents_selected: Option<String>,
     /// WORKERS send bar: armed slot id (None = closed) and the typed job text.

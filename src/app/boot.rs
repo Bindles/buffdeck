@@ -301,6 +301,7 @@ impl AppView {
             last_pc_anim_ms: 0,
             agents_state_text: String::new(),
             agent_view_text: String::new(),
+            loop_state_text: String::new(),
             agents_selected: None,
             workers_send_to: None,
             workers_draft: String::new(),

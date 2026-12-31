@@ -667,6 +667,12 @@ fn write_state_with(
 ) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create loop folder: {}", e))?;
     let text = snapshot_with(dir, st, now, facts);
+    write_state_text(dir, &text)
+}
+
+/// Write one prepared `state.md` text atomically.
+pub fn write_state_text(dir: &Path, text: &str) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create loop folder: {}", e))?;
     let target = state_path(dir);
     let tmp = dir.join("state.md.tmp");
     fs::write(&tmp, text.as_bytes()).map_err(|e| format!("cannot write state.md: {}", e))?;

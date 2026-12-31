@@ -1157,13 +1157,22 @@ pub fn scan(now_ms: i64) -> AgentStats {
 }
 
 /// Write `agent_stats.json` into the control folder; returns the JSON text written.
-pub fn write_state(dir: &Path, stats: &AgentStats, now_ms: i64) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    let text = serde_json::to_string_pretty(&stats.to_json(now_ms))
+pub fn state_json(stats: &AgentStats, now_ms: i64) -> Result<String, String> {
+    Ok(serde_json::to_string_pretty(&stats.to_json(now_ms))
         .map_err(|e| format!("cannot encode agent_stats.json: {}", e))?
-        + "\n";
-    std::fs::write(state_path(dir), &text)
-        .map_err(|e| format!("cannot write agent_stats.json: {}", e))?;
+        + "\n")
+}
+
+/// Write one prepared `agent_stats.json` text.
+pub fn write_state_text(dir: &Path, text: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    std::fs::write(state_path(dir), text)
+        .map_err(|e| format!("cannot write agent_stats.json: {}", e))
+}
+
+pub fn write_state(dir: &Path, stats: &AgentStats, now_ms: i64) -> Result<String, String> {
+    let text = state_json(stats, now_ms)?;
+    write_state_text(dir, &text)?;
     Ok(text)
 }
 

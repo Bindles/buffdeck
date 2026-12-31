@@ -10,7 +10,8 @@ use std::time::Instant;
 
 impl AppView {
     /// Ask the background worker for a full heavy scan when one is due.
-    /// A quiet app runs it every 12 s; a working app keeps the old 2 s pace.
+    /// A quiet app runs it every 30 s (10 s on NEEDS YOU); a working app keeps
+    /// the old 2 s pace.
     pub(crate) fn request_heavy_scan(&mut self, now_ms: i64, force: bool) -> bool {
         if self.heavy_inflight.load(Ordering::Acquire) {
             return false;
@@ -24,9 +25,9 @@ impl AppView {
         let interval = if busy {
             2_000
         } else if self.settings.one_ui && self.one.screen == OneScreen::NeedsYou {
-            5_000
+            10_000
         } else {
-            15_000
+            30_000
         };
         if !force
             && self.heavy_last_ms != 0
@@ -102,30 +103,43 @@ impl AppView {
         let mut dirty = false;
         let facts = self.buffy_facts_with(&self.heavy_stats, &self.heavy_view);
         let t0 = Instant::now();
-        if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
-            bd_log!(info, "buffy", "cannot write state.md: {}", e);
+        // Each file is written only when its real fields changed; the
+        // `updated` / `at` stamps alone never cause a write or a repaint.
+        let state_text = buffy_ctl::snapshot_with(&dir, &st, &now, Some(&facts));
+        if self.loop_state_text.is_empty()
+            || !super::buffy::same_ignoring_time(&self.loop_state_text, &state_text)
+        {
+            if let Err(e) = buffy_ctl::write_state_text(&dir, &state_text) {
+                bd_log!(info, "buffy", "cannot write state.md: {}", e);
+            }
+            self.loop_state_text = state_text;
+            dirty = true;
         }
         let t_state = t0.elapsed();
-        match crate::agent_stats::write_state(&dir, &self.heavy_stats, now_ms) {
+        match crate::agent_stats::state_json(&self.heavy_stats, now_ms) {
             Ok(text) => {
-                if text != self.agents_state_text {
-                    let changed = !super::buffy::same_ignoring_time(&text, &self.agents_state_text);
-                    self.agents_state_text = text;
-                    if changed {
-                        dirty = true;
+                let changed = self.agents_state_text.is_empty()
+                    || !super::buffy::same_ignoring_time(&text, &self.agents_state_text);
+                if changed {
+                    if let Err(e) = crate::agent_stats::write_state_text(&dir, &text) {
+                        bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e);
                     }
+                    self.agents_state_text = text;
+                    dirty = true;
                 }
             }
             Err(e) => bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e),
         }
-        match crate::agent_view::write_state(&dir, &self.heavy_view) {
+        match crate::agent_view::view_json(&self.heavy_view) {
             Ok(text) => {
-                if text != self.agent_view_text {
-                    let changed = !super::buffy::same_ignoring_time(&text, &self.agent_view_text);
-                    self.agent_view_text = text;
-                    if changed {
-                        dirty = true;
+                let changed = self.agent_view_text.is_empty()
+                    || !super::buffy::same_ignoring_time(&text, &self.agent_view_text);
+                if changed {
+                    if let Err(e) = crate::agent_view::write_state_text(&dir, &text) {
+                        bd_log!(info, "buffy", "cannot write agents.json: {}", e);
                     }
+                    self.agent_view_text = text;
+                    dirty = true;
                 }
             }
             Err(e) => bd_log!(info, "buffy", "cannot write agents.json: {}", e),
