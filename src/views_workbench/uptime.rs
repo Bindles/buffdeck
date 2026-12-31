@@ -57,6 +57,7 @@ impl AppView {
             .max()
             .unwrap_or(0);
         let fc_usage_pct_left = fc_data.usage.as_ref().and_then(|u| u.window_pct_left);
+        self.wb_ui.fc_usage = fc_data.usage;
         let pc = &self.wb_ui.use_pc;
         let facts = UptimeFacts {
             fb_slot_on,

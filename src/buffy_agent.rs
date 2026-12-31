@@ -8043,7 +8043,8 @@ mod tests {
         let _env = crate::util::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let (dir, voice, info) = sample_dir("batch_ok");
+        let (dir, voice, mut info) = sample_dir("batch_ok");
+        info["app"] = json!("closed");
         let gate = Gate::default();
         write_view(&dir, &info, "2026-12-23 01:10:02", &gate, &voice).unwrap();
         append_ledger(

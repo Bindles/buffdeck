@@ -9,12 +9,9 @@ fn settings_from(json: &str) -> Settings {
 }
 
 #[test]
-fn one_ui_is_off_by_default_and_slice_flags_stay_off() {
+fn one_ui_is_on_by_default_and_slice_flags_stay_off() {
     let s = Settings::default();
-    assert!(
-        !s.one_ui,
-        "the old screens are the default again (v6 correction, D8)"
-    );
+    assert!(s.one_ui, "new profiles open Home");
     assert!(!s.auto_model_fallback);
     assert!(!s.allow_training_free_models);
     assert!(s.known_dirs.is_empty());
@@ -22,9 +19,10 @@ fn one_ui_is_off_by_default_and_slice_flags_stay_off() {
     assert_eq!(s.team_assistant_model, "auto");
     assert!(s.factories_in_motion);
     assert!(s.factory_pins.is_empty());
-    // Old settings files without the keys get the old layout and defaults.
+    // Old settings files without the keys get Home and defaults.
     let old = settings_from(r#"{"theme":"neon"}"#);
-    assert!(!old.one_ui);
+    assert!(old.one_ui);
+    assert!(!settings_from(r#"{"one_ui":false}"#).one_ui);
     assert_eq!(old.team_manager_model, "auto");
     assert!(old.factories_in_motion);
     // An explicit opt-in in settings.json is kept (ONE button / CONFIG).

@@ -1609,12 +1609,12 @@ pub fn info_json(dir: &Path, st: &LoopState, now: &str, view: &ViewInfo) -> Valu
     // old file of a closed app).
     let now_ms = crate::util::now_ms();
     let agents = if view.app {
-        crate::agent_stats::read_state(dir).unwrap_or_else(|| crate::agent_stats::scan(now_ms))
+        crate::agent_stats::state_or_scan(dir, now_ms)
     } else {
         crate::agent_stats::scan(now_ms)
     };
     let agent_view = if view.app {
-        crate::agent_view::read_state(dir).unwrap_or_else(|| crate::agent_view::scan(now_ms))
+        crate::agent_view::state_or_scan(dir, now_ms)
     } else {
         crate::agent_view::scan(now_ms)
     };
@@ -2574,7 +2574,7 @@ pub fn cli(args: &[String]) -> i32 {
             let id = args[1].trim();
             let choice = args[2..].join(" ");
             let text = format!("answer {} {}", id, choice);
-            match submit_checked(&dir, &text, Duration::from_millis(900)) {
+            match submit_checked(&dir, &text, Duration::from_millis(3000)) {
                 Ok(line) => {
                     println!("{}", line);
                     if result_ok(&line) {
@@ -2641,7 +2641,10 @@ pub fn cli(args: &[String]) -> i32 {
                 eprintln!("{}", USAGE);
                 return 2;
             }
-            match submit_checked(&dir, &text, Duration::from_millis(900)) {
+            // Wait up to the 3 s drive timeout: a tick source scan can keep the
+            // UI thread busy for a second or two, and an applied command must
+            // not come back as a false timeout.
+            match submit_checked(&dir, &text, Duration::from_millis(3000)) {
                 Ok(line) => {
                     println!("{}", line);
                     let ok = result_ok(&line);
@@ -4359,6 +4362,7 @@ mod tests {
             free_text: false,
             arrived_ms: now_ms,
             time: "2026-12-25 18:00:00".into(),
+            decision: Default::default(),
             flock_thread: None,
         };
         let stats = TaskStats {

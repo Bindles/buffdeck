@@ -1,5 +1,12 @@
 # BuffDeck ONE — kanban, roadmap and tasklist
 
+**31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
+
+**31 December 2026 · Dashboard** Done · Shared dashboard, attributed suggestions with reasons, provider reset and retry times, desktop and narrow [visual review](screens/dashboard/README.md).
+
+
+**Astra presentation · 2026-12-31** — ONE Home, Agents, Needs you and the four supporting screens share one visual system. [Design and captures](LOOK.md). Physical PC checks, measured speed work and broader service coverage remain separate.
+
 Status: **v5 (2026-12-22, fifth pass)** — `/pd` plan (parallel delivery:
 contracts first, file-disjoint cards, one integrator, verify don't relay).
 v5 answers the user's follow-up: the app must **sustain free APIs** so the

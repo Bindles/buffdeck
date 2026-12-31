@@ -141,10 +141,8 @@ pub struct Settings {
     /// the account suspended; use non-Freebuff providers for away mode.
     #[serde(default)]
     pub freebuff_automation_ack: bool,
-    /// ONE layout (default OFF since the 2026-12-22 v6 correction, D8): the
-    /// old screens stay the default, and the top bar ONE button or CONFIG →
-    /// ONE LAYOUT opens the 4-button layout (HOME, BOARD, TEAM, SETTINGS).
-    #[serde(default)]
+    /// Start on Home. Keep explicit layout choices for existing installations.
+    #[serde(default = "default_true")]
     pub one_ui: bool,
     /// Remembered project folders for HOME and the search line (root, last
     /// used, archived). Only a small registry for listing; board and all
@@ -236,7 +234,7 @@ fn default_enabled_accounts() -> [bool; MAX_PROFILES] {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "unix".into(),
+            theme: "midnight".into(),
             machine_name: hostname(),
             share_fleet: false,
             fleet_port: DEFAULT_FLEET_PORT,
@@ -283,7 +281,7 @@ impl Default for Settings {
             workflow_preset: crate::providers::WorkflowPreset::FreebuffCenter,
             freebuff_ack: false,
             freebuff_automation_ack: false,
-            one_ui: false,
+            one_ui: true,
             known_dirs: Vec::new(),
             team_manager_model: default_manager_model(),
             team_assistant_model: default_assistant_model(),

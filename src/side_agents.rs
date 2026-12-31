@@ -429,6 +429,10 @@ pub fn start(dir: &Path, lane_query: &str, job_file: &str, now_ms: i64) -> Resul
 
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot find the BuffDeck exe to start the run: {}", e))?;
+    // The hidden runner outlives this CLI call. Keep it from inheriting our
+    // stdout and stderr, or a caller that captures the answer waits for the
+    // whole side agent instead of getting the result line at once.
+    crate::platform::detach_std_handles();
     let spawned = crate::platform::hidden_command(exe.as_os_str())
         .arg("__side-run")
         .arg(&spec_path)

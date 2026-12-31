@@ -60,8 +60,47 @@ pub(crate) fn control(el: gpui_kit::Stateful<gpui_kit::Div>) -> gpui_kit::Statef
     let p = pal();
     el.focusable()
         .tab_stop(true)
-        .focus_visible(|s| s.border_color(crate::theme::hx(p.warn)).border_2())
+        .focus_visible(|s| s.border_color(crate::theme::hx(p.warn)))
         .active(|s| s.border_color(crate::theme::hx(p.accent)).opacity(0.8))
+}
+
+pub(super) fn pc_color(name: &str) -> u32 {
+    let light = pal().panel == crate::theme::DAYLIGHT.panel;
+    match crate::pc_status::canonical_pc(name).as_str() {
+        "asus" => {
+            if light {
+                0x6337BF
+            } else {
+                0xBDA4FF
+            }
+        }
+        "aw" => {
+            if light {
+                0x00698C
+            } else {
+                0x79DBFF
+            }
+        }
+        "legion" => {
+            if light {
+                0xA7355B
+            } else {
+                0xFF99B3
+            }
+        }
+        _ => {
+            if light {
+                0x146845
+            } else {
+                0x83EAC2
+            }
+        }
+    }
+}
+
+pub(super) fn age_color(ms: i64) -> u32 {
+    let p = pal();
+    crate::theme::mix(p.ok, p.dim, (ms as f32 / 180_000.).clamp(0., 1.))
 }
 
 #[cfg(test)]
@@ -98,7 +137,16 @@ mod tests {
         .map(Colors::from)
         {
             for surface in [p.background, p.panel, p.inset, p.hover] {
-                for (color, min) in [(p.text, 4.5), (p.dim, 3.), (p.warn, 3.)] {
+                for (color, min) in [
+                    (p.text, 4.5),
+                    (p.secondary, 4.5),
+                    (p.dim, 3.),
+                    (p.warn, 4.5),
+                    (p.bad, 4.5),
+                    (p.ok, 4.5),
+                    (p.accent, 4.5),
+                    (p.highlight, 4.5),
+                ] {
                     let (a, b) = (lum(color), lum(surface));
                     assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= min);
                 }
