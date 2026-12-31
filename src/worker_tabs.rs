@@ -761,11 +761,29 @@ fn card_is_live(root: &Path, card: &str) -> bool {
     matches!(state.as_str(), "open" | "queued" | "running" | "building")
 }
 
+#[cfg(target_os = "linux")]
+fn pid_is_zombie(pid: u32) -> bool {
+    // Linux: state field of /proc/<pid>/stat is Z for an exited, unreaped process.
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let Some((_, rest)) = text.rsplit_once(')') else {
+        return false;
+    };
+    matches!(rest.split_whitespace().next(), Some("Z") | Some("X"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_is_zombie(_pid: u32) -> bool {
+    false
+}
+
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
+        alive && !pid_is_zombie(pid)
     }
     #[cfg(windows)]
     {

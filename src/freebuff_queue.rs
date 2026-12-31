@@ -447,9 +447,11 @@ fn scan_desktop(
 }
 
 fn project_name(path: &str, dir: &Path) -> String {
-    let base = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
+    let base = path
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or("")
         .trim();
     let looks_id = base.is_empty()
@@ -794,9 +796,10 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
             let project = if cwd.trim().is_empty() {
                 project_name.clone()
             } else {
-                Path::new(&cwd)
-                    .file_name()
-                    .and_then(|s| s.to_str())
+                cwd.trim()
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
                     .map(|s| s.to_string())
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| project_name.clone())

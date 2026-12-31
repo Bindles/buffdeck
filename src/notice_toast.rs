@@ -367,7 +367,8 @@ impl NoticeToastView {
 
     /// One animation step. Returns false when no card is active or waiting.
     fn advance(&mut self, cx: &mut Context<Self>) -> bool {
-        if cfg!(windows) && self.hwnd == 0 {
+        #[cfg(windows)]
+        if self.hwnd == 0 {
             self.attach_window();
         }
         let now = crate::util::now_ms();
@@ -398,7 +399,8 @@ impl NoticeToastView {
         } else {
             0
         };
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             if self.hwnd != 0
                 && (self.last_placed_cards != cards || self.last_visible != want_visible)
             {
@@ -406,7 +408,9 @@ impl NoticeToastView {
                 self.last_placed_cards = cards;
                 self.last_visible = want_visible;
             }
-        } else if want_visible {
+        }
+        #[cfg(not(windows))]
+        if want_visible {
             if self.window.is_none() && !self.opening && now >= self.retry_after_ms {
                 self.open_linux_window(cx);
             }

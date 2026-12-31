@@ -201,6 +201,23 @@ fn save_in(home: &Path, items: &[Handoff]) -> Result<(), String> {
 /// A lock file older than this is treated as left over from a crash.
 const LOCK_STALE_MS: i64 = 15_000;
 
+#[cfg(target_os = "linux")]
+fn pid_is_zombie(pid: u32) -> bool {
+    // Linux: state field of /proc/<pid>/stat is Z for an exited, unreaped process.
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let Some((_, rest)) = text.rsplit_once(')') else {
+        return false;
+    };
+    matches!(rest.split_whitespace().next(), Some("Z") | Some("X"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_is_zombie(_pid: u32) -> bool {
+    false
+}
+
 fn pid_alive(pid: u32) -> bool {
     if pid <= 1 || pid > i32::MAX as u32 {
         return false;
@@ -208,7 +225,8 @@ fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let rc = unsafe { libc::kill(pid as i32, 0) };
-        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        (rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+            && !pid_is_zombie(pid)
     }
     #[cfg(not(unix))]
     {
