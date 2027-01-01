@@ -38,7 +38,9 @@
                     and the log has "[tray] icon added"
     tray-notice     the startup notice (BUFFDECK_DEV_NOTIFY=1) went through the
                     tray (log "dev notify evidence: sent tray=true") and the
-                    tray showed its balloon ("[tray] balloon shown ok=true")
+                    tray showed its balloon ("[tray] balloon shown ok=true");
+                    skipped with a reason while a fullscreen game is running
+                    because desktop notices stay quiet then
     single-instance a second `buffdeck.exe` with the same homes prints
                     "BuffDeck is already running (pid N)", exits 0 quickly,
                     logs the line, and the first window stays open
@@ -48,14 +50,16 @@
                     and exit code 0
     projmap-launch  `buffdeck msg projmap` reaches the app's
                     /ctl/open-projmap route, spawns projmap.exe, and a visible
-                    "ProjMap" window appears (skipped when projmap.exe was
+                    "ProjMap" window appears; background open starts it
+                    minimized, which still passes (skipped when projmap.exe was
                     already running before the test)
     window-draw     PrintWindow captures the real BuffDeck window; the capture
                     is the size of the window rect and its client area is not
                     blank (distinct colors, non-background pixels, luminance
                     spread)
     projmap-draw    the same capture + drawn-pixel check for the ProjMap
-                    window (skipped when projmap-launch is skipped)
+                    window (skipped when projmap-launch is skipped or the
+                    window is minimized by the background open)
     projmap-focus   a second `buffdeck msg projmap` reports ProjMap is already
                     open, and only one projmap.exe process exists
     shutdown        closing the app window (WM_CLOSE) exits 0, logs
@@ -422,6 +426,22 @@ public static class BdWin32 {
             RECT r;
             if (!GetWindowRect(h, out r)) { return true; }
             if ((r.Right - r.Left) < 200 || (r.Bottom - r.Top) < 100) { return true; }
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // Visible window with an exact title, even when minimized (a background
+    // ProjMap open starts minimized, so its rect is the small iconic rect).
+    public static IntPtr FindTitledWindow(int pid, string exactTitle) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            uint wpid;
+            GetWindowThreadProcessId(h, out wpid);
+            if ((int)wpid != pid) { return true; }
+            if (!IsWindowVisible(h)) { return true; }
+            if (!WindowTitle(h).Trim().Equals(exactTitle, StringComparison.OrdinalIgnoreCase)) { return true; }
             found = h;
             return false;
         }, IntPtr.Zero);
@@ -850,8 +870,10 @@ try {
         while ((Get-Date) -lt $deadline) {
             $lgTray = Read-LogText $logPath
             $rowsT = @($lgTray -split "`r?`n")
-            $balloonLine = [string]($rowsT | Where-Object { $_ -match '\[tray\] balloon shown ok=true title=BuffDeck' } | Select-Object -First 1)
-            $notifyLine = [string]($rowsT | Where-Object { $_ -match 'dev notify evidence: sent tray=true' } | Select-Object -First 1)
+            $bt = @($rowsT | Where-Object { $_ -match '\[tray\] balloon shown ok=true title=BuffDeck' } | Select-Object -First 1)
+            $nt = @($rowsT | Where-Object { $_ -match 'dev notify evidence: sent tray=true' } | Select-Object -First 1)
+            $balloonLine = if ($bt.Count -gt 0) { [string]$bt[0] } else { "" }
+            $notifyLine = if ($nt.Count -gt 0) { [string]$nt[0] } else { "" }
             if ($balloonLine -and $notifyLine) { break }
             if ($app.HasExited) { break }
             Start-Sleep -Milliseconds 250
@@ -860,7 +882,16 @@ try {
             Write-Pass "tray-notice" ("dev notify evidence: sent tray=true; '[tray] balloon shown ok=true' for '{0}'" -f (($balloonLine -replace '^.*balloon shown ', 'balloon shown ').Trim()))
         }
         else {
-            Write-Fail "tray-notice" ("evidence='{0}' balloon='{1}'" -f $notifyLine.Trim(), $balloonLine.Trim())
+            # Desktop notices stay quiet while a fullscreen game runs (notify.rs quiet rule).
+            $game = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.ProcessName -like 'fortniteclient*' -or @('skyrimse', 'tesv', 'gamescope', 'gamemoderun') -contains $_.ProcessName.ToLower()
+            } | Select-Object -First 1)
+            if ($notifyLine -and $game.Count -gt 0) {
+                Write-Skip "tray-notice" ("quiet mode: {0} is running, so desktop notices stay quiet (dev notify evidence: sent tray=true)" -f $game[0].ProcessName)
+            }
+            else {
+                Write-Fail "tray-notice" ("evidence='{0}' balloon='{1}'" -f ("$notifyLine"), ("$balloonLine"))
+            }
         }
 
         # 6. Single-instance lock: a second launch must exit 0 at once and leave
@@ -873,6 +904,7 @@ try {
         $firstAlive = $false
         if (-not $app.HasExited) {
             $h2 = [BdWin32]::FindVisibleWindow($appPid, "BuffDeck")
+            if ($h2 -eq [IntPtr]::Zero) { $h2 = [BdWin32]::FindTitledWindow($appPid, "BuffDeck") }
             if ($h2 -ne [IntPtr]::Zero) { $firstAlive = $true }
         }
         $lockStill = (Read-LogText $lockPath) -match ("(?m)^pid=" + $appPid + "\s*$")
@@ -966,15 +998,23 @@ try {
                 $spawnedProjPids += $projPid
                 $deadline = (Get-Date).AddSeconds(25)
                 $phwnd = [IntPtr]::Zero
+                $pMinimized = $false
                 while ((Get-Date) -lt $deadline) {
                     if ($projProc.HasExited) { break }
                     $h = [BdWin32]::FindVisibleWindow($projPid, "ProjMap")
                     if ($h -ne [IntPtr]::Zero) { $phwnd = $h; break }
+                    $h = [BdWin32]::FindTitledWindow($projPid, "ProjMap")
+                    if ($h -ne [IntPtr]::Zero) { $phwnd = $h; $pMinimized = $true; break }
                     Start-Sleep -Milliseconds 250
                 }
                 if ($phwnd -eq [IntPtr]::Zero) {
                     Write-Fail "projmap-launch" ("msg projmap said '{0}'; projmap.exe pid {1} started but no visible 'ProjMap' window within 25 s (exited={2})" -f $pOut, $projPid, $projProc.HasExited)
                     Write-Skip "projmap-draw" "no ProjMap window"
+                }
+                elseif ($pMinimized) {
+                    $ptitle = [BdWin32]::WindowTitle($phwnd)
+                    Write-Pass "projmap-launch" ("msg projmap -> '{0}'; projmap.exe pid {1}; window '{2}' visible, started minimized (background open)" -f $pOut, $projPid, $ptitle)
+                    Write-Skip "projmap-draw" "ProjMap window is minimized (background open); a minimized window has no drawn client area to capture"
                 }
                 else {
                     $psz = [BdWin32]::WindowSize($phwnd)

@@ -53,6 +53,9 @@ pub(super) fn print_help() {
     println!(
         "  buffdeck-msg evidence verify ROOT ATTEMPT   verify local proof under ROOT/manifests/ATTEMPT"
     );
+    println!(
+        "  buffdeck-msg evidence stage ROOT FILE       verify and record a local review manifest"
+    );
     println!("buffdeck-msg — send messages between agents on this PC and LAN PCs");
     println!();
     println!("usage:");

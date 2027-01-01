@@ -2,11 +2,13 @@
 mod board;
 mod chart;
 mod companion;
+mod exchange;
 mod flock;
 mod history;
 mod pcs;
 mod project;
 pub(crate) mod queue;
+mod review;
 mod settings;
 mod team;
 mod usage;
@@ -215,6 +217,8 @@ pub struct OneUi {
     pub assistant_reply: String,
     assistant_pinned: bool,
     review: history::ReviewState,
+    proof: Option<review::Inspection>,
+    exchange: exchange::Exchange,
     /// True while the Every PC (flock live) view is open, and where Back goes.
     pub flock_live: bool,
     pub flock_return: OneScreen,
@@ -232,6 +236,8 @@ impl Default for OneUi {
             assistant_reply: String::new(),
             assistant_pinned: false,
             review: Default::default(),
+            proof: None,
+            exchange: Default::default(),
             flock_live: false,
             flock_return: OneScreen::Home,
             factory_menu_root: None,
@@ -776,6 +782,7 @@ impl AppView {
 
     fn one_reset_selection(&mut self) {
         self.one.selected_ticket = None;
+        self.one.proof = None;
         self.one.walk_report = None;
         self.one.linted_root.clear();
     }

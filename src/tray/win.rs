@@ -289,6 +289,7 @@ fn run_thread(tx: mpsc::Sender<bool>) {
 }
 
 /// True while the tray icon is in the notification area.
+#[cfg(any(debug_assertions, test))]
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::SeqCst)
 }

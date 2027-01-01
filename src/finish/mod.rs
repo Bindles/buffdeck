@@ -11,8 +11,10 @@ pub mod collaboration;
 pub mod events;
 pub mod evidence;
 pub mod history;
+pub mod inbox;
 pub mod metrics;
 pub mod placement;
+pub mod review;
 
 #[cfg(test)]
 pub mod fixtures;

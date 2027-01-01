@@ -33,7 +33,7 @@ Run `scripts/package.sh --help` for every option.
 | --- | --- | --- |
 | `buffdeck-<version>-x86_64-linux.tar.gz` (+ `.sha256`) | `--out` (default `dist/`) | Linux bundle: `buffdeck`, the `buffdeck-msg` wrapper, `install.sh`, `buffdeck.desktop`, `buffdeck.svg`, `README.md`, `LICENSE`, `docs/PACKAGING.md` |
 | `buffdeck_<version>_amd64.deb` | `--out` | Only with `--deb` and `dpkg-deb`; installs `/usr/bin/buffdeck`, `/usr/bin/buffdeck-msg`, the desktop entry, the icon, and docs |
-| `buffdeck-<version>-x86_64-windows.zip` (+ `.sha256`) | `--out` | Only with `--windows-binary` or `--windows-only`: `buffdeck.exe`, `buffdeck-msg.cmd`, `README.md`, `PACKAGING.md`, `INSTALL-WINDOWS.txt` |
+| `buffdeck-<version>-x86_64-windows.zip` (+ `.sha256`) | `--out` | Only with `--windows-binary` or `--windows-only`: `buffdeck.exe`, `buffdeck-msg.cmd`, `README.md`, `PACKAGING.md`, `install-windows.ps1`, `INSTALL-WINDOWS.txt`, `LICENSE` |
 
 The default version comes from `Cargo.toml`; pass `--version X.Y.Z` to
 override it. The Linux binary defaults to `target/release/buffdeck`.
@@ -47,8 +47,14 @@ override it. The Linux binary defaults to `target/release/buffdeck`.
   the same files system-wide. The package has no maintainer scripts and does
   not start services, change logins, or touch user data.
 - **Windows zip:** unpack and run `buffdeck.exe`. `buffdeck-msg.cmd` calls
-  `buffdeck.exe msg ...`. There is no installer inside this zip and no
-  administrator rights are needed.
+  `buffdeck.exe msg ...`. For a per-user installation, close the app and
+  run `./install-windows.ps1` from the extracted zip in PowerShell. Run it
+  again from a newer zip to upgrade or pass `-Uninstall` to remove the app.
+  It installs under `%LOCALAPPDATA%/Programs/BuffDeck`. Use the same absolute
+  `-Prefix` on each invocation to change the parent directory. No elevation
+  or PATH changes. Keep profile data outside the managed folder. The installer
+  refuses unexpected files, modified binaries and linked directories.
+  If your organization blocks scripts, use portable mode.
 - **macOS:** there is no packaged macOS app. Build from source with
   `cargo build --release`; the desktop UI targets Linux and the cross-platform
   pieces (CLI helpers, tests) build where Cargo and the toolkit support them.

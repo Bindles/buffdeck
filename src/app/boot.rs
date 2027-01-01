@@ -430,6 +430,29 @@ impl AppView {
                 app.one.flock_return = crate::views_one::OneScreen::Home;
                 app.one.flock_live = true;
             }
+            // BUFFDECK_DEV_ONE=<screen> opens one ONE screen (render check).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_ONE") {
+                use crate::views_one::OneScreen;
+                app.settings.one_ui = true;
+                app.one.flock_live = false;
+                app.one.screen = match v.as_str() {
+                    "board" => OneScreen::Board,
+                    "team" => OneScreen::Team,
+                    "agents" => OneScreen::Agents,
+                    "workers" => OneScreen::Workers,
+                    "settings" => OneScreen::Settings,
+                    "needs" => OneScreen::NeedsYou,
+                    _ => OneScreen::Home,
+                };
+            }
+            // BUFFDECK_DEV_TICKET=<id> selects one Board ticket (render check).
+            if let Ok(v) = std::env::var("BUFFDECK_DEV_TICKET") {
+                app.one.selected_ticket = Some(v.trim().to_string());
+            }
+            // BUFFDECK_DEV_PROOF=1 opens the Board review panel for that ticket.
+            if std::env::var("BUFFDECK_DEV_PROOF").ok().as_deref() == Some("1") {
+                app.one_dev_open_evidence();
+            }
             if let Ok(v) = std::env::var("BUFFDECK_DEV_THEME")
                 && !v.is_empty()
             {

@@ -19,8 +19,10 @@
 #[cfg(windows)]
 mod win;
 
+#[cfg(all(windows, debug_assertions))]
+pub use win::is_active;
 #[cfg(windows)]
-pub use win::{is_active, set_enabled, show, show_needs};
+pub use win::{set_enabled, show, show_needs};
 
 #[cfg(not(windows))]
 #[cfg_attr(not(test), allow(dead_code))]

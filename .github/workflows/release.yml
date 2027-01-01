@@ -30,6 +30,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the Windows release
         run: cargo build --locked --release --bin buffdeck
+      - name: Test isolated Windows install and removal
+        run: ./scripts/test-install-windows.ps1
       - name: Package and verify Windows
         shell: bash
         run: |
@@ -95,7 +97,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum buffdeck_*_amd64.deb > "$(echo buffdeck_*_amd64.deb).sha256"
+          for package in buffdeck_*_amd64.deb; do
+            sha256sum "$package" > "$package.sha256"
+          done
           sha256sum -c *.sha256
           python3 -m zipfile -t buffdeck-*-x86_64-windows.zip
           tar -tzf buffdeck-*-x86_64-linux.tar.gz > /dev/null

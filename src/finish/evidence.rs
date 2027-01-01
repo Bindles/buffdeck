@@ -410,8 +410,11 @@ pub fn missing_scenarios(contract: &CaptureContract, m: &Manifest) -> Vec<String
             .collect();
         let ok = match contract.proof_type {
             ProofType::ImagePair => {
-                arts.iter().any(|a| a.side == Side::Before)
-                    && arts.iter().any(|a| a.side == Side::After)
+                arts.iter()
+                    .any(|a| a.side == Side::Before && a.kind == ArtifactKind::Image)
+                    && arts
+                        .iter()
+                        .any(|a| a.side == Side::After && a.kind == ArtifactKind::Image)
             }
             ProofType::Mixed => !arts.is_empty(),
             _ => arts
@@ -523,6 +526,18 @@ pub fn verify_artifacts(m: &Manifest, root: &Path) -> Vec<Problem> {
 // Atomic manifest write and recovery
 // ---------------------------------------------------------------------------
 
+pub(super) fn safe_component(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Write the manifest into `<root>/manifests/<ticket>-<attempt>/manifest.json`
 /// through a staging directory and rename, then write `.complete` as the last step.
 /// Refuses to overwrite an attempt that is already complete (immutable).
@@ -540,20 +555,11 @@ pub fn write_manifest_atomic(root: &Path, m: &Manifest) -> Result<PathBuf, Strin
             .collect();
         return Err(format!("manifest invalid: {}", list.join("; ")));
     }
-    let safe = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
-    let dir =
-        root.join("manifests")
-            .join(format!("{}-{}", safe(&m.ticket_id), safe(&m.attempt_id)));
+    let dir = root.join("manifests").join(format!(
+        "{}-{}",
+        safe_component(&m.ticket_id),
+        safe_component(&m.attempt_id)
+    ));
     let parent = dir.parent().unwrap();
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     if !parent
@@ -578,7 +584,7 @@ pub fn write_manifest_atomic(root: &Path, m: &Manifest) -> Result<PathBuf, Strin
 }
 
 /// Read published evidence locally. Never interpret an artifact as a command.
-fn inspect_attempt(root: &Path, attempt: &str) -> Result<Vec<Problem>, String> {
+pub(super) fn load_attempt(root: &Path, attempt: &str) -> Result<Manifest, String> {
     if attempt.is_empty()
         || !attempt
             .bytes()
@@ -603,7 +609,33 @@ fn inspect_attempt(root: &Path, attempt: &str) -> Result<Vec<Problem>, String> {
     }
     let m: Manifest = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    Ok(verify_artifacts(&m, &root))
+    if format!(
+        "{}-{}",
+        safe_component(&m.ticket_id),
+        safe_component(&m.attempt_id)
+    ) != attempt
+    {
+        return Err("manifest identity does not match this attempt".into());
+    }
+    Ok(m)
+}
+
+fn inspect_attempt(root: &Path, attempt: &str) -> Result<Vec<Problem>, String> {
+    Ok(verify_artifacts(&load_attempt(root, attempt)?, root))
+}
+
+/// Explicit local import only. Never execute a manifest command, copy files
+/// into another project, or import an approval from an untrusted bundle.
+fn stage(root: &Path, source: &Path) -> Result<PathBuf, String> {
+    if !source.is_file() || source.metadata().map_err(|e| e.to_string())?.len() > 4_194_304 {
+        return Err("select a local manifest up to 4 MiB".into());
+    }
+    let m: Manifest = serde_json::from_slice(&fs::read(source).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if m.review_status != ReviewStatus::ReadyForReview {
+        return Err("only ready-for-review evidence can be staged".into());
+    }
+    write_manifest_atomic(root, &m)
 }
 
 pub fn verify_cli(args: &[String]) -> i32 {
@@ -611,6 +643,18 @@ pub fn verify_cli(args: &[String]) -> i32 {
         eprintln!("usage: buffdeck-msg evidence verify ROOT ATTEMPT");
         return 2;
     };
+    if op == "stage" {
+        return match stage(Path::new(root), Path::new(attempt)) {
+            Ok(path) => {
+                println!("{}", path.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     if op != "verify" {
         eprintln!("expected verify");
         return 2;
@@ -1010,6 +1054,22 @@ mod tests {
             missing_scenarios(&contract, &m2),
             vec!["offline".to_string()]
         );
+    }
+
+    #[test]
+    fn stage_does_not_import_approvals_or_execute_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut m, files) = fixture_pair("import");
+        write_files(temp.path(), &files);
+        let source = temp.path().join("input.json");
+        m.review_status = ReviewStatus::Accepted;
+        fs::write(&source, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(stage(temp.path(), &source).is_err());
+        m.review_status = ReviewStatus::ReadyForReview;
+        m.commands[0].command = "this is data only".into();
+        fs::write(&source, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(attempt_is_complete(&stage(temp.path(), &source).unwrap()));
+        assert!(stage(temp.path(), &source).is_err());
     }
 
     #[test]

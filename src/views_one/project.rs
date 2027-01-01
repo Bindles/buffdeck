@@ -575,6 +575,7 @@ impl AppView {
                             }),
                         )),
                 );
+            let detail = detail.child(self.evidence_panel(&root, &t.id, viewport, cx));
             page = page.child(section_card(
                 &format!("Ticket #{}", t.id),
                 "Notes go to context.md",

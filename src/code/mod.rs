@@ -25,6 +25,14 @@ mod tests;
 
 pub use files::*;
 pub use git::*;
+
+/// Read the committed revision for evidence inspection without staging any files.
+pub(crate) fn review_revision(root: &std::path::Path) -> Option<String> {
+    git::git_out(root, &["rev-parse", "--verify", "HEAD"])
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
 pub use run::*;
 pub use search::*;
 pub use tree::*;

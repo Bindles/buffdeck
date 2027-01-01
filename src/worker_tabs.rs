@@ -761,7 +761,7 @@ fn card_is_live(root: &Path, card: &str) -> bool {
     matches!(state.as_str(), "open" | "queued" | "running" | "building")
 }
 
-fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // A child awaiting wait() still has a PID, but no longer runs.
@@ -788,7 +788,7 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-fn kill_pid(pid: u32) -> bool {
+pub(crate) fn kill_pid(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let Ok(pid) = i32::try_from(pid) else {

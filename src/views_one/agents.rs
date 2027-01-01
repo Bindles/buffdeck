@@ -520,6 +520,18 @@ impl AppView {
                 p.accent,
                 summary(view, compact, narrow).into_any_element(),
             ))
+            .when(
+                self.one.exchange.snapshot.is_some()
+                    || crate::workers::flock_dir().join("inbox/astra").is_dir(),
+                |d| {
+                    d.child(section_card(
+                        "Assignments",
+                        "Local snapshot",
+                        p.highlight,
+                        self.exchange_panel(cx).into_any_element(),
+                    ))
+                },
+            )
             .child(section_card(
                 "Agents by PC",
                 "Select an agent for details",

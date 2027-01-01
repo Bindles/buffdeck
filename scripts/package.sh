@@ -35,8 +35,9 @@ Windows output:
 
 The Linux archive holds buffdeck, the buffdeck-msg wrapper, install.sh,
 buffdeck.desktop, buffdeck.svg, README.md, LICENSE and docs/PACKAGING.md.
-The Windows zip holds buffdeck.exe, buffdeck-msg.cmd, README.md and
-INSTALL-WINDOWS.txt. No binary is downloaded and no secret is read.
+The Windows zip holds buffdeck.exe, buffdeck-msg.cmd, install-windows.ps1,
+README.md, PACKAGING.md, INSTALL-WINDOWS.txt and LICENSE when present.
+No binary is downloaded and no secret is read.
 
 Examples:
   scripts/package.sh --linux-binary target/release/buffdeck --out dist
@@ -321,6 +322,8 @@ if [ "$WANT_WINDOWS" = 1 ]; then
     wstage="$TMP/$wname"
     mkdir -p "$wstage"
     cp "$WIN_BIN" "$wstage/buffdeck.exe"
+    cp "$ROOT/scripts/install-windows.ps1" "$wstage/install-windows.ps1"
+    copy_if_present "$ROOT/LICENSE" "$wstage/LICENSE" 0644 || true
     cp "$ROOT/README.md" "$wstage/README.md"
     copy_if_present "$ROOT/docs/PACKAGING.md" "$wstage/PACKAGING.md" 0644 || true
     printf '@echo off\r\nrem BuffDeck agent message helper for Windows.\r\n"%%~dp0buffdeck.exe" msg %%*\r\n' > "$wstage/buffdeck-msg.cmd"
@@ -335,7 +338,12 @@ This zip is built from a Windows build of BuffDeck.
 3. Use buffdeck-msg.cmd for helper commands (for example: buffdeck-msg.cmd status).
 
 Notes:
-- Windows has no separate installer in this zip; it runs from the unpacked folder.
+- Portable use needs no installation. For a per-user installation, close BuffDeck
+  and run ./install-windows.ps1 in PowerShell from the extracted directory.
+- The installed app is at %LOCALAPPDATA%/Programs/BuffDeck/buffdeck.exe.
+  Run ./install-windows.ps1 -Uninstall to remove it. Profile data stays in place.
+- Re-run the script from a newer extracted package to upgrade. Keep unrelated
+  files outside the install directory. If scripts are blocked, use portable mode.
 - Add the folder to your PATH if you want to run buffdeck-msg from any terminal.
 - Settings, chats, and provider logins stay on this PC under your user profile.
 - No services are installed and no administrator rights are needed.

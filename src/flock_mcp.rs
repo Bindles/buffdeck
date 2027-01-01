@@ -1311,62 +1311,7 @@ fn worker_active(rec: &Value) -> bool {
     )
 }
 
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // SAFETY: kill with signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        match cmd.output() {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")),
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        false
-    }
-}
-
-fn kill_pid(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // SAFETY: SIGTERM to one pid we started ourselves.
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
-    }
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("taskkill");
-        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        cmd.status().map(|s| s.success()).unwrap_or(false)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        false
-    }
-}
+use crate::worker_tabs::{kill_pid, pid_alive};
 
 fn worker_args(kind: &str, prompt: &str) -> Vec<String> {
     match kind {
@@ -1500,6 +1445,13 @@ fn worker_start(ctx: &Ctx, args: &Value) -> Result<Value, String> {
                 .spawn()
                 .map_err(|e| format!("cannot start {bin}: {e}"))?;
             pid = Some(child.id());
+            // This is a long-lived server. Reap the worker even when it exits
+            // without a stop request, rather than leaving a zombie behind.
+            #[cfg(unix)]
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
         }
         let rec = json!({
             "id": id,
