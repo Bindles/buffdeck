@@ -262,7 +262,8 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
-            gpui_kit::init(cx);
+            // Only BASE widgets are used; skip the unused component library setup.
+            gpui_kit::base::init(cx);
             // Restore the saved window bounds fitted to the connected displays.
             let displays: Vec<ui_state::WindowRect> = cx
                 .displays()
