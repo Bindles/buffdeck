@@ -29,6 +29,7 @@ fn group(item: &NeedsItem) -> (usize, &'static str, Option<&str>) {
 impl AppView {
     /// Show the ONE layout on NEEDS YOU and mark every waiting item read.
     pub fn open_needs_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.one.flock_live = false;
         self.settings.one_ui = true;
         self.one.screen = OneScreen::NeedsYou;
         self.needs.mark_read();

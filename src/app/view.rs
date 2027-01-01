@@ -210,6 +210,7 @@ pub struct AppView {
     pub(crate) notice_toast: Entity<crate::notice_toast::NoticeToastView>,
     /// One published generation shared by all dashboard surfaces.
     pub(crate) dashboard: crate::dashboard::Snapshot,
+    pub(crate) phone_session: Option<crate::phone_web::PhoneWeb>,
     /// NEEDS YOU reply composer: item id being answered and the typed reply.
     pub needs_answer_to: Option<String>,
     pub needs_answer_draft: String,

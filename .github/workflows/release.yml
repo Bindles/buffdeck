@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,8 +20,33 @@ env:
     libfontconfig1-dev libwayland-dev libx11-dev libx11-xcb-dev
 
 jobs:
+  windows:
+    name: Stage Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the Windows release
+        run: cargo build --locked --release --bin buffdeck
+      - name: Package and verify Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/package.sh --windows-only --windows-binary target/release/buffdeck.exe --out dist
+          (cd dist && sha256sum -c *.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/*.zip*
+          if-no-files-found: error
+
   release:
-    name: Build and publish release
+    name: Verify both platforms and publish on tag
+    needs: windows
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -40,10 +65,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Check tag matches Cargo.toml version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
@@ -58,9 +83,29 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist
-          scripts/package.sh --linux-binary target/release/buffdeck --out dist
+          scripts/package.sh --linux-binary target/release/buffdeck --deb --out dist
           ls -l dist
           cat dist/buffdeck-*-x86_64-linux.tar.gz.sha256
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: dist
+      - name: Verify the release set
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum buffdeck_*_amd64.deb > "$(echo buffdeck_*_amd64.deb).sha256"
+          sha256sum -c *.sha256
+          python3 -m zipfile -t buffdeck-*-x86_64-windows.zip
+          tar -tzf buffdeck-*-x86_64-linux.tar.gz > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: |
+            dist/*.tar.gz*
+            dist/*.deb*
+          if-no-files-found: error
 
       - name: Extract release notes from CHANGELOG.md
         run: |
@@ -89,20 +134,22 @@ jobs:
             printf '## BuffDeck %s\n\n' "$version"
             cat "$notes"
             printf '\n### SHA-256\n\n```\n'
-            cat dist/buffdeck-*-x86_64-linux.tar.gz.sha256
+            cat dist/*.sha256
             printf '```\n'
           } > dist/notes.md
           cat dist/notes.md
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" \
             dist/buffdeck-*-x86_64-linux.tar.gz \
-            dist/buffdeck-*-x86_64-linux.tar.gz.sha256 \
+            dist/buffdeck-*-x86_64-windows.zip \
+            dist/buffdeck_*_amd64.deb \
+            dist/*.sha256 \
             --title "BuffDeck $GITHUB_REF_NAME" \
             --notes-file dist/notes.md \
             --verify-tag

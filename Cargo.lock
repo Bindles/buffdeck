@@ -765,6 +765,7 @@ name = "buffdeck"
 version = "1.0.0"
 dependencies = [
  "chrono",
+ "getrandom 0.4.4",
  "gpui-kit",
  "libc",
  "portable-pty",

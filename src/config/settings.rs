@@ -36,6 +36,8 @@ pub struct Settings {
     pub layout: LayoutCfg,
     pub last_cwd: String,
     pub seen_welcome: bool,
+    pub welcome_step: u8,
+    pub review_history: bool,
     /// Desktop notification switches (CONFIG → NOTIFICATIONS). The bell list
     /// always collects events; these only control desktop notifications.
     pub notify_reply: bool,
@@ -249,6 +251,8 @@ impl Default for Settings {
             layout: LayoutCfg::default(),
             last_cwd: String::new(),
             seen_welcome: false,
+            welcome_step: 0,
+            review_history: true,
             notify_reply: true,
             notify_dropped: true,
             notify_turn: true,

@@ -291,10 +291,10 @@ impl Event {
             (false, Some(_)) => return Err(EventError::SpanOnNonWork(self.kind)),
             _ => {}
         }
-        if let Some(evidence) = &self.evidence {
-            if !evidence_allowed(root, evidence) {
-                return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
-            }
+        if let Some(evidence) = &self.evidence
+            && !evidence_allowed(root, evidence)
+        {
+            return Err(EventError::EvidenceOutsideRoot(evidence.clone()));
         }
         Ok(())
     }
@@ -334,7 +334,7 @@ pub struct RetentionReport {
 }
 
 pub struct Journal {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
 impl Journal {
@@ -355,6 +355,9 @@ impl Journal {
     fn init(&self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS reviewed (
+                origin TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(origin, sequence)
+             );
              CREATE TABLE IF NOT EXISTS events (
                origin TEXT NOT NULL,
                sequence INTEGER NOT NULL,
@@ -475,15 +478,16 @@ impl Journal {
 
     /// All stored events in origin and sequence order.
     pub fn events(&self) -> Vec<Event> {
-        let mut out = Vec::new();
-        let Ok(mut stmt) = self.conn.prepare(
+        self.try_events().unwrap_or_default()
+    }
+
+    pub(super) fn try_events(&self) -> rusqlite::Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare(
             "SELECT origin, sequence, outcome_id, pc, project, ticket, run, attempt, agent, kind,
                     occurred_at, observed_at, span_ms, evidence, coverage, summary, schema_version
              FROM events ORDER BY origin, sequence",
-        ) else {
-            return out;
-        };
-        let Ok(rows) = stmt.query_map([], |row| {
+        )?;
+        let rows = stmt.query_map([], |row| {
             let kind_text: String = row.get(9)?;
             let coverage_text: String = row.get(14)?;
             let sequence: i64 = row.get(1)?;
@@ -507,13 +511,8 @@ impl Journal {
                     .unwrap_or(CoverageQuality::Observed),
                 summary: row.get(15)?,
             })
-        }) else {
-            return out;
-        };
-        for row in rows.flatten() {
-            out.push(row);
-        }
-        out
+        })?;
+        rows.collect()
     }
 
     /// Events whose observation time is far from the occurrence time.
@@ -544,15 +543,16 @@ impl Journal {
         let mut out = Vec::new();
         let mut last: Option<(String, u64)> = None;
         for ev in self.events() {
-            if let Some((origin, prev)) = &last {
-                if *origin == ev.origin && ev.sequence > prev + 1 {
-                    out.push(Gap {
-                        origin: ev.origin.clone(),
-                        after: *prev,
-                        before: ev.sequence,
-                        missing: ev.sequence - prev - 1,
-                    });
-                }
+            if let Some((origin, prev)) = &last
+                && *origin == ev.origin
+                && ev.sequence > prev + 1
+            {
+                out.push(Gap {
+                    origin: ev.origin.clone(),
+                    after: *prev,
+                    before: ev.sequence,
+                    missing: ev.sequence - prev - 1,
+                });
             }
             last = Some((ev.origin.clone(), ev.sequence));
         }
@@ -587,7 +587,7 @@ impl Journal {
         let aggregate_cutoff_day = utc_day(now_ms - AGGREGATE_RETENTION_DAYS * DAY_MS);
         let mut report = RetentionReport::default();
         let old: Vec<Event> = self
-            .events()
+            .try_events()?
             .into_iter()
             .filter(|e| e.observed_at < detail_cutoff)
             .collect();
@@ -639,7 +639,7 @@ impl Journal {
     /// Clear deletion control: removes all detailed events and aggregates.
     pub fn delete_all(&mut self) -> rusqlite::Result<()> {
         self.conn
-            .execute_batch("DELETE FROM events; DELETE FROM outcomes; DELETE FROM aggregates;")
+            .execute_batch("BEGIN IMMEDIATE; DELETE FROM reviewed; DELETE FROM events; DELETE FROM outcomes; DELETE FROM aggregates; COMMIT;")
     }
 }
 

@@ -709,11 +709,9 @@ impl WorkersSnapshot {
 }
 
 fn folder_name(folder: &str) -> String {
-    let f = folder.trim().trim_end_matches(['/', '\\']);
-    Path::new(f)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
+    crate::platform::project_label(folder)
         .unwrap_or_default()
+        .to_owned()
 }
 
 pub fn parse_iso_ms(s: &str) -> Option<i64> {

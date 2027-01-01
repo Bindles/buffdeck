@@ -10,6 +10,7 @@
 pub mod collaboration;
 pub mod events;
 pub mod evidence;
+pub mod history;
 pub mod metrics;
 pub mod placement;
 

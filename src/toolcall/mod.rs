@@ -430,6 +430,22 @@ pub fn node_program_with(is_windows: bool, exists: &dyn Fn(&Path) -> bool) -> St
 }
 
 pub fn node_program() -> String {
+    // A Windows node.exe reached through WSL uses the host's loopback,
+    // so prefer a native runtime for local Linux providers.
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("PATH") {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(node) = std::env::split_paths(&path)
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join("node"))
+            .find(|p| {
+                p.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        {
+            return node.to_string_lossy().into_owned();
+        }
+    }
     node_program_with(cfg!(windows), &|p| p.is_file())
 }
 

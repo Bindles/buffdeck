@@ -10,12 +10,14 @@
 //! The long random token lives in `<buffdeck_home>/phone.env`. No CORS, no
 //! service worker, no SSE, no WebSocket, no file browsing, no shell.
 
-use std::collections::hash_map::RandomState;
 use std::fs;
-use std::hash::{BuildHasher, Hasher};
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::Duration;
 
@@ -26,82 +28,51 @@ pub const DEFAULT_PORT: u16 = 8792;
 /// One command line, no more.
 const MAX_CMD_BYTES: usize = 512;
 const FIREWALL_RULE: &str = "BuffDeck Phone Web";
-const FIREWALL_BLOCK_RULE: &str = "BuffDeck Phone Web Block";
 
-/// Running phone web door: the ready link for the PC and its bound address.
-#[derive(Clone, Debug)]
+/// The temporary link stays in memory and is copied only on explicit request.
 pub struct PhoneWeb {
     pub link: String,
+    pub commands: bool,
+    active: Arc<AtomicBool>,
+}
+
+impl Drop for PhoneWeb {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+    }
 }
 
 fn env_path() -> PathBuf {
     crate::config::buffdeck_home().join("phone.env")
 }
 
-fn read_env() -> (String, u16) {
-    let text = fs::read_to_string(env_path()).unwrap_or_default();
-    let mut token = String::new();
-    let mut port = 0u16;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(v) = line.strip_prefix("BUFFDECK_PHONE_TOKEN=") {
-            token = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("BUFFDECK_PHONE_PORT=") {
-            port = v.trim().parse::<u16>().unwrap_or(0);
-        }
-    }
-    (token, port)
+fn session_port() -> u16 {
+    let saved = fs::read_to_string(env_path()).unwrap_or_default();
+    std::env::var("BUFFDECK_PHONE_PORT")
+        .ok()
+        .as_deref()
+        .and_then(parse_port)
+        .or_else(|| {
+            saved.lines().find_map(|line| {
+                line.strip_prefix("BUFFDECK_PHONE_PORT=")
+                    .and_then(parse_port)
+            })
+        })
+        .unwrap_or(DEFAULT_PORT)
 }
 
-/// Long random token (64 hex chars) from OS-seeded SipHash keys.
-fn new_token() -> String {
-    let mut out = String::with_capacity(64);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    for i in 0..4u64 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u64(i);
-        h.write_u64(now);
-        h.write_u32(std::process::id());
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
+fn parse_port(value: &str) -> Option<u16> {
+    value.trim().parse().ok().filter(|p| *p > 0)
 }
 
-/// Load the token and port from `<buffdeck_home>/phone.env`; create the file
-/// with a fresh long token on first use. `BUFFDECK_PHONE_PORT` overrides the
-/// port for this run only.
-fn ensure_config() -> (String, u16) {
-    let (mut token, mut port) = read_env();
-    let mut changed = false;
-    if token.len() < 32 {
-        token = new_token();
-        changed = true;
-    }
-    if port == 0 {
-        port = DEFAULT_PORT;
-        changed = true;
-    }
-    if changed {
-        let dir = crate::config::buffdeck_home();
-        let _ = fs::create_dir_all(&dir);
-        let path = env_path();
-        let text = format!(
-            "BUFFDECK_PHONE_TOKEN={}\nBUFFDECK_PHONE_PORT={}\n",
-            token, port
-        );
-        let _ = fs::write(&path, text);
-        crate::platform::set_private(&path);
-    }
-    if let Ok(v) = std::env::var("BUFFDECK_PHONE_PORT")
-        && let Ok(p) = v.trim().parse::<u16>()
-        && p > 0
-    {
-        port = p;
-    }
-    (token, port)
+fn new_token() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn private_address(ip: IpAddr) -> bool {
+    matches!(ip,IpAddr::V4(v) if v.is_private())
 }
 
 fn token_ok(given: &str, want: &str) -> bool {
@@ -173,7 +144,7 @@ fn reply(request: tiny_http::Request, code: u16, kind: &str, body: &str) -> bool
     request.respond(resp).is_ok()
 }
 
-fn handle(mut request: tiny_http::Request, token: &str) {
+fn handle(mut request: tiny_http::Request, token: &str, active: &AtomicBool, commands: bool) {
     let method = request.method().clone();
     let (path, pairs) = {
         let url = request.url().to_string();
@@ -181,12 +152,20 @@ fn handle(mut request: tiny_http::Request, token: &str) {
         (p.to_string(), q)
     };
     // Every route needs the token. Wrong or missing token: nothing useful.
-    if !token_ok(query_token(&pairs), token) {
+    if !active.load(Ordering::Acquire) || !token_ok(query_token(&pairs), token) {
         reply(request, 403, "text/plain; charset=utf-8", "forbidden\n");
         return;
     }
     if method == Method::Get && path == "/" {
-        reply(request, 200, "text/html; charset=utf-8", PAGE);
+        let page = if commands {
+            PAGE.to_owned()
+        } else {
+            PAGE.replace(
+                "</head>",
+                "<style>form,button{display:none!important}</style></head>",
+            )
+        };
+        reply(request, 200, "text/html; charset=utf-8", &page);
         return;
     }
     if method == Method::Get && path == "/state" {
@@ -204,6 +183,15 @@ fn handle(mut request: tiny_http::Request, token: &str) {
         return;
     }
     if method == Method::Post && path == "/cmd" {
+        if !commands {
+            reply(
+                request,
+                403,
+                "text/plain; charset=utf-8",
+                "Read-only session",
+            );
+            return;
+        }
         let mut body = String::new();
         let mut limited = request.as_reader().take(MAX_CMD_BYTES as u64 + 1);
         if limited.read_to_string(&mut body).is_err() {
@@ -244,6 +232,10 @@ fn handle(mut request: tiny_http::Request, token: &str) {
             return;
         }
         let dir = crate::buffy_ctl::loop_dir();
+        if !active.load(Ordering::Acquire) {
+            reply(request, 403, "text/plain; charset=utf-8", "Session ended");
+            return;
+        }
         let out = match crate::buffy_ctl::submit_checked(&dir, text, Duration::from_millis(900)) {
             Ok(line) => format!("{}\n", line),
             Err(e) => format!("{}\n", e),
@@ -259,82 +251,6 @@ fn pcs_text(now_ms: i64) -> String {
     let rows = crate::pc_status::live_hub(now_ms);
     crate::pc_status::phone_text(&rows)
 }
-
-/// Add the Private-only allow rule and the Public/Domain block rule for the
-/// phone port (idempotent, Windows only, needs admin once; best effort).
-#[cfg(windows)]
-fn ensure_firewall(port: u16) {
-    use std::ffi::OsStr;
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let port_s = port.to_string();
-    let have = crate::platform::hidden_command(OsStr::new("netsh"))
-        .args([
-            "advfirewall",
-            "firewall",
-            "show",
-            "rule",
-            &format!("name={}", FIREWALL_RULE),
-        ])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !have {
-        let allow = crate::platform::hidden_command(OsStr::new("netsh"))
-            .args([
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &format!("name={}", FIREWALL_RULE),
-                "dir=in",
-                "action=allow",
-                "protocol=TCP",
-                &format!("localport={}", port_s),
-                "profile=private",
-                "remoteip=localsubnet",
-                &format!("program={}", exe),
-            ])
-            .output();
-        let block = crate::platform::hidden_command(OsStr::new("netsh"))
-            .args([
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &format!("name={}", FIREWALL_BLOCK_RULE),
-                "dir=in",
-                "action=block",
-                "protocol=TCP",
-                &format!("localport={}", port_s),
-                "profile=public,domain",
-            ])
-            .output();
-        match (allow, block) {
-            (Ok(a), Ok(b)) if a.status.success() && b.status.success() => {
-                crate::log::log_line(
-                    crate::log::Level::Info,
-                    "phone",
-                    &format!("firewall rules added for TCP {}", port_s),
-                );
-            }
-            _ => {
-                crate::log::log_line(
-                    crate::log::Level::Info,
-                    "phone",
-                    &format!(
-                        "firewall rules for TCP {} need admin once (run BuffDeck as admin or add them with netsh)",
-                        port_s
-                    ),
-                );
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn ensure_firewall(_port: u16) {}
 
 /// Exact firewall command to allow the phone port on the private LAN only.
 pub fn firewall_rule_command(port: u16, exe: &str) -> String {
@@ -363,10 +279,11 @@ fn port_reachable(addr: SocketAddr) -> bool {
 
 /// Start the phone web door. Returns `None` when there is no LAN address or
 /// the port cannot be bound.
-pub fn start() -> Option<PhoneWeb> {
-    let (token, port) = ensure_config();
+pub fn start(commands: bool) -> Option<PhoneWeb> {
+    let token = new_token()?;
+    let port = session_port();
     let ip: IpAddr = crate::config::local_ip()?.parse().ok()?;
-    if ip.is_loopback() || ip.is_unspecified() {
+    if !private_address(ip) {
         return None;
     }
     let addr = SocketAddr::new(ip, port);
@@ -390,22 +307,32 @@ pub fn start() -> Option<PhoneWeb> {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
     thread::spawn(move || {
-        ensure_firewall(port);
         if !port_reachable(addr) {
             let msg = blocked_message(addr, &exe);
             crate::log::log_line(crate::log::Level::Error, "phone", &msg);
             println!("{msg}");
         }
     });
-    let token_t = token.clone();
+    let link = format!("http://{addr}/?t={token}");
+    let active = Arc::new(AtomicBool::new(true));
+    let running = active.clone();
     thread::spawn(move || {
-        for request in server.incoming_requests() {
-            let token = token_t.clone();
-            thread::spawn(move || handle(request, &token));
+        while running.load(Ordering::Acquire) {
+            match server.recv_timeout(Duration::from_millis(150)) {
+                Ok(Some(request)) => {
+                    let token = token.clone();
+                    let session = running.clone();
+                    thread::spawn(move || handle(request, &token, &session, commands));
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
         }
     });
     Some(PhoneWeb {
-        link: format!("http://{}:{}/?t={}", ip, port, token),
+        link,
+        active,
+        commands,
     })
 }
 
@@ -467,8 +394,7 @@ button:disabled{opacity:.45}
 (function(){
   var q = new URLSearchParams(location.search);
   var token = q.get('t') || '';
-  if (token) { try { localStorage.setItem('bd_t', token); } catch (e) {} }
-  else { try { token = localStorage.getItem('bd_t') || ''; } catch (e) {} }
+  try { localStorage.removeItem('bd_t'); } catch (e) {}
   var stateEl = document.getElementById('stateText');
   var pcsEl = document.getElementById('pcsText');
   var stamp = document.getElementById('stamp');
@@ -571,9 +497,56 @@ mod tests {
     }
 
     #[test]
+    fn read_only_phone_denies_posts_and_stopped_sessions_deny_reads() {
+        use std::io::Write;
+        use std::net::TcpStream;
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        for (path, enabled) in [
+            ("POST /cmd?t=test", true),
+            ("GET /?t=test", false),
+            ("GET /?t=expired", true),
+        ] {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            write!(client,"{path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            handle(
+                server
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .unwrap(),
+                "test",
+                &AtomicBool::new(enabled),
+                false,
+            );
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        }
+    }
+
+    #[test]
+    fn sessions_revoke_on_drop_and_only_use_private_ipv4() {
+        let active = Arc::new(AtomicBool::new(true));
+        drop(PhoneWeb {
+            link: String::new(),
+            commands: false,
+            active: active.clone(),
+        });
+        assert!(!active.load(Ordering::Acquire));
+        assert!(private_address("192.168.1.2".parse().unwrap()));
+        for addr in ["0.0.0.0", "127.0.0.1", "203.0.113.1", "::"] {
+            assert!(!private_address(addr.parse().unwrap()));
+        }
+        assert_eq!(parse_port("0"), None);
+    }
+
+    #[test]
     fn new_tokens_are_long_and_unique() {
-        let a = new_token();
-        let b = new_token();
+        let a = new_token().unwrap();
+        let b = new_token().unwrap();
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);

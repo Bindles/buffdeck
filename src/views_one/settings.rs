@@ -2,6 +2,64 @@ use super::team::card_pair;
 use super::*;
 
 impl AppView {
+    fn phone_settings(&self, cx: &mut Context<Self>) -> Div {
+        let p = pal();
+        let body = div().flex().flex_col().gap(px(SM)).w_full();
+        let mut controls = div().flex().flex_wrap().gap(px(XS));
+        if let Some(session) = &self.phone_session {
+            let label = if session.commands {
+                "Phone access · commands enabled"
+            } else {
+                "Phone access · read only"
+            };
+            controls = controls
+                .child(
+                    one_btn("phone-copy", "Copy private link", p.accent, false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(active) = &this.phone_session {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    active.link.clone(),
+                                ));
+                                this.toast("Phone link copied. Keep it private.", pal().warn);
+                            }
+                        }),
+                    ),
+                )
+                .child(
+                    one_btn("phone-stop", "Stop sharing", p.bad, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.phone_session = None;
+                            this.toast("Phone session ended.", pal().ok);
+                            cx.notify();
+                        },
+                    )),
+                );
+            return body.child(help_line(label)).child(controls);
+        }
+        for (id, label, commands) in [
+            ("phone-view", "Share status", false),
+            ("phone-command", "Allow commands", true),
+        ] {
+            controls = controls.child(
+                one_btn(id, label, if commands { p.warn } else { p.accent }, false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if this.phone_session.is_none() {
+                            this.phone_session = crate::phone_web::start(commands);
+                            if this.phone_session.is_none() {
+                                this.toast(
+                                    "Phone unavailable. Check your private network and port.",
+                                    pal().warn,
+                                );
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        body.child(help_line("Phone access is off. Use only trusted private Wi-Fi. HTTP is unencrypted. Anyone with the link can read status. Allowing commands also lets them start work and answer questions until you stop sharing or quit.")).child(controls)
+    }
+
     pub(super) fn render_one_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let row = |title: &str, line: &str| -> AnyElement {
@@ -128,6 +186,9 @@ impl AppView {
                     "Off. Buffy skips these models when choosing automatically."
                 },
             ))
+            .child(row("Local activity history", "Keep job reports for 30 days. Clearing pauses collection and leaves the shared ledger untouched. Resuming imports recent reports again."))
+            .child(self.history_settings(cx))
+            .child(self.phone_settings(cx))
             .child(
                 one_btn("one-open-privacy", "Manage privacy", p.accent, false).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -214,8 +275,21 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .flex_basis(px(150.))
-                    .child("Return to ONE from the top bar."),
+                    .child("Open Workbench, Deck, Code, Fleet, Stats, History, Messages, Prompts, Visual, Agents or Config. Return using ONE in the top bar."),
             )
+            .child(one_btn("one-resume-tour","Resume tour",p.accent,false).on_click(cx.listener(|this,_,_,cx|{
+                this.settings.seen_welcome=false;
+                this.one.screen=OneScreen::Home;
+                this.save_settings();
+                cx.notify();
+            })))
+            .child(one_btn("one-reset-tour","Restart tour",p.secondary,false).on_click(cx.listener(|this,_,_,cx|{
+                this.settings.seen_welcome=false;
+                this.settings.welcome_step=0;
+                this.one.screen=OneScreen::Home;
+                this.save_settings();
+                cx.notify();
+            })))
             .child(
                 one_btn("one-old-layout", "Open old screens", p.accent, false).on_click(
                     cx.listener(|this, _, _, cx| {

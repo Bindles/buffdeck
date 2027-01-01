@@ -192,6 +192,46 @@ impl AppView {
 
     /// Run one action from the registry (command palette, global shortcut, or click).
     pub fn run_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::views_one::OneScreen;
+        let destination = match id {
+            "one-home" => Some(OneScreen::Home),
+            "one-board" => Some(OneScreen::Board),
+            "one-team" => Some(OneScreen::Team),
+            "one-agents" => Some(OneScreen::Agents),
+            "one-workers" => Some(OneScreen::Workers),
+            "one-settings" => Some(OneScreen::Settings),
+            _ => None,
+        };
+        if let Some(destination) = destination {
+            self.one.flock_live = false;
+            self.one.screen = destination;
+            self.bell_open = false;
+            self.focused_term = None;
+            if !self.settings.one_ui {
+                self.settings.one_ui = true;
+                self.save_settings();
+            }
+            window.focus(&self.focus_root, cx);
+            cx.notify();
+            return;
+        }
+        // Reveal the surface before a shortcut acts on a hidden tab or composer.
+        if self.settings.one_ui
+            && (id.starts_with("go-")
+                || id.starts_with("flow-")
+                || actions::actions()
+                    .iter()
+                    .any(|a| a.id == id && a.screen == Some(ActionScreen::Deck)))
+        {
+            self.one.flock_live = false;
+            self.settings.one_ui = false;
+            self.nav = if id.starts_with("flow-") {
+                Nav::Workbench
+            } else {
+                Nav::Deck
+            };
+            self.save_settings();
+        }
         if let Some(screen) = actions::screens()
             .iter()
             .copied()

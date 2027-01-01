@@ -36,7 +36,7 @@ mod effort;
 mod engine;
 mod factory;
 mod fallback;
-mod finish;
+pub mod finish;
 mod fleet;
 mod fleet_core;
 mod flock_live;
@@ -74,6 +74,8 @@ mod phone_web;
 mod plan;
 mod platform;
 mod preview;
+#[cfg(not(windows))]
+mod proc_stat;
 mod project;
 mod project_index;
 mod prompts;

@@ -18,6 +18,7 @@ pub(crate) struct Snapshot {
     pub at: i64,
     pub agents: AgentView,
     pub stats: AgentStats,
+    pub history: Option<crate::finish::history::History>,
     pub pcs: Vec<PcRow>,
     pub workers: crate::workers::WorkersSnapshot,
     pub freebuff: crate::freebuff_queue::FreebuffQueueData,
@@ -272,6 +273,11 @@ impl AppView {
     ) {
         let mut next = Snapshot {
             at: now,
+            history: self
+                .settings
+                .review_history
+                .then(|| crate::finish::history::refresh(now).ok())
+                .flatten(),
             agents,
             stats,
             pcs: crate::pc_status::live_hub(now),

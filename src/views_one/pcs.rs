@@ -414,22 +414,16 @@ fn board(data: &Snapshot, now: i64, still: bool, narrow: bool) -> Div {
     let p = pal();
     let rows = &data.pcs;
     let mut list = div().flex().flex_col().gap(px(SM)).w_full();
-    let known = ["asus", "aw", "legion"];
-    for key in known {
-        if let Some(row) = rows.iter().find(|r| r.key == key) {
-            list = list.child(pc_row(data, row, now, still, narrow));
-        } else {
-            list = list.child(div().p(px(MD)).text_color(hx(p.dim)).child(format!(
-                "{}   ·   Unknown",
-                if key == "legion" {
-                    "Legion".into()
-                } else {
-                    crate::pc_status::display_label(key)
-                }
-            )));
-        }
+    if rows.is_empty() {
+        list = list.child(
+            div()
+                .p(px(MD))
+                .text_color(hx(p.dim))
+                .whitespace_normal()
+                .child("No PC reports yet. You can work locally without pairing another computer."),
+        );
     }
-    for row in rows.iter().filter(|r| !known.contains(&r.key.as_str())) {
+    for row in rows {
         list = list.child(pc_row(data, row, now, still, narrow));
     }
     section_card(

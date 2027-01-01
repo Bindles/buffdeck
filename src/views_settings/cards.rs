@@ -448,7 +448,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
                             .text_color(hx(p.text))
-                            .child("ONE LAYOUT (4 rail buttons: HOME, BOARD, TEAM, SETTINGS)"),
+                            .child(format!("ONE LAYOUT ({} destinations)",crate::views_one::ONE_NAV.len())),
                     )
                     .child(
                         div()
@@ -456,7 +456,7 @@ impl AppView {
                             .text_size(px(9.5))
                             .text_color(hx(p.muted))
                             .whitespace_normal()
-                            .child("Off: these old screens (default). On: the 4-button ONE layout (HOME, BOARD, TEAM, SETTINGS) with the start box and the full team screen."),
+                            .child("Turn on ONE for Home, Needs you, Board, Team, Agents, Workers and Settings. Turn it off for the classic screens."),
                     ),
             )
             .child(if on {

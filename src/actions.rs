@@ -92,7 +92,7 @@ pub struct Action {
     pub screen: Option<Screen>,
 }
 
-static ACTIONS: [Action; 51] = [
+static ACTIONS: [Action; 57] = [
     Action {
         id: "go-workbench",
         title: "Go to Workbench (all agents, grouped projects, Chat/Code)",
@@ -444,6 +444,48 @@ static ACTIONS: [Action; 51] = [
         screen: None,
     },
     Action {
+        id: "one-home",
+        title: "Open ONE Home",
+        group: "ONE",
+        key: Some("ctrl-f2"),
+        screen: None,
+    },
+    Action {
+        id: "one-board",
+        title: "Open ONE Board",
+        group: "ONE",
+        key: Some("ctrl-f3"),
+        screen: None,
+    },
+    Action {
+        id: "one-team",
+        title: "Open ONE Team",
+        group: "ONE",
+        key: Some("ctrl-f4"),
+        screen: None,
+    },
+    Action {
+        id: "one-agents",
+        title: "Open ONE Agents",
+        group: "ONE",
+        key: Some("ctrl-f5"),
+        screen: None,
+    },
+    Action {
+        id: "one-workers",
+        title: "Open ONE Workers",
+        group: "ONE",
+        key: Some("ctrl-f6"),
+        screen: None,
+    },
+    Action {
+        id: "one-settings",
+        title: "Open ONE Settings",
+        group: "ONE",
+        key: Some("ctrl-f7"),
+        screen: None,
+    },
+    Action {
         id: "open-needs-you",
         title: "Open NEEDS YOU (decisions waiting for you)",
         group: "Needs you",
@@ -630,6 +672,19 @@ mod tests {
     }
 
     #[test]
+    fn one_destinations_are_searchable_and_have_unique_defaults() {
+        for (index, name) in ["home", "board", "team", "agents", "workers", "settings"]
+            .iter()
+            .enumerate()
+        {
+            let id = format!("one-{name}");
+            let key = format!("ctrl-f{}", index + 2);
+            assert_eq!(by_key_with(&BTreeMap::new(), &key).unwrap().id, id);
+            assert!(search(&format!("one {name}")).iter().any(|a| a.id == id));
+        }
+    }
+
+    #[test]
     fn search_finds_actions_by_partial_words() {
         let all = search("");
         assert_eq!(all.len(), actions().len());
@@ -659,7 +714,7 @@ mod tests {
             assert_eq!(a.screen, Some(Screen::Deck));
             assert_eq!(by_key(key).map(|a| a.id), Some(id));
         }
-        assert_eq!(actions().len(), 51);
+        assert_eq!(actions().len(), 57);
         let needs_you = find("open-needs-you");
         assert_eq!(needs_you.key, Some("ctrl-shift-n"));
         assert_eq!(needs_you.group, "Needs you");

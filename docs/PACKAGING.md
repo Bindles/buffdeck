@@ -70,13 +70,14 @@ temporary staging folder, and they never use `sudo`.
   and uploads the `.tar.gz`, its `.sha256`, and the `.deb` as workflow
   artifacts (kept 14 days).
 - **Windows job:** builds a binary, runs
-  `bash scripts/package.sh --windows-only --windows-binary target/release/buffdeck.exe --out dist`
+  `bash scripts/package.sh --windows-only --windows-binary target/debug/buffdeck.exe --out dist`
   and uploads the zip artifacts (kept 14 days). This checks the zip contents;
   it does not publish a release.
 
-The release workflow still runs only for `v*` tags or a manual dispatch. It
-stages the versioned Linux archive and SHA-256 file with `scripts/package.sh`
-and publishes release notes with the existing release step.
+The release workflow builds locked release binaries for both platforms. It
+stages a Windows x64 zip, Linux x64 tarball and Debian amd64 package with
+SHA-256 checksums. Manual dispatch only uploads workflow artifacts. A pushed
+`v*` tag matching Cargo.toml publishes the verified set with release notes.
 
 ## Limits
 

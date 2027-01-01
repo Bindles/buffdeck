@@ -481,6 +481,7 @@ pub struct LedgerRow {
     pub state: String,
     pub reason: String,
     pub updated_ms: Option<i64>,
+    pub attempt: Option<u64>,
 }
 
 /// Read-only flock jobs ledger (`home/jobs/ledger.md`).
@@ -529,6 +530,10 @@ pub fn parse_ledger(text: &str) -> Vec<LedgerRow> {
                 parts[3].to_string()
             },
             updated_ms: parse_stamp_ms(parts[4]),
+            attempt: parts
+                .get(5)
+                .and_then(|s| s.strip_prefix("attempt="))
+                .and_then(|s| s.parse().ok()),
         });
     }
     out
@@ -1280,6 +1285,7 @@ mod tests {
             state: state.into(),
             reason: reason.into(),
             updated_ms: ms,
+            attempt: None,
         }
     }
 

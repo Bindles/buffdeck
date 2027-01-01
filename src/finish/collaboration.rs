@@ -256,7 +256,7 @@ pub fn correlate(raw: &[Message]) -> Correlated {
                 message: (*m).clone(),
                 unresolved_parent: unresolved_ids.contains(&m.id),
                 has_edge: edge_targets.contains(&m.id)
-                    || edges.iter().any(|e| &e.from_message == &m.id),
+                    || edges.iter().any(|e| e.from_message == m.id),
             });
         }
         let tool_count = messages

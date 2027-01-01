@@ -3,6 +3,18 @@
 use std::fs;
 use std::path::Path;
 
+/// Display a project received from either OS without exposing its parent path.
+/// This is for labels only. Filesystem operations still use native paths.
+pub fn project_label(path: &str) -> Option<&str> {
+    let leaf = path
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?
+        .trim();
+    (!matches!(leaf, "" | "." | "..") && !leaf.ends_with(':')).then_some(leaf)
+}
+
 /// Mark a file as executable (0755 on Unix). No-op on Windows.
 pub fn make_executable(path: &Path) {
     #[cfg(unix)]

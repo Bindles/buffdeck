@@ -1,49 +1,34 @@
 //! BUFFDECK-FINISH wave E1: placement, leases, handoff and audit (§3).
-
 //!
-
 //! Pure decision layer. It reads inventory snapshots and active leases and
-
 //! returns plans, receipts and lease state. It never installs tools, opens a
-
 //! port, sends a prompt or writes project files. Writes happen only through
-
 //! `apply_plan`, which re-runs every hard guard first.
-
 use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
 /// A PC heartbeat older than this is stale and cannot take new work.
-
 pub const HEARTBEAT_FRESH_MS: i64 = 90_000;
 
 /// Default lease length; renewed only on a valid heartbeat.
-
 pub const LEASE_MS: i64 = 120_000;
 
 /// Most jobs compared in one global batch (§3: up to four workers).
-
 pub const MAX_BATCH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum WorkClass {
     Build,
-
     Review,
-
     Test,
-
     Evidence,
-
     Docs,
 }
 
 impl WorkClass {
     /// Writes change a tree; reads inspect an authorized immutable revision.
-
     pub fn is_write(self) -> bool {
         matches!(self, WorkClass::Build | WorkClass::Test)
     }
@@ -51,96 +36,66 @@ impl WorkClass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum ToolState {
     Preferred,
-
     Allowed,
-
     Missing,
-
     Forbidden,
-
     Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct ToolInstall {
     pub id: String,
-
     #[serde(default)]
     pub version: Option<String>,
-
     #[serde(default)]
     pub capabilities: Vec<String>,
-
     pub state: ToolState,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-
 pub enum QuotaState {
     Available { units_left: f64 },
-
     Exhausted,
-
     Unknown,
-
     PaidOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct ToolNeed {
     pub id: String,
-
     #[serde(default)]
     pub min_version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct PcInventory {
     pub machine_id: String,
-
     pub alias: String,
-
     pub os: String,
-
     #[serde(default)]
     pub arch: String,
-
     #[serde(default)]
     pub trusted: bool,
-
     pub last_heartbeat_ms: i64,
-
     #[serde(default)]
     pub allowed_work: Vec<WorkClass>,
-
     #[serde(default = "one")]
     pub capacity: u8,
-
     #[serde(default)]
     pub tools: Vec<ToolInstall>,
-
     #[serde(default)]
     pub project_access: Vec<String>,
-
     #[serde(default)]
     pub quotas: BTreeMap<String, QuotaState>,
-
     #[serde(default)]
     pub policy_revision: u32,
-
     #[serde(default)]
     pub active_projects: Vec<String>,
-
     #[serde(default)]
     pub warm_cache: Vec<String>,
-
     #[serde(default)]
     pub priority_rank: u32,
 }
@@ -150,50 +105,32 @@ fn one() -> u8 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct PlacementRequest {
     pub request_id: String,
-
     /// Existing project id, or `None` for a new project.
-
     #[serde(default)]
     pub project: Option<String>,
-
     /// Home PC of an existing project, when known.
-
     #[serde(default)]
     pub home_pc: Option<String>,
-
     pub work_class: WorkClass,
-
     #[serde(default)]
     pub required_tools: Vec<ToolNeed>,
-
     /// Provider whose allowance this job would spend, when known.
-
     #[serde(default)]
     pub provider: Option<String>,
-
     /// True when the route costs money; paid routes are never chosen.
-
     #[serde(default)]
     pub paid_route: bool,
-
     /// Freebuff and other human-started work needs a person present.
-
     #[serde(default)]
     pub human_only_start: bool,
-
     /// Project path and consent are authorized for this job.
-
     #[serde(default = "yes")]
     pub authorized: bool,
-
     /// Explicit urgent user pin for one PC (overrides soft ranking only).
-
     #[serde(default)]
     pub urgent_pin_pc: Option<String>,
-
     #[serde(default)]
     pub estimated_minutes: u32,
 }
@@ -206,13 +143,9 @@ impl PlacementRequest {
     pub fn build(request_id: &str, project: Option<&str>, tools: &[&str]) -> Self {
         PlacementRequest {
             request_id: request_id.to_string(),
-
             project: project.map(|s| s.to_string()),
-
             home_pc: None,
-
             work_class: WorkClass::Build,
-
             required_tools: tools
                 .iter()
                 .map(|t| ToolNeed {
@@ -220,31 +153,21 @@ impl PlacementRequest {
                     min_version: None,
                 })
                 .collect(),
-
             provider: None,
-
             paid_route: false,
-
             human_only_start: false,
-
             authorized: true,
-
             urgent_pin_pc: None,
-
             estimated_minutes: 10,
         }
     }
 }
 
 /// Why one PC (or a whole request) cannot take a job. A receipt always lists
-
 /// these, so a spare PC's ineligibility is inspectable.
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct Rejection {
     pub code: String,
-
     pub detail: String,
 }
 
@@ -259,42 +182,26 @@ impl Rejection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum LeaseState {
     Active,
-
     Expired,
-
     Released,
-
     Completed,
-
     Quarantined,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct Lease {
     pub job_id: String,
-
     pub attempt_id: String,
-
     pub request_id: String,
-
     pub owner_pc: String,
-
     pub project: Option<String>,
-
     pub work_class: WorkClass,
-
     pub base_revision: String,
-
     pub generation: u64,
-
     pub granted_at_ms: i64,
-
     pub expires_at_ms: i64,
-
     pub state: LeaseState,
 }
 
@@ -313,7 +220,6 @@ fn version_parts(v: &str) -> Vec<u64> {
 }
 
 /// True when `have` is at least `need` in dotted numeric order.
-
 pub fn version_at_least(have: &str, need: &str) -> bool {
     let h = version_parts(have);
 
@@ -337,24 +243,17 @@ pub fn version_at_least(have: &str, need: &str) -> bool {
 }
 
 /// Writes conflict with writes on the same project. Reads never block a
-
 /// build on another PC: a review or build runs against an immutable revision.
-
 pub fn conflicts(a: WorkClass, b: WorkClass) -> bool {
     a.is_write() && b.is_write()
 }
 
 /// Hard guards for one PC, with no mutation. Returns every reason, so the
-
 /// audit can explain all of them at once.
-
 pub fn check_pc(
     pc: &PcInventory,
-
     req: &PlacementRequest,
-
     active: &[Lease],
-
     now: i64,
 ) -> Vec<Rejection> {
     let mut out = Vec::new();
@@ -412,24 +311,17 @@ pub fn check_pc(
             ));
         }
 
-        if req.work_class.is_write() {
-            if let Some(home) = &req.home_pc {
-                if home != &pc.machine_id {
-                    out.push(Rejection::new(
-
-                        "not_project_home",
-
-                        format!(
-
-                            "project {} stays at home {}; {} cannot write it without an approved move",
-
-                            project, home, pc.alias
-
-                        ),
-
-                    ));
-                }
-            }
+        if req.work_class.is_write()
+            && let Some(home) = &req.home_pc
+            && home != &pc.machine_id
+        {
+            out.push(Rejection::new(
+                "not_project_home",
+                format!(
+                    "project {} stays at home {}; {} cannot write it without an approved move",
+                    project, home, pc.alias
+                ),
+            ));
         }
     }
 
@@ -439,13 +331,11 @@ pub fn check_pc(
                 "tool_missing",
                 format!("{} has no approved {} install", pc.alias, need.id),
             )),
-
             Some(t) => match t.state {
                 ToolState::Forbidden => out.push(Rejection::new(
                     "tool_forbidden",
                     format!("{} is forbidden on {}", need.id, pc.alias),
                 )),
-
                 ToolState::Missing | ToolState::Unknown => out.push(Rejection::new(
                     if t.state == ToolState::Missing {
                         "tool_missing"
@@ -454,7 +344,6 @@ pub fn check_pc(
                     },
                     format!("{} is not usable on {} ({:?})", need.id, pc.alias, t.state),
                 )),
-
                 ToolState::Allowed | ToolState::Preferred => {
                     if let Some(min) = &need.min_version {
                         match &t.version {
@@ -467,7 +356,6 @@ pub fn check_pc(
                                     need.id, pc.alias, have, min
                                 ),
                             )),
-
                             None => out.push(Rejection::new(
                                 "tool_version",
                                 format!(
@@ -493,12 +381,10 @@ pub fn check_pc(
                 "quota_exhausted",
                 format!("{} allowance for {} is exhausted", pc.alias, provider),
             )),
-
             Some(QuotaState::PaidOnly) => out.push(Rejection::new(
                 "paid_route",
                 format!("{} has only a paid route for {}", pc.alias, provider),
             )),
-
             Some(QuotaState::Available { units_left }) if *units_left <= 0.0 => {
                 out.push(Rejection::new(
                     "quota_exhausted",
@@ -563,11 +449,8 @@ fn tool_primary(pc: &PcInventory, req: &PlacementRequest) -> bool {
 }
 
 /// Soft score for an eligible PC: urgent pin first, then preferred tool,
-
 /// headroom, priority rank, warm cache, similar project ownership, then
-
 /// machine id for a stable result. Higher is better.
-
 pub fn score_pc(pc: &PcInventory, req: &PlacementRequest, active: &[Lease], now: i64) -> i64 {
     let mine = active
         .iter()
@@ -626,42 +509,28 @@ pub fn score_pc(pc: &PcInventory, req: &PlacementRequest, active: &[Lease], now:
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct RejectedPc {
     pub machine_id: String,
-
     pub alias: String,
-
     pub reasons: Vec<Rejection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct Route {
     pub machine_id: String,
-
     pub alias: String,
-
     pub tool_versions: Vec<(String, String)>,
-
     pub notes: Vec<String>,
 }
 
 /// Plain audit receipt: chosen route, tool versions, rejected alternatives
-
 /// and the next retry trigger.
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct AuditReceipt {
     pub request_id: String,
-
     pub chosen: Option<Route>,
-
     pub rejected: Vec<RejectedPc>,
-
     pub next_retry: Option<String>,
-
     pub generated_at_ms: i64,
 }
 
@@ -707,28 +576,19 @@ impl AuditReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct Assignment {
     pub request_id: String,
-
     pub machine_id: String,
-
     pub alias: String,
-
     pub work_class: WorkClass,
-
     pub project: Option<String>,
-
     pub score: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct BatchPlan {
     pub assignments: Vec<Option<Assignment>>,
-
     pub receipts: Vec<AuditReceipt>,
-
     /// Dry-run plans never write; `apply_plan` is the only writer.
     pub writes_enabled: bool,
 }
@@ -746,13 +606,13 @@ fn route_for(pc: &PcInventory, req: &PlacementRequest) -> Route {
 
     let mut notes = Vec::new();
 
-    if let Some(provider) = &req.provider {
-        if pc.quotas.get(provider) == Some(&QuotaState::Unknown) {
-            notes.push(format!(
-                "{} quota is unknown: permitted zero-price readiness check only, no budget assumed",
-                provider
-            ));
-        }
+    if let Some(provider) = &req.provider
+        && pc.quotas.get(provider) == Some(&QuotaState::Unknown)
+    {
+        notes.push(format!(
+            "{} quota is unknown: permitted zero-price readiness check only, no budget assumed",
+            provider
+        ));
     }
 
     Route {
@@ -800,7 +660,7 @@ fn retry_trigger(pcs: &[PcInventory], rejected: &[RejectedPc]) -> Option<String>
     }
 }
 
-fn sorted_pcs<'a>(pcs: &'a [PcInventory]) -> Vec<&'a PcInventory> {
+fn sorted_pcs(pcs: &[PcInventory]) -> Vec<&PcInventory> {
     let mut v: Vec<&PcInventory> = pcs.iter().collect();
 
     v.sort_by(|a, b| a.machine_id.cmp(&b.machine_id));
@@ -810,11 +670,8 @@ fn sorted_pcs<'a>(pcs: &'a [PcInventory]) -> Vec<&'a PcInventory> {
 
 fn best_for_one<'a>(
     req: &PlacementRequest,
-
     pcs: &[&'a PcInventory],
-
     active: &[Lease],
-
     now: i64,
 ) -> (Option<(&'a PcInventory, i64)>, Vec<RejectedPc>) {
     let mut best: Option<(&PcInventory, i64)> = None;
@@ -848,13 +705,9 @@ fn best_for_one<'a>(
 
 fn receipt_for(
     req: &PlacementRequest,
-
     chosen: Option<(&PcInventory, i64)>,
-
     rejected: Vec<RejectedPc>,
-
     all_pcs: &[PcInventory],
-
     now: i64,
 ) -> AuditReceipt {
     let chosen_route = chosen.map(|(pc, _)| route_for(pc, req));
@@ -867,30 +720,20 @@ fn receipt_for(
 
     AuditReceipt {
         request_id: req.request_id.clone(),
-
         chosen: chosen_route,
-
         rejected,
-
         next_retry,
-
         generated_at_ms: now,
     }
 }
 
 /// Dry-run batch planner: compares candidate assignments globally for up to
-
 /// four requests, preferring the plan that keeps the most jobs running, then
-
 /// the highest total soft score. Returns plans and receipts only.
-
 pub fn plan_batch(
     requests: &[PlacementRequest],
-
     pcs: &[PcInventory],
-
     active: &[Lease],
-
     now: i64,
 ) -> BatchPlan {
     let sorted = sorted_pcs(pcs);
@@ -921,23 +764,19 @@ pub fn plan_batch(
 
     let mut cur: Vec<Option<usize>> = vec![None; reqs.len()];
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Recursive search carries the immutable batch and mutable candidate state"
+    )]
     fn rec(
         ri: usize,
-
         reqs: &[PlacementRequest],
-
         sorted: &[&PcInventory],
-
         scores: &[Vec<Option<i64>>],
-
         active_now: &[Lease],
-
         now: i64,
-
         cur: &mut Vec<Option<usize>>,
-
         temp: &mut Vec<Lease>,
-
         best: &mut Option<(usize, i64, Vec<Option<usize>>)>,
     ) {
         if ri == reqs.len() {
@@ -951,7 +790,6 @@ pub fn plan_batch(
 
             let take = match best {
                 None => true,
-
                 Some((ba, bs, bv)) => {
                     assigned > *ba
                         || (assigned == *ba && (total > *bs || (total == *bs && cur < bv)))
@@ -986,25 +824,15 @@ pub fn plan_batch(
 
             let lease = Lease {
                 job_id: format!("plan:{}", req.request_id),
-
                 attempt_id: "plan".into(),
-
                 request_id: req.request_id.clone(),
-
                 owner_pc: pc.machine_id.clone(),
-
                 project: req.project.clone(),
-
                 work_class: req.work_class,
-
                 base_revision: String::new(),
-
                 generation: 0,
-
                 granted_at_ms: now,
-
                 expires_at_ms: now + LEASE_MS,
-
                 state: LeaseState::Active,
             };
 
@@ -1079,9 +907,7 @@ pub fn plan_batch(
                     .filter(|(pj, _)| *pj != pi)
                     .map(|(_, other)| RejectedPc {
                         machine_id: other.machine_id.clone(),
-
                         alias: other.alias.clone(),
-
                         reasons: check_pc(other, req, &used, now),
                     })
                     .filter(|r| !r.reasons.is_empty())
@@ -1089,15 +915,10 @@ pub fn plan_batch(
 
                 assignments.push(Some(Assignment {
                     request_id: req.request_id.clone(),
-
                     machine_id: pc.machine_id.clone(),
-
                     alias: pc.alias.clone(),
-
                     work_class: req.work_class,
-
                     project: req.project.clone(),
-
                     score: sc,
                 }));
 
@@ -1105,25 +926,15 @@ pub fn plan_batch(
 
                 used.push(Lease {
                     job_id: format!("plan:{}", req.request_id),
-
                     attempt_id: "plan".into(),
-
                     request_id: req.request_id.clone(),
-
                     owner_pc: pc.machine_id.clone(),
-
                     project: req.project.clone(),
-
                     work_class: req.work_class,
-
                     base_revision: String::new(),
-
                     generation: 0,
-
                     granted_at_ms: now,
-
                     expires_at_ms: now + LEASE_MS,
-
                     state: LeaseState::Active,
                 });
             }
@@ -1146,70 +957,47 @@ pub fn plan_batch(
 }
 
 /// Compare routes for one request without writing anything.
-
 pub fn compare_routes(
     req: &PlacementRequest,
-
     pcs: &[PcInventory],
-
     active: &[Lease],
-
     now: i64,
 ) -> AuditReceipt {
     let plan = plan_batch(std::slice::from_ref(req), pcs, active, now);
 
     plan.receipts.into_iter().next().unwrap_or(AuditReceipt {
         request_id: req.request_id.clone(),
-
         chosen: None,
-
         rejected: Vec::new(),
-
         next_retry: Some("no PC inventory".into()),
-
         generated_at_ms: now,
     })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-
 pub enum CompleteError {
     NotFound,
-
     NotActive,
-
     Expired,
-
     StaleAttempt,
-
     StaleGeneration,
-
     Frozen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-
 pub enum AcquireError {
     DuplicateRequest,
-
     Frozen,
 }
 
 /// Trusted coordinator book: serializes claims, keeps one lease per job,
-
 /// bumps generation on every grant and refuses new writes while leadership
-
 /// is frozen.
-
 #[derive(Clone, Debug, Default)]
-
 pub struct LeaseBook {
     pub leases: Vec<Lease>,
-
     pub next_generation: u64,
-
     pub frozen: bool,
-
     /// request_id -> job_id, so duplicate deliveries are folded.
     pub by_request: BTreeMap<String, String>,
 }
@@ -1228,20 +1016,13 @@ impl LeaseBook {
     }
 
     /// Grant a lease for an assignment after re-running hard guards against
-
     /// the current book. A repeated request id is refused (fold, never run
-
     /// twice).
-
     pub fn acquire(
         &mut self,
-
         req: &PlacementRequest,
-
         assignment: &Assignment,
-
         base_revision: &str,
-
         now: i64,
     ) -> Result<Lease, AcquireError> {
         if self.frozen {
@@ -1258,25 +1039,15 @@ impl LeaseBook {
 
         let lease = Lease {
             job_id: format!("job-{}", req.request_id),
-
             attempt_id: format!("try-{}-g{}", req.request_id, generation),
-
             request_id: req.request_id.clone(),
-
             owner_pc: assignment.machine_id.clone(),
-
             project: req.project.clone(),
-
             work_class: req.work_class,
-
             base_revision: base_revision.to_string(),
-
             generation,
-
             granted_at_ms: now,
-
             expires_at_ms: now + LEASE_MS,
-
             state: LeaseState::Active,
         };
 
@@ -1295,18 +1066,12 @@ impl LeaseBook {
     }
 
     /// Renew only on a valid heartbeat and only while the lease is active.
-
     pub fn renew(
         &mut self,
-
         lease_id: &str,
-
         attempt_id: &str,
-
         generation: u64,
-
         heartbeat_ok: bool,
-
         now: i64,
     ) -> Result<Lease, CompleteError> {
         let lease = self
@@ -1339,26 +1104,16 @@ impl LeaseBook {
     }
 
     /// Accept a completion only from the current attempt and generation on an
-
     /// active lease. An expired lease with a late artifact is quarantined for
-
     /// review; without an artifact it is only expired. A repeated completion
-
     /// is refused.
-
     pub fn complete(
         &mut self,
-
         lease_id: &str,
-
         attempt_id: &str,
-
         generation: u64,
-
         revision: &str,
-
         late_artifact: Option<&str>,
-
         now: i64,
     ) -> Result<Lease, CompleteError> {
         let lease = self
@@ -1415,9 +1170,7 @@ impl LeaseBook {
     }
 
     /// Mark every active lease whose deadline passed as expired. Returns the
-
     /// leases that changed state.
-
     pub fn sweep_expired(&mut self, now: i64) -> Vec<Lease> {
         let mut out = Vec::new();
 
@@ -1434,24 +1187,17 @@ impl LeaseBook {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct LeaderClaim {
     pub machine_id: String,
-
     pub generation: u64,
-
     pub heartbeat_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub enum Leadership {
     Single(String),
-
     None,
-
     /// Two machines claim leadership: freeze new conflicting writes until
-
     /// reconciled by a human or a higher generation.
     Frozen {
         claim_a: String,
@@ -1460,9 +1206,7 @@ pub enum Leadership {
 }
 
 /// Reconcile leadership claims. A stale claim is ignored. Two different
-
 /// fresh claims freeze new conflicting writes.
-
 pub fn reconcile_leaders(claims: &[LeaderClaim], now: i64) -> Leadership {
     let fresh: Vec<&LeaderClaim> = claims
         .iter()
@@ -1496,49 +1240,31 @@ pub fn reconcile_leaders(claims: &[LeaderClaim], now: i64) -> Leadership {
 }
 
 /// Moving ownership of a project requires every precondition. No silent
-
 /// rehoming and no shared dirty tree.
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct HandoffInput {
     pub from_pc: String,
-
     pub to_pc: String,
-
     pub project: String,
-
     pub snapshot_verified: bool,
-
     pub writers_drained: bool,
-
     pub approved: bool,
-
     pub destination_verified: bool,
-
     pub old_binding_recoverable: bool,
-
     pub new_owner_eligible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct HandoffPlan {
     pub from_pc: String,
-
     pub to_pc: String,
-
     pub project: String,
-
     pub steps: Vec<String>,
-
     pub rollback: String,
 }
 
 /// Check a handoff. Every missing precondition is reported; the plan exists
-
 /// only when the list is empty.
-
 pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>> {
     let mut out = Vec::new();
 
@@ -1584,11 +1310,8 @@ pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>>
 
     Ok(HandoffPlan {
         from_pc: input.from_pc.clone(),
-
         to_pc: input.to_pc.clone(),
-
         project: input.project.clone(),
-
         steps: vec![
             format!("drain writers on {}", input.from_pc),
             format!("write verified snapshot of {}", input.project),
@@ -1596,7 +1319,6 @@ pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>>
             format!("switch home binding {} -> {}", input.from_pc, input.to_pc),
             "renew lease at the next generation on the new home".into(),
         ],
-
         rollback: format!(
             "restore the old {} binding and keep the snapshot for review",
             input.from_pc
@@ -1605,20 +1327,13 @@ pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>>
 }
 
 /// Apply a dry-run batch plan: re-runs every hard guard against the live
-
 /// book, then acquires leases for every chosen assignment. All-or-nothing:
-
 /// if one chosen PC no longer passes, nothing is written.
-
 pub fn apply_plan(
     requests: &[PlacementRequest],
-
     plan: &BatchPlan,
-
     pcs: &[PcInventory],
-
     book: &mut LeaseBook,
-
     now: i64,
 ) -> Result<Vec<Lease>, String> {
     if book.frozen {
@@ -1683,49 +1398,33 @@ pub fn apply_plan(
 // ---------------------------------------------------------------------------
 
 /// Stable project id for an existing folder. Uses `folder::root_key` so a
-
 /// matching folder basename elsewhere is not enough (§3).
-
 pub fn project_id_for_directory(dir: &crate::folder::Directory) -> String {
     crate::folder::root_key(&dir.root.to_string_lossy())
 }
 
 /// Turn a queued worker job into a placement request. The job id is the
-
 /// stable request id, so a redelivered job folds into one lease.
-
 pub fn request_from_worker_job(
     job: &crate::worker_queue::WorkerJob,
-
     project: Option<&str>,
 ) -> PlacementRequest {
     PlacementRequest {
         request_id: job.id.clone(),
-
         project: project.map(|s| s.to_string()),
-
         home_pc: None,
-
         work_class: WorkClass::Build,
-
         required_tools: Vec::new(),
-
         provider: Some(job.target.clone()).filter(|t| t != "heavy" && t != "support"),
-
         paid_route: false,
-
         human_only_start: false,
-
         authorized: true,
-
         urgent_pin_pc: None,
-
         estimated_minutes: 10,
     }
 }
 
 #[cfg(test)]
-
 mod tests {
 
     use super::*;
@@ -1744,17 +1443,11 @@ mod tests {
     fn pc(id: &str, os: &str, tools: Vec<ToolInstall>) -> PcInventory {
         PcInventory {
             machine_id: id.into(),
-
             alias: id.to_uppercase(),
-
             os: os.into(),
-
             arch: "x86_64".into(),
-
             trusted: true,
-
             last_heartbeat_ms: T0,
-
             allowed_work: vec![
                 WorkClass::Build,
                 WorkClass::Review,
@@ -1762,27 +1455,18 @@ mod tests {
                 WorkClass::Evidence,
                 WorkClass::Docs,
             ],
-
             capacity: 1,
-
             tools,
-
             project_access: vec!["p1".into(), "p2".into(), "p3".into()],
-
             quotas: BTreeMap::new(),
-
             policy_revision: 1,
-
             active_projects: vec![],
-
             warm_cache: vec![],
-
             priority_rank: 1,
         }
     }
 
     /// §3 example inventory: A has Node, B has Python, C has Rust.
-
     fn abc() -> Vec<PcInventory> {
         vec![
             pc(
@@ -1816,7 +1500,6 @@ mod tests {
     }
 
     #[test]
-
     fn tool_specialization_reserves_a_for_build_and_allows_review_elsewhere() {
         let pcs = abc();
 
@@ -1883,7 +1566,6 @@ mod tests {
     }
 
     #[test]
-
     fn a_disappears_never_installs_node_elsewhere_and_explains_the_unblock() {
         let mut pcs = abc();
 
@@ -1928,7 +1610,6 @@ mod tests {
     }
 
     #[test]
-
     fn duplicate_request_delivery_and_repeated_completion_are_folded() {
         let pcs = abc();
 
@@ -1974,7 +1655,6 @@ mod tests {
     }
 
     #[test]
-
     fn stale_completion_is_rejected_and_late_artifact_is_quarantined() {
         let mut book = LeaseBook::new();
 
@@ -1982,15 +1662,10 @@ mod tests {
 
         let assignment = Assignment {
             request_id: "req-1".into(),
-
             machine_id: "a".into(),
-
             alias: "A".into(),
-
             work_class: WorkClass::Build,
-
             project: Some("p1".into()),
-
             score: 1,
         };
 
@@ -2028,7 +1703,6 @@ mod tests {
     }
 
     #[test]
-
     fn renewal_needs_valid_heartbeat_and_current_attempt() {
         let mut book = LeaseBook::new();
 
@@ -2036,15 +1710,10 @@ mod tests {
 
         let assignment = Assignment {
             request_id: "req-1".into(),
-
             machine_id: "a".into(),
-
             alias: "A".into(),
-
             work_class: WorkClass::Build,
-
             project: Some("p1".into()),
-
             score: 1,
         };
 
@@ -2088,7 +1757,6 @@ mod tests {
     }
 
     #[test]
-
     fn generation_is_monotonic_and_old_attempt_is_rejected() {
         let mut book = LeaseBook::new();
 
@@ -2098,15 +1766,10 @@ mod tests {
 
         let a1 = Assignment {
             request_id: "req-1".into(),
-
             machine_id: "a".into(),
-
             alias: "A".into(),
-
             work_class: WorkClass::Build,
-
             project: Some("p1".into()),
-
             score: 1,
         };
 
@@ -2164,7 +1827,6 @@ mod tests {
     }
 
     #[test]
-
     fn write_conflicts_with_write_but_read_is_allowed_on_another_pc() {
         let pcs = abc();
 
@@ -2211,7 +1873,6 @@ mod tests {
     }
 
     #[test]
-
     fn two_leaders_freeze_new_conflicting_writes_until_reconciled() {
         let claims = vec![
             LeaderClaim {
@@ -2284,15 +1945,10 @@ mod tests {
 
         let assignment = Assignment {
             request_id: "req-1".into(),
-
             machine_id: "a".into(),
-
             alias: "A".into(),
-
             work_class: WorkClass::Build,
-
             project: Some("p1".into()),
-
             score: 1,
         };
 
@@ -2303,7 +1959,6 @@ mod tests {
     }
 
     #[test]
-
     fn existing_project_stays_at_home_for_writes_only() {
         let pcs = abc();
 
@@ -2357,7 +2012,6 @@ mod tests {
     }
 
     #[test]
-
     fn quota_rules_unknown_is_readiness_only_and_exhausted_is_rejected() {
         let mut pcs = abc();
 
@@ -2429,7 +2083,6 @@ mod tests {
     }
 
     #[test]
-
     fn human_only_start_untrusted_and_unauthorized_are_hard_guards() {
         let pcs = abc();
 
@@ -2473,7 +2126,6 @@ mod tests {
     }
 
     #[test]
-
     fn urgent_pin_overrides_soft_ranking_only() {
         let pcs = vec![
             pc(
@@ -2533,7 +2185,6 @@ mod tests {
     }
 
     #[test]
-
     fn batch_plan_keeps_most_jobs_running_across_up_to_four_workers() {
         let pcs = abc();
 
@@ -2561,7 +2212,6 @@ mod tests {
     }
 
     #[test]
-
     fn invalid_second_assignment_leaves_no_partial_lease() {
         let pcs = abc();
         let req = PlacementRequest::build("j1", Some("p1"), &["node"]);
@@ -2622,29 +2272,20 @@ mod tests {
 
         assert!(err.contains("no longer eligible"), "{}", err);
 
-        assert!(book.by_request.get("j2").is_none());
+        assert!(!book.by_request.contains_key("j2"));
     }
 
     #[test]
-
     fn handoff_needs_every_precondition() {
         let good = HandoffInput {
             from_pc: "a".into(),
-
             to_pc: "b".into(),
-
             project: "p1".into(),
-
             snapshot_verified: true,
-
             writers_drained: true,
-
             approved: true,
-
             destination_verified: true,
-
             old_binding_recoverable: true,
-
             new_owner_eligible: true,
         };
 
@@ -2666,15 +2307,10 @@ mod tests {
 
             match missing {
                 "snapshot_verified" => bad.snapshot_verified = false,
-
                 "writers_drained" => bad.writers_drained = false,
-
                 "approved" => bad.approved = false,
-
                 "destination_verified" => bad.destination_verified = false,
-
                 "old_binding_recoverable" => bad.old_binding_recoverable = false,
-
                 _ => bad.new_owner_eligible = false,
             }
 
@@ -2686,15 +2322,10 @@ mod tests {
                 reasons[0].code,
                 match missing {
                     "snapshot_verified" => "snapshot",
-
                     "writers_drained" => "writers",
-
                     "approved" => "approval",
-
                     "destination_verified" => "destination",
-
                     "old_binding_recoverable" => "rollback",
-
                     _ => "eligible",
                 }
             );
@@ -2710,11 +2341,9 @@ mod tests {
     }
 
     #[test]
-
     fn adapters_use_stable_folder_key_and_worker_job_id() {
         let dir = crate::folder::Directory {
             root: std::path::PathBuf::from("C:/projects/demo"),
-
             name: "demo".into(),
         };
 
@@ -2722,7 +2351,6 @@ mod tests {
 
         let id2 = project_id_for_directory(&crate::folder::Directory {
             root: std::path::PathBuf::from("C:/projects/demo/"),
-
             name: "renamed".into(),
         });
 
@@ -2732,19 +2360,12 @@ mod tests {
 
         let job = crate::worker_queue::WorkerJob {
             id: "job-42".into(),
-
             target: "kilo".into(),
-
             text: "build".into(),
-
             created_at: T0,
-
             status: "pending".into(),
-
             slot: None,
-
             note: String::new(),
-
             updated_at: T0,
         };
 
@@ -2760,7 +2381,6 @@ mod tests {
     }
 
     #[test]
-
     fn version_compare_is_numeric_and_tolerates_prefixes() {
         assert!(version_at_least("22.11.0", "22.9.0"));
 
@@ -2776,7 +2396,6 @@ mod tests {
     }
 
     #[test]
-
     fn receipt_text_lists_route_tools_rejections_and_retry() {
         let pcs = abc();
 

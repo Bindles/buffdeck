@@ -591,12 +591,12 @@ pub fn open_worker_tab(
 pub fn focus_worker_tab(root: &Path, card: &str) -> Result<(), String> {
     let live = live_workers(root);
     let local: Vec<&WorkerTab> = live.iter().filter(|w| w.local_running()).collect();
-    let Some(index) = local.iter().position(|w| w.card == card) else {
+    let Some(_index) = local.iter().position(|w| w.card == card) else {
         return Err(format!("no live tab for card {card}"));
     };
     #[cfg(windows)]
     {
-        launch_wt(&wt_focus_tab_args(WINDOW, index), false)
+        launch_wt(&wt_focus_tab_args(WINDOW, _index), false)
     }
     #[cfg(not(windows))]
     {
@@ -764,8 +764,8 @@ fn card_is_live(root: &Path, card: &str) -> bool {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        // SAFETY: signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        // A child awaiting wait() still has a PID, but no longer runs.
+        matches!(crate::proc_stat::proc_stat(pid), Some((state, _)) if state != 'Z' && state != 'X')
     }
     #[cfg(windows)]
     {
@@ -791,8 +791,14 @@ fn pid_alive(pid: u32) -> bool {
 fn kill_pid(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        // SAFETY: SIGTERM to one pid we started ourselves.
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        if pid <= 1 {
+            return false;
+        }
+        // SAFETY: only a positive individual worker PID is accepted.
+        unsafe { libc::kill(pid, libc::SIGTERM) == 0 }
     }
     #[cfg(windows)]
     {

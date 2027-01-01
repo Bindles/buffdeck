@@ -2,6 +2,9 @@
 
 #[path = "../flock_mcp.rs"]
 mod flock_mcp;
+#[cfg(not(windows))]
+#[path = "../proc_stat.rs"]
+mod proc_stat;
 #[path = "../worker_tabs.rs"]
 mod worker_tabs;
 

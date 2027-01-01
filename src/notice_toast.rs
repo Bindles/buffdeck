@@ -19,6 +19,7 @@ use crate::theme::{hx, hxa};
 use crate::widgets::FONT_UI;
 
 /// Window class and title of the one drawn toast window.
+#[cfg(windows)]
 pub const WINDOW_CLASS: &str = "Zed::Window";
 pub const WINDOW_TITLE: &str = "BuffDeck Notice Toast";
 
@@ -184,6 +185,7 @@ pub struct NoticeToastView {
     queue: ToastQueue,
     reduce_motion: bool,
     /// Native window handle as `isize`; 0 until attached/looked up.
+    #[cfg(windows)]
     hwnd: isize,
     animating: bool,
     quiet: bool,
@@ -193,8 +195,11 @@ pub struct NoticeToastView {
     quiet_rx: Option<std::sync::mpsc::Receiver<bool>>,
     last_quiet_check_ms: i64,
     last_tick_ms: i64,
+    #[cfg(windows)]
     last_placed_cards: usize,
+    #[cfg(windows)]
     last_visible: bool,
+    #[cfg(windows)]
     attach_logged: bool,
     /// Linux toast window handle while a card is active. Opened on demand and
     /// closed when idle so no window maps at boot or takes focus.
@@ -208,14 +213,18 @@ impl NoticeToastView {
         Self {
             queue: ToastQueue::default(),
             reduce_motion,
+            #[cfg(windows)]
             hwnd: 0,
             animating: false,
             quiet: false,
             quiet_rx: None,
             last_quiet_check_ms: 0,
             last_tick_ms: 0,
+            #[cfg(windows)]
             last_placed_cards: usize::MAX,
+            #[cfg(windows)]
             last_visible: false,
+            #[cfg(windows)]
             attach_logged: false,
             window: None,
             opening: false,
@@ -367,7 +376,8 @@ impl NoticeToastView {
 
     /// One animation step. Returns false when no card is active or waiting.
     fn advance(&mut self, cx: &mut Context<Self>) -> bool {
-        if cfg!(windows) && self.hwnd == 0 {
+        #[cfg(windows)]
+        if self.hwnd == 0 {
             self.attach_window();
         }
         let now = crate::util::now_ms();
@@ -393,12 +403,14 @@ impl NoticeToastView {
             );
         }
         let want_visible = !self.quiet && !self.queue.active.is_empty();
+        #[cfg(windows)]
         let cards = if want_visible {
             self.queue.active.len()
         } else {
             0
         };
         if cfg!(windows) {
+            #[cfg(windows)]
             if self.hwnd != 0
                 && (self.last_placed_cards != cards || self.last_visible != want_visible)
             {

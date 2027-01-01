@@ -165,45 +165,26 @@ you open the old `gh-pages` URL, iOS uses a page screenshot as the icon until
 `hosted/` is published to the `gh-pages` branch again (BuffDeck does not push
 without your OK). Opening the page itself works either way.
 
-## 5. Phone page on the PC (LAN web door, TCP 8792)
+## 5. Temporary phone page
 
-The running BuffDeck app serves a small phone page on this PC's LAN address,
-only (never `0.0.0.0`). The default port is **8792**; `BUFFDECK_PHONE_PORT` or
-`phone.env` changes it. `%USERPROFILE%\.config\buffdeck\phone.env` holds the
-long token and port, and the app prints the ready link (with token) in its
-log and at startup. Routes: `/` (page), `/state`, `/pcs`, `POST /cmd` (one
-`buffy ctl` command line).
+Phone access starts off every time you open BuffDeck. In ONE, go to Settings →
+Privacy and consent. Choose **Share status** for a read-only page or
+**Allow commands** for a session that can also change the app, answer
+questions and start work. Choose **Copy private link** to transfer the full
+address to your own phone. Stop sharing to revoke the link. Quitting the
+app ends the session too. Commands already submitted may still finish.
 
-On the ASUS, Windows Firewall blocks the port until one inbound rule exists
-for the exact exe path. Run this once in an **Administrator PowerShell**
-(right-click PowerShell, **Run as administrator**):
+Use a trusted private network. The LAN page uses unencrypted HTTP. Anyone
+who obtains the link can use the permissions you chose. The link can remain
+in clipboard or browser history. BuffDeck no longer displays it at startup,
+writes it to the application log or stores it in browser local storage.
+A new link is generated each session. Old phone.env tokens no longer work.
 
-```powershell
-netsh advfirewall firewall add rule name="BuffDeck Phone Web" dir=in action=allow protocol=TCP localport=8792 profile=private remoteip=localsubnet program="C:\Users\B1NDL\OneDrive\Documents\ChatGPT\system\fleet\target\release\buffdeck.exe"
-```
+The page needs a private IPv4 address. The default TCP port is 8792.
+BUFFDECK_PHONE_PORT overrides the port saved in phone.env. If starting
+fails, check the network and whether another app uses the port. BuffDeck
+does not modify firewall rules. Existing rules remain unchanged.
 
-Check the rule:
-
-```powershell
-netsh advfirewall firewall show rule name="BuffDeck Phone Web"
-```
-
-If the exe path changes, delete the old rule and add it for the new path:
-
-```powershell
-netsh advfirewall firewall delete rule name="BuffDeck Phone Web"
-(Get-Process buffdeck).Path     # copy this into program="..."
-```
-
-The rule allows TCP 8792 on **Private** networks from **LocalSubnet** only.
-Public and Domain networks stay blocked.
-
-The app also tries to add this rule itself on first start (best effort), but
-that works only when BuffDeck runs as an Administrator. Without admin the log
-shows `firewall rules for TCP 8792 need admin once ...`.
-
-When the port is blocked, the app logs and prints a clear line:
-
-```text
-BuffDeck phone: port 8792 is blocked (no local answer on 10.0.0.184:8792). Allow inbound TCP 8792 on Private for LocalSubnet with this rule in an Administrator PowerShell: netsh advfirewall firewall add rule name="BuffDeck Phone Web" dir=in action=allow protocol=TCP localport=8792 profile=private remoteip=localsubnet program="<exe path>"
-```
+The page reads /state and /pcs. In a command session POST /cmd accepts one
+Buffy command line with the existing validation rules. The restricted SSH
+workflow above is independent of this web page.

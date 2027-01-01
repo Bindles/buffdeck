@@ -3,12 +3,14 @@ mod board;
 mod chart;
 mod companion;
 mod flock;
+mod history;
 mod pcs;
 mod project;
 pub(crate) mod queue;
 mod settings;
 mod team;
 mod usage;
+mod welcome;
 fn supply_reset(reset: Option<i64>) -> String {
     reset
         .map(|t| format!("Resets at {}", crate::util::fmt_clock(t)))
@@ -212,6 +214,7 @@ pub struct OneUi {
     /// Last reply from the Assistant panel on HOME.
     pub assistant_reply: String,
     assistant_pinned: bool,
+    review: history::ReviewState,
     /// True while the Every PC (flock live) view is open, and where Back goes.
     pub flock_live: bool,
     pub flock_return: OneScreen,
@@ -228,6 +231,7 @@ impl Default for OneUi {
             linted_root: String::new(),
             assistant_reply: String::new(),
             assistant_pinned: false,
+            review: Default::default(),
             flock_live: false,
             flock_return: OneScreen::Home,
             factory_menu_root: None,
@@ -791,7 +795,14 @@ impl AppView {
             cx.notify();
             return;
         }
-        let _ = crate::folder::ensure_layout(&dir);
+        if let Err(reason) = crate::folder::ensure_layout(&dir) {
+            self.toast(
+                format!("Could not prepare this folder. Check write access and retry. {reason}"),
+                pal().bad,
+            );
+            cx.notify();
+            return;
+        }
         let root = crate::config::clean_cwd(raw);
         self.settings.last_cwd = root.clone();
         crate::folder::touch_known_dir(
@@ -1874,7 +1885,13 @@ impl AppView {
                     .when(width >= 830., |d| d.child(links.take().unwrap())),
             )
             .children(links)
+            .when(!self.settings.seen_welcome, |d| {
+                d.child(self.welcome_panel(cx))
+            })
             .when(pinned, |d| d.child(assistant.take().unwrap()))
+            .when(self.settings.review_history, |d| {
+                d.child(self.history_panel(cx))
+            })
             .child(pcs::overview(
                 &self.dashboard,
                 width,

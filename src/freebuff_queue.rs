@@ -447,11 +447,7 @@ fn scan_desktop(
 }
 
 fn project_name(path: &str, dir: &Path) -> String {
-    let base = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .trim();
+    let base = crate::platform::project_label(path).unwrap_or_default();
     let looks_id = base.is_empty()
         || base.len() == 36
         || (base.len() >= 32 && base.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
@@ -794,11 +790,8 @@ fn scan_cli(cli_home: &Path, data: &mut FreebuffQueueData) {
             let project = if cwd.trim().is_empty() {
                 project_name.clone()
             } else {
-                Path::new(&cwd)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|s| s.to_string())
-                    .filter(|s| !s.trim().is_empty())
+                crate::platform::project_label(&cwd)
+                    .map(str::to_owned)
                     .unwrap_or_else(|| project_name.clone())
             };
 

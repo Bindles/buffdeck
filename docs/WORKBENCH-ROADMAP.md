@@ -1,5 +1,7 @@
 # WORKBENCH roadmap: multi-provider workbench, caps, and sidebar
 
+**1 January 2027 UTC · Home and distribution** — [F1 progress](tickets/finish-F1.md) covers local flock history, the ONE tour, visible shortcut routing and temporary phone sessions. [Linux captures](screens/finish-home/README.md). Release staging includes both platforms. No tag or public release.
+
 **Finish integration · 1 January 2027 UTC** — Astra took ownership after a225f33. [Placement](tickets/finish-E1.md), [local evidence checks](tickets/finish-E2.md) and [message correlation](tickets/finish-E3.md) are data-layer work. Live dispatch, history collection and review screens remain open. Resume with D journal integration before F1.
 
 **31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
