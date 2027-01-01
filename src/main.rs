@@ -36,6 +36,7 @@ mod effort;
 mod engine;
 mod factory;
 mod fallback;
+mod finish;
 mod fleet;
 mod fleet_core;
 mod flock_live;
