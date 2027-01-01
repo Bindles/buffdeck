@@ -5,6 +5,8 @@
 //! level (`error`, `info`, `debug`; default `info`). Debug builds also print
 //! each line to stderr.
 
+#![allow(clippy::missing_const_for_thread_local)]
+
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

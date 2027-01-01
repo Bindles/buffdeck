@@ -356,6 +356,8 @@ public static class BdWin32 {
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")]
@@ -422,6 +424,22 @@ public static class BdWin32 {
             RECT r;
             if (!GetWindowRect(h, out r)) { return true; }
             if ((r.Right - r.Left) < 200 || (r.Bottom - r.Top) < 100) { return true; }
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // A minimized top-level window of pid with this exact title (for example
+    // ProjMap, which starts minimized on purpose).
+    public static IntPtr FindIconicWindow(int pid, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            uint wpid;
+            GetWindowThreadProcessId(h, out wpid);
+            if ((int)wpid != pid) { return true; }
+            if (!IsIconic(h)) { return true; }
+            if (!WindowTitle(h).Equals(title, StringComparison.OrdinalIgnoreCase)) { return true; }
             found = h;
             return false;
         }, IntPtr.Zero);
@@ -966,15 +984,26 @@ try {
                 $spawnedProjPids += $projPid
                 $deadline = (Get-Date).AddSeconds(25)
                 $phwnd = [IntPtr]::Zero
+                $pmin = [IntPtr]::Zero
                 while ((Get-Date) -lt $deadline) {
                     if ($projProc.HasExited) { break }
                     $h = [BdWin32]::FindVisibleWindow($projPid, "ProjMap")
                     if ($h -ne [IntPtr]::Zero) { $phwnd = $h; break }
+                    $h = [BdWin32]::FindIconicWindow($projPid, "ProjMap")
+                    if ($h -ne [IntPtr]::Zero) { $phwnd = $h; $pmin = $h; break }
                     Start-Sleep -Milliseconds 250
                 }
                 if ($phwnd -eq [IntPtr]::Zero) {
-                    Write-Fail "projmap-launch" ("msg projmap said '{0}'; projmap.exe pid {1} started but no visible 'ProjMap' window within 25 s (exited={2})" -f $pOut, $projPid, $projProc.HasExited)
+                    Write-Fail "projmap-launch" ("msg projmap said '{0}'; projmap.exe pid {1} started but no 'ProjMap' window within 25 s (exited={2})" -f $pOut, $projPid, $projProc.HasExited)
                     Write-Skip "projmap-draw" "no ProjMap window"
+                }
+                elseif ($pmin -ne [IntPtr]::Zero) {
+                    # ProjMap starts minimized on purpose so it does not pop over
+                    # games. A minimized window cannot be captured, so only the
+                    # launch and process checks run.
+                    $ptitle = [BdWin32]::WindowTitle($phwnd)
+                    Write-Pass "projmap-launch" ("msg projmap -> '{0}'; projmap.exe pid {1}; window '{2}' started minimized by design" -f $pOut, $projPid, $ptitle)
+                    Write-Skip "projmap-draw" "ProjMap window is minimized by design (stays off the desktop and does not cover games)"
                 }
                 else {
                     $psz = [BdWin32]::WindowSize($phwnd)

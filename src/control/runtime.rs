@@ -31,6 +31,7 @@ impl Control {
             inner: Mutex::new(inner),
             out_tx: Mutex::new(out_tx),
             outbound_retry: Mutex::new(Vec::new()),
+            retry_signal: Arc::new(RetrySignal::new()),
             pairing: Mutex::new(None),
             nonces: Mutex::new(peers::NonceCache::new()),
             build_inflight: AtomicBool::new(false),
@@ -44,6 +45,8 @@ impl Control {
             claims_replayed: AtomicBool::new(false),
             threads_cache: Mutex::new(None),
             live: LiveDoor::new(),
+            tick_wake: Mutex::new(None),
+            tick_pending: AtomicBool::new(false),
         });
         {
             let ctl = ctl.clone();
@@ -65,36 +68,49 @@ impl Control {
                         if let Ok(mut q) = ctl.outbound_retry.lock() {
                             q.push(OutJob { job, delivery });
                         }
+                        ctl.retry_signal.notify();
                     }
                 }
             });
         }
         {
-            // Sender-side retry queue. A weak reference lets the thread exit when
-            // the Control is dropped (tests create several per process).
+            // Sender-side retry queue. The worker blocks on retry_signal while
+            // no delivery waits (no idle polling); a weak reference lets it exit
+            // when the Control is dropped (tests create several per process).
             let weak = Arc::downgrade(&ctl);
+            let retry_signal = ctl.retry_signal.clone();
             thread::spawn(move || {
                 loop {
-                    thread::sleep(Duration::from_millis(150));
-                    let Some(ctl) = weak.upgrade() else {
-                        break;
+                    retry_signal.clear();
+                    let pending = match weak.upgrade() {
+                        Some(ctl) => ctl.retry_work_pending(),
+                        None => break,
                     };
-                    ctl.retry_tick();
+                    if !pending {
+                        retry_signal.wait(None);
+                        continue;
+                    }
+                    retry_signal.wait(Some(150));
+                    match weak.upgrade() {
+                        Some(ctl) => ctl.retry_tick(),
+                        None => break,
+                    }
                 }
             });
         }
         if let Some(listener) = listener {
-            let _ = listener.set_nonblocking(true);
+            // Blocking accept: no idle polling; each request wakes the tick.
+            let _ = listener.set_nonblocking(false);
             let c = ctl.clone();
             thread::spawn(move || {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let c2 = c.clone();
-                            thread::spawn(move || handle_ctl_conn(c2, stream));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(40))
+                            thread::spawn(move || {
+                                handle_ctl_conn(c2.clone(), stream);
+                                c2.wake_tick();
+                            });
                         }
                         Err(_) => thread::sleep(Duration::from_millis(100)),
                     }
@@ -102,6 +118,27 @@ impl Control {
             });
         }
         ctl
+    }
+
+    /// Store the tick loop wake handle for control requests.
+    pub fn set_tick_waker(&self, wake: crate::app::wake::AppWake) {
+        if let Ok(mut g) = self.tick_wake.lock() {
+            *g = Some(wake);
+        }
+    }
+
+    /// Wake the app tick after an HTTP control request or fleet message.
+    pub fn wake_tick(&self) {
+        self.tick_pending.store(true, Ordering::SeqCst);
+        let wake = self.tick_wake.lock().ok().and_then(|g| g.clone());
+        if let Some(w) = wake {
+            w.notify_full();
+        }
+    }
+
+    /// Take the pending control wake flag.
+    pub fn take_tick_pending(&self) -> bool {
+        self.tick_pending.swap(false, Ordering::SeqCst)
     }
 
     pub fn set_routes(&self, routes: Routes) {

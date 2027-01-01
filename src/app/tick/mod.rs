@@ -7,6 +7,7 @@ mod buffy;
 mod commands;
 pub(crate) mod factories;
 mod finish;
+mod idle;
 mod needs;
 mod notices;
 mod one;

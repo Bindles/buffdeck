@@ -236,6 +236,11 @@ impl NoticeToastView {
         self.reduce_motion = reduce_motion;
     }
 
+    /// True while a card is shown or waiting (keeps the tick loop active).
+    pub fn has_work(&self) -> bool {
+        self.queue.has_work()
+    }
+
     /// Add new notices from the AppView watcher and make sure the animation
     /// task is running. Does not touch `notices.seen`; AppView owns the cursor.
     pub fn push(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {

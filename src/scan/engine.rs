@@ -55,6 +55,7 @@ pub struct ScanEngine {
     last_gen: AtomicU64,
     stop: Arc<AtomicBool>,
     handle: Mutex<Option<thread::JoinHandle<()>>>,
+    wake: Arc<Mutex<Option<crate::app::wake::AppWake>>>,
 }
 
 impl ScanEngine {
@@ -65,9 +66,11 @@ impl ScanEngine {
         let p = pending.clone();
         let r = result.clone();
         let s = stop.clone();
+        let wake: Arc<Mutex<Option<crate::app::wake::AppWake>>> = Arc::new(Mutex::new(None));
+        let w = wake.clone();
         let handle = thread::Builder::new()
             .name("buffdeck-scan".into())
-            .spawn(move || worker_loop(p, r, s))
+            .spawn(move || worker_loop(p, r, s, w))
             .ok();
         Self {
             pending,
@@ -75,6 +78,14 @@ impl ScanEngine {
             last_gen: AtomicU64::new(0),
             stop,
             handle: Mutex::new(handle),
+            wake,
+        }
+    }
+
+    /// Wake handle for the UI tick when a scan result is ready.
+    pub fn set_waker(&self, wake: crate::app::wake::AppWake) {
+        if let Ok(mut g) = self.wake.lock() {
+            *g = Some(wake);
         }
     }
 
@@ -146,6 +157,7 @@ fn worker_loop(
     pending: Arc<(Mutex<Pending>, Condvar)>,
     result: Arc<Mutex<Option<Arc<ScanOutput>>>>,
     stop: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<crate::app::wake::AppWake>>>,
 ) {
     let mut chat_cache = ChatCache::new();
     let mut desktop_cache = DesktopCache::default();
@@ -259,6 +271,10 @@ fn worker_loop(
         });
         if let Ok(mut g) = result.lock() {
             *g = Some(out);
+        }
+        let w = wake.lock().ok().and_then(|g| g.clone());
+        if let Some(w) = w {
+            w.notify_full();
         }
     }
 }

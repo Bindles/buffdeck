@@ -277,6 +277,7 @@ pub fn hide_prompts(snap: &mut MachineSnapshot) {
 pub struct FleetServer {
     snapshot: Arc<Mutex<String>>,
     shutdown: Arc<AtomicBool>,
+    local: Option<std::net::SocketAddr>,
 }
 
 impl FleetServer {
@@ -294,29 +295,45 @@ impl FleetServer {
         ctl: Option<Arc<crate::control::Control>>,
     ) -> Result<FleetServer, String> {
         listener
-            .set_nonblocking(true)
+            .set_nonblocking(false)
             .map_err(|e| format!("listener: {}", e))?;
+        let local = listener.local_addr().ok();
         let snapshot: Arc<Mutex<String>> = Arc::new(Mutex::new("{}".into()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let s_snap = snapshot.clone();
         let s_down = shutdown.clone();
+        // Blocking accept: no 40 ms polling; Drop wakes it with a local connect.
         thread::spawn(move || {
-            while !s_down.load(Ordering::Relaxed) {
+            loop {
                 match listener.accept() {
                     Ok((stream, addr)) => {
+                        if s_down.load(Ordering::Relaxed) {
+                            break;
+                        }
                         let snap = s_snap.clone();
-                        let ctl = ctl.clone();
+                        let ctl2 = ctl.clone();
                         let remote_ip = addr.ip().to_string();
-                        thread::spawn(move || handle_fleet_conn(stream, remote_ip, snap, ctl));
+                        thread::spawn(move || {
+                            handle_fleet_conn(stream, remote_ip, snap, ctl2.clone());
+                            if let Some(c) = ctl2 {
+                                c.wake_tick();
+                            }
+                        });
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(40));
+                    Err(_) => {
+                        if s_down.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
                     }
-                    Err(_) => thread::sleep(Duration::from_millis(120)),
                 }
             }
         });
-        Ok(FleetServer { snapshot, shutdown })
+        Ok(FleetServer {
+            snapshot,
+            shutdown,
+            local,
+        })
     }
 
     pub fn update(&self, snapshot: &MachineSnapshot) {
@@ -422,6 +439,10 @@ fn handle_fleet_conn(
 impl Drop for FleetServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        // Unblock the blocking accept so the listener thread can exit.
+        if let Some(addr) = self.local {
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+        }
     }
 }
 
@@ -559,12 +580,15 @@ fn discovery_loop(
     discovered: Arc<Mutex<Vec<DiscoveredPeer>>>,
     share: Arc<Mutex<Option<ShareInfo>>>,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<crate::app::wake::AppWake>>>,
 ) {
     let Some(sock) = bind_discovery_socket() else {
         return;
     };
     let port = crate::config::discovery_port();
-    let _ = sock.set_nonblocking(true);
+    // Blocking reads with a read timeout: packets wake the loop at once, an
+    // idle network costs one timeout check every 1.5 s (400 ms while sharing).
+    let _ = sock.set_nonblocking(false);
     let _ = sock.set_broadcast(true);
     let mut local_bcast = crate::config::local_ip()
         .and_then(|s| s.parse::<Ipv4Addr>().ok())
@@ -575,20 +599,19 @@ fn discovery_loop(
     // Unverified beacons we tried recently: (beacon id, attempt time). Keeps junk packets cheap.
     let mut tried: Vec<(String, i64)> = Vec::new();
     while !shutdown.load(Ordering::Relaxed) {
+        let mut changed = false;
+        let sharing = share.lock().map(|g| g.is_some()).unwrap_or(false);
+        let wait_ms = if sharing { 400 } else { 1500 };
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(wait_ms)));
         let mut fresh: Vec<(Beacon, String)> = Vec::new();
-        loop {
-            match sock.recv_from(&mut buf) {
-                Ok((n, src)) => {
-                    let Ok(mut b) = serde_json::from_slice::<Beacon>(&buf[..n]) else {
-                        continue;
-                    };
-                    if b.buffdeck != 1
-                        || b.port == 0
-                        || b.beacon_id.is_empty()
-                        || b.beacon_id.len() > 128
-                    {
-                        continue;
-                    }
+        match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                if let Ok(mut b) = serde_json::from_slice::<Beacon>(&buf[..n])
+                    && b.buffdeck == 1
+                    && b.port != 0
+                    && !b.beacon_id.is_empty()
+                    && b.beacon_id.len() <= 128
+                {
                     b.machine_name = b.machine_name.chars().take(64).collect();
                     let now = now_ms();
                     let addr = format!("{}:{}", src.ip(), b.port);
@@ -600,22 +623,21 @@ fn discovery_loop(
                             .find(|d| d.beacon_id == b.beacon_id && d.addr == addr)
                     {
                         d.last_seen_ms = now;
-                        if !b.machine_name.trim().is_empty() {
+                        if !b.machine_name.trim().is_empty() && d.machine_name != b.machine_name {
                             d.machine_name = b.machine_name.clone();
+                            changed = true;
                         }
                         known = true;
                     }
-                    if !known
-                        && !fresh
-                            .iter()
-                            .any(|(x, _)| x.beacon_id == b.beacon_id && x.port == b.port)
-                    {
+                    if !known {
                         fresh.push((b, addr));
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => break,
             }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => thread::sleep(Duration::from_millis(200)),
         }
         // Verify new beacons by asking that PC for its /fleet snapshot once. Only a real
         // BuffDeck PC that reports the same beacon id is remembered.
@@ -642,6 +664,9 @@ fn discovery_loop(
             };
             if let Ok(mut g) = discovered.lock() {
                 if let Some(d) = g.iter_mut().find(|d| d.beacon_id == b.beacon_id) {
+                    if d.machine_name != name || d.addr != addr {
+                        changed = true;
+                    }
                     d.machine_name = name;
                     d.addr = addr;
                     d.last_seen_ms = now;
@@ -652,12 +677,20 @@ fn discovery_loop(
                         addr,
                         last_seen_ms: now,
                     });
+                    changed = true;
                 }
             }
         }
         let now = now_ms();
         if let Ok(mut g) = discovered.lock() {
+            let before = g.len();
             g.retain(|d| now - d.last_seen_ms < 12_000);
+            if g.len() != before {
+                changed = true;
+            }
+        }
+        if changed {
+            notify_wake(&wake);
         }
         if now - last_ip_check > 30_000 {
             last_ip_check = now;
@@ -686,7 +719,6 @@ fn discovery_loop(
                 }
             }
         }
-        thread::sleep(Duration::from_millis(120));
     }
 }
 
@@ -698,6 +730,15 @@ pub struct PeerPoller {
     discovered: Arc<Mutex<Vec<DiscoveredPeer>>>,
     share: Arc<Mutex<Option<ShareInfo>>>,
     shutdown: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<crate::app::wake::AppWake>>>,
+}
+
+/// Wake the app tick when a background peer poll or LAN discovery changed.
+fn notify_wake(slot: &Arc<Mutex<Option<crate::app::wake::AppWake>>>) {
+    let w = slot.lock().ok().and_then(|g| g.clone());
+    if let Some(w) = w {
+        w.notify_full();
+    }
 }
 
 impl PeerPoller {
@@ -707,13 +748,16 @@ impl PeerPoller {
         let discovered: Arc<Mutex<Vec<DiscoveredPeer>>> = Arc::new(Mutex::new(Vec::new()));
         let share: Arc<Mutex<Option<ShareInfo>>> = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let wake: Arc<Mutex<Option<crate::app::wake::AppWake>>> = Arc::new(Mutex::new(None));
         let t_disc = discovered.clone();
         let t_share = share.clone();
         let t_down_disc = shutdown.clone();
-        thread::spawn(move || discovery_loop(t_disc, t_share, t_down_disc));
+        let t_wake_disc = wake.clone();
+        thread::spawn(move || discovery_loop(t_disc, t_share, t_down_disc, t_wake_disc));
         let t_peers = peers.clone();
         let t_states = states.clone();
         let t_down = shutdown.clone();
+        let t_wake = wake.clone();
         thread::spawn(move || {
             while !t_down.load(Ordering::Relaxed) {
                 let list = t_peers.lock().map(|g| g.clone()).unwrap_or_default();
@@ -740,14 +784,18 @@ impl PeerPoller {
                     }
                 }
                 if let Ok(mut g) = t_states.lock() {
+                    let changed = g.len() != next.len()
+                        || g.iter()
+                            .zip(next.iter())
+                            .any(|(a, b)| a.addr != b.addr || a.ok != b.ok || a.error != b.error);
                     *g = next;
-                }
-                for _ in 0..22 {
-                    if t_down.load(Ordering::Relaxed) {
-                        break;
+                    drop(g);
+                    if changed {
+                        notify_wake(&t_wake);
                     }
-                    thread::sleep(Duration::from_millis(100));
                 }
+                // One sleep per poll instead of 22 x 100 ms shutdown checks.
+                thread::sleep(Duration::from_millis(2200));
             }
         });
         PeerPoller {
@@ -756,6 +804,14 @@ impl PeerPoller {
             discovered,
             share,
             shutdown,
+            wake,
+        }
+    }
+
+    /// Wake handle for the UI tick when peer states or LAN discovery change.
+    pub fn set_waker(&self, wake: crate::app::wake::AppWake) {
+        if let Ok(mut g) = self.wake.lock() {
+            *g = Some(wake);
         }
     }
 

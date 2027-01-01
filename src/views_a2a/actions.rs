@@ -38,11 +38,14 @@ impl AppView {
             };
             self.a2a_next_refresh_ms = now + gap;
             let slot = self.a2a_refresh.clone();
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let snap = Arc::new(crate::a2a::load());
                 if let Ok(mut g) = slot.lock() {
                     *g = Some(snap);
                 }
+                // Event wake: apply the new snapshot on the UI thread at once.
+                wake.notify();
             });
         }
     }

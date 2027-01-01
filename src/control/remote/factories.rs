@@ -544,6 +544,7 @@ mod factory_action_tests {
             inner: Mutex::new(Inner::default()),
             out_tx: Mutex::new(out_tx),
             outbound_retry: Mutex::new(Vec::new()),
+            retry_signal: Arc::new(RetrySignal::new()),
             pairing: Mutex::new(None),
             nonces: Mutex::new(peers::NonceCache::new()),
             build_inflight: AtomicBool::new(false),
@@ -557,6 +558,8 @@ mod factory_action_tests {
             claims_replayed: AtomicBool::new(false),
             threads_cache: Mutex::new(None),
             live: LiveDoor::new(),
+            tick_wake: Mutex::new(None),
+            tick_pending: AtomicBool::new(false),
         })
     }
 

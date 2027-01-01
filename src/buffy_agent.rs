@@ -8546,6 +8546,7 @@ mod tests {
             inner: std::sync::Mutex::new(crate::control::Inner::default()),
             out_tx: std::sync::Mutex::new(out_tx),
             outbound_retry: std::sync::Mutex::new(Vec::new()),
+            retry_signal: std::sync::Arc::new(crate::control::RetrySignal::new()),
             pairing: std::sync::Mutex::new(None),
             nonces: std::sync::Mutex::new(crate::peers::NonceCache::new()),
             build_inflight: std::sync::atomic::AtomicBool::new(false),
@@ -8559,6 +8560,8 @@ mod tests {
             claims_replayed: std::sync::atomic::AtomicBool::new(false),
             threads_cache: std::sync::Mutex::new(None),
             live: crate::control::LiveDoor::new(),
+            tick_wake: std::sync::Mutex::new(None),
+            tick_pending: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

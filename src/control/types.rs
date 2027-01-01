@@ -604,12 +604,67 @@ pub(crate) enum Target {
     },
 }
 
+/// Wake handle for the retry worker: the worker blocks here while no
+/// delivery or failed forward waits, so idle costs no periodic sleep wake.
+pub(crate) struct RetrySignal {
+    flag: std::sync::Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+
+impl RetrySignal {
+    pub(crate) fn new() -> Self {
+        Self {
+            flag: std::sync::Mutex::new(false),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Ok(mut f) = self.flag.lock() {
+            *f = true;
+        }
+        self.cv.notify_all();
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut f) = self.flag.lock() {
+            *f = false;
+        }
+    }
+
+    /// Wait for work or a timeout. True when a notify woke the wait.
+    pub(crate) fn wait(&self, timeout_ms: Option<u64>) -> bool {
+        let mut f = match self.flag.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if *f {
+            return true;
+        }
+        match timeout_ms {
+            Some(ms) => {
+                let (g, _) = self
+                    .cv
+                    .wait_timeout(f, std::time::Duration::from_millis(ms))
+                    .unwrap_or_else(|e| e.into_inner());
+                f = g;
+            }
+            None => {
+                f = self.cv.wait(f).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        *f
+    }
+}
+
 pub(crate) struct Control {
     pub(crate) token: String,
     pub(crate) inner: Mutex<Inner>,
     pub(crate) out_tx: Mutex<mpsc::Sender<Outbound>>,
     /// Reply and drop-notice forwards that failed and wait for a retry.
     pub(crate) outbound_retry: Mutex<Vec<OutJob>>,
+    /// Event wake for the sender-side retry worker.
+    pub(crate) retry_signal: Arc<RetrySignal>,
     /// One active pairing offer on this PC (code, secret, expiry).
     pub(crate) pairing: Mutex<Option<peers::Pairing>>,
     /// Nonces seen in signed peer requests (2-minute replay window).
@@ -635,4 +690,14 @@ pub(crate) struct Control {
     pub(crate) threads_cache: Mutex<Option<(u64, Arc<Vec<ThreadRow>>)>>,
     /// Event-driven live command door: HTTP thread -> app UI thread.
     pub(crate) live: LiveDoor,
+    /// Tick loop wake handle and pending flag for HTTP requests and fleet messages.
+    pub(crate) tick_wake: Mutex<Option<crate::app::wake::AppWake>>,
+    pub(crate) tick_pending: AtomicBool,
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        // Let the retry worker wake and exit when the last Arc goes away.
+        self.retry_signal.notify();
+    }
 }

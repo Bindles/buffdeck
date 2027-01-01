@@ -38,6 +38,8 @@ pub struct AppView {
     pub buffy_cmd_stamp: (u64, u64),
     pub buffy_outbox_stamp: (u64, u64),
     pub buffy_ui_sig: String,
+    /// Event wake for the idle-aware tick loop (watchers, control, worker results).
+    pub wake: crate::app::wake::AppWake,
     /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],

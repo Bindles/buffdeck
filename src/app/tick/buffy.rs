@@ -945,8 +945,8 @@ impl AppView {
     /// Poll the Buffy loop inbox and keep `state.md`, `info.json` and
     /// `agent/view.json` fresh. Work is event-driven: file metadata checks run
     /// each poll, but file reads, scans, snapshot writes and the dashboard
-    /// refresh run only when a command, the outbox file, the view facts or the
-    /// clock minute changed, or on a slow heartbeat.
+    /// refresh run only when a command, the outbox file, the view facts or a
+    /// dirty tick changed them. Idle writes no snapshot files.
     pub(super) fn tick_buffy(
         &mut self,
         now_ms: i64,
@@ -968,14 +968,11 @@ impl AppView {
         let outbox_changed = first || outbox_stamp != self.buffy_outbox_stamp;
         let ui = self.buffy_ui_sig();
         let ui_changed = first || ui != self.buffy_ui_sig;
-        let minute = hour_of(now_ms) * 60 + local_minute(now_ms);
-        let minute_changed = minute != self.last_minute;
-        let heartbeat = first || now_ms.saturating_sub(self.buffy_write_ms) >= 60_000;
         let data_due = dirty && now_ms.saturating_sub(self.buffy_write_ms) >= 2_000;
         let has_outbox = outbox_stamp != (0, 0);
         let live_outbox = has_outbox && self.live.iter().flatten().any(|l| l.session.alive());
         let outbox_due = outbox_changed || live_outbox;
-        let need_snapshot = ui_changed || minute_changed || heartbeat || data_due;
+        let need_snapshot = ui_changed || data_due;
         if !cmd_changed && !outbox_due && !need_snapshot {
             return dirty;
         }
@@ -1047,7 +1044,7 @@ impl AppView {
             self.refresh_dashboard(now_ms, stats, view, &dir);
             self.buffy_write_ms = now_ms;
             self.buffy_ui_sig = self.buffy_ui_sig();
-            if ui_changed || minute_changed || acted {
+            if ui_changed || acted {
                 dirty = true;
             }
         }

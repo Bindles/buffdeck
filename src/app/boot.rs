@@ -159,6 +159,7 @@ impl AppView {
             buffy_cmd_stamp: (0, 0),
             buffy_outbox_stamp: (0, 0),
             buffy_ui_sig: String::new(),
+            wake: crate::app::wake::AppWake::new(),
             sessions: std::array::from_fn(|_| None),
             live: std::array::from_fn(|_| None),
             incognito_tabs: Default::default(),
@@ -355,7 +356,7 @@ impl AppView {
             a2a_result: Arc::new(Mutex::new(None)),
             a2a_refresh: Arc::new(Mutex::new(None)),
             a2a_inflight: false,
-            a2a_next_refresh_ms: now_ms() + 4000,
+            a2a_next_refresh_ms: 0,
             stats_days: 14,
             desk_result: Arc::new(Mutex::new(None)),
             desk_inflight: false,
@@ -365,9 +366,11 @@ impl AppView {
         app.seed_notify_seen();
         app.bounds_sub = Some(cx.observe_window_bounds(window, |this, window, _cx| {
             this.record_window_bounds(window);
+            this.wake.notify();
         }));
         app.activation_sub = Some(cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            this.wake.notify_full();
             cx.notify();
         }));
         // Closing the window quits the app; run the shared shutdown path first.
@@ -628,17 +631,91 @@ impl AppView {
                 || std::env::var("BUFFDECK_DEV_FREECODE").is_ok();
         }
 
-        // Background tick loop: event-driven redraws, faster only while a session is working.
+        // Background tick loop: event-driven. Wakes come from the data-folder
+        // watcher, the control server, background results and window events;
+        // one timer thread holds the next deadline (the active cadence while
+        // busy, or only the clock minute while idle).
+        let wake = app.wake.clone();
+        app.control.set_tick_waker(wake.clone());
+        app.peers.set_waker(wake.clone());
+        app.scan.set_waker(wake.clone());
+        crate::app::wake::spawn_watcher(wake.clone());
         cx.spawn(async move |this, cx| {
+            // Let the first frame paint before the first tick (same start-up
+            // parity as the old timer loop); background wakes that land during
+            // boot stay folded into that first tick.
+            let first_ms = match this.update(cx, |this, cx| this.tick_wait_ms(cx)) {
+                Ok(v) => v,
+                Err(_) => return,
+            };
+            if first_ms > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(first_ms))
+                    .await;
+            }
+            let _ = wake.take();
+            if this
+                .update(cx, |this, cx| this.tick_on_wake(false, cx))
+                .is_err()
+            {
+                return;
+            }
+            // One named timer thread waits for the current deadline. New
+            // deadlines replace it through the condvar, so idle creates no
+            // threads and does not wake the UI thread except at the minute.
+            let timer_state = std::sync::Arc::new((
+                std::sync::Mutex::new((0u64, None::<std::time::Instant>)),
+                std::sync::Condvar::new(),
+            ));
+            {
+                let timer_state = timer_state.clone();
+                let w = wake.clone();
+                let _ = std::thread::Builder::new()
+                    .name("buffdeck-timer".into())
+                    .spawn(move || {
+                        let (lock, cv) = &*timer_state;
+                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            let Some(deadline) = g.1 else {
+                                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                                continue;
+                            };
+                            let tick_gen = g.0;
+                            let now = std::time::Instant::now();
+                            if now < deadline {
+                                let (ng, _) = cv
+                                    .wait_timeout(g, deadline - now)
+                                    .unwrap_or_else(|e| e.into_inner());
+                                g = ng;
+                                continue;
+                            }
+                            if g.0 == tick_gen && g.1 == Some(deadline) {
+                                g.1 = None;
+                                drop(g);
+                                w.notify();
+                                g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            }
+                        }
+                    });
+            }
             loop {
-                let interval = match this.update(cx, |this, _| this.tick_interval_ms()) {
+                let wait_ms = match this.update(cx, |this, cx| this.tick_wait_ms(cx)) {
                     Ok(v) => v,
                     Err(_) => break,
                 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(interval))
-                    .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                {
+                    let (lock, cv) = &*timer_state;
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    g.0 = g.0.wrapping_add(1);
+                    g.1 = (wait_ms > 0)
+                        .then(|| std::time::Instant::now() + Duration::from_millis(wait_ms));
+                    cv.notify_all();
+                }
+                let full = wake.wait().await;
+                if this
+                    .update(cx, |this, cx| this.tick_on_wake(full, cx))
+                    .is_err()
+                {
                     break;
                 }
             }

@@ -6,6 +6,8 @@
 //! with `buffdeck-msg mail read`. Nothing here can wake an idle account or
 //! spend tokens on the target account.
 
+#![allow(clippy::missing_const_for_thread_local)]
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;

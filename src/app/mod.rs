@@ -51,6 +51,7 @@ mod sessions;
 mod tabs;
 pub(crate) mod tick;
 mod view;
+pub mod wake;
 
 #[cfg(test)]
 mod installer_tests;

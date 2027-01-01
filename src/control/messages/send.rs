@@ -369,6 +369,7 @@ impl Control {
                     g.touch();
                     persist_locked(&g);
                 }
+                self.retry_signal.notify();
                 if defer {
                     return json!({
                         "ok": true, "id": id, "target": target_s,

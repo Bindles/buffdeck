@@ -2,6 +2,23 @@ use super::super::*;
 use crate::attachments;
 
 impl Control {
+    /// True while the retry loop has pending delivery messages or failed
+    /// forwards to watch; false lets the loop sleep at its low idle rate.
+    pub(crate) fn retry_work_pending(&self) -> bool {
+        if self
+            .outbound_retry
+            .lock()
+            .map(|q| !q.is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        self.inner
+            .lock()
+            .map(|g| g.pending.values().any(|p| p.delivery.is_some()))
+            .unwrap_or(false)
+    }
+
     /// One pass of the sender-side retry queue: expire messages past their hold
     /// deadline, send queued messages that are due, and retry failed reply and
     /// drop-notice forwards. Runs in the background every 150 ms.
@@ -151,10 +168,12 @@ impl Control {
                 }
             }
         }
-        if !again.is_empty()
-            && let Ok(mut q) = self.outbound_retry.lock()
-        {
+        let more = !again.is_empty();
+        if more && let Ok(mut q) = self.outbound_retry.lock() {
             q.extend(again);
+        }
+        if more {
+            self.retry_signal.notify();
         }
     }
 
