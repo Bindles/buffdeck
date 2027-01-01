@@ -53,3 +53,7 @@ No edits to `src/folder.rs`, `src/worker_queue.rs`, `src/fleet_core/`, `views_on
 
 - The planner is not yet called from the live worker queue or autonomy loop; `apply_plan` is ready for that seam. No live lease file is written yet.
 - Provider quota inventory from `account_limits` is passed in by the caller; this module does no probing.
+
+## Astra integration after a225f33
+
+Batch application checks request identity, project and work class, stages grants on a cloned lease book and commits only after all assignments pass. Regression case covers overlapping writes and stale assignments. No live dispatch enabled.

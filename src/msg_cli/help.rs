@@ -50,6 +50,9 @@ pub(super) const WORKFLOW_HELP: [&str; 2] = [
 ];
 
 pub(super) fn print_help() {
+    println!(
+        "  buffdeck-msg evidence verify ROOT ATTEMPT   verify local proof under ROOT/manifests/ATTEMPT"
+    );
     println!("buffdeck-msg — send messages between agents on this PC and LAN PCs");
     println!();
     println!("usage:");

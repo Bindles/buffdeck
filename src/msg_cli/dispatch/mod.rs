@@ -50,6 +50,9 @@ pub fn cli(args: &[String]) -> i32 {
     let rest = if args.len() > 1 { &args[1..] } else { &[][..] };
     // Team management edits settings.json directly, so it works even when BuffDeck
     // is closed. The app reloads teams from disk before it saves settings.
+    if cmd == "evidence" {
+        return crate::finish::evidence::verify_cli(rest);
+    }
     if cmd == "team" {
         return team_cli(rest);
     }

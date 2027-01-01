@@ -1,5 +1,7 @@
 # BuffDeck ONE — kanban, roadmap and tasklist
 
+**Finish integration · 1 January 2027 UTC** — Astra took ownership after a225f33. [Placement](tickets/finish-E1.md), [local evidence checks](tickets/finish-E2.md) and [message correlation](tickets/finish-E3.md) are data-layer work. Live dispatch, history collection and review screens remain open. Resume with D journal integration before F1.
+
 **31 December · [Product finish and Lead Buffy handoff](BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
 
 **31 December 2026 · Dashboard** Done · Shared dashboard, attributed suggestions with reasons, provider reset and retry times, desktop and narrow [visual review](screens/dashboard/README.md).

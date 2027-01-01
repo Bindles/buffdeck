@@ -1,5 +1,7 @@
 # BuffDeck master task board
 
+**Finish integration · 1 January 2027 UTC** — Astra took ownership after a225f33. [Placement](docs/tickets/finish-E1.md), [local evidence checks](docs/tickets/finish-E2.md) and [message correlation](docs/tickets/finish-E3.md) are data-layer work. Live dispatch, history collection and review screens remain open. Resume with D journal integration before F1.
+
 **31 December · [Product finish and Lead Buffy handoff](docs/BUFFDECK-FINISH.md)** — C1–C3 implemented (Midnight, Buffy shortcut, current activity). Lead Buffy starts D1. History, routing and review remain planned.
 
 **31 December 2026 · Dashboard** Completed the ONE dashboard, decision ownership and quota display pass. See [the native captures](docs/screens/dashboard/README.md). Performance work remains separate.
