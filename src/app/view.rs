@@ -34,6 +34,10 @@ pub struct AppView {
     pub buffy_last_ms: i64,
     /// Last time the Buffy loop tick wrote state.md + info.json (ms).
     pub buffy_write_ms: i64,
+    /// Cheap file stamps/cache for the idle-aware Buffy loop tick.
+    pub buffy_cmd_stamp: (u64, u64),
+    pub buffy_outbox_stamp: (u64, u64),
+    pub buffy_ui_sig: String,
     /// One slot per chat tab: 0-3 are the account primary tabs, the rest are
     /// extra chats per account (see `config::tab_account`).
     pub sessions: [Option<Arc<PtySession>>; MAX_CHAT_TABS],

@@ -895,10 +895,58 @@ impl AppView {
         true
     }
 
+    /// Cheap identity of the view facts that `state.md` shows: layout, screen,
+    /// selected row, open folder, tab and list sizes. No file or scan work.
+    fn buffy_ui_sig(&self) -> String {
+        let (layout, screen) = if self.settings.one_ui {
+            let screen = match self.one.screen {
+                OneScreen::NeedsYou => "needs",
+                OneScreen::Home => "home",
+                OneScreen::Board => "board",
+                OneScreen::Team => "team",
+                OneScreen::Agents => "agents",
+                OneScreen::Workers => "workers",
+                OneScreen::Settings => "settings",
+            };
+            ("one", screen)
+        } else {
+            ("old", self.nav.key())
+        };
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            layout,
+            screen,
+            self.buffy_selected_row().unwrap_or_default(),
+            self.settings.last_cwd.trim(),
+            self.active_tab.map(|t| t as i64).unwrap_or(-1),
+            self.needs.items.len(),
+            self.live_count(),
+            self.working_count(),
+            self.chats.len(),
+            self.settings.known_dirs.len(),
+        )
+    }
+
+    /// File stamp `(mtime_ns, len)`; `(0, 0)` when the file is missing.
+    fn file_stamp(path: &Path) -> (u64, u64) {
+        match std::fs::metadata(path) {
+            Ok(m) => (
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0),
+                m.len(),
+            ),
+            Err(_) => (0, 0),
+        }
+    }
+
     /// Poll the Buffy loop inbox and keep `state.md`, `info.json` and
-    /// `agent/view.json` fresh. `state.md` is rewritten on every tick so it
-    /// always shows the same facts as the screen: view open, what is running,
-    /// what needs Alexandra, and the time it was written.
+    /// `agent/view.json` fresh. Work is event-driven: file metadata checks run
+    /// each poll, but file reads, scans, snapshot writes and the dashboard
+    /// refresh run only when a command, the outbox file, the view facts or the
+    /// clock minute changed, or on a slow heartbeat.
     pub(super) fn tick_buffy(
         &mut self,
         now_ms: i64,
@@ -906,14 +954,31 @@ impl AppView {
         mut dirty: bool,
     ) -> bool {
         let poll_due = self.buffy_last_ms == 0 || now_ms - self.buffy_last_ms >= 250;
-        let write_due = self.buffy_write_ms == 0 || now_ms - self.buffy_write_ms >= 1000;
-        if !poll_due && !write_due {
+        if !poll_due {
             return dirty;
         }
-        if poll_due {
-            self.buffy_last_ms = now_ms;
-        }
+        self.buffy_last_ms = now_ms;
+        let first = self.buffy_write_ms == 0;
         let dir = buffy_ctl::loop_dir();
+        let cmd_path = buffy_ctl::commands_path(&dir);
+        let outbox_path = crate::buffy_agent::chat_outbox_path(&dir);
+        let cmd_stamp = Self::file_stamp(&cmd_path);
+        let outbox_stamp = Self::file_stamp(&outbox_path);
+        let cmd_changed = first || cmd_stamp != self.buffy_cmd_stamp;
+        let outbox_changed = first || outbox_stamp != self.buffy_outbox_stamp;
+        let ui = self.buffy_ui_sig();
+        let ui_changed = first || ui != self.buffy_ui_sig;
+        let minute = hour_of(now_ms) * 60 + local_minute(now_ms);
+        let minute_changed = minute != self.last_minute;
+        let heartbeat = first || now_ms.saturating_sub(self.buffy_write_ms) >= 60_000;
+        let data_due = dirty && now_ms.saturating_sub(self.buffy_write_ms) >= 2_000;
+        let has_outbox = outbox_stamp != (0, 0);
+        let live_outbox = has_outbox && self.live.iter().flatten().any(|l| l.session.alive());
+        let outbox_due = outbox_changed || live_outbox;
+        let need_snapshot = ui_changed || minute_changed || heartbeat || data_due;
+        if !cmd_changed && !outbox_due && !need_snapshot {
+            return dirty;
+        }
         let Some(_lock) = buffy_ctl::lock_loop(&dir) else {
             return dirty;
         };
@@ -921,13 +986,8 @@ impl AppView {
         let mut st = buffy_ctl::read_state(&dir);
         // The open folder in the app is the truth; keep the snapshot in step.
         self.buffy_sync_cwd(&mut st);
-        // One stats read and one agent view read per tick (2 s source cache);
-        // ONE receives these same readings in one snapshot.
-        let stats = crate::agent_stats::scan(now_ms);
-        let view = crate::agent_view::scan(now_ms);
-        let facts = self.buffy_facts_with(&stats, &view);
         let mut acted = false;
-        if poll_due {
+        if cmd_changed {
             for p in buffy_ctl::pending_commands(&dir).unwrap_or_default() {
                 let applied = self.apply_buffy_command(&p, &dir, &mut st, &now, cx);
                 let (ok, status) = match applied {
@@ -943,21 +1003,26 @@ impl AppView {
                 }
                 bd_log!(info, "buffy", "ctl {} -> {}", p.command.name(), status);
             }
+            self.buffy_cmd_stamp = Self::file_stamp(&cmd_path);
         }
-        if poll_due && self.deliver_agent_outbox(&dir, &now, now_ms) {
-            acted = true;
-            dirty = true;
+        if outbox_due {
+            if self.deliver_agent_outbox(&dir, &now, now_ms) {
+                acted = true;
+                dirty = true;
+            }
+            self.buffy_outbox_stamp = Self::file_stamp(&outbox_path);
         }
-        let mut wrote_state = false;
-        if poll_due {
-            // state.md every tick: view open, what is running, what needs her, time.
+        if need_snapshot || acted {
+            // One stats read and one agent view read per snapshot (2 s source
+            // cache); ONE receives these same readings in one snapshot.
+            let stats = crate::agent_stats::scan(now_ms);
+            let view = crate::agent_view::scan(now_ms);
+            let facts = self.buffy_facts_with(&stats, &view);
             if let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
                 bd_log!(info, "buffy", "cannot write state.md: {}", e);
-            } else {
-                wrote_state = true;
             }
-            // agent_stats.json every tick: legacy readers can still use this
-            // state file; a change repaints without a slow loop.
+            // agent_stats.json: legacy readers can still use this state file;
+            // a change repaints without a slow loop.
             match crate::agent_stats::write_state(&dir, &stats, now_ms) {
                 Ok(text) => {
                     if text != self.agents_state_text {
@@ -967,8 +1032,8 @@ impl AppView {
                 }
                 Err(e) => bd_log!(info, "buffy", "cannot write agent_stats.json: {}", e),
             }
-            // agents.json every tick: keep the legacy control file; a
-            // change repaints the screen without a slow loop.
+            // agents.json: keep the legacy control file; a change repaints the
+            // screen without a slow loop.
             match crate::agent_view::write_state(&dir, &view) {
                 Ok(text) => {
                     if text != self.agent_view_text {
@@ -978,15 +1043,13 @@ impl AppView {
                 }
                 Err(e) => bd_log!(info, "buffy", "cannot write agents.json: {}", e),
             }
-        }
-        if acted || write_due {
-            self.buffy_write_ms = now_ms;
-            if !wrote_state && let Err(e) = buffy_ctl::write_state_facts(&dir, &st, &now, &facts) {
-                bd_log!(info, "buffy", "cannot write state.md: {}", e);
-            }
             self.buffy_write_snapshot_files(&dir, &st, &now);
             self.refresh_dashboard(now_ms, stats, view, &dir);
-            dirty |= self.settings.one_ui;
+            self.buffy_write_ms = now_ms;
+            self.buffy_ui_sig = self.buffy_ui_sig();
+            if ui_changed || minute_changed || acted {
+                dirty = true;
+            }
         }
         dirty
     }
