@@ -138,6 +138,47 @@ mod xpc;
 
 use gpui_kit::*;
 
+// Embed only the icons the UI uses instead of the full 1830-icon catalog.
+gpui_kit::assets::icon_assets!(
+    BuffDeckAssets,
+    [
+        ArrowRight,
+        Bed,
+        Bell,
+        BellDot,
+        Bot,
+        ChartPie,
+        Check,
+        ChevronDown,
+        ChevronRight,
+        ChevronUp,
+        Clock,
+        Copy,
+        Cpu,
+        Crown,
+        FileText,
+        FolderOpen,
+        Inbox,
+        MessageSquare,
+        Monitor,
+        Network,
+        PanelRight,
+        Pencil,
+        Pin,
+        Play,
+        Plus,
+        RotateCcw,
+        Search,
+        Server,
+        Settings,
+        Sparkles,
+        Terminal,
+        WifiOff,
+        Wrench,
+        X,
+    ]
+);
+
 fn fleet_json() {
     let settings = config::load_settings();
     let profiles = config::detect_profiles(&settings);
@@ -260,7 +301,7 @@ fn main() {
     );
     instance::install_signal_handlers();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(BuffDeckAssets)
         .run(|cx| {
             // Only BASE widgets are used; skip the unused component library setup.
             gpui_kit::base::init(cx);
