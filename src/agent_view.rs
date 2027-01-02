@@ -1968,8 +1968,11 @@ mod tests {
         let total: u32 = chart.iter().sum();
         assert_eq!(total, 3, "only today's done rows: {chart:?}");
         assert_eq!(total, counts_from_rows(&rows, now).done_today);
+        // Yesterday's row at 14:00 is not counted; hour 14 only holds today's
+        // rows when the chosen `h2` happens to be 14.
         assert_eq!(
-            chart[14], 0,
+            chart[14],
+            if h2 == 14 { 2 } else { 0 },
             "yesterday's 14:00 completion is not in today's chart"
         );
     }

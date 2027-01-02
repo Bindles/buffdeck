@@ -1315,7 +1315,19 @@ fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: kill with signal 0 only checks that the pid exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        if unsafe { libc::kill(pid as i32, 0) != 0 } {
+            return false;
+        }
+        // A zombie still answers signal 0; on Linux it has already ended.
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .and_then(|rest| rest.split_whitespace().next().map(str::to_string))
+            })
+            .is_some_and(|state| state == "Z");
+        !zombie
     }
     #[cfg(windows)]
     {
