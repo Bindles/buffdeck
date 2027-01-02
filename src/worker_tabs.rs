@@ -600,6 +600,7 @@ pub fn focus_worker_tab(root: &Path, card: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = index;
         let out = tmux(&tmux_focus_args(SESSION, card))?;
         if out.status.success() {
             Ok(())

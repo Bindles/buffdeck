@@ -19,6 +19,7 @@ use crate::theme::{hx, hxa};
 use crate::widgets::FONT_UI;
 
 /// Window class and title of the one drawn toast window.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const WINDOW_CLASS: &str = "Zed::Window";
 pub const WINDOW_TITLE: &str = "BuffDeck Notice Toast";
 
