@@ -1,34 +1,24 @@
 //! BUFFDECK-FINISH wave E1: placement, leases, handoff and audit (§3).
-
 //!
-
 //! Pure decision layer. It reads inventory snapshots and active leases and
-
 //! returns plans, receipts and lease state. It never installs tools, opens a
-
 //! port, sends a prompt or writes project files. Writes happen only through
-
 //! `apply_plan`, which re-runs every hard guard first.
-
 use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
 /// A PC heartbeat older than this is stale and cannot take new work.
-
 pub const HEARTBEAT_FRESH_MS: i64 = 90_000;
 
 /// Default lease length; renewed only on a valid heartbeat.
-
 pub const LEASE_MS: i64 = 120_000;
 
 /// Most jobs compared in one global batch (§3: up to four workers).
-
 pub const MAX_BATCH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum WorkClass {
     Build,
 
@@ -43,7 +33,6 @@ pub enum WorkClass {
 
 impl WorkClass {
     /// Writes change a tree; reads inspect an authorized immutable revision.
-
     pub fn is_write(self) -> bool {
         matches!(self, WorkClass::Build | WorkClass::Test)
     }
@@ -51,7 +40,6 @@ impl WorkClass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum ToolState {
     Preferred,
 
@@ -65,7 +53,6 @@ pub enum ToolState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct ToolInstall {
     pub id: String,
 
@@ -80,7 +67,6 @@ pub struct ToolInstall {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-
 pub enum QuotaState {
     Available { units_left: f64 },
 
@@ -92,7 +78,6 @@ pub enum QuotaState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct ToolNeed {
     pub id: String,
 
@@ -101,7 +86,6 @@ pub struct ToolNeed {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct PcInventory {
     pub machine_id: String,
 
@@ -150,17 +134,14 @@ fn one() -> u8 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct PlacementRequest {
     pub request_id: String,
 
     /// Existing project id, or `None` for a new project.
-
     #[serde(default)]
     pub project: Option<String>,
 
     /// Home PC of an existing project, when known.
-
     #[serde(default)]
     pub home_pc: Option<String>,
 
@@ -170,27 +151,22 @@ pub struct PlacementRequest {
     pub required_tools: Vec<ToolNeed>,
 
     /// Provider whose allowance this job would spend, when known.
-
     #[serde(default)]
     pub provider: Option<String>,
 
     /// True when the route costs money; paid routes are never chosen.
-
     #[serde(default)]
     pub paid_route: bool,
 
     /// Freebuff and other human-started work needs a person present.
-
     #[serde(default)]
     pub human_only_start: bool,
 
     /// Project path and consent are authorized for this job.
-
     #[serde(default = "yes")]
     pub authorized: bool,
 
     /// Explicit urgent user pin for one PC (overrides soft ranking only).
-
     #[serde(default)]
     pub urgent_pin_pc: Option<String>,
 
@@ -237,11 +213,8 @@ impl PlacementRequest {
 }
 
 /// Why one PC (or a whole request) cannot take a job. A receipt always lists
-
 /// these, so a spare PC's ineligibility is inspectable.
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct Rejection {
     pub code: String,
 
@@ -259,7 +232,6 @@ impl Rejection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-
 pub enum LeaseState {
     Active,
 
@@ -273,7 +245,6 @@ pub enum LeaseState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-
 pub struct Lease {
     pub job_id: String,
 
@@ -313,7 +284,6 @@ fn version_parts(v: &str) -> Vec<u64> {
 }
 
 /// True when `have` is at least `need` in dotted numeric order.
-
 pub fn version_at_least(have: &str, need: &str) -> bool {
     let h = version_parts(have);
 
@@ -337,17 +307,13 @@ pub fn version_at_least(have: &str, need: &str) -> bool {
 }
 
 /// Writes conflict with writes on the same project. Reads never block a
-
 /// build on another PC: a review or build runs against an immutable revision.
-
 pub fn conflicts(a: WorkClass, b: WorkClass) -> bool {
     a.is_write() && b.is_write()
 }
 
 /// Hard guards for one PC, with no mutation. Returns every reason, so the
-
 /// audit can explain all of them at once.
-
 pub fn check_pc(
     pc: &PcInventory,
 
@@ -563,11 +529,8 @@ fn tool_primary(pc: &PcInventory, req: &PlacementRequest) -> bool {
 }
 
 /// Soft score for an eligible PC: urgent pin first, then preferred tool,
-
 /// headroom, priority rank, warm cache, similar project ownership, then
-
 /// machine id for a stable result. Higher is better.
-
 pub fn score_pc(pc: &PcInventory, req: &PlacementRequest, active: &[Lease], now: i64) -> i64 {
     let mine = active
         .iter()
@@ -626,7 +589,6 @@ pub fn score_pc(pc: &PcInventory, req: &PlacementRequest, active: &[Lease], now:
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct RejectedPc {
     pub machine_id: String,
 
@@ -636,7 +598,6 @@ pub struct RejectedPc {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct Route {
     pub machine_id: String,
 
@@ -648,11 +609,8 @@ pub struct Route {
 }
 
 /// Plain audit receipt: chosen route, tool versions, rejected alternatives
-
 /// and the next retry trigger.
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct AuditReceipt {
     pub request_id: String,
 
@@ -707,7 +665,6 @@ impl AuditReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct Assignment {
     pub request_id: String,
 
@@ -723,7 +680,6 @@ pub struct Assignment {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-
 pub struct BatchPlan {
     pub assignments: Vec<Option<Assignment>>,
 
@@ -879,11 +835,8 @@ fn receipt_for(
 }
 
 /// Dry-run batch planner: compares candidate assignments globally for up to
-
 /// four requests, preferring the plan that keeps the most jobs running, then
-
 /// the highest total soft score. Returns plans and receipts only.
-
 pub fn plan_batch(
     requests: &[PlacementRequest],
 
@@ -1077,7 +1030,7 @@ pub fn plan_batch(
                     .iter()
                     .enumerate()
                     .filter(|(pj, _)| *pj != pi)
-                    .map(|(pj, other)| RejectedPc {
+                    .map(|(_, other)| RejectedPc {
                         machine_id: other.machine_id.clone(),
 
                         alias: other.alias.clone(),
@@ -1146,7 +1099,6 @@ pub fn plan_batch(
 }
 
 /// Compare routes for one request without writing anything.
-
 pub fn compare_routes(
     req: &PlacementRequest,
 
@@ -1172,7 +1124,6 @@ pub fn compare_routes(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-
 pub enum CompleteError {
     NotFound,
 
@@ -1188,7 +1139,6 @@ pub enum CompleteError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-
 pub enum AcquireError {
     DuplicateRequest,
 
@@ -1196,13 +1146,9 @@ pub enum AcquireError {
 }
 
 /// Trusted coordinator book: serializes claims, keeps one lease per job,
-
 /// bumps generation on every grant and refuses new writes while leadership
-
 /// is frozen.
-
 #[derive(Clone, Debug, Default)]
-
 pub struct LeaseBook {
     pub leases: Vec<Lease>,
 
@@ -1228,11 +1174,8 @@ impl LeaseBook {
     }
 
     /// Grant a lease for an assignment after re-running hard guards against
-
     /// the current book. A repeated request id is refused (fold, never run
-
     /// twice).
-
     pub fn acquire(
         &mut self,
 
@@ -1295,7 +1238,6 @@ impl LeaseBook {
     }
 
     /// Renew only on a valid heartbeat and only while the lease is active.
-
     pub fn renew(
         &mut self,
 
@@ -1339,13 +1281,9 @@ impl LeaseBook {
     }
 
     /// Accept a completion only from the current attempt and generation on an
-
     /// active lease. An expired lease with a late artifact is quarantined for
-
     /// review; without an artifact it is only expired. A repeated completion
-
     /// is refused.
-
     pub fn complete(
         &mut self,
 
@@ -1415,9 +1353,7 @@ impl LeaseBook {
     }
 
     /// Mark every active lease whose deadline passed as expired. Returns the
-
     /// leases that changed state.
-
     pub fn sweep_expired(&mut self, now: i64) -> Vec<Lease> {
         let mut out = Vec::new();
 
@@ -1434,7 +1370,6 @@ impl LeaseBook {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct LeaderClaim {
     pub machine_id: String,
 
@@ -1444,14 +1379,12 @@ pub struct LeaderClaim {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub enum Leadership {
     Single(String),
 
     None,
 
     /// Two machines claim leadership: freeze new conflicting writes until
-
     /// reconciled by a human or a higher generation.
     Frozen {
         claim_a: String,
@@ -1460,9 +1393,7 @@ pub enum Leadership {
 }
 
 /// Reconcile leadership claims. A stale claim is ignored. Two different
-
 /// fresh claims freeze new conflicting writes.
-
 pub fn reconcile_leaders(claims: &[LeaderClaim], now: i64) -> Leadership {
     let fresh: Vec<&LeaderClaim> = claims
         .iter()
@@ -1496,11 +1427,8 @@ pub fn reconcile_leaders(claims: &[LeaderClaim], now: i64) -> Leadership {
 }
 
 /// Moving ownership of a project requires every precondition. No silent
-
 /// rehoming and no shared dirty tree.
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct HandoffInput {
     pub from_pc: String,
 
@@ -1522,7 +1450,6 @@ pub struct HandoffInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-
 pub struct HandoffPlan {
     pub from_pc: String,
 
@@ -1536,9 +1463,7 @@ pub struct HandoffPlan {
 }
 
 /// Check a handoff. Every missing precondition is reported; the plan exists
-
 /// only when the list is empty.
-
 pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>> {
     let mut out = Vec::new();
 
@@ -1605,11 +1530,8 @@ pub fn plan_handoff(input: &HandoffInput) -> Result<HandoffPlan, Vec<Rejection>>
 }
 
 /// Apply a dry-run batch plan: re-runs every hard guard against the live
-
 /// book, then acquires leases for every chosen assignment. All-or-nothing:
-
 /// if one chosen PC no longer passes, nothing is written.
-
 pub fn apply_plan(
     requests: &[PlacementRequest],
 
@@ -1686,17 +1608,13 @@ pub fn apply_plan(
 // ---------------------------------------------------------------------------
 
 /// Stable project id for an existing folder. Uses `folder::root_key` so a
-
 /// matching folder basename elsewhere is not enough (§3).
-
 pub fn project_id_for_directory(dir: &crate::folder::Directory) -> String {
     crate::folder::root_key(&dir.root.to_string_lossy())
 }
 
 /// Turn a queued worker job into a placement request. The job id is the
-
 /// stable request id, so a redelivered job folds into one lease.
-
 pub fn request_from_worker_job(
     job: &crate::worker_queue::WorkerJob,
 
@@ -1728,7 +1646,6 @@ pub fn request_from_worker_job(
 }
 
 #[cfg(test)]
-
 mod tests {
 
     use super::*;
@@ -1785,7 +1702,6 @@ mod tests {
     }
 
     /// §3 example inventory: A has Node, B has Python, C has Rust.
-
     fn abc() -> Vec<PcInventory> {
         vec![
             pc(
@@ -1819,7 +1735,6 @@ mod tests {
     }
 
     #[test]
-
     fn tool_specialization_reserves_a_for_build_and_allows_review_elsewhere() {
         let pcs = abc();
 
@@ -1886,7 +1801,6 @@ mod tests {
     }
 
     #[test]
-
     fn a_disappears_never_installs_node_elsewhere_and_explains_the_unblock() {
         let mut pcs = abc();
 
@@ -1931,7 +1845,6 @@ mod tests {
     }
 
     #[test]
-
     fn duplicate_request_delivery_and_repeated_completion_are_folded() {
         let pcs = abc();
 
@@ -1977,7 +1890,6 @@ mod tests {
     }
 
     #[test]
-
     fn stale_completion_is_rejected_and_late_artifact_is_quarantined() {
         let mut book = LeaseBook::new();
 
@@ -2031,7 +1943,6 @@ mod tests {
     }
 
     #[test]
-
     fn renewal_needs_valid_heartbeat_and_current_attempt() {
         let mut book = LeaseBook::new();
 
@@ -2091,7 +2002,6 @@ mod tests {
     }
 
     #[test]
-
     fn generation_is_monotonic_and_old_attempt_is_rejected() {
         let mut book = LeaseBook::new();
 
@@ -2167,7 +2077,6 @@ mod tests {
     }
 
     #[test]
-
     fn write_conflicts_with_write_but_read_is_allowed_on_another_pc() {
         let pcs = abc();
 
@@ -2214,7 +2123,6 @@ mod tests {
     }
 
     #[test]
-
     fn two_leaders_freeze_new_conflicting_writes_until_reconciled() {
         let claims = vec![
             LeaderClaim {
@@ -2306,7 +2214,6 @@ mod tests {
     }
 
     #[test]
-
     fn existing_project_stays_at_home_for_writes_only() {
         let pcs = abc();
 
@@ -2360,7 +2267,6 @@ mod tests {
     }
 
     #[test]
-
     fn quota_rules_unknown_is_readiness_only_and_exhausted_is_rejected() {
         let mut pcs = abc();
 
@@ -2432,7 +2338,6 @@ mod tests {
     }
 
     #[test]
-
     fn human_only_start_untrusted_and_unauthorized_are_hard_guards() {
         let pcs = abc();
 
@@ -2476,7 +2381,6 @@ mod tests {
     }
 
     #[test]
-
     fn urgent_pin_overrides_soft_ranking_only() {
         let pcs = vec![
             pc(
@@ -2536,7 +2440,6 @@ mod tests {
     }
 
     #[test]
-
     fn batch_plan_keeps_most_jobs_running_across_up_to_four_workers() {
         let pcs = abc();
 
@@ -2564,7 +2467,6 @@ mod tests {
     }
 
     #[test]
-
     fn dry_run_does_not_mutate_and_apply_rechecks_hard_guards() {
         let pcs = abc();
 
@@ -2611,7 +2513,6 @@ mod tests {
     }
 
     #[test]
-
     fn handoff_needs_every_precondition() {
         let good = HandoffInput {
             from_pc: "a".into(),
@@ -2695,7 +2596,6 @@ mod tests {
     }
 
     #[test]
-
     fn adapters_use_stable_folder_key_and_worker_job_id() {
         let dir = crate::folder::Directory {
             root: std::path::PathBuf::from("C:/projects/demo"),
@@ -2745,7 +2645,6 @@ mod tests {
     }
 
     #[test]
-
     fn version_compare_is_numeric_and_tolerates_prefixes() {
         assert!(version_at_least("22.11.0", "22.9.0"));
 
@@ -2761,7 +2660,6 @@ mod tests {
     }
 
     #[test]
-
     fn receipt_text_lists_route_tools_rejections_and_retry() {
         let pcs = abc();
 
